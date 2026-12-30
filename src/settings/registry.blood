@@ -15,6 +15,32 @@ priv fn parse_bool_flag(val: str) -> Option<bool> {
     else { .None }
 }
 
+/// Maximum byte length of a microphone device UID or display name setting.
+priv const MIC_SETTING_MAX_BYTES: u64 = 256
+
+/// Single-line, bounded microphone UID/name text: no ASCII control characters or DEL.
+priv fn mic_setting_text_valid(s: str) -> bool {
+    if s.len() > MIC_SETTING_MAX_BYTES { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20 || b == 0x7F { return false }
+    }
+    true
+}
+
+/// Validates `mic_uid` (empty = System default) or `backup_mic_uid` (empty = off,
+/// `__default__` = System default) against a device UID.
+priv fn validate_mic_uid_value(v: str, allow_default_sentinel: bool) -> Result<str, str> {
+    if v.len() == 0 { return .Ok("") }
+    if !allow_default_sentinel && v == "__default__" {
+        return .Err("expected empty or device UID")
+    }
+    if !mic_setting_text_valid(v) {
+        return .Err(if allow_default_sentinel { "expected off, __default__, or device UID" } else { "expected empty or device UID" })
+    }
+    .Ok(v.clone())
+}
+
 /// Validates a `(key, value)` setting update and returns its canonical persisted string value.
 priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
     let k = key.trim()
@@ -130,6 +156,16 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
     }
     if k == "dictation_transform" {
         return validate_dictation_transform_setting(v)
+    }
+    if k == "mic_uid" {
+        return validate_mic_uid_value(v, false)
+    }
+    if k == "backup_mic_uid" {
+        return validate_mic_uid_value(v, true)
+    }
+    if k == "mic_name" || k == "backup_mic_name" {
+        if !mic_setting_text_valid(v) { return .Err("invalid microphone name") }
+        return .Ok(v.clone())
     }
     if labs_validate_extra_kv(k, v) is .Some(lr) { return lr }
     if k == "streaming" || k == "live_preview" || k == "hud_visible" || k == "cleanup_enabled" || k == "commands_enabled" || k == "spoken_symbols_enabled" || k == "stop_phrase_enabled" || k == "caps_lock_dictation" || k == "middle_mouse_dictation" || k == "ax_continuation_enabled" || k == "save_audio" || k == "avoid_bt_hfp" || k == "keep_mic_open" || k == "show_dock_icon" || k == "screen_vocab_enabled" || k == "app_modes_enabled" || k == "meetings_enabled" || k == "meetings_indicator" || k == "meetings_stop_on_end" || k == "meetings_speaker_names" || k == "meetings_descriptive_filenames" || labs_is_bool_key(k) {

@@ -396,6 +396,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         app.hud.preview_until_ns = 0
         app.history.dirty = true
     }
+    let notice_expired = hud_notice_step(mut app.hud, now_ns)
     let preview_now = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
     // Stale sample words must never flash on the next real dictation.
     if st.preview_was && !preview_now {
@@ -423,7 +424,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     }
     if !(app.hud.visible || reveal_now) { return }
     let fresh_vsync = hud_vsync && (hud_tick_ns == 0 || hud_tick_ns != st.last_hud_tick_ns)
-    let due_hud_paint = reveal_now || moved_screen || !(hud_action is .None)
+    let due_hud_paint = reveal_now || moved_screen || notice_expired || !(hud_action is .None)
         || !(eff_mode == st.last_hud_mode)
         || fresh_vsync
         || now_ns >= st.last_hud_paint_ns + 34_000_000
@@ -531,7 +532,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         ribbon_act = false
         ctrl_act = false
     }
-    st.hud_anim_active = scope_act || cap_act || ribbon_act || ctrl_act || orb_act
+    st.hud_anim_active = scope_act || cap_act || ribbon_act || ctrl_act || orb_act || (!(eff_mode is .Hidden) && hud_notice_active(app.hud, now_ns))
     st.last_hud_paint_ns = now_ns
     if reveal_now || frame_ns > st.last_hud_frame_ns { st.last_hud_frame_ns = frame_ns }
     if hud_tick_ns > 0 { st.last_hud_tick_ns = hud_tick_ns }
@@ -551,6 +552,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         }
         app.panel.set_visible(false)
         app.hud.visible = false
+        hud_notice_clear(mut app.hud)
         app.hud.screen_follow.reset()
         app.hud.pending_move = .None
         st.hud_anim_active = false
@@ -563,6 +565,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         let build_start = if reveal_now { host_now_ns() } else { 0 }
         if !word_glass { warm_hud_dot_lattice(mut st.scope, app.hud.scope_style, u_h) }
         let glass_dirty = paint_live_hud(mut app.panel.core.fb, mut st.hud_tb, app.hud, st.scope, pose_h, u_h, st.pill_ctrls, st.live_cap, want_cap, cy_h)
+        draw_hud_info_notice(mut app.panel.core.fb, mut st.hud_tb, app.hud, st.scope, cy_h, now_ns)
         // Lock native NSGlassEffectView mutations and Metal into one CATransaction when geometry/visibility changes;
         // steady frames stay async for minimal CPU.
         let flush_start = host_now_ns()
@@ -612,6 +615,7 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
         app.settings.mic_bars_drawn = bars
         app.history.dirty = true
     }
+    if app.history.tab is .General && !app.history.onboarding.active { sync_companion_mic_state(mut app.history, app.audio) }
     if idle && refresh_companion_perms(mut app, now_ns) { app.history.dirty = true }
     if idle && (st.last_theme_poll_ns == 0 || now_ns >= st.last_theme_poll_ns + 2_000_000_000u64) {
         st.last_theme_poll_ns = now_ns

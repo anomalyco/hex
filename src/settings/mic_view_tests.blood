@@ -1,0 +1,212 @@
+/// Unit tests for the Microphone row, inline device drawer, Variant B `Backup` footer,
+/// and overlay `Backup` popup menu (`src/settings/mic_view.blood`).
+namespace hex
+
+priv fn mv_sample_mics() -> Vec<AudioDevice> {
+    [
+        AudioDevice { uid: "airpods", name: "Airpods", is_default: true, is_bluetooth: true },
+        AudioDevice { uid: "studio", name: "Studio Display Microphone", is_default: false },
+        AudioDevice { uid: "rx", name: "Wireless Mic Rx", is_default: false },
+        AudioDevice { uid: "bt-only", name: "BT Headset", is_default: false, is_bluetooth: true },
+        AudioDevice { uid: "mbp", name: "MacBook Pro Microphone", is_default: false, is_builtin: true },
+    ]
+}
+
+priv fn mv_down(x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0u64 }
+}
+
+priv fn mv_key(code: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+priv fn mv_scroll(dy_pt: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 0u32, a: 0i32, b: (dy_pt * 16.0).to_i32(), t_ns: 0u64 }
+}
+
+test "mic_row_height and subtitle depend on both pinned primary and backup" {
+    let mics = mv_sample_mics()
+    assert mic_row_height("", "") == DS_ROW_H
+    assert mic_row_height("", "studio") == DS_ROW_H
+    assert mic_row_height("rx", "") == DS_ROW_H
+    assert mic_row_height("rx", "studio") == DS_DESC_ROW_H
+    assert mic_row_height("rx", BACKUP_MIC_DEFAULT_UID) == DS_DESC_ROW_H
+
+    assert mic_row_subtitle("", "studio", "Studio Display Microphone", mics.view_of()) == ""
+    assert mic_row_subtitle("rx", "", "", mics.view_of()) == ""
+    assert mic_row_subtitle("rx", "studio", "", mics.view_of()) == "Backup: Studio Display Microphone"
+    assert mic_row_subtitle("rx", BACKUP_MIC_DEFAULT_UID, "", mics.view_of()) == "Backup: System default"
+    assert mic_row_subtitle("rx", "gone", "Shure MV7", mics.view_of()) == "Backup: Shure MV7 (not connected)"
+
+    let st = HistoryUiState.new()
+    st.mics = mics
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    let l_plain = general_layout(st.width, snap, general_open_target(st))
+    assert l_plain.mic_row.h == DS_ROW_H
+    st.mic_uid = "rx"
+    st.backup_mic_uid = "studio"
+    let l_sub = general_layout(st.width, snap, general_open_target(st))
+    assert l_sub.mic_row.h == DS_DESC_ROW_H
+    assert l_sub.auto_row.y - l_plain.auto_row.y == DS_DESC_ROW_H - DS_ROW_H
+}
+
+test "mic backup footer visibility and drawer height" {
+    let one: Vec<AudioDevice> = [AudioDevice { uid: "rx", name: "Wireless Mic Rx", is_default: true }]
+    let two: Vec<AudioDevice> = [
+        AudioDevice { uid: "rx", name: "Wireless Mic Rx", is_default: true },
+        AudioDevice { uid: "studio", name: "Studio Display Microphone", is_default: false },
+    ]
+    assert !mic_backup_footer_visible("", "", two.view_of())
+    assert !mic_backup_footer_visible("", "studio", two.view_of())
+    assert !mic_backup_footer_visible("rx", "", one.view_of())
+    assert mic_backup_footer_visible("rx", "gone-backup", one.view_of())
+    assert mic_backup_footer_visible("rx", "", two.view_of())
+    assert mic_backup_footer_visible("rx", "studio", two.view_of())
+
+    assert mic_drawer_height(0.0, 3, true) == 0.0
+    let no_ft = mic_drawer_height(1.0, 3, false)
+    let with_ft = mic_drawer_height(1.0, 3, true)
+    assert no_ft == 3.0 * DS_PICKER_ROW_H + DS_SPACE_2
+    assert with_ft == no_ft + MIC_BACKUP_FOOTER_H
+}
+
+test "mic drawer rows handle missing pinned primary and silent indicator" {
+    let mics: Vec<AudioDevice> = [
+        AudioDevice { uid: "studio", name: "Studio Display Microphone", is_default: true },
+        AudioDevice { uid: "mbp", name: "MacBook Pro Microphone", is_default: false },
+    ]
+    // Missing pinned primary gets its own active row; System default is NOT active.
+    let missing_rows = mic_drawer_rows("rx", "Wireless Mic Rx", false, mics.view_of())
+    assert missing_rows.len() == 4
+    assert mic_drawer_row_count("rx", mics.view_of()) == 4
+    assert missing_rows[0].label == "System default" && !missing_rows[0].active
+    assert missing_rows[1].uid == "rx" && missing_rows[1].label == "Wireless Mic Rx"
+    assert missing_rows[1].active && missing_rows[1].missing && missing_rows[1].detail == "Not connected"
+    assert missing_rows[2].detail == "Default" && !missing_rows[2].active
+
+    // Fallback to UID when saved name is empty.
+    let unnamed = mic_drawer_rows("rx-uid", "", false, mics.view_of())
+    assert unnamed[1].label == "rx-uid" && unnamed[1].missing
+
+    // Silent indicator on non-default and default pinned primary.
+    let silent_nondef = mic_drawer_rows("mbp", "", true, mics.view_of())
+    assert silent_nondef.len() == 3
+    assert silent_nondef[1].detail == "Default" && !silent_nondef[1].warn
+    assert silent_nondef[2].detail == "Silent" && silent_nondef[2].warn && silent_nondef[2].active
+
+    let silent_def = mic_drawer_rows("studio", "", true, mics.view_of())
+    assert silent_def[1].detail == "Default · Silent" && silent_def[1].warn
+
+    // Clicking the missing pinned row closes cleanly without switching to System default.
+    let st = HistoryUiState.new()
+    st.mics = mics
+    st.mic_uid = "rx"
+    st.mic_name = "Wireless Mic Rx"
+    st.picker = .Mic
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let mr = picker_row_rect(lay.mic_list, 1)
+    assert general_click(mut st, snap, mr.x + 50.0, mr.y + 10.0) == .None
+    assert st.picker is .Closed
+}
+
+test "mic backup menu options order, exclusion, disconnected backup, and captions" {
+    let mics = mv_sample_mics()
+    let opts = mic_backup_menu_options("rx", "gone", "Shure MV7", mics.view_of())
+    // Off, System default, gone (disconnected), airpods, studio, bt-only, mbp (rx excluded).
+    assert opts.len() == 7
+    assert opts[0].uid == "" && opts[0].label == "Off" && opts[0].detail == "" && !opts[0].divider_before && !opts[0].active
+    assert opts[1].uid == BACKUP_MIC_DEFAULT_UID && opts[1].label == "System default" && opts[1].detail == "Auto" && !opts[1].divider_before
+    assert opts[2].uid == "gone" && opts[2].label == "Shure MV7" && opts[2].detail == "Not connected" && opts[2].active && opts[2].divider_before
+    assert opts[3].uid == "airpods" && opts[3].detail == "Default · BT" && !opts[3].divider_before
+    assert opts[4].uid == "studio" && opts[4].detail == ""
+    assert opts[5].uid == "bt-only" && opts[5].detail == "BT"
+    assert opts[6].uid == "mbp" && opts[6].detail == ""
+    for o in opts { assert o.uid != "rx" }
+
+    // Non-BT default gets plain "Default".
+    let wired: Vec<AudioDevice> = [
+        AudioDevice { uid: "rx", name: "Wireless Mic Rx", is_default: false },
+        AudioDevice { uid: "studio", name: "Studio Display Microphone", is_default: true },
+    ]
+    let wopts = mic_backup_menu_options("rx", "", "", wired.view_of())
+    assert wopts.len() == 3
+    assert wopts[0].active
+    assert wopts[2].detail == "Default" && wopts[2].divider_before
+}
+
+test "mic backup menu placement opens downward with room and flips upward near bottom" {
+    let mics = mv_sample_mics()
+    let opts = mic_backup_menu_options("rx", "studio", "", mics.view_of())
+    let ch = mic_backup_menu_content_h(opts.view_of())
+
+    let high_btn = ui.Rect.new(600.0, 220.0, 180.0, DS_BUTTON_H)
+    let down = mic_backup_menu_rect(high_btn, 216.0, 600.0, 660.0, opts.view_of())
+    assert down.y == high_btn.y + high_btn.h + MIC_MENU_GAP
+    assert down.h == ch
+    assert down.x + down.w == high_btn.x + high_btn.w
+
+    let low_btn = ui.Rect.new(600.0, 580.0, 180.0, DS_BUTTON_H)
+    let up = mic_backup_menu_rect(low_btn, 216.0, 600.0, 660.0, opts.view_of())
+    assert up.y + up.h == low_btn.y - MIC_MENU_GAP
+    assert up.h == ch
+    assert up.y >= DS_PAGE_CLIP_Y + DS_SPACE_2
+}
+
+test "mic backup menu click, outside-click consume, scroll dismiss, and keyboard nav" {
+    let st = HistoryUiState.new()
+    st.mics = mv_sample_mics()
+    st.mic_uid = "rx"
+    st.mic_name = "Wireless Mic Rx"
+    st.backup_mic_uid = "studio"
+    st.picker = .Mic
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let n_rows = mic_drawer_row_count(st.mic_uid, st.mics.view_of())
+    let footer = mic_backup_footer_rect(lay.mic_list, n_rows)
+    let bl = backup_mic_label(st.mics.view_of(), st.backup_mic_uid, st.backup_mic_name)
+    let btn = mic_backup_button_rect(footer, bl.text)
+
+    // Clicking Backup button opens the menu.
+    assert general_click(mut st, snap, btn.x + 20.0, btn.y + 10.0) == .None
+    assert st.backup_menu.open
+
+    // Outside click consumes and closes without closing the drawer.
+    assert mic_backup_menu_dispatch(mut st, snap, mv_down(lay.auto_row.x + 40.0, lay.auto_row.y + 10.0)) == .Some(.None)
+    assert !st.backup_menu.open && st.picker is .Mic
+
+    // Clicking an option emits SelectBackupMic, closes menu, keeps drawer open.
+    st.backup_menu.open_reset()
+    let .Some((menu, opts)) = mic_backup_menu_geometry(st, snap, general_open_target(st)) else {
+        assert false
+        return
+    }
+    let r1 = mic_backup_menu_row_rect(menu, opts.view_of(), 0, 1)
+    assert mic_backup_menu_dispatch(mut st, snap, mv_down(r1.x + 30.0, r1.y + 10.0)) == .Some(.SelectBackupMic { uid: BACKUP_MIC_DEFAULT_UID.clone() })
+    assert !st.backup_menu.open && st.picker is .Mic
+
+    // Keyboard: ArrowDown, ArrowDown, ArrowUp, Enter selects index 0 (Off).
+    st.backup_menu.open_reset()
+    assert mic_backup_menu_dispatch(mut st, snap, mv_key(63233i32)) == .Some(.None)
+    assert st.backup_menu.highlight == 0
+    assert mic_backup_menu_dispatch(mut st, snap, mv_key(63233i32)) == .Some(.None)
+    assert st.backup_menu.highlight == 1
+    assert mic_backup_menu_dispatch(mut st, snap, mv_key(63232i32)) == .Some(.None)
+    assert st.backup_menu.highlight == 0
+    assert mic_backup_menu_dispatch(mut st, snap, mv_key(13i32)) == .Some(.SelectBackupMic { uid: "" })
+    assert !st.backup_menu.open && st.picker is .Mic
+
+    // Escape closes menu and consumes key; scroll outside closes menu and passes through.
+    st.backup_menu.open_reset()
+    assert mic_backup_menu_dispatch(mut st, snap, mv_key(27i32)) == .Some(.None)
+    assert !st.backup_menu.open && st.picker is .Mic
+
+    st.backup_menu.open_reset()
+    assert mic_backup_menu_dispatch(mut st, snap, mv_scroll(-20.0)) is .None
+    assert !st.backup_menu.open
+
+    // Switching tabs closes the menu.
+    st.backup_menu.open_reset()
+    let _ = set_tab(mut st, .History)
+    assert !st.backup_menu.open
+}

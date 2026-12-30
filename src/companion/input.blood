@@ -120,6 +120,12 @@ pub struct HistoryUiState {
     priv model_lang: str = "auto"
     priv mics: Vec<AudioDevice> = []
     priv mic_uid: str = ""
+    priv mic_name: str = ""
+    priv active_mic_uid: str = ""
+    priv backup_mic_uid: str = ""
+    priv backup_mic_name: str = ""
+    priv mic_primary_silent: bool = false
+    priv backup_menu: BackupMenuState = BackupMenuState {}
     /// Vocabulary: active rules, snippets, mode, and add bar.
     priv vocab_mode: VocabMode = VocabMode.Replacements
     priv rules: Vec<Replacement> = []
@@ -205,6 +211,7 @@ priv enum HistoryUiAction {
     ModelDownload { act: ModelDownloadAction }
     UpdaterAction
     SelectMic { uid: str }
+    SelectBackupMic { uid: str }
     ToggleAutoSubmitApp { bit: u32 }
     CycleHistoryViewMode
     TranscribeAudioFile
@@ -273,6 +280,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         wheel_cancel_all(mut st.wheel)
         st.clear_confirm = false
         st.confirm_delete_model_path = ""
+        st.backup_menu.close()
         st.labs_ui.dragging_hud_gap = false
         st.hist_detail_focus = false
         st.mtg_detail_focus = false
@@ -315,6 +323,7 @@ priv fn general_key(mut st: HistoryUiState, snap: SettingsSnap, code: i32) -> Hi
     if snap.recording_hotkey { return .CancelRecordHotkey }
     if !(st.picker is .Closed) {
         st.picker = .Closed
+        st.backup_menu.close()
         st.confirm_delete_model_path = ""
         st.dirty = true
         return .None
@@ -351,7 +360,10 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
         st.window_active = ev.kind == ui.engine.EV_FOCUS
-        if ev.kind == ui.engine.EV_BLUR { st.scroll_drag = ScrollDragState {} }
+        if ev.kind == ui.engine.EV_BLUR {
+            st.scroll_drag = ScrollDragState {}
+            st.backup_menu.close()
+        }
         if st.onboarding.active {
             st.dirty = true
         } else {
@@ -368,6 +380,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             st.dirty = true
             return .None
         }
+        st.backup_menu.close()
         st.find.close()
         st.blur_fields()
         st.shortcuts.open_reset()
@@ -383,6 +396,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             st.dirty = true
             return .None
         }
+        st.backup_menu.close()
         st.blur_fields()
         st.find.open_reset()
         st.dirty = true
@@ -390,6 +404,9 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if st.find.open && ev.kind != ui.engine.EV_RESIZE {
         return find_popover_dispatch(mut st, host, ev)
+    }
+    if st.backup_menu.open {
+        if mic_backup_menu_dispatch(mut st, snap, ev) is .Some(action) { return action }
     }
     if labs_pane_field_event(mut st, host, ev) is .Some(action) { return action }
     if st.field_event(host, ev) is .Some(action) { return action }
@@ -487,6 +504,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
         if cmd_only && code == 44i32 { return set_tab(mut st, .General) } // Cmd+,
         if cmd_only && code >= 49i32 && code <= 56i32 { return set_tab(mut st, window_tab_at((code - 49i32).to_u64())) } // Cmd+1..8
         if cmd_only && (code == 102i32 || code == 70i32) { // Cmd+F fallback opens Find (History/Meetings already handle it)
+            st.backup_menu.close()
             st.blur_fields()
             st.find.open_reset()
             st.dirty = true

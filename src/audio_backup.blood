@@ -1,0 +1,620 @@
+/// Backup microphone engine (all OSes, pure Blood over `AudioDevIo` / `host_audio_*`).
+/// Unifies missing-primary fallback and per-dictation silent-primary failover (300 ms of exact
+/// IEEE-754 zero raw frames, 1.5 s wall-clock cap, deferred open for Bluetooth backups, and
+/// t = 0 replay of buffered 16 kHz backup audio). Never mutates the saved primary `device_uid`
+/// and never calls `hex_host.*` directly.
+namespace hex
+
+/// Sentinel persisted in `backup_mic_uid` meaning "use System default (respecting Avoid BT HFP)".
+pub const BACKUP_MIC_DEFAULT_UID: str = "__default__"
+
+/// Unbroken exact-zero raw audio required to prove a pinned non-BT primary microphone is silent.
+priv const BACKUP_SILENCE_PROOF_NS: u64 = 300_000_000
+/// Warm primary streams with a non-zero sample and fewer than 50 ms of trailing zeros skip probing.
+priv const BACKUP_WARM_LIVE_MAX_ZERO_NS: u64 = 50_000_000
+/// Wall-clock cap for a silent-mic probe when the primary delivers fewer than 300 ms of frames.
+priv const BACKUP_CHECK_LIMIT_NS: u64 = 1_500_000_000
+/// Duration of the non-error HUD failover notice.
+priv const BACKUP_NOTICE_DURATION_NS: u64 = 3_000_000_000
+
+@derive(Copy, Eq, Show)
+priv enum BackupProbeState {
+    Idle
+    Checking
+    Active
+}
+
+@derive(Copy, Eq, Show)
+priv enum BackupStartDecision {
+    Skip
+    ImmediateFailover
+    Probe
+}
+
+@derive(Copy, Eq, Show)
+priv enum BackupProbeVerdict {
+    Pending
+    PrimaryWins
+    BackupWins
+}
+
+priv struct BackupCandidate {
+    uid: str
+    name: str
+    is_bluetooth: bool
+}
+
+/// Per-pipeline backup microphone configuration, continuous primary zero-streak tracker,
+/// and independent backup capture stream used during a single dictation's probe or failover.
+priv struct BackupMicState {
+    /// Persisted `backup_mic_uid`: `""` = Off, `"__default__"` = System default, `<uid>` = specific.
+    priv uid: str = ""
+    /// Last-seen display name of `uid` (empty when `""` or `"__default__"`).
+    priv name: str = ""
+    /// Last-seen display name of pinned primary `device_uid`.
+    priv primary_name: str = ""
+    /// True when `device_uid`, `primary_name`, `uid`, or `name` changed and should be persisted.
+    priv meta_dirty: bool = false
+    /// Unbroken trailing exact-zero raw frames on the pinned non-BT primary stream.
+    priv primary_zero_frames: u64 = 0
+    priv primary_saw_nonzero: bool = false
+    /// True when the pinned primary is currently proven silent (>= 300 ms exact zeros) or stood in for.
+    priv primary_silent_now: bool = false
+    /// Per-dictation probe/failover lifecycle.
+    priv state: BackupProbeState = .Idle
+    priv active_take_using_backup: bool = false
+    priv start_ns: u64 = 0
+    priv probe_zero_frames: u64 = 0
+    priv probe_saw_nonzero: bool = false
+    priv probe_head_16k: u64 = 0
+    /// Resolved backup device for the current probe or active failover take.
+    priv target_uid: str = ""
+    priv target_name: str = ""
+    priv target_is_bt: bool = false
+    priv deferred_bt: bool = false
+    /// Independent backup capture stream and resampler (`0` when closed).
+    priv handle: u64 = 0
+    priv sample_rate: u32 = 48_000u32
+    priv last_audio_ns: u64 = 0
+    priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
+    priv lpf: hex_dsp.BiquadLowpass
+    priv resamp: hex_dsp.LinearResampler
+    /// 16 kHz samples buffered from `handle` while `state is .Checking`.
+    priv buf_16k: Vec<f32> = []
+    /// One-shot flag signaling that `captured_16k` was replaced by `buf_16k` so `machine.total_samples` resets.
+    priv replayed_reset_samples: bool = false
+    /// One-shot formatted notice queued on failover for the 3 s HUD toast.
+    priv pending_notice: Option<str> = .None
+}
+
+pub fn BackupMicState.new() -> BackupMicState {
+    BackupMicState {
+        lpf: hex_dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32),
+        resamp: hex_dsp.LinearResampler.new(48_000u32, 16_000u32),
+    }
+}
+
+/// Converts a raw frame count at `sr` Hz to nanoseconds without overflowing on long silent runs.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_frames_to_ns(frames: u64, sr: u32) -> u64 {
+    if sr == 0u32 || frames == 0 { return 0 }
+    let rate = sr.to_u64()
+    let secs = frames / rate
+    let rem = frames % rate
+    if secs >= 1_000_000 { return std.u64.MAX }
+    secs * 1_000_000_000 + (rem * 1_000_000_000) / rate
+}
+
+/// Formats the 3 s HUD failover notice (matches Rust Hex copy).
+priv fn audio_backup_format_notice(saved_name: str, backup_name: str) -> str {
+    "${saved_name} is silent. Using ${backup_name} for this dictation."
+}
+
+/// True while a dictation start is waiting on the primary-vs-backup silence probe.
+/// Callers hold streaming ASR feeds and pause-sealing until this returns `false`.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_is_probing(ap: AudioPipeline) -> bool {
+    ap.backup.state is .Checking
+}
+
+/// True while the current dictation take is recording from the backup microphone.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_is_active(ap: AudioPipeline) -> bool {
+    ap.backup.active_take_using_backup
+}
+
+/// True when the pinned primary microphone is currently known to be delivering exact digital silence.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_primary_silent(ap: AudioPipeline) -> bool {
+    ap.backup.primary_silent_now
+}
+
+/// UID of the microphone actually supplying dictation audio right now (backup during failover, else `opened_uid`).
+priv fn audio_active_mic_uid(ap: AudioPipeline) -> str {
+    if ap.backup.active_take_using_backup {
+        ap.backup.target_uid.clone()
+    } else {
+        ap.opened_uid.clone()
+    }
+}
+
+/// UID of the active failover backup microphone (`""` when not using backup for this take).
+priv fn audio_backup_active_uid(ap: AudioPipeline) -> str {
+    if ap.backup.active_take_using_backup { ap.backup.target_uid.clone() } else { "" }
+}
+
+/// Display name of the active failover backup microphone (`""` when not using backup for this take).
+priv fn audio_backup_active_name(ap: AudioPipeline) -> str {
+    if ap.backup.active_take_using_backup { ap.backup.target_name.clone() } else { "" }
+}
+
+/// Consumes and clears any pending one-shot failover notice for the HUD.
+priv fn audio_backup_take_notice(mut ap: AudioPipeline) -> Option<str> {
+    let out = move ap.backup.pending_notice
+    ap.backup.pending_notice = .None
+    out
+}
+
+/// Consumes and clears the one-shot flag indicating `captured_16k` was replaced with replayed backup audio.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_take_replayed(mut ap: AudioPipeline) -> bool {
+    if !ap.backup.replayed_reset_samples { return false }
+    ap.backup.replayed_reset_samples = false
+    true
+}
+
+/// Resets the primary stream's exact-zero streak when the primary handle is opened, reopened, or closed.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_reset_primary_streak(mut b: BackupMicState) {
+    b.primary_zero_frames = 0
+    b.primary_saw_nonzero = false
+    b.primary_silent_now = false
+}
+
+/// Records one raw (pre-filter, pre-resample) chunk from the pinned non-BT primary input.
+/// Uses exact IEEE-754 zero (`s == 0.0`, reusing `audio_samples_all_zero`).
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_observe_primary(mut b: BackupMicState, samples: [f32], sr: u32) {
+    let n = samples.len()
+    if n == 0 { return }
+    if audio_samples_all_zero(samples) {
+        b.primary_zero_frames += n
+        if audio_backup_frames_to_ns(b.primary_zero_frames, sr) >= BACKUP_SILENCE_PROOF_NS {
+            b.primary_silent_now = true
+        }
+        if b.state is .Checking {
+            b.probe_zero_frames += n
+        }
+        return
+    }
+    b.primary_saw_nonzero = true
+    b.primary_silent_now = false
+    let trailing: u64 = 0
+    let i = n
+    while i > 0 {
+        i -= 1
+        if samples[i] != 0.0f32 { break }
+        trailing += 1
+    }
+    b.primary_zero_frames = trailing
+    if b.state is .Checking {
+        b.probe_saw_nonzero = true
+    }
+}
+
+/// Upgrades imported display-name UIDs (from Rust Hex) to real device UIDs and refreshes
+/// last-seen display names whenever `devices` is enumerated. Returns `true` if anything changed.
+priv fn audio_backup_reconcile_devices(mut ap: AudioPipeline, devices: [AudioDevice]) -> bool {
+    let changed = false
+    if ap.device_uid.len() > 0 {
+        if resolve_mic_uid_or_name(devices, ap.device_uid) is .Some((uid, name)) {
+            if uid != ap.device_uid {
+                ap.device_uid = uid
+                changed = true
+            }
+            if name != ap.backup.primary_name {
+                ap.backup.primary_name = name
+                changed = true
+            }
+        }
+    } else if ap.backup.primary_name.len() > 0 {
+        ap.backup.primary_name = ""
+        changed = true
+    }
+    if ap.backup.uid.len() > 0 && ap.backup.uid != BACKUP_MIC_DEFAULT_UID {
+        if resolve_mic_uid_or_name(devices, ap.backup.uid) is .Some((uid, name)) {
+            if uid != ap.backup.uid {
+                ap.backup.uid = uid
+                changed = true
+            }
+            if name != ap.backup.name {
+                ap.backup.name = name
+                changed = true
+            }
+        }
+        if ap.device_uid.len() > 0 && ap.backup.uid == ap.device_uid {
+            ap.backup.uid = ""
+            ap.backup.name = ""
+            changed = true
+        }
+    } else if ap.backup.name.len() > 0 {
+        ap.backup.name = ""
+        changed = true
+    }
+    if changed { ap.backup.meta_dirty = true }
+    changed
+}
+
+/// Picks the next fallback UID when a pinned `primary_uid` is missing or fails to open.
+/// An explicit connected `backup_uid` is tried first (even if Bluetooth or Continuity, unless
+/// it equals `primary_uid` or is in `excluded`); otherwise delegates to `audio_fallback_uid_excluding`.
+priv fn audio_next_fallback_uid(
+    devices: [AudioDevice],
+    primary_uid: str,
+    backup_uid: str,
+    excluded: [str],
+    avoid_bt_hfp: bool,
+) -> str {
+    if primary_uid.len() > 0 && backup_uid.len() > 0 && backup_uid != BACKUP_MIC_DEFAULT_UID {
+        if backup_uid != primary_uid && !audio_uid_in(excluded, backup_uid) {
+            for d in devices {
+                if d.uid == backup_uid { return d.uid.clone() }
+            }
+        }
+    }
+    audio_fallback_uid_excluding(devices, primary_uid, excluded, avoid_bt_hfp)
+}
+
+/// Resolves the backup microphone candidate (including `is_bluetooth`) without opening any device.
+/// Returns `.None` when backup is Off, primary is unpinned, no device is eligible, or the resolved
+/// device equals `primary_uid`.
+priv fn audio_resolve_backup_candidate(
+    devices: [AudioDevice],
+    primary_uid: str,
+    backup_uid: str,
+    excluded: [str],
+    avoid_bt_hfp: bool,
+) -> Option<BackupCandidate> {
+    if primary_uid.len() == 0 || backup_uid.len() == 0 { return .None }
+    let uid = audio_next_fallback_uid(devices, primary_uid, backup_uid, excluded, avoid_bt_hfp)
+    if uid.len() == 0 || uid == primary_uid { return .None }
+    for d in devices {
+        if d.uid == uid {
+            return .Some(BackupCandidate {
+                uid: d.uid.clone(),
+                name: d.name.clone(),
+                is_bluetooth: d.is_bluetooth,
+            })
+        }
+    }
+    .None
+}
+
+/// Pure start-of-dictation decision from the pinned primary stream's observed exact-zero streak.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_start_decision(saw_nonzero: bool, zero_frames: u64, sr: u32) -> BackupStartDecision {
+    let zero_ns = audio_backup_frames_to_ns(zero_frames, sr)
+    if zero_ns >= BACKUP_SILENCE_PROOF_NS {
+        return .ImmediateFailover
+    }
+    if saw_nonzero && zero_ns < BACKUP_WARM_LIVE_MAX_ZERO_NS {
+        return .Skip
+    }
+    .Probe
+}
+
+/// Pure verdict step while `b.state is .Checking`.
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_probe_verdict(
+    b: BackupMicState,
+    primary_sr: u32,
+    primary_open: bool,
+    now_ns: u64,
+) -> BackupProbeVerdict {
+    if !(b.state is .Checking) { return .Pending }
+    if b.probe_saw_nonzero { return .PrimaryWins }
+    if !primary_open { return .BackupWins }
+    if audio_backup_frames_to_ns(b.probe_zero_frames, primary_sr) >= BACKUP_SILENCE_PROOF_NS {
+        return .BackupWins
+    }
+    if now_ns >= b.start_ns && now_ns - b.start_ns >= BACKUP_CHECK_LIMIT_NS {
+        return .BackupWins
+    }
+    .Pending
+}
+
+priv fn audio_backup_saved_name(ap: AudioPipeline) -> str {
+    if ap.backup.primary_name.len() > 0 { ap.backup.primary_name.clone() } else { ap.device_uid.clone() }
+}
+
+priv fn audio_backup_configure_handle(mut b: BackupMicState, handle: u64, sr: u32) {
+    let valid_sr = if sr >= 8_000u32 { sr } else { 48_000u32 }
+    b.handle = handle
+    b.sample_rate = valid_sr
+    b.last_audio_ns = 0
+    b.dec48.reset()
+    b.lpf = hex_dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
+    b.resamp = hex_dsp.LinearResampler.new(valid_sr, 16_000u32)
+}
+
+priv fn audio_backup_clear_take_fields(mut b: BackupMicState) {
+    b.state = .Idle
+    b.active_take_using_backup = false
+    b.start_ns = 0
+    b.probe_zero_frames = 0
+    b.probe_saw_nonzero = false
+    b.probe_head_16k = 0
+    b.target_uid = ""
+    b.target_name = ""
+    b.target_is_bt = false
+    b.deferred_bt = false
+    b.last_audio_ns = 0
+    b.buf_16k.clear()
+}
+
+/// Closes any open backup capture handle and exits `.Checking` / `.Active` without disturbing
+/// the primary handle or its continuous exact-zero streak.
+priv fn audio_backup_end_capture_io(mut ap: AudioPipeline) needs { AudioDevIo } {
+    let was_active = ap.backup.active_take_using_backup
+    if ap.backup.handle != 0 {
+        AudioDevIo.close(ap.backup.handle)
+        ap.backup.handle = 0
+    }
+    audio_backup_clear_take_fields(mut ap.backup)
+    if was_active {
+        ap.voice = LiveVoiceGate {}
+    }
+}
+
+priv fn audio_backup_end_capture(mut ap: AudioPipeline) needs { hex_host.AudioHost } {
+    provide { LiveAudioDevIo } { audio_backup_end_capture_io(mut ap) }
+}
+
+/// Starts (or skips) the backup-microphone check at the beginning of a dictation take,
+/// right after `audio_begin_capture` seeds `captured_16k` with `pre_roll`.
+priv fn audio_backup_begin_capture_io(mut ap: AudioPipeline, now_ns: u64) needs { AudioDevIo } {
+    if ap.backup.handle != 0 || !(ap.backup.state is .Idle) {
+        audio_backup_end_capture_io(mut ap)
+    }
+    ap.backup.replayed_reset_samples = false
+    if ap.handle == 0 || ap.device_uid.len() == 0 || ap.backup.uid.len() == 0 { return }
+    if ap.opened_uid != ap.device_uid || ap.opened_is_bt { return }
+    let decision = audio_backup_start_decision(ap.backup.primary_saw_nonzero, ap.backup.primary_zero_frames, ap.sample_rate)
+    if decision is .Skip { return }
+    let devs = AudioDevIo.list_inputs()
+    let _ = audio_backup_reconcile_devices(mut ap, devs.view_of())
+    let .Some(cand) = audio_resolve_backup_candidate(
+        devs.view_of(), ap.device_uid, ap.backup.uid, ap.failed_auto_uids.view_of(), ap.avoid_bt_hfp,
+    ) else { return }
+    ap.backup.target_uid = cand.uid.clone()
+    ap.backup.target_name = cand.name.clone()
+    ap.backup.target_is_bt = cand.is_bluetooth
+    if decision is .ImmediateFailover {
+        let (h, sr) = AudioDevIo.open_device(cand.uid)
+        if h == 0 {
+            audio_backup_clear_take_fields(mut ap.backup)
+            return
+        }
+        audio_backup_configure_handle(mut ap.backup, h, sr)
+        ap.backup.state = .Active
+        ap.backup.active_take_using_backup = true
+        ap.backup.primary_silent_now = true
+        ap.captured_16k.clear()
+        ap.stream_cursor = 0
+        ap.take.reset()
+        ap.voice = LiveVoiceGate {}
+        ap.backup.pending_notice = .Some(audio_backup_format_notice(audio_backup_saved_name(ap), ap.backup.target_name))
+        return
+    }
+    ap.backup.state = .Checking
+    ap.backup.start_ns = now_ns
+    ap.backup.probe_zero_frames = ap.backup.primary_zero_frames
+    ap.backup.probe_saw_nonzero = false
+    ap.backup.probe_head_16k = ap.captured_16k.len()
+    ap.backup.buf_16k.clear()
+    if cand.is_bluetooth {
+        // Defer opening Bluetooth backups until 300 ms of exact silence is proven so normal
+        // dictations never drop a headset into HFP call audio.
+        ap.backup.deferred_bt = true
+        return
+    }
+    ap.backup.deferred_bt = false
+    let (h, sr) = AudioDevIo.open_device(cand.uid)
+    if h == 0 {
+        audio_backup_clear_take_fields(mut ap.backup)
+        return
+    }
+    audio_backup_configure_handle(mut ap.backup, h, sr)
+}
+
+priv fn audio_backup_begin_capture(mut ap: AudioPipeline, now_ns: u64) needs { hex_host.AudioHost } {
+    provide { LiveAudioDevIo } { audio_backup_begin_capture_io(mut ap, now_ns) }
+}
+
+priv fn audio_backup_replay_primary_levels(mut ap: AudioPipeline, head: u64, now_ns: u64, mut events: Vec<Event>) -> f32 {
+    let n = ap.captured_16k.len()
+    if n <= head { return 0.0 }
+    live_levels(mut ap.voice, ap.captured_16k.view_of()[head..n], true, now_ns, mut events)
+}
+
+/// Applies a resolved `BackupProbeVerdict` (pure over `AudioDevIo` for deterministic unit tests).
+/// On `.BackupWins`, replaces `captured_16k` with `backup.buf_16k` from t = 0, emits `Event.AudioLevel`
+/// for the replayed audio (updating `LiveVoiceGate`, `max_peak`, and `heard_signal`), and queues
+/// the 3 s HUD notice.
+priv fn audio_backup_apply_verdict_io(
+    mut ap: AudioPipeline,
+    verdict: BackupProbeVerdict,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) -> f32 needs { AudioDevIo } {
+    if verdict is .Pending { return ap.last_rms }
+    let head = ap.backup.probe_head_16k
+    if verdict is .PrimaryWins {
+        audio_backup_end_capture_io(mut ap)
+        let rms = audio_backup_replay_primary_levels(mut ap, head, now_ns, mut events)
+        if rms > ap.last_rms { ap.last_rms = rms }
+        return ap.last_rms
+    }
+    if ap.backup.deferred_bt && ap.backup.handle == 0 {
+        let (h, sr) = AudioDevIo.open_device(ap.backup.target_uid)
+        if h != 0 {
+            audio_backup_configure_handle(mut ap.backup, h, sr)
+        }
+    }
+    if ap.backup.handle == 0 {
+        audio_backup_end_capture_io(mut ap)
+        let rms = audio_backup_replay_primary_levels(mut ap, head, now_ns, mut events)
+        if rms > ap.last_rms { ap.last_rms = rms }
+        return ap.last_rms
+    }
+    let replayed = move ap.backup.buf_16k
+    ap.backup.buf_16k = []
+    ap.captured_16k = move replayed
+    ap.stream_cursor = 0
+    ap.take.reset()
+    ap.voice = LiveVoiceGate {}
+    ap.backup.state = .Active
+    ap.backup.active_take_using_backup = true
+    ap.backup.primary_silent_now = true
+    ap.backup.deferred_bt = false
+    ap.backup.replayed_reset_samples = true
+    ap.backup.pending_notice = .Some(audio_backup_format_notice(audio_backup_saved_name(ap), ap.backup.target_name))
+    let rms = if ap.captured_16k.len() > 0 {
+        ap.backup.last_audio_ns = now_ns
+        live_levels(mut ap.voice, ap.captured_16k.view_of(), true, now_ns, mut events)
+    } else {
+        0.0
+    }
+    ap.last_rms = rms
+    rms
+}
+
+/// Staging buffer capacity for resampling one 4096-frame raw chunk from `sr` Hz to 16 kHz.
+@budget(max_heap_allocs: 0)
+priv fn audio_resample_tmp_cap(sr: u32) -> u64 {
+    if sr == 16_000u32 {
+        0
+    } else if sr == 48_000u32 {
+        4096 / 3 + 8
+    } else {
+        (4096 * 16_000) / sr.to_u64() + 32
+    }
+}
+
+/// Shared raw-to-16 kHz resampling step used by both primary and backup capture streams.
+priv fn audio_resample_to_16k(
+    sr: u32,
+    mut raw: [f32],
+    got: u64,
+    mut dec48: hex_dsp.Decimator48To16,
+    mut lpf: hex_dsp.BiquadLowpass,
+    mut resamp: hex_dsp.LinearResampler,
+    mut tmp: [f32],
+    mut out: Vec<f32>,
+) {
+    if sr == 16_000u32 {
+        for i in 0..got { out.push(raw[i]) }
+        return
+    }
+    if sr != 48_000u32 {
+        lpf.process_in_place(mut raw[0..got])
+    }
+    let off: u64 = 0
+    while off < got {
+        let (cin, nw) = if sr == 48_000u32 {
+            dec48.process(raw[off..got], mut tmp)
+        } else {
+            resamp.process(raw[off..got], mut tmp)
+        }
+        for i in 0..nw { out.push(tmp[i]) }
+        if cin == 0 { break }
+        off += cin
+    }
+}
+
+/// Drains `ap.backup.handle` into `ap.backup.buf_16k` (while `.Checking`) or directly into
+/// `ap.captured_16k` + `live_levels` (while `.Active`). Returns `(got_any, latest_rms)`.
+priv fn audio_backup_drain_stream(
+    mut ap: AudioPipeline,
+    to_capture: bool,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) -> (bool, f32) needs { hex_host.AudioHost } {
+    if ap.backup.handle == 0 { return (false, 0.0) }
+    let sr = ap.backup.sample_rate
+    let got_any = false
+    let latest_rms: f32 = 0.0
+    provide { Arena } {
+        let raw_in: [f32] = std.slice.new<f32>(4096, 0.0)
+        let tmp: [f32] = std.slice.new<f32>(0, 0.0)
+        let tmp_cap = audio_resample_tmp_cap(sr)
+        for _pass in 0..audio_drain_passes(sr) {
+            let got = host_audio_drain(ap.backup.handle, mut raw_in)
+            if got == 0 { break }
+            if sr != 16_000u32 && tmp.len() == 0 { tmp = std.slice.new<f32>(tmp_cap, 0.0) }
+            if to_capture {
+                ap.scratch_16k.clear()
+                audio_resample_to_16k(sr, mut raw_in, got, mut ap.backup.dec48, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut ap.scratch_16k)
+                if ap.scratch_16k.len() > 0 {
+                    got_any = true
+                    for s in ap.scratch_16k { ap.captured_16k.push(s) }
+                    let rms = live_levels(mut ap.voice, ap.scratch_16k.view_of(), true, now_ns, mut events)
+                    if rms > latest_rms { latest_rms = rms }
+                }
+            } else {
+                audio_resample_to_16k(sr, mut raw_in, got, mut ap.backup.dec48, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut ap.backup.buf_16k)
+                got_any = true
+            }
+            if got < 4096 { break }
+        }
+    }
+    (got_any, latest_rms)
+}
+
+/// Per-tick backup probe/active-stream hook called at the end of `audio_drain_tick` whenever
+/// `ap.backup.state` is not `.Idle`.
+priv fn audio_backup_step_tick(
+    mut ap: AudioPipeline,
+    recording: bool,
+    now_ns: u64,
+    mut events: Vec<Event>,
+) -> f32 needs { hex_host.AudioHost } {
+    if !recording {
+        audio_backup_end_capture(mut ap)
+        return ap.last_rms
+    }
+    if ap.backup.handle != 0 && host_audio_route_dirty(ap.backup.handle) {
+        if ap.backup.state is .Checking {
+            host_audio_close(ap.backup.handle)
+            ap.backup.handle = 0
+            ap.backup.buf_16k.clear()
+        } else {
+            audio_backup_end_capture(mut ap)
+            return ap.last_rms
+        }
+    }
+    if ap.backup.state is .Checking {
+        let _ = audio_backup_drain_stream(mut ap, false, now_ns, mut events)
+        let verdict = audio_backup_probe_verdict(ap.backup, ap.sample_rate, ap.handle != 0, now_ns)
+        return provide { LiveAudioDevIo } { audio_backup_apply_verdict_io(mut ap, verdict, now_ns, mut events) }
+    }
+    let (got_any, latest_rms) = audio_backup_drain_stream(mut ap, true, now_ns, mut events)
+    if got_any {
+        ap.last_rms = latest_rms
+        ap.backup.last_audio_ns = now_ns
+    } else if ap.backup.last_audio_ns > 0 && now_ns > ap.backup.last_audio_ns + 120_000_000 {
+        ap.last_rms = 0.0
+    }
+    ap.last_rms
+}
+
+/// Computes the maximum absolute sample amplitude in `samples` (0.0 for empty slices).
+@budget(max_heap_allocs: 0)
+priv fn audio_backup_max_peak(samples: [f32]) -> f32 {
+    let peak: f32 = 0.0
+    for s in samples {
+        let a = std.f32.abs(s)
+        if a > peak { peak = a }
+    }
+    peak
+}

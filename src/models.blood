@@ -624,3 +624,85 @@ priv fn selected_mic_label(selected_uid: str, devices: [AudioDevice]) -> str {
     }
     "System default"
 }
+
+/// Display label and connection status for the configured backup microphone.
+@derive(Eq, Show)
+priv struct BackupMicLabel {
+    text: str
+    connected: bool
+}
+
+/// Returns the display name of `uid` in `devices`, or `""` when not currently connected.
+priv fn find_mic_name(devices: [AudioDevice], uid: str) -> str {
+    if uid.len() == 0 { return "" }
+    for d in devices {
+        if d.uid == uid { return d.name.clone() }
+    }
+    ""
+}
+
+/// True when `uid` is System default / Off, or matches a currently connected device UID.
+priv fn is_mic_connected(devices: [AudioDevice], uid: str) -> bool {
+    if uid.len() == 0 || uid == BACKUP_MIC_DEFAULT_UID { return true }
+    for d in devices {
+        if d.uid == uid { return true }
+    }
+    false
+}
+
+/// Matches a persisted `uid_or_name` against `devices`, preferring exact UID then exact display name
+/// (for upgrading Rust Hex imports, which store display names). Returns `(uid, name)`.
+priv fn resolve_mic_uid_or_name(devices: [AudioDevice], uid_or_name: str) -> Option<(str, str)> {
+    if uid_or_name.len() == 0 || uid_or_name == BACKUP_MIC_DEFAULT_UID { return .None }
+    for d in devices {
+        if d.uid == uid_or_name { return .Some((d.uid.clone(), d.name.clone())) }
+    }
+    for d in devices {
+        if d.name == uid_or_name { return .Some((d.uid.clone(), d.name.clone())) }
+    }
+    .None
+}
+
+/// Display name of the microphone actually used for System default (`opened_uid` when non-empty,
+/// e.g. when `avoid_bt_hfp` skips a Bluetooth OS default; otherwise the OS default device).
+priv fn effective_default_mic_name(devices: [AudioDevice], opened_uid: str) -> str {
+    if opened_uid.len() > 0 {
+        let nm = find_mic_name(devices, opened_uid)
+        if nm.len() > 0 { return nm }
+    }
+    for d in devices {
+        if d.is_default { return d.name.clone() }
+    }
+    ""
+}
+
+/// Friendly label for the selected primary microphone:
+/// - System default (`""`): `"Default (<actual>)"` using `opened_uid` when `avoid_bt_hfp` skipped a BT default.
+/// - Pinned missing mic: returns `saved_name` (or `selected_uid`), never `"System default"`.
+priv fn selected_mic_label_ex(selected_uid: str, saved_name: str, opened_uid: str, devices: [AudioDevice]) -> str {
+    if selected_uid.len() == 0 {
+        let nm = effective_default_mic_name(devices, opened_uid)
+        if nm.len() > 0 { return "Default (${nm})" }
+        return "System default"
+    }
+    let live = find_mic_name(devices, selected_uid)
+    if live.len() > 0 { return live }
+    if saved_name.len() > 0 { return saved_name.clone() }
+    selected_uid.clone()
+}
+
+/// Friendly label and connection flag for `backup_mic_uid` (`""` -> `"Off"`, `"__default__"` -> `"System default"`).
+priv fn backup_mic_label(devices: [AudioDevice], backup_uid: str, backup_name: str) -> BackupMicLabel {
+    if backup_uid.len() == 0 {
+        return BackupMicLabel { text: "Off", connected: true }
+    }
+    if backup_uid == BACKUP_MIC_DEFAULT_UID {
+        return BackupMicLabel { text: "System default", connected: true }
+    }
+    let live = find_mic_name(devices, backup_uid)
+    if live.len() > 0 {
+        return BackupMicLabel { text: live, connected: true }
+    }
+    let text = if backup_name.len() > 0 { backup_name.clone() } else { backup_uid.clone() }
+    BackupMicLabel { text, connected: false }
+}

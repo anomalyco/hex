@@ -211,6 +211,8 @@ priv struct GeneralOpen {
     n_langs: u64 = 0
     show_lang: bool = false
     n_mics: u64 = 1
+    mic_row_h: f32 = DS_ROW_H
+    mic_footer: bool = false
     scroll: f32 = 0.0
 }
 
@@ -223,14 +225,20 @@ priv fn on_if(b: bool) -> f32 {
 priv fn general_open_target(st: HistoryUiState) -> GeneralOpen {
     let nm = model_picker_row_count(st.models.view_of())
     let (show_lang, n_langs) = general_lang_open_info(st.models.view_of())
-    GeneralOpen { model: on_if(st.picker is .Model), lang: on_if(show_lang && st.picker is .Language), mic: on_if(st.picker is .Mic), auto_submit: on_if(st.picker is .AutoSubmit), sfx: on_if(st.picker is .Sfx), n_models: nm, n_langs, show_lang, n_mics: st.mics.len() + 1, scroll: st.page_scroll }
+    let n_mics = mic_drawer_row_count(st.mic_uid, st.mics.view_of())
+    let mic_row_h = mic_row_height(st.mic_uid, st.backup_mic_uid)
+    let mic_footer = mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of())
+    GeneralOpen { model: on_if(st.picker is .Model), lang: on_if(show_lang && st.picker is .Language), mic: on_if(st.picker is .Mic), auto_submit: on_if(st.picker is .AutoSubmit), sfx: on_if(st.picker is .Sfx), n_models: nm, n_langs, show_lang, n_mics, mic_row_h, mic_footer, scroll: st.page_scroll }
 }
 
 /// Mid-animation layout inputs (drawing).
 priv fn general_open_anim(st: HistoryUiState, anim: CompanionAnim) -> GeneralOpen {
     let nm = model_picker_row_count(st.models.view_of())
     let (show_lang, n_langs) = general_lang_open_info(st.models.view_of())
-    GeneralOpen { model: anim.model_open.x, lang: if show_lang { anim.lang_open.x } else { 0.0 }, mic: anim.mic_open.x, auto_submit: anim.auto_submit_open.x, sfx: anim.sfx_open.x, n_models: nm, n_langs, show_lang, n_mics: st.mics.len() + 1, scroll: st.page_scroll }
+    let n_mics = mic_drawer_row_count(st.mic_uid, st.mics.view_of())
+    let mic_row_h = mic_row_height(st.mic_uid, st.backup_mic_uid)
+    let mic_footer = mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of())
+    GeneralOpen { model: anim.model_open.x, lang: if show_lang { anim.lang_open.x } else { 0.0 }, mic: anim.mic_open.x, auto_submit: anim.auto_submit_open.x, sfx: anim.sfx_open.x, n_models: nm, n_langs, show_lang, n_mics, mic_row_h, mic_footer, scroll: st.page_scroll }
 }
 
 /// The General pane: optional banner, the preferences card with inline pickers, the Hotkey stage.
@@ -275,8 +283,8 @@ priv fn general_layout(w_pt: f32, snap: SettingsSnap, o: GeneralOpen) -> General
     let lang_h = if o.show_lang { DS_ROW_H } else { 0.0 }
     let lang_row = ui.Rect.new(x, model_list.y + model_list.h, w, lang_h)
     let lang_list = ui.Rect.new(x, lang_row.y + lang_h, w, if o.show_lang { picker_list_h(o.lang, o.n_langs) } else { 0.0 })
-    let mic_row = ui.Rect.new(x, lang_list.y + lang_list.h, w, DS_ROW_H)
-    let mic_list = ui.Rect.new(x, mic_row.y + DS_ROW_H, w, picker_list_h(o.mic, o.n_mics))
+    let mic_row = ui.Rect.new(x, lang_list.y + lang_list.h, w, o.mic_row_h)
+    let mic_list = ui.Rect.new(x, mic_row.y + o.mic_row_h, w, mic_drawer_height(o.mic, o.n_mics, o.mic_footer))
     let auto_row = ui.Rect.new(x, mic_list.y + mic_list.h, w, DS_ROW_H)
     let auto_list = ui.Rect.new(x, auto_row.y + DS_ROW_H, w, picker_list_h(o.auto_submit, AUTO_SUBMIT_APP_COUNT))
     let sfx_row = ui.Rect.new(x, auto_list.y + auto_list.h, w, DS_DESC_ROW_H)
@@ -416,6 +424,7 @@ priv fn anchor_at(i: u64) -> Option<HudAnchor> {
 priv fn toggle_picker(mut st: HistoryUiState, p: GeneralPicker) -> HistoryUiAction {
     let opening = st.picker != p
     st.picker = if opening { p } else { .Closed }
+    st.backup_menu.close()
     st.confirm_delete_model_path = ""
     st.dirty = true
     if opening { .RefreshDevices } else { .None }
@@ -447,14 +456,7 @@ priv fn picker_click(mut st: HistoryUiState, snap: SettingsSnap, lay: GeneralLay
         return language_picker_click(mut st, lay.lang_list, x, y)
     }
     if st.picker is .Mic {
-        for i in 0..(st.mics.len() + 1) {
-            if rect_contains(picker_row_rect(lay.mic_list, i), x, y) {
-                st.picker = .Closed
-                st.dirty = true
-                let uid = if i == 0 { "" } else { st.mics[i - 1].uid.clone() }
-                return .Some(.SelectMic { uid })
-            }
-        }
+        return mic_picker_click(mut st, lay.mic_list, x, y)
     }
     if st.picker is .AutoSubmit {
         for i in 0..AUTO_SUBMIT_APP_COUNT {
@@ -606,48 +608,6 @@ priv fn draw_model_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     draw_status_dot(mut fb, dot_x, cy, clip, dot)
 }
 
-/// Width of the 3-bar Microphone row level meter (`2 * 4.5 + 2.5` pt).
-priv const MIC_METER_W: f32 = 11.5
-/// Reserved left span for the Microphone row icon, label, and trailing gap before the meter.
-priv const MIC_ROW_LABEL_END: f32 = 148.0
-
-/// Returns `(val_x, max_val_w, meter_right_x)` so long device names truncate inside the value box
-/// and the 3-bar level meter stays cleanly between the `Microphone` label and the value text.
-@budget(max_heap_allocs: 0)
-priv fn mic_row_value_layout(row_x: f32, end: f32, raw_w: f32) -> (f32, f32, f32) {
-    let meter_min_right = row_x + MIC_ROW_LABEL_END + MIC_METER_W
-    let val_x = meter_min_right + DS_SPACE_2
-    let max_val_w = hex_dsp.f32_max(end - val_x, 0.0)
-    let lbl_w = hex_dsp.f32_clamp(raw_w, 0.0, max_val_w)
-    let mx = hex_dsp.f32_max(end - lbl_w - DS_SPACE_2, meter_min_right)
-    (val_x, max_val_w, mx)
-}
-
-/// Lit bars (0..3) of the Microphone row meter for a smoothed input peak.
-@budget(max_heap_allocs: 0)
-priv fn mic_bars(level: f32) -> u64 {
-    if level > 0.22 { 3 } else if level > 0.10 { 2 } else if level > 0.03 { 1 } else { 0 }
-}
-
-/// Microphone row: the chosen input with a tiny 3-bar live level meter.
-priv fn draw_mic_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
-    let rm = lay.mic_row
-    draw_row_icon_text(mut fb, mut tb, rm, MIC_ROW_LABEL_END - DS_ROW_PX - DS_SPACE_2, clip, "mic", "Microphone", "", pal)
-    let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
-    let label = selected_mic_label(st.mic_uid, st.mics.view_of())
-    let raw_w = if st.mic_value_w > 0.0 { st.mic_value_w * 1.04 } else { approx_text_w(label, DS_FONT_BODY) * 1.05 }
-    let (val_x, max_val_w, mx) = mic_row_value_layout(rm.x, end, raw_w)
-    let cy = rm.y + rm.h * 0.5
-    push_text(mut fb, mut tb, text_line(val_x, cy, max_val_w, DS_FONT_BODY), clip, label, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
-    let lit = mic_bars(snap.mic_level)
-    for i in 0..3u64 {
-        let h = 5.0 + i.to_f32() * 3.0
-        let bx = mx - (2.0 - i.to_f32()) * 4.5 - 2.5
-        let col = if i < lit { pal.status_ok } else { pal.meter_off }
-        fill_rect(mut fb, ui.Rect.new(bx, cy + 5.5 - h, 2.5, h), clip, 1.25, col)
-    }
-}
-
 priv fn draw_auto_submit_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
     let ra = lay.auto_row
     draw_row_icon_text(mut fb, mut tb, ra, 160.0, clip, "return", "Auto-submit", "", pal)
@@ -730,7 +690,7 @@ priv fn draw_general_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     let o = general_open_anim(st, anim)
     let lay = general_layout(st.width, snap, o)
     let clip = page_clip(st.width, st.height)
-    let ptr = page_pointer(st)
+    let ptr = if st.backup_menu.open { Pointer {} } else { page_pointer(st) }
     draw_permissions_banner(mut fb, mut tb, lay, snap, ptr, clip, pal)
 
     draw_hotkey_section(mut fb, mut tb, st, lay.stage, snap, anim, ptr, clip, pal)
@@ -757,15 +717,7 @@ priv fn draw_general_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     }
     draw_hairline(mut fb, lay.prefs.x + 1.0, lay.mic_row.y, lay.prefs.w - 2.0, clip, pal.row_sep)
     draw_mic_row(mut fb, mut tb, st, lay, snap, o.mic, clip, pal)
-    let d_labels: Vec<str> = ["System default"]
-    let d_details: Vec<str> = [""]
-    let d_active: u64 = 0
-    for i in 0..st.mics.len() {
-        d_labels.push(st.mics[i].name.clone())
-        d_details.push(if st.mics[i].is_default { "Default" } else { "" })
-        if st.mics[i].uid == st.mic_uid { d_active = i + 1 }
-    }
-    draw_picker_list(mut fb, mut tb, lay.mic_list, clip, d_labels, d_details, d_active, ptr, pal)
+    draw_mic_picker_list(mut fb, mut tb, lay.mic_list, clip, st, ptr, pal)
     if lay.mic_list.h > 0.5 { draw_hairline(mut fb, lay.prefs.x + 1.0, lay.mic_list.y, lay.prefs.w - 2.0, clip, pal.row_sep) }
     draw_hairline(mut fb, lay.prefs.x + 1.0, lay.auto_row.y, lay.prefs.w - 2.0, clip, pal.row_sep)
     draw_auto_submit_row(mut fb, mut tb, lay, snap, o.auto_submit, clip, pal)

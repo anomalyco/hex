@@ -194,12 +194,39 @@ priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs
     changed
 }
 
+/// Mirrors primary/backup microphone selection, active input UID, and live silence state into UI state.
+priv fn sync_companion_mic_state(mut st: HistoryUiState, audio: AudioPipeline) {
+    let active = audio_active_mic_uid(audio)
+    let silent = audio_backup_primary_silent(audio)
+    let changed = st.mic_uid != audio.device_uid
+        || st.mic_name != audio.backup.primary_name
+        || st.active_mic_uid != active
+        || st.backup_mic_uid != audio.backup.uid
+        || st.backup_mic_name != audio.backup.name
+        || st.mic_primary_silent != silent
+    if !changed { return }
+    st.mic_uid = audio.device_uid.clone()
+    st.mic_name = audio.backup.primary_name.clone()
+    st.active_mic_uid = active
+    st.backup_mic_uid = audio.backup.uid.clone()
+    st.backup_mic_name = audio.backup.name.clone()
+    st.mic_primary_silent = silent
+    if !mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of()) {
+        st.backup_menu.close()
+    }
+    st.dirty = true
+}
+
 /// Rescans local models and CoreAudio inputs for the inline pickers.
-priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, audio: AudioPipeline, pool: WarmModelPool) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, mut audio: AudioPipeline, pool: WarmModelPool, mut db: bsqlite.Database) needs { hex_host.AudioHost, std.sys.Fs } {
     hist_st.models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
     sync_installed_model_deletable(mut hist_st, ls, pool)
     hist_st.mics = host_audio_list_inputs()
-    hist_st.mic_uid = audio.device_uid.clone()
+    refresh_live_mic_meta(mut audio, hist_st.mics.view_of(), mut db)
+    sync_companion_mic_state(mut hist_st, audio)
+    if !mic_backup_footer_visible(hist_st.mic_uid, hist_st.backup_mic_uid, hist_st.mics.view_of()) {
+        hist_st.backup_menu.close()
+    }
     hist_st.model_lang = ls.model_lang.clone()
     hist_st.dirty = true
 }
@@ -251,7 +278,7 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
     if handle == 0u64 { return }
     if st.tab is .General {
         let mv = model_row_display_label_for(snap, model_label, st.models.view_of())
-        let micv = selected_mic_label(st.mic_uid, st.mics.view_of())
+        let micv = selected_mic_label_ex(st.mic_uid, st.mic_name, st.active_mic_uid, st.mics.view_of())
         if mv != st.model_value_label || st.model_value_w <= 0.0 {
             st.model_value_w = host_measure_body(handle, mv)
             st.model_value_label = mv
@@ -399,7 +426,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         app.history.gallery = IconGallery {}
         app.history.dirty = true
         refresh_history_state(mut app.history, mut db, app.settings.typing_wpm)
-        refresh_devices(mut app.history, app.settings, app.audio, app.models)
+        refresh_devices(mut app.history, app.settings, mut app.audio, app.models, mut db)
         app.settings.hex_import_available = hex_import_source_exists(live_hex_data_dir(app.settings))
         app.history.hex_import_available = app.settings.hex_import_available
         if tab is .General && app.history.models.len() == 0 { app.history.picker = .Model }

@@ -1,0 +1,730 @@
+/// Pure cross-platform Microphone row, inline device drawer, Variant B `Backup` drawer footer,
+/// and overlay `Backup` popup menu for the General pane. Shared geometry for drawing and
+/// hit-testing; semantic `Palette` tokens only; zero `hex_host` imports.
+namespace hex
+
+/// Width of the 3-bar Microphone row level meter (`2 * 4.5 + 2.5` pt).
+priv const MIC_METER_W: f32 = 11.5
+/// Reserved left span for the Microphone row icon, label, and trailing gap before the meter.
+priv const MIC_ROW_LABEL_END: f32 = 148.0
+/// Height of the Variant B `Backup` footer below the device rows inside the expanded drawer.
+priv const MIC_BACKUP_FOOTER_H: f32 = 62.0
+/// Overlay `Backup` popup menu geometry.
+priv const MIC_MENU_PAD_X: f32 = 4.0
+priv const MIC_MENU_PAD_Y: f32 = 4.0
+priv const MIC_MENU_ROW_H: f32 = 30.0
+priv const MIC_MENU_DIV_H: f32 = 9.0
+priv const MIC_MENU_GAP: f32 = 4.0
+priv const MIC_MENU_RADIUS: f32 = 8.0
+priv const MIC_MENU_MIN_W: f32 = 248.0
+priv const MIC_MENU_MAX_W: f32 = 320.0
+priv const MIC_MENU_ROW_CHECK_W: f32 = 24.0
+priv const MIC_MENU_ROW_PAD_R: f32 = 10.0
+
+/// Transient UI state for the overlay `Backup` popup menu.
+@derive(Copy, Eq, Show)
+pub struct BackupMenuState {
+    priv open: bool = false
+    /// Keyboard-highlighted or hovered option index (`-1` when none).
+    priv highlight: i64 = -1
+    /// First visible option index when the menu is taller than the window body.
+    priv scroll_idx: u64 = 0
+}
+
+pub fn BackupMenuState.open_reset(mut m: BackupMenuState) {
+    m.open = true
+    m.highlight = -1
+    m.scroll_idx = 0
+}
+
+pub fn BackupMenuState.close(mut m: BackupMenuState) {
+    m.open = false
+    m.highlight = -1
+    m.scroll_idx = 0
+}
+
+/// One row inside the expanded `Microphone` inline picker drawer.
+@derive(Eq, Show)
+priv struct MicDrawerRow {
+    uid: str
+    label: str
+    detail: str
+    active: bool
+    missing: bool
+    warn: bool
+}
+
+/// One selectable item inside the overlay `Backup` popup menu.
+@derive(Eq, Show)
+priv struct BackupMenuOption {
+    uid: str
+    label: str
+    detail: str
+    active: bool
+    divider_before: bool
+}
+
+// --- Pure geometry & data helpers -----------------------------------------------------------
+
+/// Microphone header row height: 50 pt (`DS_DESC_ROW_H`) when a specific primary and a backup
+/// are both configured (showing the `Backup: …` subtitle); otherwise 42 pt (`DS_ROW_H`).
+@budget(max_heap_allocs: 0)
+priv fn mic_row_height(mic_uid: str, backup_mic_uid: str) -> f32 {
+    if mic_uid.len() > 0 && backup_mic_uid.len() > 0 { DS_DESC_ROW_H } else { DS_ROW_H }
+}
+
+/// Subtitle for the `Microphone` header row (`""` unless both primary and backup are set).
+priv fn mic_row_subtitle(mic_uid: str, backup_mic_uid: str, backup_mic_name: str, mics: [AudioDevice]) -> str {
+    if mic_uid.len() == 0 || backup_mic_uid.len() == 0 { return "" }
+    let lbl = backup_mic_label(mics, backup_mic_uid, backup_mic_name)
+    if lbl.connected {
+        "Backup: ${lbl.text}"
+    } else {
+        "Backup: ${lbl.text} (not connected)"
+    }
+}
+
+/// Returns `(val_x, max_val_w, meter_right_x)` so long device names truncate inside the value box
+/// and the 3-bar level meter stays cleanly between the `Microphone` label and the value text.
+@budget(max_heap_allocs: 0)
+priv fn mic_row_value_layout_from(row_x: f32, end: f32, raw_w: f32, label_end: f32) -> (f32, f32, f32) {
+    let meter_min_right = row_x + label_end + MIC_METER_W
+    let val_x = meter_min_right + DS_SPACE_2
+    let max_val_w = hex_dsp.f32_max(end - val_x, 0.0)
+    let lbl_w = hex_dsp.f32_clamp(raw_w, 0.0, max_val_w)
+    let mx = hex_dsp.f32_max(end - lbl_w - DS_SPACE_2, meter_min_right)
+    (val_x, max_val_w, mx)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mic_row_value_layout(row_x: f32, end: f32, raw_w: f32) -> (f32, f32, f32) {
+    mic_row_value_layout_from(row_x, end, raw_w, MIC_ROW_LABEL_END)
+}
+
+/// Lit bars (0..3) of the Microphone row meter for a smoothed input peak.
+@budget(max_heap_allocs: 0)
+priv fn mic_bars(level: f32) -> u64 {
+    if level > 0.22 { 3 } else if level > 0.10 { 2 } else if level > 0.03 { 1 } else { 0 }
+}
+
+/// Number of device rows in the expanded `Microphone` drawer (including `System default` and an
+/// optional missing-primary row).
+@budget(max_heap_allocs: 0)
+priv fn mic_drawer_row_count(mic_uid: str, mics: [AudioDevice]) -> u64 {
+    let missing: u64 = if mic_uid.len() > 0 && !is_mic_connected(mics, mic_uid) { 1 } else { 0 }
+    1 + missing + mics.len()
+}
+
+/// True when the Variant B `Backup` footer is shown inside the expanded `Microphone` drawer.
+/// Hidden for `System default`, or when only the pinned primary exists and no backup is saved.
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_footer_visible(mic_uid: str, backup_mic_uid: str, mics: [AudioDevice]) -> bool {
+    if mic_uid.len() == 0 { return false }
+    if backup_mic_uid.len() > 0 { return true }
+    for m in mics {
+        if m.uid != mic_uid { return true }
+    }
+    false
+}
+
+/// Expanded (or animating) height of the `Microphone` inline drawer including the optional footer.
+@budget(max_heap_allocs: 0)
+priv fn mic_drawer_height(open: f32, n_rows: u64, show_footer: bool) -> f32 {
+    if open <= 0.0 { return 0.0 }
+    let rows_h = n_rows.to_f32() * DS_PICKER_ROW_H + DS_SPACE_2
+    let footer_h = if show_footer { MIC_BACKUP_FOOTER_H } else { 0.0 }
+    open * (rows_h + footer_h)
+}
+
+/// Builds the ordered primary-device rows for the expanded `Microphone` drawer.
+priv fn mic_drawer_rows(mic_uid: str, mic_name: str, primary_silent: bool, mics: [AudioDevice]) -> Vec<MicDrawerRow> {
+    let out: Vec<MicDrawerRow> = []
+    out.push(MicDrawerRow {
+        uid: "",
+        label: "System default",
+        detail: "",
+        active: mic_uid.len() == 0,
+        missing: false,
+        warn: false,
+    })
+    if mic_uid.len() > 0 && !is_mic_connected(mics, mic_uid) {
+        let nm = if mic_name.len() > 0 { mic_name.clone() } else { mic_uid.clone() }
+        out.push(MicDrawerRow {
+            uid: mic_uid.clone(),
+            label: nm,
+            detail: "Not connected",
+            active: true,
+            missing: true,
+            warn: false,
+        })
+    }
+    for m in mics {
+        let is_sel = mic_uid.len() > 0 && m.uid == mic_uid
+        let is_silent = is_sel && primary_silent
+        let detail = if is_silent && m.is_default {
+            "Default · Silent"
+        } else if is_silent {
+            "Silent"
+        } else if m.is_default {
+            "Default"
+        } else {
+            ""
+        }
+        out.push(MicDrawerRow {
+            uid: m.uid.clone(),
+            label: m.name.clone(),
+            detail,
+            active: is_sel,
+            missing: false,
+            warn: is_silent,
+        })
+    }
+    out
+}
+
+/// Rect of the `Backup` footer below the `n_rows` device rows (its top edge is the 0.5 pt hairline,
+/// sitting `DS_SPACE_1` = 4 pt below the last device row).
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_footer_rect(list: ui.Rect, n_rows: u64) -> ui.Rect {
+    let fy = list.y + n_rows.to_f32() * DS_PICKER_ROW_H + DS_SPACE_2
+    ui.Rect.new(list.x, fy, list.w, MIC_BACKUP_FOOTER_H)
+}
+
+/// Rect of the right-aligned `Backup` popup button inside `footer`.
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_button_rect(footer: ui.Rect, label_text: str) -> ui.Rect {
+    let chrome: f32 = 10.0 + 6.0 + 10.0 + 8.0
+    let raw_w = std.f32.ceil(approx_text_w(label_text, DS_FONT_CONTROL) * 1.08) + chrome
+    let max_w = hex_dsp.f32_max(min_f32(230.0, footer.w * 0.42), 64.0)
+    let w = hex_dsp.f32_clamp(raw_w, 64.0, max_w)
+    ui.Rect.new(footer.x + footer.w - DS_ROW_PX - w, footer.y + (footer.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}
+
+/// True when `backup_uid` refers to a currently connected Bluetooth microphone.
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_is_connected_bt(mics: [AudioDevice], backup_uid: str) -> bool {
+    if backup_uid.len() == 0 || backup_uid == BACKUP_MIC_DEFAULT_UID { return false }
+    for m in mics {
+        if m.uid == backup_uid { return m.is_bluetooth }
+    }
+    false
+}
+
+/// Builds the ordered options for the overlay `Backup` popup menu (excluding the pinned primary).
+priv fn mic_backup_menu_options(mic_uid: str, backup_mic_uid: str, backup_mic_name: str, mics: [AudioDevice]) -> Vec<BackupMenuOption> {
+    let out: Vec<BackupMenuOption> = []
+    out.push(BackupMenuOption {
+        uid: "",
+        label: "Off",
+        detail: "",
+        active: backup_mic_uid.len() == 0,
+        divider_before: false,
+    })
+    out.push(BackupMenuOption {
+        uid: BACKUP_MIC_DEFAULT_UID.clone(),
+        label: "System default",
+        detail: "Auto",
+        active: backup_mic_uid == BACKUP_MIC_DEFAULT_UID,
+        divider_before: false,
+    })
+    let need_div = true
+    if backup_mic_uid.len() > 0 && backup_mic_uid != BACKUP_MIC_DEFAULT_UID && !is_mic_connected(mics, backup_mic_uid) {
+        let nm = if backup_mic_name.len() > 0 { backup_mic_name.clone() } else { backup_mic_uid.clone() }
+        out.push(BackupMenuOption {
+            uid: backup_mic_uid.clone(),
+            label: nm,
+            detail: "Not connected",
+            active: true,
+            divider_before: true,
+        })
+        need_div = false
+    }
+    for m in mics {
+        if m.uid == mic_uid { continue }
+        let detail = if m.is_default && m.is_bluetooth {
+            "Default · BT"
+        } else if m.is_default {
+            "Default"
+        } else if m.is_bluetooth {
+            "BT"
+        } else {
+            ""
+        }
+        out.push(BackupMenuOption {
+            uid: m.uid.clone(),
+            label: m.name.clone(),
+            detail,
+            active: m.uid == backup_mic_uid,
+            divider_before: need_div,
+        })
+        need_div = false
+    }
+    out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_menu_content_h(opts: [BackupMenuOption]) -> f32 {
+    let h = MIC_MENU_PAD_Y * 2.0
+    for o in opts {
+        if o.divider_before { h += MIC_MENU_DIV_H }
+        h += MIC_MENU_ROW_H
+    }
+    h
+}
+
+/// Computes the overlay `Backup` popup menu rect, right-aligned to `btn`, opening downward when
+/// there is room inside `win_h - 16` and flipping upward near the bottom edge.
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_menu_rect(btn: ui.Rect, card_x: f32, card_w: f32, win_h: f32, opts: [BackupMenuOption]) -> ui.Rect {
+    let want_w = hex_dsp.f32_max(btn.w, MIC_MENU_MIN_W)
+    for o in opts {
+        let lw = approx_text_w(o.label, DS_FONT_CONTROL) * 1.08
+        let dw = if o.detail.len() > 0 { approx_text_w(o.detail, DS_FONT_MICRO) * 1.08 + 12.0 } else { 0.0 }
+        let need = MIC_MENU_PAD_X * 2.0 + MIC_MENU_ROW_CHECK_W + lw + dw + MIC_MENU_ROW_PAD_R
+        if need > want_w { want_w = need }
+    }
+    let cap_w = hex_dsp.f32_max(min_f32(MIC_MENU_MAX_W, card_w - DS_SPACE_4), 160.0)
+    let w = std.f32.ceil(min_f32(want_w, cap_w))
+    let x = hex_dsp.f32_max(btn.x + btn.w - w, card_x + DS_SPACE_1)
+    let content_h = mic_backup_menu_content_h(opts)
+    let top_limit = DS_PAGE_CLIP_Y + DS_SPACE_2
+    let bot_limit = hex_dsp.f32_max(win_h - DS_SPACE_4, top_limit + MIC_MENU_ROW_H * 2.0)
+    let below_y = btn.y + btn.h + MIC_MENU_GAP
+    let space_below = bot_limit - below_y
+    let space_above = (btn.y - MIC_MENU_GAP) - top_limit
+    let min_h = MIC_MENU_PAD_Y * 2.0 + MIC_MENU_ROW_H * 2.0
+    if content_h <= space_below {
+        return ui.Rect.new(x, below_y, w, content_h)
+    }
+    if content_h <= space_above || space_above > space_below {
+        let h = min_f32(content_h, hex_dsp.f32_max(space_above, min_h))
+        let y = hex_dsp.f32_max(btn.y - MIC_MENU_GAP - h, top_limit)
+        return ui.Rect.new(x, y, w, min_f32(h, bot_limit - y))
+    }
+    let h = min_f32(content_h, hex_dsp.f32_max(space_below, min_h))
+    ui.Rect.new(x, below_y, w, h)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_menu_visible_rows(menu: ui.Rect, opts: [BackupMenuOption], scroll_idx: u64) -> u64 {
+    let avail = menu.h - MIC_MENU_PAD_Y * 2.0 + 0.5
+    let used: f32 = 0.0
+    let count: u64 = 0
+    for i in scroll_idx..opts.len() {
+        let div_h = if i > scroll_idx && opts[i].divider_before { MIC_MENU_DIV_H } else { 0.0 }
+        if used + div_h + MIC_MENU_ROW_H > avail { break }
+        used += div_h + MIC_MENU_ROW_H
+        count += 1
+    }
+    if count == 0 && scroll_idx < opts.len() { 1 } else { count }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_menu_max_scroll(menu: ui.Rect, opts: [BackupMenuOption]) -> u64 {
+    if opts.len() == 0 || mic_backup_menu_content_h(opts) <= menu.h + 0.5 { return 0 }
+    let s: u64 = 0
+    while s + 1 < opts.len() {
+        let vis = mic_backup_menu_visible_rows(menu, opts, s)
+        if s + vis >= opts.len() { break }
+        s += 1
+    }
+    s
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_menu_row_rect(menu: ui.Rect, opts: [BackupMenuOption], scroll_idx: u64, idx: u64) -> ui.Rect {
+    let y = menu.y + MIC_MENU_PAD_Y
+    for i in scroll_idx..idx {
+        if i > scroll_idx && opts[i].divider_before { y += MIC_MENU_DIV_H }
+        y += MIC_MENU_ROW_H
+    }
+    if idx > scroll_idx && idx < opts.len() && opts[idx].divider_before { y += MIC_MENU_DIV_H }
+    ui.Rect.new(menu.x + MIC_MENU_PAD_X, y, menu.w - MIC_MENU_PAD_X * 2.0, MIC_MENU_ROW_H)
+}
+
+/// Returns the option index under `(x, y)` inside `menu`, or `-1`.
+@budget(max_heap_allocs: 0)
+priv fn mic_backup_menu_hit(menu: ui.Rect, opts: [BackupMenuOption], scroll_idx: u64, x: f32, y: f32) -> i64 {
+    if !rect_contains(menu, x, y) { return -1 }
+    let max_s = mic_backup_menu_max_scroll(menu, opts)
+    let sc = if scroll_idx > max_s { max_s } else { scroll_idx }
+    let inner_bot = menu.y + menu.h - MIC_MENU_PAD_Y
+    for i in sc..opts.len() {
+        let r = mic_backup_menu_row_rect(menu, opts, sc, i)
+        if r.y >= inner_bot { break }
+        let hit_h = min_f32(r.h, inner_bot - r.y)
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + hit_h {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+/// Truncates `text` with `…` when its estimated advance exceeds `max_w`.
+priv fn mic_fit_ellipsis(text: str, max_w: f32, size_pt: f32, scale: f32) -> str {
+    if text.len() == 0 || max_w <= 0.0 { return "" }
+    if approx_text_w(text, size_pt) * scale <= max_w { return text.clone() }
+    let limit = hex_dsp.f32_max(max_w - approx_text_w("…", size_pt) * scale, 0.0)
+    let acc: f32 = 0.0
+    let best: u64 = 0
+    let pos: u64 = 0
+    while pos < text.len() {
+        let d = std.text.decode_char(text, pos)
+        let step = if d.len > 0 { d.len } else { 1u64 }
+        let next = pos + step
+        acc += approx_text_w(text[pos..next], size_pt) * scale
+        if acc > limit { break }
+        if text.byte(pos) != ' ' { best = next }
+        pos = next
+    }
+    if best == 0 { return "…" }
+    "${text[0..best]}…"
+}
+
+/// Wraps `text` on spaces into at most two lines fitting `max_w` at `size_pt` (line 2 is ellipsized
+/// if it still exceeds `max_w`).
+priv fn mic_wrap_two_lines(text: str, max_w: f32, size_pt: f32) -> (str, str) {
+    let scale: f32 = 1.06
+    if text.len() == 0 || max_w <= 0.0 { return ("", "") }
+    if approx_text_w(text, size_pt) * scale <= max_w { return (text.clone(), "") }
+    let acc: f32 = 0.0
+    let split: u64 = 0
+    let sent_split: u64 = 0
+    let pos: u64 = 0
+    while pos < text.len() {
+        let d = std.text.decode_char(text, pos)
+        let step = if d.len > 0 { d.len } else { 1u64 }
+        let next = pos + step
+        let b = text.byte(pos)
+        if b == ' ' && acc <= max_w {
+            split = pos
+            if pos > 0 && text.byte(pos - 1) == '.' && acc >= max_w * 0.5 { sent_split = pos }
+        }
+        acc += approx_text_w(text[pos..next], size_pt) * scale
+        if acc > max_w { break }
+        pos = next
+    }
+    if sent_split > 0 {
+        let tail = text[(sent_split + 1)..text.len()].trim()
+        if approx_text_w(tail, size_pt) * scale <= max_w { split = sent_split }
+    }
+    if split == 0 {
+        return (mic_fit_ellipsis(text, max_w, size_pt, scale), "")
+    }
+    let l1 = text[0..split].trim().clone()
+    let rest = text[(split + 1)..text.len()].trim()
+    (l1, mic_fit_ellipsis(rest, max_w, size_pt, scale))
+}
+
+/// Subtitle copy and warning tint flag for the `Backup` drawer footer.
+priv fn mic_backup_footer_subtitle(st: HistoryUiState, bl: BackupMicLabel, avail_w: f32) -> (str, bool) {
+    if !bl.connected {
+        return ("${bl.text} is not connected.", true)
+    }
+    if mic_backup_is_connected_bt(st.mics.view_of(), st.backup_mic_uid) {
+        return ("Opens only after silence so headset audio stays crisp.", false)
+    }
+    let primary = selected_mic_label_ex(st.mic_uid, st.mic_name, st.active_mic_uid, st.mics.view_of())
+    if avail_w >= 260.0 {
+        ("Used for that dictation if ${primary} is silent or unplugged. The next one tries it again.", false)
+    } else {
+        ("Used if ${primary} is silent or unplugged.", false)
+    }
+}
+
+// --- Hit-testing & popup event dispatch -----------------------------------------------------
+
+/// Click hit-test inside the expanded `Microphone` inline drawer (device rows + `Backup` button).
+priv fn mic_picker_click(mut st: HistoryUiState, list: ui.Rect, x: f32, y: f32) -> Option<HistoryUiAction> {
+    let rows = mic_drawer_rows(st.mic_uid, st.mic_name, st.mic_primary_silent, st.mics.view_of())
+    for i in 0..rows.len() {
+        if rect_contains(picker_row_rect(list, i), x, y) {
+            st.picker = .Closed
+            st.backup_menu.close()
+            st.dirty = true
+            if rows[i].missing { return .Some(.None) }
+            return .Some(.SelectMic { uid: rows[i].uid.clone() })
+        }
+    }
+    if mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of()) {
+        let footer = mic_backup_footer_rect(list, rows.len())
+        let bl = backup_mic_label(st.mics.view_of(), st.backup_mic_uid, st.backup_mic_name)
+        let btn = mic_backup_button_rect(footer, bl.text)
+        if rect_contains(slop(btn, 2.0), x, y) {
+            if st.backup_menu.open {
+                st.backup_menu.close()
+            } else {
+                st.backup_menu.open_reset()
+            }
+            st.dirty = true
+            return .Some(.None)
+        }
+        if rect_contains(footer, x, y) { return .Some(.None) }
+    }
+    .None
+}
+
+/// Computes `(menu_rect, options)` for the currently open `Backup` popup menu, or `.None` when the
+/// footer is not currently visible.
+priv fn mic_backup_menu_geometry(st: HistoryUiState, snap: SettingsSnap, o: GeneralOpen) -> Option<(ui.Rect, Vec<BackupMenuOption>)> {
+    if !(st.tab is .General) || !(st.picker is .Mic) { return .None }
+    if !mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of()) { return .None }
+    let lay = general_layout(st.width, snap, o)
+    let n_rows = mic_drawer_row_count(st.mic_uid, st.mics.view_of())
+    let footer = mic_backup_footer_rect(lay.mic_list, n_rows)
+    let bl = backup_mic_label(st.mics.view_of(), st.backup_mic_uid, st.backup_mic_name)
+    let btn = mic_backup_button_rect(footer, bl.text)
+    let opts = mic_backup_menu_options(st.mic_uid, st.backup_mic_uid, st.backup_mic_name, st.mics.view_of())
+    let menu = mic_backup_menu_rect(btn, lay.prefs.x, lay.prefs.w, st.height, opts.view_of())
+    .Some((menu, opts))
+}
+
+priv fn mic_backup_menu_reveal(mut m: BackupMenuState, menu: ui.Rect, opts: [BackupMenuOption]) {
+    if m.highlight < 0 || opts.len() == 0 { return }
+    let hi = m.highlight.to_u64()
+    if hi < m.scroll_idx { m.scroll_idx = hi }
+    let max_s = mic_backup_menu_max_scroll(menu, opts)
+    while m.scroll_idx < max_s {
+        let vis = mic_backup_menu_visible_rows(menu, opts, m.scroll_idx)
+        if hi < m.scroll_idx + vis { break }
+        m.scroll_idx += 1
+    }
+    if m.scroll_idx > max_s { m.scroll_idx = max_s }
+}
+
+/// Handles events while the overlay `Backup` popup menu is open. Returns `.Some(action)` when the
+/// event is consumed, or `.None` to let `companion_dispatch` continue (e.g. page scroll or Cmd+1..8).
+priv fn mic_backup_menu_dispatch(mut st: HistoryUiState, snap: SettingsSnap, ev: ui.engine.HostEvent) -> Option<HistoryUiAction> {
+    if !st.backup_menu.open { return .None }
+    if ev.kind == ui.engine.EV_QUIT { return .None }
+    if ev.kind == ui.engine.EV_RESIZE {
+        st.backup_menu.close()
+        st.dirty = true
+        return .None
+    }
+    let .Some((menu, opts)) = mic_backup_menu_geometry(st, snap, general_open_target(st)) else {
+        st.backup_menu.close()
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_MOVE {
+        track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
+        let next = if st.pointer.pointer_inside {
+            mic_backup_menu_hit(menu, opts.view_of(), st.backup_menu.scroll_idx, st.pointer.hover_x, st.pointer.hover_y)
+        } else { -1 }
+        st.backup_menu.highlight = next
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_UP {
+        track_pointer(mut st, ev.a, ev.b, false)
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let max_s = mic_backup_menu_max_scroll(menu, opts.view_of())
+        if max_s > 0 && st.pointer.pointer_inside && rect_contains(menu, st.pointer.hover_x, st.pointer.hover_y) {
+            let dy = ev.b.to_f32() / 16.0
+            if dy < 0.0 && st.backup_menu.scroll_idx < max_s { st.backup_menu.scroll_idx += 1 }
+            else if dy > 0.0 && st.backup_menu.scroll_idx > 0 { st.backup_menu.scroll_idx -= 1 }
+            st.backup_menu.highlight = -1
+            st.dirty = true
+            return .Some(.None)
+        }
+        st.backup_menu.close()
+        st.dirty = true
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        track_pointer(mut st, ev.a, ev.b, false)
+        let idx = mic_backup_menu_hit(menu, opts.view_of(), st.backup_menu.scroll_idx, st.pointer.hover_x, st.pointer.hover_y)
+        st.backup_menu.close()
+        st.dirty = true
+        if idx >= 0 && idx.to_u64() < opts.len() {
+            return .Some(.SelectBackupMic { uid: opts[idx.to_u64()].uid.clone() })
+        }
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_KEY {
+        if (ev.mods & 1u32) != 0u32 { return .None }
+        let code = ev.a
+        let n = opts.len()
+        if code == 27i32 {
+            st.backup_menu.close()
+            st.dirty = true
+            return .Some(.None)
+        }
+        if code == 63233i32 {
+            if n > 0 {
+                let cur = st.backup_menu.highlight
+                let next: u64 = if cur < 0 { 0 } else if cur.to_u64() + 1 < n { cur.to_u64() + 1 } else { n - 1 }
+                st.backup_menu.highlight = next.to_i64()
+                mic_backup_menu_reveal(mut st.backup_menu, menu, opts.view_of())
+                st.dirty = true
+            }
+            return .Some(.None)
+        }
+        if code == 63232i32 {
+            if n > 0 {
+                let cur = st.backup_menu.highlight
+                let next: u64 = if cur < 0 { n - 1 } else if cur > 0 { cur.to_u64() - 1 } else { 0 }
+                st.backup_menu.highlight = next.to_i64()
+                mic_backup_menu_reveal(mut st.backup_menu, menu, opts.view_of())
+                st.dirty = true
+            }
+            return .Some(.None)
+        }
+        if code == 13i32 || code == 32i32 {
+            let cur = st.backup_menu.highlight
+            st.backup_menu.close()
+            st.dirty = true
+            if cur >= 0 && cur.to_u64() < n {
+                return .Some(.SelectBackupMic { uid: opts[cur.to_u64()].uid.clone() })
+            }
+            return .Some(.None)
+        }
+    }
+    .None
+}
+
+// --- Drawing --------------------------------------------------------------------------------
+
+/// Microphone row: the chosen input with a tiny 3-bar live level meter and optional `Backup: …` subtitle.
+priv fn draw_mic_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: GeneralLayout, snap: SettingsSnap, open: f32, clip: ui.Rect, pal: Palette) {
+    let rm = lay.mic_row
+    let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
+    let label = selected_mic_label_ex(st.mic_uid, st.mic_name, st.active_mic_uid, st.mics.view_of())
+    let raw_w = if st.mic_value_w > 0.0 { st.mic_value_w * 1.04 } else { approx_text_w(label, DS_FONT_BODY) * 1.05 }
+    let sub = mic_row_subtitle(st.mic_uid, st.backup_mic_uid, st.backup_mic_name, st.mics.view_of())
+    let has_sub = sub.len() > 0
+    let min_label_end = if has_sub { hex_dsp.f32_max(MIC_ROW_LABEL_END, min_f32(rm.w * 0.44, 240.0)) } else { MIC_ROW_LABEL_END }
+    let (val_x, max_val_w, mx) = mic_row_value_layout_from(rm.x, end, raw_w, min_label_end)
+    let base_text_w = MIC_ROW_LABEL_END - DS_ROW_PX - DS_SPACE_2
+    let text_w = if has_sub {
+        hex_dsp.f32_max((mx - MIC_METER_W) - DS_SPACE_3 - (rm.x + DS_ROW_PX), base_text_w)
+    } else {
+        base_text_w
+    }
+    let fitted_sub = if has_sub {
+        mic_fit_ellipsis(sub, hex_dsp.f32_max(text_w - DS_ROW_ICON_W, 40.0), DS_FONT_MICRO, 1.06)
+    } else {
+        ""
+    }
+    draw_row_icon_text(mut fb, mut tb, rm, text_w, clip, "mic", "Microphone", fitted_sub, pal)
+    let cy = rm.y + rm.h * 0.5
+    push_text(mut fb, mut tb, text_line(val_x, cy, max_val_w, DS_FONT_BODY), clip, label, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT, pal.label_primary)
+    let lit = mic_bars(snap.mic_level)
+    for i in 0..3u64 {
+        let h = 5.0 + i.to_f32() * 3.0
+        let bx = mx - (2.0 - i.to_f32()) * 4.5 - 2.5
+        let col = if i < lit { pal.status_ok } else { pal.meter_off }
+        fill_rect(mut fb, ui.Rect.new(bx, cy + 5.5 - h, 2.5, h), clip, 1.25, col)
+    }
+}
+
+/// Draws the `Backup` popup button inside the drawer footer (uses `chevron.down`, present on all 3 OSes).
+priv fn draw_mic_backup_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, btn: ui.Rect, clip: ui.Rect, bl: BackupMicLabel, is_off: bool, is_open: bool, fx: Interact, pal: Palette) {
+    let fill = if fx is .Press {
+        pal.button_press
+    } else if is_open || fx is .Hover {
+        pal.button_hover
+    } else {
+        pal.button_fill
+    }
+    let rim = if is_open || !(fx is .Idle) { pal.modal_rim } else { pal.group_border }
+    fb.quads.push(ui.engine.quad(btn, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.75, fill, rim, 0.0, 0.0, 0.0, 1.0))
+    let text_w = hex_dsp.f32_max(btn.w - 34.0, 16.0)
+    let shown = mic_fit_ellipsis(bl.text, text_w, DS_FONT_CONTROL, 1.06)
+    let ink = if is_off || !bl.connected { pal.label_secondary } else { pal.label_primary }
+    let face = if is_off { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }
+    let cy = btn.y + btn.h * 0.5
+    push_text(mut fb, mut tb, text_line(btn.x + 10.0, cy, text_w, DS_FONT_CONTROL), clip, shown, DS_FONT_CONTROL, face, TEXT_ALIGN_LEFT, ink)
+    push_symbol(mut fb, mut tb, ui.Rect.new(btn.x + btn.w - 18.0, cy - 5.0, 10.0, 10.0), clip, "chevron.down", 8.5, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
+}
+
+/// Recessed inline `Microphone` picker drawer with optional Variant B `Backup` footer.
+priv fn draw_mic_picker_list(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, list: ui.Rect, page: ui.Rect, st: HistoryUiState, ptr: Pointer, pal: Palette) {
+    if list.h < 0.5 { return }
+    let clip = rect_intersect(ui.Rect.new(list.x + 1.0, list.y, list.w - 2.0, list.h), page)
+    fill_rect(mut fb, clip, clip, 0.0, pal.picker_well)
+    let rows = mic_drawer_rows(st.mic_uid, st.mic_name, st.mic_primary_silent, st.mics.view_of())
+    let inside = rect_contains(clip, ptr.hover_x, ptr.hover_y)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let r = picker_row_rect(list, i)
+        let fx = if inside { ptr.on(r) } else { Interact.Idle }
+        draw_hover_pill(mut fb, r, clip, DS_R_BADGE, fx, pal)
+        let cy = r.y + r.h * 0.5
+        let x = r.x + DS_ROW_PX
+        if row.active {
+            push_symbol(mut fb, mut tb, ui.Rect.new(x + 1.0, cy - 6.5, 13.0, 13.0), clip, "checkmark", DS_FONT_SUB, ICON_WEIGHT_MEDIUM, pal.accent)
+        }
+        let face = if row.active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        let label_ink = if row.missing { pal.label_secondary } else { pal.label_primary }
+        let detail_w = if row.detail.len() > 0 { approx_text_w(row.detail, DS_FONT_CAPTION) * 1.12 + 4.0 } else { 0.0 }
+        let label_x = x + DS_ROW_ICON_W
+        let label_w = hex_dsp.f32_max(r.x + r.w - DS_ROW_PX - detail_w - (if detail_w > 0.0 { DS_SPACE_3 } else { 0.0 }) - label_x, 60.0)
+        push_text(mut fb, mut tb, text_line(label_x, cy, label_w, DS_FONT_BODY), clip, row.label, DS_FONT_BODY, face, TEXT_ALIGN_LEFT, label_ink)
+        if row.detail.len() > 0 {
+            let d_ink = if row.warn { pal.warning } else { pal.label_tertiary }
+            push_text(mut fb, mut tb, text_line(r.x + r.w - DS_ROW_PX - detail_w, cy, detail_w, DS_FONT_CAPTION), clip, row.detail, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, d_ink)
+        }
+    }
+    if !mic_backup_footer_visible(st.mic_uid, st.backup_mic_uid, st.mics.view_of()) { return }
+    let footer = mic_backup_footer_rect(list, rows.len())
+    let sep_col = if pal_is_light(pal) { pal.group_border } else { pal.row_sep }
+    draw_hairline(mut fb, footer.x + DS_SPACE_3, footer.y, footer.w - DS_SPACE_3 * 2.0, clip, sep_col)
+    let bl = backup_mic_label(st.mics.view_of(), st.backup_mic_uid, st.backup_mic_name)
+    let btn = mic_backup_button_rect(footer, bl.text)
+    let tx = footer.x + DS_ROW_PX + DS_ROW_ICON_W
+    let avail_w = hex_dsp.f32_max(btn.x - DS_SPACE_3 - tx, 60.0)
+    let (sub_raw, sub_warn) = mic_backup_footer_subtitle(st, bl, avail_w)
+    let (line1, line2) = mic_wrap_two_lines(sub_raw, avail_w, DS_FONT_MICRO)
+    let block_h: f32 = if line2.len() > 0 { 45.0 } else { 31.0 }
+    let top = footer.y + (footer.h - block_h) * 0.5
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top, avail_w, 16.0), clip, "Backup", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    let sub_ink = if sub_warn { pal.warning } else { pal.label_secondary }
+    push_text(mut fb, mut tb, ui.Rect.new(tx, top + 17.0, avail_w, 14.0), clip, line1, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, sub_ink)
+    if line2.len() > 0 {
+        push_text(mut fb, mut tb, ui.Rect.new(tx, top + 31.0, avail_w, 14.0), clip, line2, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, sub_ink)
+    }
+    let bfx = if inside { ptr.on(btn) } else { Interact.Idle }
+    draw_mic_backup_button(mut fb, mut tb, btn, clip, bl, st.backup_mic_uid.len() == 0, st.backup_menu.open, bfx, pal)
+}
+
+/// Draws the overlay `Backup` popup menu inside `build_companion_frame`'s `promote_frame_overlay`
+/// pass so it paints cleanly above the `Speech & input` card and rows below.
+priv fn draw_mic_backup_menu_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, snap: SettingsSnap, anim: CompanionAnim, full: ui.Rect, pal: Palette) {
+    if !st.backup_menu.open { return }
+    let .Some((menu, opts)) = mic_backup_menu_geometry(st, snap, general_open_anim(st, anim)) else { return }
+    let menu_bg = if pal_is_light(pal) { pal.button_fill } else { pal.group_bg }
+    fb.quads.push(ui.engine.quad(menu, full, ui.engine.QUAD_RECT, 0u32, MIC_MENU_RADIUS, 0.75, menu_bg, pal.modal_rim, 18.0, 6.0, pal.modal_shadow.a * 0.85, 1.0))
+    let inner = ui.Rect.new(menu.x + 1.0, menu.y + MIC_MENU_PAD_Y, menu.w - 2.0, menu.h - MIC_MENU_PAD_Y * 2.0)
+    let max_s = mic_backup_menu_max_scroll(menu, opts.view_of())
+    let sc = if st.backup_menu.scroll_idx > max_s { max_s } else { st.backup_menu.scroll_idx }
+    for i in sc..opts.len() {
+        let o = opts[i]
+        let r = mic_backup_menu_row_rect(menu, opts.view_of(), sc, i)
+        if r.y >= inner.y + inner.h { break }
+        if i > sc && o.divider_before {
+            let dy = r.y - MIC_MENU_DIV_H * 0.5
+            draw_hairline(mut fb, menu.x + DS_SPACE_2, dy, menu.w - DS_SPACE_2 * 2.0, inner, pal.row_sep)
+        }
+        let is_hi = st.backup_menu.highlight >= 0 && i == st.backup_menu.highlight.to_u64()
+        if is_hi {
+            fill_rect(mut fb, r, inner, DS_R_CONTROL, pal.row_hover)
+        }
+        let cy = r.y + r.h * 0.5
+        if o.active {
+            push_symbol(mut fb, mut tb, ui.Rect.new(r.x + 7.0, cy - 6.0, 12.0, 12.0), inner, "checkmark", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.accent)
+        }
+        let detail_w = if o.detail.len() > 0 { approx_text_w(o.detail, DS_FONT_MICRO) * 1.12 + 2.0 } else { 0.0 }
+        let lx = r.x + MIC_MENU_ROW_CHECK_W
+        let gap = if detail_w > 0.0 { DS_SPACE_2 } else { 0.0 }
+        let lw = hex_dsp.f32_max(r.x + r.w - MIC_MENU_ROW_PAD_R - detail_w - gap - lx, 40.0)
+        let shown = mic_fit_ellipsis(o.label, lw, DS_FONT_CONTROL, 1.06)
+        let face = if o.active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        push_text(mut fb, mut tb, text_line(lx, cy, lw, DS_FONT_CONTROL), inner, shown, DS_FONT_CONTROL, face, TEXT_ALIGN_LEFT, pal.label_primary)
+        if o.detail.len() > 0 {
+            push_text(mut fb, mut tb, text_line(r.x + r.w - MIC_MENU_ROW_PAD_R - detail_w, cy, detail_w, DS_FONT_MICRO), inner, o.detail, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
+        }
+    }
+}

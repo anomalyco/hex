@@ -1,0 +1,93 @@
+/// Transient non-error HUD info notice pill (e.g. 3 s backup-microphone failover notice).
+/// Floats above the pill (or below when anchored at top/notch) without cancelling dictation
+/// or switching the HUD into `.Error`. Uses semantic `Palette` tokens only.
+namespace hex
+
+priv const HUD_NOTICE_FADE_NS: u64 = 180_000_000
+
+/// Clears any active transient HUD info notice immediately.
+priv fn hud_notice_clear(mut hud: LiveHudState) {
+    hud.notice_until_ns = 0
+    hud.notice_text = ""
+}
+
+/// Expires `hud.notice_text` once `now_ns >= hud.notice_until_ns`. Returns `true` when the
+/// notice just expired so the caller triggers a clearing paint.
+priv fn hud_notice_step(mut hud: LiveHudState, now_ns: u64) -> bool {
+    if hud.notice_until_ns == 0 { return false }
+    if now_ns >= hud.notice_until_ns {
+        hud_notice_clear(mut hud)
+        return true
+    }
+    false
+}
+
+/// True while a transient HUD info notice is active.
+@budget(max_heap_allocs: 0)
+priv fn hud_notice_active(hud: LiveHudState, now_ns: u64) -> bool {
+    hud.notice_until_ns > now_ns && hud.notice_text.len() > 0
+}
+
+/// Opacity in `[0, 1]` for the active notice, fading out over its final 180 ms.
+@budget(max_heap_allocs: 0)
+priv fn hud_notice_alpha(hud: LiveHudState, now_ns: u64) -> f32 {
+    if !hud_notice_active(hud, now_ns) { return 0.0 }
+    let rem = hud.notice_until_ns - now_ns
+    if rem < HUD_NOTICE_FADE_NS {
+        rem.to_f32() / HUD_NOTICE_FADE_NS.to_f32()
+    } else {
+        1.0
+    }
+}
+
+/// Drains any pending backup-microphone failover notice into `app.hud` for 3 seconds.
+priv fn live_poll_backup_notice(mut app: LiveRuntime, now_ns: u64) needs { ui.WindowHost, std.sys.Stdio } {
+    if audio_backup_take_notice(mut app.audio) is .Some(msg) {
+        std.sys.Stdio.eprintln("[blood-hex] audio: ${msg}")
+        app.hud.notice_text = msg.clone()
+        app.hud.notice_until_ns = now_ns + BACKUP_NOTICE_DURATION_NS
+        app.history.dirty = true
+        let _ = app.panel.a11y_announce(msg, false)
+    }
+}
+
+/// Draws the transient non-error info notice pill above (or below) the HUD capsule.
+/// Suppressed during `.Error` (the error toast owns that slot) and `.Hidden`.
+priv fn draw_hud_info_notice(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    hud: LiveHudState,
+    scope: DotScope,
+    cy: f32,
+    now_ns: u64,
+) {
+    if hud.mode is .Error || hud.mode is .Hidden { return }
+    let a = hud_notice_alpha(hud, now_ns)
+    if a <= 0.01 { return }
+    let w_pt = hud.w.to_f32()
+    let h_pt = hud.h.to_f32()
+    if h_pt < 68.0 { return }
+    let pal = Palette.dark()
+    let full = ui.Rect.new(0.0, 0.0, w_pt, h_pt)
+    let pill_half_h = if hud.has_word_glass() { LIVE_CAP_H * 0.5 } else { scope.tuning.height_pt * 0.5 }
+    let caption = format_single_line(hud.notice_text, 96)
+    let toast_h: f32 = 28.0
+    let gap: f32 = 10.0
+    let slide = (1.0 - a) * 4.0
+    let toast_y = if hud.caption_above {
+        cy - pill_half_h - gap - toast_h + slide
+    } else {
+        cy + pill_half_h + gap - slide
+    }
+    let toast_w = hud_toast_width(caption, w_pt)
+    let toast_r = ui.Rect.new((w_pt - toast_w) * 0.5, toast_y, toast_w, toast_h)
+    fb.quads.push(ui.engine.quad(
+        toast_r, full, ui.engine.QUAD_RECT, 0u32, toast_h * 0.5, 0.75,
+        pal.pill_fill, pal.split_divider, 10.0, 3.0, 0.34, a,
+    ))
+    push_text(
+        mut fb, mut tb,
+        ui.Rect.new(toast_r.x + 14.0, text_top(toast_r.y, toast_r.h, DS_FONT_SUB), toast_r.w - 28.0, 17.0),
+        toast_r, caption, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, color_with_alpha(pal.label_primary, a),
+    )
+}

@@ -584,12 +584,105 @@ priv fn apply_live_model_lang(mut app: LiveRuntime, lang: str, asr: u64, persist
     app.history.dirty = true
 }
 
+/// Persists `mic_uid`, `mic_name`, `backup_mic_uid`, and `backup_mic_name` when `ap.backup.meta_dirty` is set.
+priv fn flush_live_mic_meta(mut ap: AudioPipeline, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if !ap.backup.meta_dirty { return }
+    ap.backup.meta_dirty = false
+    save_setting_quiet(mut db, "mic_uid", ap.device_uid)
+    save_setting_quiet(mut db, "mic_name", ap.backup.primary_name)
+    save_setting_quiet(mut db, "backup_mic_uid", ap.backup.uid)
+    save_setting_quiet(mut db, "backup_mic_name", ap.backup.name)
+}
+
+/// Reconciles persisted primary/backup mic UIDs (upgrading imported display names) and refreshes
+/// their last-seen display names against `devices`, persisting any changes.
+priv fn refresh_live_mic_meta(mut ap: AudioPipeline, devices: [AudioDevice], mut db: bsqlite.Database) needs { std.sys.Fs } {
+    if audio_backup_reconcile_devices(mut ap, devices) {
+        flush_live_mic_meta(mut ap, mut db)
+    }
+}
+
+/// Loads `mic_uid`, `mic_name`, `backup_mic_uid`, and `backup_mic_name` at startup and upgrades
+/// any Rust Hex display-name UIDs against currently connected inputs.
+priv fn load_live_mic_settings(mut ap: AudioPipeline, mut db: bsqlite.Database) needs { hex_host.AudioHost, std.sys.Fs } {
+    ap.device_uid = load_text_setting(mut db, "mic_uid") ?? ""
+    ap.backup.primary_name = load_text_setting(mut db, "mic_name") ?? ""
+    ap.backup.uid = load_text_setting(mut db, "backup_mic_uid") ?? ""
+    ap.backup.name = load_text_setting(mut db, "backup_mic_name") ?? ""
+    if ap.device_uid.len() > 0 || (ap.backup.uid.len() > 0 && ap.backup.uid != BACKUP_MIC_DEFAULT_UID) {
+        let devs = host_audio_list_inputs()
+        refresh_live_mic_meta(mut ap, devs.view_of(), mut db)
+    }
+}
+
+/// Reloads `mic_name`, `backup_mic_uid`, and `backup_mic_name` from SQLite into `ap` (used after live import).
+priv fn reload_live_backup_mic_meta(mut ap: AudioPipeline, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    ap.backup.primary_name = load_text_setting(mut db, "mic_name") ?? ""
+    ap.backup.uid = load_text_setting(mut db, "backup_mic_uid") ?? ""
+    ap.backup.name = load_text_setting(mut db, "backup_mic_name") ?? ""
+    if ap.device_uid.len() > 0 && ap.backup.uid == ap.device_uid {
+        ap.backup.uid = ""
+        ap.backup.name = ""
+        save_setting_quiet(mut db, "backup_mic_uid", "")
+        save_setting_quiet(mut db, "backup_mic_name", "")
+    }
+}
+
 /// Selects input device `uid` (`""` for System Default) while idle and marks menu + companion dirty.
+/// Also persists `mic_name` and clears `backup_mic_uid` when promoting the backup to primary.
 priv fn select_live_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
     if app.machine.is_active() || live_mic_active(app) { return }
-    save_setting_quiet(mut db, "mic_uid", uid)
-    let _ = audio_select_device(mut app.audio, uid)
-    app.history.mic_uid = app.audio.device_uid.clone()
+    let (resolved_uid, resolved_name) = if uid.len() == 0 {
+        ("", "")
+    } else {
+        let devs = host_audio_list_inputs()
+        match resolve_mic_uid_or_name(devs.view_of(), uid) {
+            .Some(pair) => pair
+            .None => (uid.clone(), if uid == app.audio.device_uid { app.audio.backup.primary_name.clone() } else { "" })
+        }
+    }
+    save_setting_quiet(mut db, "mic_uid", resolved_uid)
+    save_setting_quiet(mut db, "mic_name", resolved_name)
+    app.audio.backup.primary_name = resolved_name
+    if resolved_uid.len() > 0 && app.audio.backup.uid == resolved_uid {
+        app.audio.backup.uid = ""
+        app.audio.backup.name = ""
+        save_setting_quiet(mut db, "backup_mic_uid", "")
+        save_setting_quiet(mut db, "backup_mic_name", "")
+    }
+    let _ = audio_select_device(mut app.audio, resolved_uid)
+    flush_live_mic_meta(mut app.audio, mut db)
+    sync_companion_mic_state(mut app.history, app.audio)
+    app.menu.last_refresh_ns = 0
+    app.history.dirty = true
+}
+
+/// Selects backup input device `uid` (`""` = Off, `"__default__"` = System default, `<uid>` = specific)
+/// while idle. Refused while capturing or when `uid` equals the pinned primary microphone.
+priv fn select_live_backup_mic(mut app: LiveRuntime, uid: str, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+    if app.machine.is_active() || live_mic_active(app) { return }
+    let (resolved_uid, resolved_name) = if uid.len() == 0 || uid == BACKUP_MIC_DEFAULT_UID {
+        (uid.clone(), "")
+    } else {
+        let devs = host_audio_list_inputs()
+        match resolve_mic_uid_or_name(devs.view_of(), uid) {
+            .Some(pair) => pair
+            .None => (uid.clone(), if uid == app.audio.backup.uid { app.audio.backup.name.clone() } else { "" })
+        }
+    }
+    if resolved_uid.len() > 0 && resolved_uid != BACKUP_MIC_DEFAULT_UID && resolved_uid == app.audio.device_uid {
+        return
+    }
+    app.audio.backup.uid = resolved_uid.clone()
+    app.audio.backup.name = resolved_name.clone()
+    save_setting_quiet(mut db, "backup_mic_uid", resolved_uid)
+    save_setting_quiet(mut db, "backup_mic_name", resolved_name)
+    if app.audio.keep_mic_open && app.audio.device_uid.len() > 0 && app.audio.opened_uid != app.audio.device_uid {
+        let pin = app.audio.device_uid.clone()
+        let _ = audio_select_device(mut app.audio, pin)
+        flush_live_mic_meta(mut app.audio, mut db)
+    }
+    sync_companion_mic_state(mut app.history, app.audio)
     app.menu.last_refresh_ns = 0
     app.history.dirty = true
 }

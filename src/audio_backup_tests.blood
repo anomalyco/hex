@@ -1,0 +1,439 @@
+/// Unit tests for the cross-platform Backup microphone engine, unified missing+silent fallback,
+/// display-name upgrade (Rust Hex import), HUD notice lifecycle, and mic label helpers.
+/// Zero real audio hardware and zero display wakeups.
+namespace hex
+
+priv fn bm_ms(ms: u64) -> u64 {
+    ms * 1_000_000
+}
+
+priv fn bm_zeros(count: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for _i in 0..count { out.push(0.0f32) }
+    out
+}
+
+priv fn bm_tone(count: u64, amp: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(if (i % 8) < 4 { amp } else { 0.0f32 - amp })
+    }
+    out
+}
+
+priv fn bm_events_max_peak(events: [Event]) -> (f32, bool) {
+    let peak: f32 = 0.0
+    let heard = false
+    for ev in events {
+        if ev is Event.AudioLevel { peak: p, speech, .. } {
+            if p > peak { peak = p }
+            if speech { heard = true }
+        }
+    }
+    (peak, heard)
+}
+
+priv const BM_TSV_STD: str = "rx\tWireless GO II\t0\t0\t0\t0\t0\nstudio\tStudio Display Microphone\t1\t0\t0\t0\t0\nbi\tMacBook Pro Microphone\t0\t0\t1\t0\t0\nbt\tAirPods Pro\t0\t1\t0\t0\t0\n"
+
+test "backup mic: warm & live primary skips probe with zero backup open" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bi"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+        assert ap.handle == 1 && ap.opened_uid == "rx"
+
+        // Primary delivered sound, then 20 ms (< 50 ms) of trailing zeros at 48 kHz (960 frames).
+        audio_backup_observe_primary(mut ap.backup, [0.0f32, 0.01f32, 0.0f32], 48_000u32)
+        let z20 = bm_zeros(960)
+        audio_backup_observe_primary(mut ap.backup, z20.view_of(), 48_000u32)
+        assert audio_backup_start_decision(ap.backup.primary_saw_nonzero, ap.backup.primary_zero_frames, 48_000u32) is .Skip
+
+        ap.pre_roll.push_overwrite([0.1f32, 0.2f32, 0.3f32])
+        audio_begin_capture(mut ap, 100)
+        audio_backup_begin_capture_io(mut ap, bm_ms(500))
+        assert ap.backup.state is .Idle
+        assert !audio_backup_is_probing(ap)
+        assert !audio_backup_is_active(ap)
+        assert ap.backup.handle == 0
+        assert ap.captured_16k.len() == 3
+        assert audio_backup_take_notice(mut ap) is .None
+    }
+    let opened = std.sync.Shared.with_mutex(st) { s => s.opened.clone() }
+    assert opened == ["rx"]
+}
+
+test "backup mic: warm & already silent (>= 300 ms) fails over immediately even for BT backup" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bt"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+
+        // 300 ms at 48 kHz = 14,400 exact-zero frames.
+        let z300 = bm_zeros(14_400)
+        audio_backup_observe_primary(mut ap.backup, z300.view_of(), 48_000u32)
+        assert audio_backup_primary_silent(ap)
+        assert audio_backup_start_decision(ap.backup.primary_saw_nonzero, ap.backup.primary_zero_frames, 48_000u32) is .ImmediateFailover
+
+        // Seed zero-only pre-roll and verify immediate failover clears it.
+        ap.pre_roll.push_overwrite([0.0f32, 0.0f32, 0.0f32, 0.0f32])
+        audio_begin_capture(mut ap, 100)
+        assert ap.captured_16k.len() == 4
+        audio_backup_begin_capture_io(mut ap, bm_ms(500))
+
+        assert ap.backup.state is .Active
+        assert audio_backup_is_active(ap)
+        assert !audio_backup_is_probing(ap)
+        assert ap.backup.handle == 2
+        assert ap.captured_16k.len() == 0
+        assert ap.device_uid == "rx"
+        assert audio_active_mic_uid(ap) == "bt"
+        assert audio_backup_active_uid(ap) == "bt"
+        assert audio_backup_active_name(ap) == "AirPods Pro"
+        assert audio_backup_take_notice(mut ap) == .Some("Wireless GO II is silent. Using AirPods Pro for this dictation.")
+        assert audio_backup_take_notice(mut ap) is .None
+
+        // Ending capture closes backup handle and keeps primary open & pinned.
+        audio_backup_end_capture_io(mut ap)
+        assert ap.backup.state is .Idle
+        assert !audio_backup_is_active(ap)
+        assert ap.backup.handle == 0
+        assert ap.handle == 1
+        assert ap.device_uid == "rx"
+        assert audio_active_mic_uid(ap) == "rx"
+    }
+    let (opened, closed) = std.sync.Shared.with_mutex(st) { s => (s.opened.clone(), s.closed.clone()) }
+    assert opened == ["rx", "bt"]
+    assert closed == [2u64]
+}
+
+test "backup mic: fresh open non-BT, primary delivers non-zero at 100 ms and wins" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bi"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+
+        audio_begin_capture(mut ap, 0)
+        audio_backup_begin_capture_io(mut ap, bm_ms(100))
+        assert audio_backup_is_probing(ap)
+        assert ap.backup.handle == 2
+
+        // 80 ms of exact zeros: still pending.
+        let z80 = bm_zeros(3_840)
+        audio_backup_observe_primary(mut ap.backup, z80.view_of(), 48_000u32)
+        ap.backup.buf_16k.push(0.5f32)
+        assert audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(180)) is .Pending
+
+        // Non-zero sample at 100 ms: primary wins, backup discarded, no notice.
+        audio_backup_observe_primary(mut ap.backup, [0.0f32, 0.0001f32], 48_000u32)
+        let p_tone = bm_tone(320, 0.2f32)
+        for s in p_tone { ap.captured_16k.push(s) }
+        let v = audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(200))
+        assert v is .PrimaryWins
+
+        let events: Vec<Event> = []
+        let _ = audio_backup_apply_verdict_io(mut ap, v, bm_ms(200), mut events)
+        assert ap.backup.state is .Idle
+        assert !audio_backup_is_probing(ap)
+        assert !audio_backup_is_active(ap)
+        assert ap.backup.handle == 0
+        assert ap.backup.buf_16k.len() == 0
+        assert ap.captured_16k.len() == 320
+        assert audio_backup_take_notice(mut ap) is .None
+        let (peak, heard) = bm_events_max_peak(events.view_of())
+        assert peak > 0.15f32 && heard
+    }
+    let closed = std.sync.Shared.with_mutex(st) { s => s.closed.clone() }
+    assert closed == [2u64]
+}
+
+test "backup mic: fresh open non-BT, 300 ms exact zeros replays backup from t=0 with peak & notice" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bi"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+
+        audio_begin_capture(mut ap, 0)
+        audio_backup_begin_capture_io(mut ap, bm_ms(100))
+        assert audio_backup_is_probing(ap)
+        assert ap.backup.handle == 2
+
+        // Primary accumulates 300 ms of exact zeros (including -0.0); backup buffered 300 ms of speech.
+        let z299 = bm_zeros(14_352)
+        audio_backup_observe_primary(mut ap.backup, z299.view_of(), 48_000u32)
+        assert audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(399)) is .Pending
+        let z1 = bm_zeros(48)
+        z1[0] = -0.0f32
+        audio_backup_observe_primary(mut ap.backup, z1.view_of(), 48_000u32)
+        for _i in 0..4_800u64 { ap.captured_16k.push(0.0f32) }
+        ap.backup.buf_16k = bm_tone(4_800, 0.35f32)
+
+        let v = audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(400))
+        assert v is .BackupWins
+
+        let events: Vec<Event> = []
+        let rms = audio_backup_apply_verdict_io(mut ap, v, bm_ms(400), mut events)
+        assert ap.backup.state is .Active
+        assert audio_backup_is_active(ap)
+        assert !audio_backup_is_probing(ap)
+        assert audio_backup_primary_silent(ap)
+        assert audio_backup_take_replayed(mut ap)
+        assert !audio_backup_take_replayed(mut ap)
+        assert ap.stream_cursor == 0
+        assert ap.backup.buf_16k.len() == 0
+        assert ap.captured_16k.len() == 4_800
+        assert ap.captured_16k[0] == 0.35f32
+        assert audio_backup_max_peak(ap.captured_16k.view_of()) == 0.35f32
+        assert rms > 0.2f32
+        let (peak, heard) = bm_events_max_peak(events.view_of())
+        assert peak > 0.30f32 && heard
+        assert audio_backup_take_notice(mut ap) == .Some("Wireless GO II is silent. Using MacBook Pro Microphone for this dictation.")
+        assert ap.device_uid == "rx"
+
+        audio_backup_end_capture_io(mut ap)
+        assert ap.backup.handle == 0
+    }
+}
+
+test "backup mic: stalled primary (< 300 ms frames) fails over at 1.5 s CHECK_LIMIT" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bi"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+
+        audio_begin_capture(mut ap, 0)
+        audio_backup_begin_capture_io(mut ap, bm_ms(1000))
+        // Only 50 ms of zero frames ever arrive.
+        let z50 = bm_zeros(2_400)
+        audio_backup_observe_primary(mut ap.backup, z50.view_of(), 48_000u32)
+        assert audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(2499)) is .Pending
+        let v = audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(2500))
+        assert v is .BackupWins
+
+        let events: Vec<Event> = []
+        let _ = audio_backup_apply_verdict_io(mut ap, v, bm_ms(2500), mut events)
+        assert audio_backup_is_active(ap)
+        assert audio_backup_take_notice(mut ap) is .Some
+        audio_backup_end_capture_io(mut ap)
+    }
+}
+
+test "backup mic: BT backup is deferred during Checking and opened only after 300 ms silence" {
+    // Case A: primary wins at 100 ms -> BT is NEVER opened.
+    let st_a = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st_a)
+    provide { FakeSilenceAudioIo(st_a.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bt"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+        audio_begin_capture(mut ap, 0)
+        audio_backup_begin_capture_io(mut ap, bm_ms(100))
+        assert audio_backup_is_probing(ap)
+        assert ap.backup.deferred_bt
+        assert ap.backup.handle == 0
+
+        audio_backup_observe_primary(mut ap.backup, [0.02f32], 48_000u32)
+        let v = audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(200))
+        let events: Vec<Event> = []
+        let _ = audio_backup_apply_verdict_io(mut ap, v, bm_ms(200), mut events)
+        assert ap.backup.state is .Idle && ap.backup.handle == 0
+    }
+    let opened_a = std.sync.Shared.with_mutex(st_a) { s => s.opened.clone() }
+    assert opened_a == ["rx"]
+
+    // Case B: 300 ms exact zeros -> BT opens only when verdict is BackupWins.
+    let st_b = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st_b)
+    provide { FakeSilenceAudioIo(st_b.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bt"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(100))
+        audio_begin_capture(mut ap, 0)
+        audio_backup_begin_capture_io(mut ap, bm_ms(100))
+        assert ap.backup.handle == 0
+        let before = std.sync.Shared.with_mutex(st_b) { s => s.opened.clone() }
+        assert before == ["rx"]
+
+        let z300 = bm_zeros(14_400)
+        audio_backup_observe_primary(mut ap.backup, z300.view_of(), 48_000u32)
+        let v = audio_backup_probe_verdict(ap.backup, 48_000u32, true, bm_ms(400))
+        assert v is .BackupWins
+        let events: Vec<Event> = []
+        let _ = audio_backup_apply_verdict_io(mut ap, v, bm_ms(400), mut events)
+        assert audio_backup_is_active(ap)
+        assert ap.backup.handle == 2
+        audio_backup_end_capture_io(mut ap)
+    }
+    let opened_b = std.sync.Shared.with_mutex(st_b) { s => s.opened.clone() }
+    assert opened_b == ["rx", "bt"]
+}
+
+test "backup mic: skipped when primary is default, backup is off, primary is BT, or backup == primary" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        // Primary is System default ("").
+        let ap1 = AudioPipeline.new()
+        ap1.backup.uid = "bi"
+        assert audio_ensure_open_io(mut ap1, false, bm_ms(10)) is .Authorized
+        audio_backup_begin_capture_io(mut ap1, bm_ms(20))
+        assert ap1.backup.state is .Idle
+
+        // Backup is Off ("").
+        let ap2 = AudioPipeline.new()
+        assert audio_select_device_io(mut ap2, "rx", bm_ms(10))
+        audio_backup_begin_capture_io(mut ap2, bm_ms(20))
+        assert ap2.backup.state is .Idle
+
+        // Primary is Bluetooth (handled by BtSilenceGuard).
+        let ap3 = AudioPipeline.new()
+        ap3.backup.uid = "bi"
+        assert audio_select_device_io(mut ap3, "bt", bm_ms(10))
+        assert ap3.opened_is_bt
+        audio_backup_begin_capture_io(mut ap3, bm_ms(20))
+        assert ap3.backup.state is .Idle
+    }
+
+    // Only one mic exists, so "__default__" cannot resolve to anything other than primary.
+    let st_solo = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: "rx\tWireless GO II\t1\t0\t0\t0\t0\n",
+    })
+    defer release_fake_silence_audio(move st_solo)
+    provide { FakeSilenceAudioIo(st_solo.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = BACKUP_MIC_DEFAULT_UID
+        assert audio_select_device_io(mut ap, "rx", bm_ms(10))
+        audio_backup_begin_capture_io(mut ap, bm_ms(20))
+        assert ap.backup.state is .Idle && ap.backup.handle == 0
+    }
+}
+
+test "backup mic: unified missing-mic fallback tries explicit backup first, respects failed_uids and avoid_bt_hfp" {
+    let tsv = "bt\tAirPods Pro\t1\t1\t0\t0\t0\niphone\tiPhone Microphone\t0\t0\t0\t0\t1\nusb\tUSB Mic\t0\t0\t0\t0\t0\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\n"
+
+    // Explicit Continuity backup is tried before auto fallback when primary is missing.
+    let st1 = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: tsv.clone(), fail_uids: ["rx"] })
+    defer release_fake_silence_audio(move st1)
+    provide { FakeSilenceAudioIo(st1.share()) } {
+        let ap = AudioPipeline.new()
+        ap.device_uid = "rx"
+        ap.backup.uid = "iphone"
+        assert audio_ensure_open_io(mut ap, false, bm_ms(100)) is .Authorized
+        assert ap.opened_uid == "iphone"
+    }
+
+    // Explicit BT backup is tried first even when avoid_bt_hfp is true; if it fails, falls through
+    // to USB (and records "bt" in failed_auto_uids), skipping Continuity.
+    let st2 = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: tsv.clone(), fail_uids: ["rx", "bt"] })
+    defer release_fake_silence_audio(move st2)
+    provide { FakeSilenceAudioIo(st2.share()) } {
+        let ap = AudioPipeline.new()
+        ap.device_uid = "rx"
+        ap.backup.uid = "bt"
+        ap.avoid_bt_hfp = true
+        assert audio_ensure_open_io(mut ap, false, bm_ms(100)) is .Authorized
+        assert ap.opened_uid == "usb"
+        assert audio_uid_in(ap.failed_auto_uids.view_of(), "bt")
+    }
+    let opened2 = std.sync.Shared.with_mutex(st2) { s => s.opened.clone() }
+    assert opened2 == ["rx", "bt", "usb"]
+
+    // Unplugged explicit backup falls through to audio_fallback_uid respecting failed_auto_uids.
+    let st3 = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: tsv.clone(), fail_uids: ["rx", "usb"] })
+    defer release_fake_silence_audio(move st3)
+    provide { FakeSilenceAudioIo(st3.share()) } {
+        let ap = AudioPipeline.new()
+        ap.device_uid = "rx"
+        ap.backup.uid = "gone-mic"
+        assert audio_ensure_open_io(mut ap, false, bm_ms(100)) is .Authorized
+        assert ap.opened_uid == "bi"
+    }
+    let opened3 = std.sync.Shared.with_mutex(st3) { s => s.opened.clone() }
+    assert opened3 == ["rx", "usb", "bi"]
+
+    // "__default__" respects avoid_bt_hfp (picks usb when true, bt default when false).
+    let devs = parse_audio_devices(tsv)
+    assert audio_next_fallback_uid(devs.view_of(), "rx", BACKUP_MIC_DEFAULT_UID, [], true) == "usb"
+    assert audio_next_fallback_uid(devs.view_of(), "rx", BACKUP_MIC_DEFAULT_UID, [], false) == "bt"
+}
+
+test "backup mic: label helpers, display-name upgrade, and end/cancel during Checking" {
+    let devs = parse_audio_devices(
+        "bt\tAirPods Pro\t1\t1\t0\t0\t0\nstudio\tStudio Display Microphone\t0\t0\t0\t0\t0\n",
+    )
+    // Missing pinned mic returns saved mic_name, never "System default".
+    assert !is_mic_connected(devs.view_of(), "rx")
+    assert is_mic_connected(devs.view_of(), "studio")
+    assert is_mic_connected(devs.view_of(), "")
+    assert is_mic_connected(devs.view_of(), BACKUP_MIC_DEFAULT_UID)
+    assert selected_mic_label_ex("rx", "Wireless GO II", "studio", devs.view_of()) == "Wireless GO II"
+    assert selected_mic_label_ex("studio", "Old Name", "studio", devs.view_of()) == "Studio Display Microphone"
+
+    // System default with BT default skipped shows actual opened_uid name.
+    assert selected_mic_label_ex("", "", "studio", devs.view_of()) == "Default (Studio Display Microphone)"
+    assert selected_mic_label_ex("", "", "", devs.view_of()) == "Default (AirPods Pro)"
+    assert effective_default_mic_name(devs.view_of(), "studio") == "Studio Display Microphone"
+
+    // backup_mic_label for Off / System default / connected / disconnected.
+    assert backup_mic_label(devs.view_of(), "", "") == BackupMicLabel { text: "Off", connected: true }
+    assert backup_mic_label(devs.view_of(), BACKUP_MIC_DEFAULT_UID, "") == BackupMicLabel { text: "System default", connected: true }
+    assert backup_mic_label(devs.view_of(), "studio", "Old") == BackupMicLabel { text: "Studio Display Microphone", connected: true }
+    assert backup_mic_label(devs.view_of(), "rx", "Wireless GO II") == BackupMicLabel { text: "Wireless GO II", connected: false }
+
+    // Rust Hex display-name upgrade via audio_backup_reconcile_devices.
+    let ap_up = AudioPipeline.new()
+    ap_up.device_uid = "Studio Display Microphone"
+    ap_up.backup.uid = "AirPods Pro"
+    assert audio_backup_reconcile_devices(mut ap_up, devs.view_of())
+    assert ap_up.device_uid == "studio" && ap_up.backup.primary_name == "Studio Display Microphone"
+    assert ap_up.backup.uid == "bt" && ap_up.backup.name == "AirPods Pro"
+    assert ap_up.backup.meta_dirty
+
+    // End/cancel during Checking closes backup handle and resets state cleanly; route_dirty also closes it.
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState { tsv: BM_TSV_STD.clone() })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        ap.backup.uid = "bi"
+        assert audio_select_device_io(mut ap, "rx", bm_ms(10))
+        audio_backup_begin_capture_io(mut ap, bm_ms(20))
+        assert audio_backup_is_probing(ap) && ap.backup.handle == 2
+        ap.backup.buf_16k.push(0.25f32)
+        audio_backup_end_capture_io(mut ap)
+        assert ap.backup.state is .Idle && ap.backup.handle == 0 && ap.backup.buf_16k.len() == 0
+
+        // Route dirty while probing also closes the backup handle cleanly.
+        audio_backup_begin_capture_io(mut ap, bm_ms(30))
+        assert ap.backup.handle == 3
+        std.sync.Shared.with_mutex(st) { mut s => s.dirty = true }
+        assert audio_ensure_open_io(mut ap, true, bm_ms(40)) is .Authorized
+        assert ap.backup.state is .Idle && ap.backup.handle == 0
+    }
+    let closed = std.sync.Shared.with_mutex(st) { s => s.closed.clone() }
+    assert closed == [2u64, 3u64, 1u64]
+}
+
+test "backup mic: 3 s HUD notice expires cleanly and fades over final 180 ms" {
+    let hud = LiveHudState {}
+    assert !hud_notice_active(hud, bm_ms(100))
+    assert hud_notice_alpha(hud, bm_ms(100)) == 0.0
+    hud.notice_text = audio_backup_format_notice("Shure MV7", "MacBook Pro Microphone")
+    hud.notice_until_ns = bm_ms(1000) + BACKUP_NOTICE_DURATION_NS
+    assert hud_notice_active(hud, bm_ms(1000))
+    assert hud_notice_alpha(hud, bm_ms(2000)) == 1.0
+    let mid = hud_notice_alpha(hud, bm_ms(3910))
+    assert mid > 0.45f32 && mid < 0.55f32
+    assert !hud_notice_step(mut hud, bm_ms(3999))
+    assert hud_notice_step(mut hud, bm_ms(4000))
+    assert !hud_notice_active(hud, bm_ms(4000))
+    assert hud.notice_text == "" && hud.notice_until_ns == 0
+}

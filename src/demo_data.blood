@@ -36,6 +36,8 @@ priv struct CompanionDemo {
     hex_import: bool = false
     shortcut_reset: bool = false
     labs_reset: bool = false
+    /// Backup-mic demo: 0 off, 1 collapsed, 2 drawer open, 3 popup menu open, 4 missing primary.
+    mic_demo: u8 = 0
     scroll_end: bool = false
     preview_state: u64 = 0
     pointer: Pointer = Pointer {}
@@ -51,6 +53,10 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             let tok = spec[start..i].trim()
             if tok == "model" { d.picker = .Model }
             else if tok == "mic" { d.picker = .Mic }
+            else if tok == "mic-backup" { d.mic_demo = 1 }
+            else if tok == "mic-open" { d.mic_demo = 2 }
+            else if tok == "mic-menu" { d.mic_demo = 3 }
+            else if tok == "mic-missing" { d.mic_demo = 4 }
             else if tok == "banner" { d.banner = true }
             else if tok == "recording" { d.recording = true }
             else if tok == "blood" { d.blood = true }
@@ -77,7 +83,7 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             else if tok == "labs-reset" { d.labs_reset = true }
             else if tok == "bottom" { d.scroll_end = true }
             else if tok == "processing" { d.preview_state = 1 }
-            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|bottom|processing)") }
+            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|mic-backup|mic-open|mic-menu|mic-missing|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|bottom|processing)") }
             start = i + 1
         }
     }
@@ -201,6 +207,7 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
         st.labs_ui.sig_field.set("— sent with Blood Hex")
     }
     if demo.labs_reset { st.labs_ui.reset_confirm = true }
+    if demo.mic_demo > 0 { apply_mic_backup_demo(mut st, snap, demo.mic_demo) }
     if demo.shortcuts { st.shortcuts.open_reset() }
     if demo.find > 0 {
         st.find.open_reset()
@@ -213,6 +220,36 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     }
     apply_captures_demo(mut st, demo)
     apply_meetings_demo(mut st, demo, now_ms)
+}
+
+priv fn apply_mic_backup_demo(mut st: HistoryUiState, snap: SettingsSnap, kind: u8) {
+    let devs: Vec<AudioDevice> = [
+        AudioDevice { uid: "airpods-bt", name: "Airpods", is_default: true, is_bluetooth: true },
+        AudioDevice { uid: "studio-display", name: "Studio Display Microphone", is_default: false },
+    ]
+    if kind != 4 {
+        devs.push(AudioDevice { uid: "wireless-rx", name: "Wireless Mic Rx", is_default: false })
+    }
+    devs.push(AudioDevice { uid: "rode-nt-usb", name: "RODE NT-USB", is_default: false })
+    devs.push(AudioDevice { uid: "mbp-mic", name: "MacBook Pro Microphone", is_default: false, is_builtin: true })
+    st.mics = move devs
+    st.mic_uid = "wireless-rx"
+    st.mic_name = "Wireless Mic Rx"
+    st.active_mic_uid = if kind == 4 { "studio-display" } else { "wireless-rx" }
+    st.backup_mic_uid = "studio-display"
+    st.backup_mic_name = "Studio Display Microphone"
+    if kind >= 2 {
+        st.picker = .Mic
+        let lay = general_layout(st.width, snap, general_open_target(st))
+        if kind == 3 {
+            st.page_scroll = hex_dsp.f32_max(lay.prefs.y - DS_HEADER_H - 22.0, 0.0)
+            clamp_page_scroll(mut st, snap)
+            st.backup_menu.open_reset()
+        } else if lay.mic_list.y + lay.mic_list.h + 48.0 > st.height {
+            st.page_scroll = lay.mic_list.y + lay.mic_list.h + 48.0 - st.height
+            clamp_page_scroll(mut st, snap)
+        }
+    }
 }
 
 priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
