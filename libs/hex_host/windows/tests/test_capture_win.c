@@ -3,6 +3,7 @@
 // temporary screen capture and MP4 immediately after checking metadata.
 #include "win_util.h"
 #include "screen_rec_scale_win.h"
+#include "screen_rec_audio_win.h"
 #include <wincodec.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -655,6 +656,8 @@ static void test_screen_rec_scale_bgra(void) {
     printf("[%s] screen_rec scale_bgra and copy_frame checks\n", section_tag(f0));
 }
 
+#include "test_screen_rec_audio_win.h"
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -685,6 +688,7 @@ int main(int argc, char **argv) {
     test_synthetic_wic_and_ocr(dir);
     test_screen_rec_blt_frame();
     test_screen_rec_scale_bgra();
+    test_screen_rec_audio_plan();
     test_screen_rec_invalid(dir);
     run_live_desktop_capture_tests(dir, skip_live);
 
