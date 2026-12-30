@@ -36,6 +36,7 @@ impl Feature {
             Self::SecondDictationShortcut => "Second dictation shortcut",
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
+            Self::SpaceAfterDictation => "Space after dictation",
             Self::SpokenSymbols => "Spoken symbols",
             Self::PickerSortFilter => "Sort and filter models",
             Self::SidedChords => "Left and right keys",
@@ -224,6 +225,9 @@ impl Feature {
                 "Another dictation shortcut that always pastes with Ctrl+Shift+V"
             }
             Self::SmartSpacing => "Add a space before a dictation pasted right after a word",
+            Self::SpaceAfterDictation => {
+                "Add a space after each pasted dictation, so whatever comes next starts apart from it"
+            }
             Self::SpokenSymbols => {
                 "Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words"
             }

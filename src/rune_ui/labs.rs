@@ -922,6 +922,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::SkipPauses, Some(&TIMER)));
     }
     rows.push(row(Feature::UnloadIdle, Some(&TIMER)));
+    rows.push(row(Feature::SpaceAfterDictation, None));
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));
     rows.push(row(Feature::FillerWords, None));

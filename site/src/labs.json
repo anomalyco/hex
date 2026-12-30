@@ -1407,6 +1407,19 @@
       "title": "Import audio from the command line"
     },
     {
+      "added": "2026-12-30",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "space-after-dictation",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add a space after each pasted dictation, so whatever comes next starts apart from it",
+      "title": "Space after dictation"
+    },
+    {
       "added": "2026-12-24",
       "group": "models",
       "groupTitle": "Models",

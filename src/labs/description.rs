@@ -83,6 +83,9 @@ impl Feature {
                 "Another dictation shortcut that always pastes with Ctrl+Shift+V (terminal_paste_hotkey)"
             }
             Self::SmartSpacing => "Add a space before a dictation pasted right after a word",
+            Self::SpaceAfterDictation => {
+                "Add a space after each pasted dictation, except one YOLO mode sends or one that ends with your signature. History keeps the text without it"
+            }
             Self::SpokenSymbols => {
                 "Turn spoken \"comma\", \"colon\", \"hashtag\", \"underscore\", and similar words into symbols joined to their words"
             }

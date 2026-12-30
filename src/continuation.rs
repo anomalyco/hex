@@ -59,6 +59,16 @@ impl Continuation {
     }
 }
 
+/// Labs › Space after dictation: `text` with one space after it, unless it
+/// is blank or already ends in whitespace. The next dictation's join adds no
+/// second space.
+pub fn with_space_after(mut text: String) -> String {
+    if !text.trim().is_empty() && !text.ends_with(char::is_whitespace) {
+        text.push(' ');
+    }
+    text
+}
+
 fn join(previous: &str, next: &str) -> String {
     let sentence_start = ends_sentence(previous);
     let mut next = set_initial_case(next, sentence_start);
@@ -238,6 +248,19 @@ mod tests {
         );
         assert_eq!(join("Already spaced. ", "Next sentence."), "Next sentence.");
         assert_eq!(join("Hello", ", world."), ", world.");
+    }
+
+    #[test]
+    fn a_space_after_a_dictation_is_single_and_the_next_join_adds_none() {
+        assert_eq!(with_space_after("Hello there.".into()), "Hello there. ");
+        for unchanged in ["Hello there. ", "- one\n", "", " "] {
+            assert_eq!(with_space_after(unchanged.into()), unchanged);
+        }
+
+        let mut continuation = Continuation::default();
+        continuation.record(0, true, with_space_after("Hello there.".into()));
+        let next = continuation.join(0, true, "and again").unwrap();
+        assert_eq!(with_space_after(next), "And again ");
     }
 
     #[test]

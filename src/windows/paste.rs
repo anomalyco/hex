@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
 };
 
-use crate::continuation::{Continuation, InputActivity};
+use crate::continuation::{Continuation, InputActivity, with_space_after};
 use crate::dictation::paste_target::is_shell_target;
 use crate::paste::clipboard_restore::{
     CLIPBOARD_RESTORE_DELAY, ClipboardRestore as SharedClipboardRestore, RestoreDecision,
@@ -254,12 +254,14 @@ impl WindowsPaster {
     /// clipboard instead of sending it nowhere.
     /// `standalone` pastes the text without joining the previous dictation
     /// and records no continuation for the next one (Labs › Signature).
+    /// `send` says Return follows, so the text gets no space after it.
     pub fn paste(
         &mut self,
         text: &str,
         shift: bool,
         return_to: Option<CaptureWindow>,
         standalone: bool,
+        send: bool,
     ) -> Result<Paste> {
         if text.trim().is_empty() {
             return Err(eyre!("refusing to paste an empty transcript"));
@@ -314,7 +316,12 @@ impl WindowsPaster {
         let text = if copied || standalone {
             plain.to_string()
         } else {
-            text_to_paste(&self.continuation, revision, plain)
+            let text = text_to_paste(&self.continuation, revision, plain);
+            if !send && crate::labs::space_after_dictation() {
+                with_space_after(text)
+            } else {
+                text
+            }
         };
         if keep {
             // Labs › Keep dictation on clipboard: an ordinary entry, so

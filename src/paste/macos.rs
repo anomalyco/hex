@@ -17,7 +17,7 @@ use super::clipboard_restore::{
 #[cfg(hex_capture)]
 use super::recent;
 use super::settle::PasteSettleGate;
-use crate::continuation::{Continuation, InputActivity};
+use crate::continuation::{Continuation, InputActivity, with_space_after};
 use crate::keyboard;
 
 mod audio;
@@ -236,8 +236,8 @@ impl Paster {
     }
 
     /// Inserts `text` and returns exactly what reached the app: the
-    /// continuation join's capitalization and leading space, or smart
-    /// spacing, are part of what the app holds and so of what a watch
+    /// continuation join's capitalization and leading space, smart spacing,
+    /// and the space after a dictation are part of what the app holds and so of what a watch
     /// compares. Copy-only returns an empty string, as nothing was inserted.
     pub fn paste(&mut self, text: &str, mode: PasteMode) -> Result<String> {
         self.paste_with_audio(text, mode, None)
@@ -257,7 +257,7 @@ impl Paster {
             return Ok(String::new());
         }
         if matches!(mode, PasteMode::Send) {
-            let inserted = self.paste_with_audio(text, PasteMode::Continue, audio)?;
+            let inserted = self.insert_text(text, mode, None, audio)?;
             self.continuation.clear();
             return Ok(inserted);
         }
@@ -313,6 +313,12 @@ impl Paster {
                     text.to_string()
                 }
             });
+        // Not on text Return sends, nor after a signature.
+        let text = if matches!(mode, PasteMode::Continue) && crate::labs::space_after_dictation() {
+            with_space_after(text)
+        } else {
+            text
+        };
         // Paste Last rechecks the app and field it captured, so a new focus
         // never receives an older dictation or capture.
         let focused = || target.is_none_or(|check| check());
