@@ -1685,6 +1685,7 @@ mod tests {
             ("helium", "Helium", Some("net.imput.helium"), true),
             ("helium-browser", "Helium", Some("net.imput.helium"), true),
             ("helium.exe", "Helium", Some("net.imput.helium"), true),
+            ("ardia", "ardia", Some("com.ardia.browser"), true),
             (
                 "com.vivaldi.Vivaldi.helper",
                 "Vivaldi Helper",
