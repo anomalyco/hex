@@ -122,7 +122,9 @@ static inline CGImageRef se_make_redact_patch(CGImageRef base, CGSize shotPx, CG
             uint8_t *buf = (uint8_t *)malloc(area * 3);
             if (buf && src) {
                 for (size_t i = 0; i < area; i++) { buf[i*3]=src[i*4]; buf[i*3+1]=src[i*4+1]; buf[i*3+2]=src[i*4+2]; }
-                se_box_blur_3pass(buf, w, h, 3, rad, fl < 0, fr > imgW, ft < 0, fb > imgH, 255);
+                // Replicate the crop's own edge pixels on every side (fail-closed: never samples
+                // outside the redacted rect, and never pads with white, which haloed dark shots).
+                se_box_blur_3pass(buf, w, h, 3, rad, YES, YES, YES, YES, 0);
                 for (size_t i = 0; i < area; i++) { out[i*4]=buf[i*3]; out[i*4+1]=buf[i*3+1]; out[i*4+2]=buf[i*3+2]; out[i*4+3]=255; }
             }
             free(buf);
@@ -336,7 +338,9 @@ static inline void se_draw_mark_ex(CGContextRef ctx, SeMark *m, CGImageRef base,
         CGFloat op = (CGFloat)(st.opacity > 100 ? 100 : st.opacity) / 100.0;
         if (op <= 0.0 || vr.size.width <= 0.1 || vr.size.height <= 0.1) return;
         CGContextSaveGState(ctx);
-        if (st.color != 0xffffff && st.color != 0x171717) CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
+        // Normal alpha keeps colored highlighters legible on dark screenshots (Multiply
+        // vanished into near-black) while staying translucent over light text.
+        CGContextSetBlendMode(ctx, kCGBlendModeNormal);
         CGContextBeginPath(ctx); se_add_shape_path(ctx, st.shape, vr, sf);
         se_set_fill(ctx, se_rgba(st.color, op)); CGContextFillPath(ctx); CGContextRestoreGState(ctx);
     } else if (m.tool == SE_TOOL_SPOTLIGHT) {

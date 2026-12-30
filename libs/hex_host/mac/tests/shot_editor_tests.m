@@ -406,6 +406,129 @@ static void test_live_redact_over_prior_mark(void) {
     free(px);
 }
 
+// 6b. Smooth redaction clamps to its own crop edges (no white halo on dark, no dark halo on light).
+static void check_smooth_redact_patch(CGImageRef base, CGRect bounds, BOOL dark) {
+    SeStyle st = se_style_default();
+    st.redaction = SE_REDACT_SMOOTH; st.strength = 50;
+    CGImageRef patch = se_make_redact_patch(base, CGSizeMake(CGImageGetWidth(base), CGImageGetHeight(base)),
+                                            bounds, st, 2.0);
+    assert(patch != NULL);
+    size_t pw = CGImageGetWidth(patch), ph = CGImageGetHeight(patch);
+    uint8_t *px = (uint8_t *)calloc(pw * ph * 4, 1);
+    CGContextRef ctx = make_rgba_ctx(pw, ph, px);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)pw, (CGFloat)ph), patch);
+    CGContextRelease(ctx);
+    const size_t pts[8][2] = { {1,1},{pw/2,1},{pw-2,1},{1,ph/2},{pw-2,ph/2},{1,ph-2},{pw/2,ph-2},{pw-2,ph-2} };
+    for (size_t i = 0; i < 8; i++) {
+        const uint8_t *p = px + (pts[i][1] * pw + pts[i][0]) * 4;
+        if (dark) assert(p[0] < 30 && p[1] < 30 && p[2] < 30);
+        else assert(p[0] > 225 && p[1] > 225 && p[2] > 225);
+        assert(p[3] == 255);
+    }
+    free(px); CGImageRelease(patch);
+}
+static void test_smooth_redact_edge_clamp(void) {
+    const size_t w = 200, h = 140;
+    CGImageRef dark = make_solid_image(w, h, 10, 10, 12);
+    CGImageRef light = make_solid_image(w, h, 245, 245, 247);
+    const CGRect rects[] = {
+        CGRectMake(50, 30, 100, 80), CGRectMake(0, 30, 100, 80),
+        CGRectMake(100, 30, 100, 80), CGRectMake(50, 0, 100, 140),
+    };
+    for (size_t i = 0; i < sizeof rects / sizeof *rects; i++) {
+        check_smooth_redact_patch(dark, rects[i], YES);
+        check_smooth_redact_patch(light, rects[i], NO);
+    }
+    // A white band immediately outside the redacted rect must never bleed into the blur.
+    uint8_t *src = (uint8_t *)calloc(w * h * 4, 1);
+    for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x++) {
+        uint8_t *p = src + (y * w + x) * 4;
+        uint8_t v = (x >= 150 && x < 160) ? 255 : 10;
+        p[0] = v; p[1] = v; p[2] = v; p[3] = 255;
+    }
+    CGImageRef banded = se_create_rgba_image(src, (int)w, (int)h); free(src);
+    assert(banded != NULL);
+    check_smooth_redact_patch(banded, CGRectMake(50, 30, 100, 80), YES);
+    CGImageRelease(banded);
+    SeStyle rd = se_style_default(); rd.redaction = SE_REDACT_SMOOTH; rd.strength = 50;
+    SeMark *m = [SeMark markWithTool:SE_TOOL_REDACT from:CGPointMake(50, 30) to:CGPointMake(150, 110) style:rd];
+    const BOOL darks[2] = { YES, NO };
+    for (int i = 0; i < 2; i++) {
+        CGImageRef base = darks[i] ? dark : light;
+        uint8_t *px = (uint8_t *)calloc(w * h * 4, 1);
+        CGContextRef ctx = make_rgba_ctx(w, h, px);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), base);
+        CGContextTranslateCTM(ctx, 0, (CGFloat)h); CGContextScaleCTM(ctx, 1.0, -1.0);
+        se_draw_marks_live(ctx, base, CGSizeMake((CGFloat)w, (CGFloat)h), @[m], nil, -1, 0, 2.0, 1, nil);
+        const uint8_t *p = px + (70 * w + 51) * 4;
+        if (darks[i]) assert(p[0] < 30 && p[1] < 30 && p[2] < 30);
+        else assert(p[0] > 225 && p[1] > 225 && p[2] > 225);
+        CGContextRelease(ctx); free(px);
+        NSData *png = se_export_flattened(base, 2.0, @[m], 0, NO, CGRectZero, NO, NULL);
+        assert(png != nil);
+        CGImageSourceRef isrc = CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL);
+        assert(isrc != NULL);
+        CGImageRef out = CGImageSourceCreateImageAtIndex(isrc, 0, NULL);
+        assert(out != NULL);
+        uint8_t *ep = (uint8_t *)calloc(w * h * 4, 1);
+        CGContextRef ectx = make_rgba_ctx(w, h, ep);
+        CGContextDrawImage(ectx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), out);
+        const uint8_t *q = ep + (70 * w + 51) * 4;
+        if (darks[i]) assert(q[0] < 30 && q[1] < 30 && q[2] < 30);
+        else assert(q[0] > 225 && q[1] > 225 && q[2] > 225);
+        CGContextRelease(ectx); free(ep);
+        CGImageRelease(out); CFRelease(isrc);
+    }
+    CGImageRelease(dark); CGImageRelease(light);
+}
+
+// 6c. Colored highlighters use normal alpha so they stay legible on dark and light shots.
+static void test_highlighter_normal_alpha(void) {
+    const size_t w = 200, h = 120;
+    SeStyle hs = se_style_highlight();
+    hs.shape = SE_SHAPE_RECT;
+    SeMark *m = [SeMark markWithTool:SE_TOOL_HIGHLIGHT from:CGPointMake(40, 30) to:CGPointMake(160, 90) style:hs];
+    CGImageRef dark = make_solid_image(w, h, 10, 10, 12);
+    uint8_t *px = (uint8_t *)calloc(w * h * 4, 1);
+    CGContextRef ctx = make_rgba_ctx(w, h, px);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), dark);
+    CGContextTranslateCTM(ctx, 0, (CGFloat)h); CGContextScaleCTM(ctx, 1.0, -1.0);
+    se_draw_marks_live(ctx, dark, CGSizeMake((CGFloat)w, (CGFloat)h), @[m], nil, -1, 0, 2.0, 1, nil);
+    const uint8_t *c = px + (60 * w + 100) * 4;
+    assert(c[0] > 70 && c[1] > 60 && c[2] < 60);
+    const uint8_t *out = px + (15 * w + 15) * 4;
+    assert(out[0] <= 12 && out[1] <= 12 && out[2] <= 14);
+    CGContextRelease(ctx); free(px);
+    uint8_t *lb = (uint8_t *)calloc(w * h * 4, 1);
+    for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x++) {
+        uint8_t *p = lb + (y * w + x) * 4;
+        BOOL ink = x >= 60 && x < 140 && y >= 40 && y < 80;
+        p[0] = ink ? 0 : 245; p[1] = ink ? 0 : 245; p[2] = ink ? 0 : 247; p[3] = 255;
+    }
+    CGImageRef light = se_create_rgba_image(lb, (int)w, (int)h); free(lb);
+    assert(light != NULL);
+    uint8_t *lpx = (uint8_t *)calloc(w * h * 4, 1);
+    CGContextRef lctx = make_rgba_ctx(w, h, lpx);
+    CGContextDrawImage(lctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), light);
+    CGContextTranslateCTM(lctx, 0, (CGFloat)h); CGContextScaleCTM(lctx, 1.0, -1.0);
+    se_draw_marks_live(lctx, light, CGSizeMake((CGFloat)w, (CGFloat)h), @[m], nil, -1, 0, 2.0, 1, nil);
+    const uint8_t *bg = lpx + (35 * w + 50) * 4;
+    const uint8_t *ink = lpx + (60 * w + 100) * 4;
+    assert(bg[0] > 235 && bg[0] - bg[2] > 60 && bg[0] - bg[1] >= 8);
+    assert(ink[0] > 70 && ink[0] < 145 && ink[0] + 80 < bg[0]);
+    assert(ink[1] < bg[1] - 70);
+    CGContextRelease(lctx); free(lpx); CGImageRelease(light); CGImageRelease(dark);
+    uint8_t *opx = (uint8_t *)calloc(w * h * 4, 1);
+    CGImageRef base = make_solid_image(w, h, 245, 245, 247);
+    CGContextRef octx = make_rgba_ctx(w, h, opx);
+    CGContextDrawImage(octx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), base);
+    CGContextTranslateCTM(octx, 0, (CGFloat)h); CGContextScaleCTM(octx, 1.0, -1.0);
+    se_draw_marks_live(octx, base, CGSizeMake((CGFloat)w, (CGFloat)h), @[m, m], nil, -1, 0, 2.0, 1, nil);
+    const uint8_t *ov = opx + (60 * w + 100) * 4;
+    assert(ov[0] > 230 && ov[2] < 120);
+    CGContextRelease(octx); free(opx); CGImageRelease(base);
+}
+
 // 7. Arrow bend round-trip, curved hit-testing, and arrow/cap icon drawing.
 static void test_arrows(void) {
     CGPoint da = CGPointMake(20.0, 40.0), db = CGPointMake(220.0, 160.0);
@@ -583,6 +706,8 @@ int main(void) {
         test_dpi_clamp_and_export(tmp);
         test_merged_spotlight();
         test_live_redact_over_prior_mark();
+        test_smooth_redact_edge_clamp();
+        test_highlighter_normal_alpha();
         test_arrows();
         test_text_measure_and_clamp();
         test_image_mark();
@@ -590,7 +715,7 @@ int main(void) {
         test_snapshot_scenes();
 
         rm_rf_dir(tmp);
-        printf("ok: shot_editor_tests (panes, layout, zoom_pan, dpi, spotlight, redact, arrows, text, image, c_abi, snapshots)\n");
+        printf("ok: shot_editor_tests (panes, layout, zoom_pan, dpi, spotlight, redact, redact_clamp, highlight, arrows, text, image, c_abi, snapshots)\n");
     }
     return 0;
 }
