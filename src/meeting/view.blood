@@ -306,11 +306,11 @@ priv fn meeting_list_viewport_rect(st: HistoryUiState) -> ui.Rect {
 priv fn meeting_list_viewport_h(st: HistoryUiState) -> f32 { hex_dsp.f32_max(meeting_list_bottom(st) - meeting_list_top(st), 40.0) }
 
 @budget(max_heap_allocs: 0)
-priv fn meeting_visible_row_count(st: HistoryUiState) -> u64 { if st.meetings.search.value.trim().len() > 0 { st.meetings.search_hits.len() } else { st.meetings.items.len() } }
+priv fn meeting_visible_row_count(st: HistoryUiState) -> u64 { if std.text.trim_view(st.meetings.search.value).len() > 0 { st.meetings.search_hits.len() } else { st.meetings.items.len() } }
 
 @budget(max_heap_allocs: 0)
 priv fn meeting_row_starts_day(st: HistoryUiState, idx: u64) -> bool {
-    if st.meetings.search.value.trim().len() > 0 { return false }
+    if std.text.trim_view(st.meetings.search.value).len() > 0 { return false }
     if idx >= st.meetings.items.len() { return false }
     if idx == 0 { return true }
     let d_cur = local_day_index(st.meetings.items[idx].manifest.created_at_ms, st.meetings.items[idx].tz_offset_secs)

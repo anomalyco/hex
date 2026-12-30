@@ -207,7 +207,6 @@ pub fn CompanionAnim.pulse(a: CompanionAnim) -> f32 {
 @budget(max_heap_allocs: 0)
 pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: SettingsSnap) -> bool {
     let guide = st.onboarding.step_stage(dt_s, snap.download, snap.mic_level)
-    let wheel_live = companion_step_wheel_scroll(mut st, dt_s, snap)
     let goal = CompanionAnim.at_rest(snap, st.picker)
     goal.preview_state = Spring { x: st.appearance.state.to_f32(), v: 0.0 }
     let pm = appearance_pill_mode(snap)
@@ -215,10 +214,10 @@ pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: Setting
         st.anim = goal
         st.dirty = true
         let _ = step_gallery(mut st, pm, 1.0)
-        return guide || wheel_live
+        return guide
     }
     let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
-    let live = step_gallery(mut st, pm, dt) || guide || wheel_live
+    let live = step_gallery(mut st, pm, dt) || guide
     let a = st.anim
     if a.cleanup.step(goal.cleanup.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }
     if a.login.step(goal.login.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }

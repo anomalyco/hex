@@ -85,7 +85,7 @@ priv fn hud_mode_name(m: HudMode) -> str {
 /// Overflow-safe decimal `i64` parser (rejects values outside `[i64::MIN, i64::MAX]`).
 @budget(max_heap_allocs: 0)
 priv fn parse_i64_checked(s: str) -> Option<i64> {
-    let t = s.trim()
+    let t = std.text.trim_view(s)
     if t.len() == 0 { return .None }
     let neg = t.byte(0) == '-'
     let start: u64 = if neg { 1 } else { 0 }
@@ -114,7 +114,7 @@ priv fn parse_i64_checked(s: str) -> Option<i64> {
 /// Strict finite decimal `f32` parser.
 @budget(max_heap_allocs: 0)
 priv fn parse_f32_checked(s: str) -> Option<f32> {
-    let t = s.trim()
+    let t = std.text.trim_view(s)
     if t.len() == 0 { return .None }
     let neg = t.byte(0) == '-'
     let start: u64 = if neg { 1 } else { 0 }

@@ -94,3 +94,29 @@ test "page-granularity wheel scales down to nested scroller height" {
     assert slot.ease is .None
     assert std.f32.abs(y - 300.0) < 0.01
 }
+
+test "zero-alloc budget helpers and wheel stepping do not trap on non-empty trimmed strings" {
+    let st = HistoryUiState.new()
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+    st.width = 960.0
+    st.height = 640.0
+    st.tab = WindowTab.Meetings
+    st.meetings.search.value = "  huddle  "
+    assert meeting_visible_row_count(st) == 0
+    assert !meeting_row_starts_day(st, 0)
+    assert meeting_sticky_day(st).0 == -1i64
+    assert meeting_ui_active_index(st.meetings) is .None
+    assert meeting_active_item_index(st) is .None
+    let _ = companion_mtg_list_bounds(st)
+    let _ = companion_detail_nav_active(st)
+    assert blood_capsule_enabled_for(false, " 1 ")
+    assert !blood_capsule_enabled_for(false, " false ")
+    assert parse_i64_checked(" -42 ") == .Some(-42i64)
+    assert parse_f32_checked(" 3.5 ") is .Some(_)
+
+    // Stepping wheel eases alongside step_anim stays outside step_anim's zero-alloc budget.
+    st.tab = WindowTab.General
+    companion_handle_wheel(mut st, snap, ws_ev(-120.0, ui.engine.WHEEL_NOTCH, 1_000_000_000u64))
+    let _ = companion_step_wheel_scroll(mut st, 1.0 / 60.0, snap)
+    let _ = st.step_anim(1.0 / 60.0, snap)
+}

@@ -267,7 +267,7 @@ priv fn draw_scroll_top_edge(mut fb: ui.engine.FrameBuffers, x: f32, y: f32, w: 
 /// when searching, empty, at the top, or before the first in-flow header reaches `vp.y`.
 @budget(max_heap_allocs: 0)
 priv fn meeting_sticky_day(st: HistoryUiState) -> (i64, f32) {
-    if st.meetings.search.value.trim().len() > 0 { return (-1i64, 0.0) }
+    if std.text.trim_view(st.meetings.search.value).len() > 0 { return (-1i64, 0.0) }
     let n = st.meetings.items.len()
     if n == 0 || st.meetings.list_scroll_y <= 0.5 { return (-1i64, 0.0) }
     let vp_y = meeting_list_viewport_rect(st).y
