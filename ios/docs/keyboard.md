@@ -1183,8 +1183,10 @@ its keyboard on a Duo (iOS 27.3): 637, 701, 764.7 and 828.3 pt down the 951 pt s
 and 4 pt short, its keyboard 17 and 7 pt shorter with every row under Apple's. Row 4 stands
 3.3 pt (upright) and 4 pt (turned) above where iOS ends Hex's view, so the rows land on
 Apple's lines counted up from the bottom. Folded, the cover
-screen was measured beside Apple's keyboard on a Duo: its keycaps start 18.5 pt in
-(54.5 px of 1375 at 2.95 px per point), and row 4 stands on row 3's columns: 123
+screen follows Apple's side inset for the running iOS (`KeyboardPosture.coverUsesNarrowInset`):
+6.5 pt in before iOS 27.3 (20 px left, 19 px right of 1398 px at 3x; flush with the 452 pt
+inset platter's edges), and 18.5 pt in from iOS 27.3 (#2334, 54.5 px of 1375 at 2.95 px per
+point), and row 4 stands on row 3's columns: 123
 from the edge to a gap before z, the globe on z (without it, space starts there),
 space up to return, and return from a gap after m to the edge. A Hex key right of
 space takes m's column, where Apple's dictation key is; left of space it follows the

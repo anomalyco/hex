@@ -11,15 +11,19 @@ final class KeyboardLayoutTests: XCTestCase {
     /// (`KeyboardLanguage.systemMajorVersion` exists for this; the before-27 Ukrainian test sets
     /// 26 itself) so the suite does not depend on the runner's runtime.
     private var runningSystemMajorVersion = 0
+    private var runningSystemMinorVersion = 0
 
     override func setUp() {
         super.setUp()
         runningSystemMajorVersion = KeyboardLanguage.systemMajorVersion
+        runningSystemMinorVersion = KeyboardLanguage.systemMinorVersion
         KeyboardLanguage.systemMajorVersion = 27
+        KeyboardLanguage.systemMinorVersion = 2
     }
 
     override func tearDown() {
         KeyboardLanguage.systemMajorVersion = runningSystemMajorVersion
+        KeyboardLanguage.systemMinorVersion = runningSystemMinorVersion
         super.tearDown()
     }
 
@@ -165,9 +169,10 @@ final class KeyboardLayoutTests: XCTestCase {
     /// unfolded screens beside Apple's keyboard in the same field, #3683).
     func testDuoKeysMatchApplesRowsAndEdges() {
         let cases: [(KeyboardLayout, windowInset: CGFloat, pitch: CGFloat, appleEdge: CGFloat)] = [
-            // Folded, Apple's keys start 18.5 pt in from the 466 pt cover screen: Hex's start so
-            // far in too, whether iOS gives the view the whole screen or an inset platter.
-            (KeyboardLayout(width: 452, posture: .cover, windowInset: 7), 7, 56, 18.5),
+            // Folded on iOS 27.2, Apple's keys start 6.5 pt in from the 466 pt cover screen; on
+            // the 452 pt inset platter (7 pt in), Hex's keys run to the view's edge.
+            (KeyboardLayout(width: 466, posture: .cover), 0, 56, 6.5),
+            (KeyboardLayout(width: 452, posture: .cover, windowInset: 7), 7, 56, 6.5),
             (KeyboardLayout(width: 655, posture: .unfoldedTall, windowInset: 7), 7, 63.7, 19),
             (KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75), 75, 55.1, 86),
         ]
