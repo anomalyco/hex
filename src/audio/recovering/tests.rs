@@ -579,6 +579,8 @@ fn failed_startup_retry_keeps_backoff_without_an_open_stream() {
     input.replacement = Some(PendingReplacement {
         receiver,
         voice_isolation_skipped: false,
+        started_at: Instant::now(),
+        warned_slow: false,
     });
     sender.send((3, Err("device unavailable".into()))).unwrap();
 
@@ -626,6 +628,8 @@ fn only_the_listeners_current_input_feeds_hex_microphone() {
     input.replacement = Some(PendingReplacement {
         receiver,
         voice_isolation_skipped: false,
+        started_at: Instant::now(),
+        warned_slow: false,
     });
     sender
         .send((3, Ok(Opened::Input(Box::new(replacement)))))
@@ -649,6 +653,8 @@ fn startup_retry_recovers_metadata_and_audio_without_restarting() {
     input.replacement = Some(PendingReplacement {
         receiver,
         voice_isolation_skipped: false,
+        started_at: Instant::now(),
+        warned_slow: false,
     });
     let (opened, samples) = AudioInput::channel_for_test();
     sender
@@ -705,6 +711,8 @@ fn failed_on_demand_open_does_not_retry_while_idle() {
     input.replacement = Some(PendingReplacement {
         receiver,
         voice_isolation_skipped: false,
+        started_at: Instant::now(),
+        warned_slow: false,
     });
     sender.send((3, Err("device unavailable".into()))).unwrap();
 
@@ -770,6 +778,8 @@ fn audio_service_restart_interrupts_stream_and_recovers() {
     input.replacement = Some(PendingReplacement {
         receiver,
         voice_isolation_skipped: false,
+        started_at: Instant::now(),
+        warned_slow: false,
     });
     let (reopened, samples_after) = AudioInput::channel_for_test();
     sender
@@ -1274,4 +1284,133 @@ fn a_dictation_press_retries_a_stalled_microphone_at_once() {
         RecoveringAudioInputEvent::Reopened
     ));
     assert_eq!(input.recovery.delay, delay);
+}
+
+#[test]
+fn a_fast_startup_open_installs_immediately() {
+    let seen_fallback = Arc::new(Mutex::new(None));
+    let recorded = seen_fallback.clone();
+    let mut input = RecoveringAudioInput::with_opener_for_test(
+        None,
+        || 0,
+        move |request| {
+            *recorded.lock().unwrap() = Some(request.fallback);
+            Ok(Opened::Input(Box::new(named_input("Fast Mic"))))
+        },
+    );
+
+    input.open_initial(Duration::from_secs(5));
+
+    assert_eq!(
+        *seen_fallback.lock().unwrap(),
+        Some(SelectedFallback::Immediate)
+    );
+    assert!(input.is_open());
+    assert!(!input.is_opening());
+    assert!(!input.is_recovering());
+    assert_eq!(input.device_name(), "Fast Mic");
+}
+
+#[test]
+fn a_slow_startup_open_does_not_block_and_installs_once_ready() {
+    let attempts = Arc::new(AtomicU64::new(0));
+    let opener_attempts = attempts.clone();
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let mut input = RecoveringAudioInput::with_opener_for_test(
+        None,
+        || 0,
+        move |_| {
+            opener_attempts.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.try_send(());
+            let _ = release_rx.lock().unwrap().recv();
+            let mut stream = named_input("Late Mic");
+            stream.voice_path = VoicePath::VoiceProcessing;
+            Ok(Opened::Input(Box::new(stream)))
+        },
+    );
+    input.voice_isolation = VoiceIsolation::from_enabled(true);
+
+    input.open_initial(Duration::from_millis(20));
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("startup open worker started");
+
+    assert!(!input.is_open());
+    assert!(input.is_opening());
+    assert!(input.is_recovering());
+    assert!(!input.voice_isolation.is_fallback());
+    assert!(input.take_failure().is_some());
+
+    // Retries, explicit open requests, and capture cancels keep the single
+    // in-flight worker instead of spawning more stuck threads.
+    input.retry_now();
+    input.request_open();
+    input.cancel_open();
+    assert!(matches!(
+        input.recv_timeout(Duration::ZERO, true),
+        RecoveringAudioInputEvent::Timeout
+    ));
+    assert!(input.is_opening());
+    assert!(input.is_recovering());
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    release_tx.send(()).unwrap();
+    assert!(matches!(
+        settle(&mut input, true),
+        RecoveringAudioInputEvent::Reopened
+    ));
+    assert!(input.is_open());
+    assert!(!input.is_opening());
+    assert!(!input.is_recovering());
+    assert_eq!(input.device_name(), "Late Mic");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_slow_startup_open_that_later_fails_enters_backed_off_retry() {
+    let attempts = Arc::new(AtomicU64::new(0));
+    let opener_attempts = attempts.clone();
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let mut input = RecoveringAudioInput::with_opener_for_test(
+        None,
+        || 0,
+        move |_| {
+            let attempt = opener_attempts.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                let _ = started_tx.try_send(());
+                let _ = release_rx.lock().unwrap().recv();
+                return Err(eyre!("audio daemon stalled"));
+            }
+            Ok(Opened::Input(Box::new(named_input("Recovered Mic"))))
+        },
+    );
+
+    input.open_initial(Duration::from_millis(20));
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("startup open worker started");
+    assert!(input.is_opening());
+    assert!(input.is_recovering());
+
+    release_tx.send(()).unwrap();
+    assert!(matches!(
+        settle(&mut input, true),
+        RecoveringAudioInputEvent::Timeout
+    ));
+    assert!(!input.is_opening());
+    assert!(input.is_recovering());
+    assert!(!input.recovery.should_attempt(Instant::now()));
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+
+    input.retry_now();
+    assert!(matches!(
+        settle(&mut input, true),
+        RecoveringAudioInputEvent::Reopened
+    ));
+    assert_eq!(input.device_name(), "Recovered Mic");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
