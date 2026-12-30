@@ -42,9 +42,8 @@
                   (960 px and taller). --switch-foot is where the switch ends, from the window's top (it is
                   lower on a wide window than on a phone, where it is in the top row).
    --hero-top     from the foot of the header to the head's ink: half a rem and three tenths of the spare height,
-                  and never less than the clear space asks (--hero-top-least). Both pages' heads start there,
-                  so they stand at one place across the switch. (src/styles.css shares out the rest of the
-                  spare height exactly, between the gaps under the head.)
+                  and never less than the clear space asks (--hero-top-least). Meetings adds room above its
+                  head when there is space below the button.
    --hero-air     the most the gap under the head may take (on the home page, with the gap between the key and the
                   words where the key stands over them): it stops growing there, and on a taller window what
                   follows comes directly. 36 px on a wide window (what a desktop has at 1304 x 871), more as the
@@ -117,9 +116,8 @@
      --hero-air). --line-content mirrors .hero__copy's --copy-content there (the line, its foot and a two-line
      paragraph); where the paragraph takes three lines (39rem and narrower) --line-extra adds the third.
      --hero-cap-top is the visible top of the Dictation headline's first-line capitals ("S" of "Speak."): the line
-     box's top, plus the key's 3.4375 units to the line's middle, less 0.373 em of the headline's type. The Meetings
-     headline puts its own first-line cap top there (0.115 of its type under its line box's top, in its 0.98 line),
-     so the two headlines sit on one cap line wherever the key is in the line. */
+     box's top, plus the key's 3.4375 units to the line's middle, less 0.373 em of the headline's type. Meetings
+     uses this as the starting position for its headline before distributing the spare height. */
   --hero-copy-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top) + var(--head-room) * 0.625 + 0.5rem);
   --line-content: calc(
     var(--line-k) * 6.875 + max(0.25rem, calc(var(--line-f) * 0.963 - var(--line-k) * 3.4375)) +
@@ -185,12 +183,8 @@
   }
 }
 
-/* The Meetings page (its stage is one window high): its head is the Dictation head's size (--head-room) and starts
-   where the Dictation head starts. Where the Dictation key is in the line, the spacer before its headline puts the
-   first-line cap top on --hero-cap-top; on a phone the spacer takes the spare height between head and headline, up to
-   --hero-air. Its headline, its paragraph and its button keep their own steps, and what is spare beyond that is under
-   the button, at the stage's foot. (Its own style.css puts the headline by the Dictation headline's old place, which
-   this replaces.) */
+/* Meetings shares Dictation's head size and uses its headline as a starting point. The stage is
+   one window high, so keep room below Start call before adding space above the head. */
 html main#page.page {
   --d-ink-top: calc(clamp(1.5rem, 4vh, 2.75rem) + 2rem + var(--hero-top) + 1px);
   /* (Its head's box is 0.664 of the Dictation head's box wide: then the two heads' ink is one height, to a
@@ -201,6 +195,7 @@ html main#page.page {
 
 html #page > .hero {
   padding-bottom: max(3rem, var(--hero-foot));
+  --meet-gap: calc(var(--meet-h1-top) - (var(--d-ink-top) + var(--bean) * 0.9825 - 0.55px));
 }
 
 html #page > .hero > .hero__bean {
@@ -208,11 +203,8 @@ html #page > .hero > .hero__bean {
 }
 
 html #page > .hero::before {
-  /* The Meetings headline's first-line cap top stands level with the Dictation headline's (--hero-cap-top): the
-     spacer takes the height that puts the h1 there, between the head and the headline. (On a phone, where the key
-     stands over the words, it keeps its flexible share, above.) */
   flex: 0 0 auto;
-  height: calc(var(--meet-h1-top) - (var(--d-ink-top) + var(--bean) * 0.9825 - 0.55px));
+  height: var(--meet-gap);
   order: 1;
   content: "";
 }
@@ -236,6 +228,21 @@ html #page > .hero::before {
     flex: 1 0 2rem;
     height: auto;
     max-height: calc(1rem + var(--hero-air) - (var(--head-room) - var(--head-base)) * 0.4 - var(--meet-head-shift));
+  }
+}
+
+/* On desktop, lower the whole hero by up to 28px. Let the head sit up to 24px closer
+   to the headline, using only the space above the 1rem minimum gap. */
+@media (width > 40rem) {
+  html #page > .hero::after {
+    content: "";
+    order: -1;
+    flex: 1 0 0px;
+    max-height: 28px;
+  }
+  html #page > .hero > .hero__bean {
+    position: relative;
+    top: clamp(0px, var(--meet-gap) - 1rem, 24px);
   }
 }
 
