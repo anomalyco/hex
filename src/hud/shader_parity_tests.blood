@@ -156,6 +156,53 @@ priv fn sp_assert_same_map(a_label: str, a: Map<str, u64>, b_label: str, b: Map<
     ""
 }
 
+/// Verifies that Hex's spliced Metal `glyph_vs` assigns every field of upstream `struct GlyphVOut`
+/// (MSL leaves unassigned vertex outputs undefined; missing `uv_rect` blanks color emoji, #4888).
+priv fn sp_check_msl_glyph_vout(base: str, hud: str) -> str {
+    let s_hdr = "struct GlyphVOut {"
+    let s_at: u64 = try { base.find(s_hdr)? } catch { NotFound => return "missing struct GlyphVOut" }
+    let s_rest = base[(s_at + s_hdr.len())..base.len()]
+    let s_end: u64 = try { s_rest.find("};")? } catch { NotFound => return "unterminated struct GlyphVOut" }
+    let s_body = s_rest[0..s_end]
+
+    let v_hdr = "vertex GlyphVOut glyph_vs("
+    let v_at: u64 = try { hud.find(v_hdr)? } catch { NotFound => return "missing glyph_vs" }
+    let v_rest = hud[v_at..hud.len()]
+    let v_end: u64 = try { v_rest.find("return out;")? } catch { NotFound => return "missing return out in glyph_vs" }
+    let v_body = v_rest[0..v_end]
+
+    let count: u64 = 0
+    for line in s_body.lines() {
+        let code = sp_strip_line_comment(line).trim()
+        if code.is_empty() || !code.ends_with(";") {
+            continue
+        }
+        let n = code.len()
+        let i: u64 = 0
+        while i < n && sp_is_ident_byte(code.byte(i)) {
+            i += 1
+        }
+        while i < n && (code.byte(i) == ' ' || code.byte(i) == '\t') {
+            i += 1
+        }
+        let start = i
+        while i < n && sp_is_ident_byte(code.byte(i)) {
+            i += 1
+        }
+        if i == start {
+            return "unparsed GlyphVOut field: ${code}"
+        }
+        let field = code[start..i]
+        if !v_body.contains("out.${field} =") {
+            return "glyph_vs missing assignment to out.${field}"
+        }
+        count += 1
+    }
+    if count < 9 {
+        return "expected >= 9 GlyphVOut fields, parsed ${count}"
+    }
+    ""
+}
 priv fn sp_run_xcrun(move args: Vec<str>, timeout_ns: u64) -> Result<std.sys.Output, str>
     needs { std.sys.Process }
 {
@@ -380,6 +427,11 @@ test "shader parity: shader line budgets, CRLF-safe splicing, and real spliced l
         let base = std.sys.Fs.read_text("pkg/ui/mac/shaders.metal.inc")?
         let raw_hud = std.sys.Fs.read_text("shaders/hex_hud.metal")?
         let lf_hud = raw_hud.replace("\r\n", "\n")
+        let gv_err = sp_check_msl_glyph_vout(base, lf_hud)
+        if !gv_err.is_empty() {
+            std.sys.Stdio.eprintln(gv_err)
+        }
+        assert gv_err == ""
         let crlf_hud = lf_hud.replace("\n", "\r\n")
         assert sp_count_lines(crlf_hud) == sp_count_lines(lf_hud)
         let .Some(crlf_spliced) = splice_hud_msl(base, crlf_hud, msl_clip_rect_abi(types, base)) else {

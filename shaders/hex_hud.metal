@@ -510,6 +510,7 @@ vertex GlyphVOut glyph_vs(
     out.clip_ix = g.clip_ix;
     out.frac = frac;
     out.size = sz;
+    out.uv_rect = float4(uv0, uvs);
     return out;
 }
 
