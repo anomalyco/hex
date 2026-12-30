@@ -109,7 +109,7 @@ $(cache)/updater_host_tests: $(mac)/tests/updater_host_tests.m $(mac)/runtime_ma
 $(cache)/jsc_host_tests: $(mac)/tests/jsc_host_tests.m $(mac)/jsc_mac.m $(mac)/jsc_runtime_js.h $(mac)/jsc_trust_io.h $(mac)/hex_host.h | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/jsc_host_tests.m $(mac)/jsc_mac.m -framework Foundation -framework JavaScriptCore -o $@
 
-$(cache)/screen_rec_tests: $(mac)/tests/screen_rec_tests.m $(mac)/tests/screen_rec_layers_tests.h $(mac)/screen_rec_mac.m $(mac)/screen_rec_audio_level.h $(mac)/screen_rec_stream.h $(mac)/screen_rec_effects.h $(mac)/rec_layer_types.h $(mac)/rec_partial_path.h $(mac)/screen_self_filter.h $(mac)/overlay_sharing_mac.m $(mac)/hex_host.h | $(cache)
+$(cache)/screen_rec_tests: $(mac)/tests/screen_rec_tests.m $(mac)/tests/screen_rec_layers_tests.h $(mac)/tests/rec_area_frame_tests.h $(mac)/screen_rec_mac.m $(mac)/rec_area_frame.h $(mac)/screen_rec_audio_level.h $(mac)/screen_rec_stream.h $(mac)/screen_rec_effects.h $(mac)/rec_layer_types.h $(mac)/rec_partial_path.h $(mac)/screen_self_filter.h $(mac)/overlay_sharing_mac.m $(mac)/hex_host.h $(glass) | $(cache)
 	clang $(flags) -mmacosx-version-min=15.0 $(mac)/tests/screen_rec_tests.m $(mac)/overlay_sharing_mac.m -framework AppKit -framework AVFoundation -framework Carbon -framework CoreAudio -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework Foundation -framework ScreenCaptureKit -o $@
 
 $(cache)/symbolic_hotkeys_tests: $(mac)/tests/symbolic_hotkeys_tests.m $(mac)/symbolic_hotkeys_mac.m $(mac)/hex_host.h | $(cache)

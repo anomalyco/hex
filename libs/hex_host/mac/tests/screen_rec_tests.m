@@ -665,6 +665,7 @@ static void test_audio_append_failure_marks_finished_once(void) {
 }
 
 #import "screen_rec_layers_tests.h"
+#import "rec_area_frame_tests.h"
 
 int main(void) {
     @autoreleasepool {
@@ -679,7 +680,11 @@ int main(void) {
         test_sck_exclusion_predicate();
         test_cam_span_norm_and_coalescing();
         test_sidecar_v2_strokes_pause_and_roundtrip();
-        printf("screen_rec_tests: 11/11 passed\n");
+        test_raf_local_hole_geometry();
+        test_raf_shade_rects();
+        test_raf_draw_frame();
+        test_raf_panel_exclusion_and_lifecycle();
+        printf("screen_rec_tests: 15/15 passed\n");
     }
     return 0;
 }

@@ -76,6 +76,13 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
         }
         if (!display) { hex_rec_set_error("Target display not found", NO); [self abortStartupWithFailed:YES]; return; }
         _captureRect = hasSourceRect ? CGRectOffset(localRect, display.frame.origin.x, display.frame.origin.y) : display.frame;
+        if (_mode == 2) {
+            BOOL showFrame = NO;
+            pthread_mutex_lock(&g_rec_mu);
+            showFrame = (g_rec == self && g_state == HEX_REC_STARTING && !g_cancel_latched && !_finishInitiated);
+            pthread_mutex_unlock(&g_rec_mu);
+            if (showFrame) raf_show(display.displayID, _captureRect);
+        }
         NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
         BOOL showOverlays = hg_overlay_show_in_recordings();
         for (SCWindow *win in content.windows) {
@@ -535,6 +542,7 @@ static CMSampleBufferRef hex_rec_copy_shifted_buffer(CMSampleBufferRef sbuf, dou
             if (active) hex_state_set_locked(HEX_REC_STOPPING);
             pthread_mutex_unlock(&g_rec_mu);
             if (!active) return;
+            raf_hide();
             if (!keep->_stream) { [keep abortStartupWithFailed:YES]; return; }
             if (keep->_startCompleted) [keep stopCaptureNowOnCtrl];
         }
