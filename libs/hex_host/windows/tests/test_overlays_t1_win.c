@@ -739,6 +739,22 @@ static void run_live_show(int ms) {
     (void)hex_mac_meeting_capsule_close();
 }
 
+static void test_glass_binddc_cache(void) {
+    HgGfx g = { 0 }; HgSurface s = { 0 };
+    CHECK(hg_surf_ensure(&s, 64, 32) && s.id != 0u);
+    CHECK(hg_gfx_begin(&g, &s, 96.0f) && hg_gfx_end(&g) && g.bind_count == 1u);
+    CHECK(hg_gfx_begin(&g, &s, 96.0f) && hg_gfx_end(&g) && g.bind_count == 1u);
+    // Free + recreate at the same size must re-bind even if GDI reuses HDC/HBITMAP handles.
+    hg_surf_free(&s);
+    CHECK(hg_surf_ensure(&s, 64, 32));
+    CHECK(hg_gfx_begin(&g, &s, 96.0f) && hg_gfx_end(&g) && g.bind_count == 2u);
+    // Resize and render-target drop must each re-bind.
+    CHECK(hg_surf_ensure(&s, 80, 32));
+    CHECK(hg_gfx_begin(&g, &s, 96.0f) && hg_gfx_end(&g) && g.bind_count == 3u);
+    hg_gfx_drop_rt(&g);
+    CHECK(hg_gfx_begin(&g, &s, 96.0f) && hg_gfx_end(&g) && g.bind_count == 4u);
+    hg_surf_free(&s); hg_gfx_free(&g);
+}
 int main(int argc, char **argv) {
     (void)SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HRESULT chr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -750,6 +766,7 @@ int main(int argc, char **argv) {
     if (live_ms > 0) { run_live_show(live_ms); if (SUCCEEDED(chr)) CoUninitialize(); return 0; }
     test_glass_helpers();
     test_glass_fmt_cache();
+    test_glass_binddc_cache();
     test_paste_picker_contract();
     test_meeting_capsule_contract();
     test_meeting_capsule_bg_cache();

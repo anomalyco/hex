@@ -146,10 +146,12 @@ typedef struct {
     HgCom *d2d, *dw, *rt, *brush, *round_stroke, *tnum;
     const wchar_t *ui_font, *icon_font;
     bool in_draw;
-    uint32_t rt_gen, fmt_next;
+    uint32_t rt_gen, fmt_next, bound_rt_gen, bind_count;
+    HDC bound_dc; HBITMAP bound_bmp; int bound_w, bound_h;
+    uint64_t bound_id; uintptr_t bound_tag;
     HgFmtSlot fmts[HG_FMT_CACHE_CAP];
 } HgGfx;
-typedef struct { HDC dc; HBITMAP bmp, old_bmp; uint8_t *bits; int w, h; } HgSurface;
+typedef struct { HDC dc; HBITMAP bmp, old_bmp; uint8_t *bits; int w, h; uint64_t id; uintptr_t id_tag; } HgSurface;
 
 static inline uint32_t hg_f32_bits(float v) {
     uint32_t b = 0;
@@ -163,6 +165,7 @@ static inline bool hg_has_font(HgCom *fc, const wchar_t *name) {
 static inline void hg_gfx_drop_rt(HgGfx *g) {
     hg_rel(&g->brush);
     hg_rel(&g->rt);
+    g->bound_id = 0u; g->bound_dc = NULL; g->bound_bmp = NULL;
     g->rt_gen++;
 }
 static inline bool hg_gfx_ensure(HgGfx *g) {
@@ -220,16 +223,26 @@ static inline bool hg_surf_ensure(HgSurface *s, int w, int h) {
     void *bits = NULL;
     HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
     if (!bmp || !bits) { if (bmp) DeleteObject(bmp); DeleteDC(dc); return false; }
-    *s = (HgSurface){ dc, bmp, (HBITMAP)SelectObject(dc, bmp), (uint8_t *)bits, w, h };
+    static volatile LONG64 s_seq = 0;
+    uint64_t id = (uint64_t)InterlockedIncrement64(&s_seq);
+    *s = (HgSurface){ dc, bmp, (HBITMAP)SelectObject(dc, bmp), (uint8_t *)bits, w, h, id, (uintptr_t)&s_seq };
     return true;
 }
 static inline void hg_set_transform(HgGfx *g, const HgMat *m) { HG_CALL(g->rt, 30, void, (HgCom *, const HgMat *))(g->rt, m); }
 static inline bool hg_gfx_begin(HgGfx *g, HgSurface *s, float dpi) {
     if (!s || !s->dc || !hg_gfx_ensure(g)) return false;
-    RECT rc = { 0, 0, s->w, s->h };
-    if (FAILED(HG_CALL(g->rt, 57, HRESULT, (HgCom *, HDC, const RECT *))(g->rt, s->dc, &rc))) {
-        hg_gfx_drop_rt(g);
-        if (!hg_gfx_ensure(g) || FAILED(HG_CALL(g->rt, 57, HRESULT, (HgCom *, HDC, const RECT *))(g->rt, s->dc, &rc))) return false;
+    bool same = s->id != 0u && g->bound_id == s->id && g->bound_tag == s->id_tag &&
+                g->bound_dc == s->dc && g->bound_bmp == s->bmp &&
+                g->bound_w == s->w && g->bound_h == s->h && g->bound_rt_gen == g->rt_gen;
+    if (!same) {
+        RECT rc = { 0, 0, s->w, s->h };
+        if (FAILED(HG_CALL(g->rt, 57, HRESULT, (HgCom *, HDC, const RECT *))(g->rt, s->dc, &rc))) {
+            hg_gfx_drop_rt(g);
+            if (!hg_gfx_ensure(g) || FAILED(HG_CALL(g->rt, 57, HRESULT, (HgCom *, HDC, const RECT *))(g->rt, s->dc, &rc))) return false;
+        }
+        g->bound_dc = s->dc; g->bound_bmp = s->bmp; g->bound_w = s->w; g->bound_h = s->h;
+        g->bound_id = s->id; g->bound_tag = s->id_tag; g->bound_rt_gen = g->rt_gen;
+        g->bind_count++;
     }
     HG_CALL(g->rt, 51, void, (HgCom *, float, float))(g->rt, dpi, dpi);
     HG_CALL(g->rt, 48, void, (HgCom *))(g->rt);
@@ -245,8 +258,8 @@ static inline bool hg_gfx_end(HgGfx *g) {
     if (!g->in_draw || !g->rt) return false;
     g->in_draw = false;
     HRESULT hr = HG_CALL(g->rt, 49, HRESULT, (HgCom *, UINT64 *, UINT64 *))(g->rt, NULL, NULL);
-    if (hr == HG_D2DERR_RECREATE) { hg_gfx_drop_rt(g); return false; }
-    return SUCCEEDED(hr);
+    if (FAILED(hr)) { g->bound_id = 0u; if (hr == HG_D2DERR_RECREATE) hg_gfx_drop_rt(g); return false; }
+    return true;
 }
 
 // ---- Drawing primitives ----
