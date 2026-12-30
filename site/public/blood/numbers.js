@@ -3,7 +3,7 @@
 // and opening the page on localhost lists any spot where the two disagree.
 
 export const release = {
-  version: "4.0.0-beta.29",
+  version: "4.0.0-beta.30",
   baseline: "Rust Hex 3.9.1 / dev-2388",
 }
 
@@ -25,7 +25,7 @@ export const pairs = {
 
 const RELEASE_BASE = "https://anoma.ly/release/hex/desktop/beta"
 
-// Direct beta-channel downloads (decimal MB from 4.0.0-beta.29 beta.json).
+// Direct beta-channel downloads (decimal MB from 4.0.0-beta.30 beta.json).
 export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
@@ -37,33 +37,33 @@ export const downloads = {
     url: `${RELEASE_BASE}/windows-x64-zip`,
     label: "Download for Windows",
     meta: "Windows 10/11 · x64",
-    sizeMb: 26.1,
+    sizeMb: 26.2,
   },
   "linux-x64-deb": {
     url: `${RELEASE_BASE}/linux-x64-deb`,
     label: "Download for Linux",
     meta: "Linux x64 · .deb",
-    sizeMb: 11.2,
+    sizeMb: 11.3,
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-x64-deb && sudo apt install /tmp/hex.deb`,
   },
   "linux-x64-tar": {
     url: `${RELEASE_BASE}/linux-x64-tar`,
     label: "Download for Linux",
     meta: "Linux x64 · .tar.gz",
-    sizeMb: 14.1,
+    sizeMb: 14.2,
   },
   "linux-arm64-deb": {
     url: `${RELEASE_BASE}/linux-arm64-deb`,
     label: "Download for Linux",
     meta: "Linux arm64 · .deb",
-    sizeMb: 10.8,
+    sizeMb: 10.9,
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-arm64-deb && sudo apt install /tmp/hex.deb`,
   },
   "linux-arm64-tar": {
     url: `${RELEASE_BASE}/linux-arm64-tar`,
     label: "Download for Linux",
     meta: "Linux arm64 · .tar.gz",
-    sizeMb: 13.5,
+    sizeMb: 13.6,
   },
 }
 
