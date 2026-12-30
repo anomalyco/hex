@@ -140,6 +140,7 @@ priv struct LiveRuntime {
     updater: UpdaterRuntime = UpdaterRuntime {}
     scripting: ScriptingRuntime = ScriptingRuntime {}
     status: u64
+    hotkey_handle: u64 = 0
     menu: LiveStatusState
     running: bool = true
     quit_requested: bool = false
@@ -170,6 +171,17 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     if std.os.windows() { let _ = host_bundle_executable_path() }
     let ctl: u64 = match acquire_live_ctl_socket(sock_path) { .Ok(ch) => ch, .Err(code) => return code }
     defer { host_ctl_close(ctl) }
+    let log_dir = path_dirname(db_path)
+    if log_dir.len() > 0 {
+        let _ = try {
+            std.sys.Fs.make_dir_all(log_dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let log_pid = host_redirect_stderr_if_null(path_join(log_dir, "stderr.log"))
+        if log_pid != 0 {
+            std.sys.Stdio.eprintln("[blood-hex] start version=${host_app_version()} pid=${log_pid}")
+        }
+    }
     let db = try {
         history_open(db_path)?
     } catch {
@@ -294,6 +306,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         modes: init_live_modes(mut db),
         local_api: init_live_local_api(db_path),
         status,
+        hotkey_handle: hk,
         menu: LiveStatusState.new(),
     }
     init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
@@ -370,6 +383,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         let is_act = app.machine.is_active()
         let hts = ensure_hotkey_running(HotkeyTapState { handle: hk, swallow_active: last_hk_active }, mut app.settings, pre_ns, is_act)
         hk = hts.handle
+        app.hotkey_handle = hk
         last_hk_active = hts.swallow_active
         if app.hud.preview_sync_pending && !is_act {
             app.hud.preview_sync_pending = false
@@ -624,6 +638,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         qa_flush_dismiss_hint(mut app, mut db)
         flush_capture_intro_seen(mut app, mut db)
         step_live_rec_editor(mut app)
+        if cap_take_error_log(mut app.capture) is .Some(cerr) { std.sys.Stdio.eprintln("[blood-hex] capture_err: ${cerr}") }
         if cap_take_delivery_error_cue(mut app.capture) { let _ = app.settings.sfx.play(.Error) }
         step_blood_shot_editor(mut app, cap_now_ms)
         step_native_shot_editor(mut app, cap_now_ms)
@@ -703,6 +718,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     media_guard_on_stop(mut app.media, app.settings.silent_gate, host_now_ns())
     host_muffle_teardown()
     host_play_stop()
+    app.hotkey_handle = 0
     host_hotkey_stop(hk)
     if app.history_open {
         let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)

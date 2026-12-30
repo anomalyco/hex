@@ -323,6 +323,10 @@ priv fn host_hotkey_trusted() -> bool needs { hex_host.HotkeyHost } {
     hex_host.HotkeyHost.trusted() == 1
 }
 
+priv fn host_hotkey_listen_access() -> bool needs { hex_host.HotkeyHost } {
+    hex_host.HotkeyHost.listen_access() == 1
+}
+
 priv fn host_hotkey_is_active(h: u64) -> bool needs { hex_host.HotkeyHost } {
     h != 0 && hex_host.HotkeyHost.is_active(h) == 1
 }

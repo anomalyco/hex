@@ -5,6 +5,7 @@ namespace hex
 
 priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex_host.StatusHost } {
     app.capture.last_error = msg.clone()
+    app.capture.error_log_pending = true
     app.history.status_note = msg.clone()
     app.history.dirty = true
     if show_toast {
@@ -130,7 +131,7 @@ priv fn cap_ensure_capture_ready(mut app: LiveRuntime, picker: CapturePicker) ->
         if !picker.in_memory { let _ = host_screen_cap_request_auth() }
         let msg = if std.os.macos() { "Grant Screen Recording in System Settings to capture." } else if std.os.windows() { "Allow screen capture in Windows Settings to capture." } else { "Screen capture needs grim (Wayland) or maim/scrot (X11), and overlays are not yet supported on Linux." }
         app.history.captures.screen_rec_missing = true
-        cap_report_error(mut app, msg, false)
+        cap_report_error(mut app, msg, !picker.in_memory)
         return false
     }
     true
@@ -195,7 +196,7 @@ priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode
     // Hide the toolbar while recording or annotating so the picker cannot switch into Record.
     let hide_toolbar = launch is .Direct || rec_busy || annot_busy
     if !cap_open_picker_with(mut app.capture, mode, hide_toolbar, mut picker) {
-        cap_report_error(mut app, "Could not open screen picker.", false)
+        cap_report_error(mut app, "Could not open screen picker.", !picker.in_memory)
         return false
     }
     true
@@ -358,7 +359,8 @@ priv fn cap_apply_picker_result_with(
 ) -> bool needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
     let (st, m_code, tid, x, y, w, h, flags, timer_word) = polled
     let rec_busy = cap_phase_rec_active(app.capture.phase)
-    if st == 2 {
+    if st == 2 || st == 3 {
+        let was_picking = app.capture.still_picking || app.capture.phase is .Picking
         if app.capture.still_picking {
             app.capture.still_picking = false
         } else if app.capture.phase is .Picking {
@@ -369,6 +371,7 @@ priv fn cap_apply_picker_result_with(
             }
             app.capture.phase = .Idle
         }
+        if st == 3 && was_picking { cap_report_error(mut app, "Could not open screen picker.", !picker.in_memory) }
         return false
     }
     if st != 1 { return false }

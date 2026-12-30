@@ -499,3 +499,9 @@ pub fn linux_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u
 @target(os: "linux")
 @export("hex_mac_sym_hotkeys_restore")
 pub fn linux_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hotkey_listen_access")
+pub fn linux_hotkey_listen_access() -> u64 {
+    provide { HotkeyHost } { HotkeyHost.trusted() }
+}

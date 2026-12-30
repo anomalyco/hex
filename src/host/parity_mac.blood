@@ -94,6 +94,13 @@ priv fn host_chmod_private(path: str, is_dir: bool) -> bool needs { hex_host.Sta
     hex_host.StatusHost.chmod_private(pb.view_of(), if is_dir { 1u64 } else { 0u64 }) != 0
 }
 
+/// Redirects `stderr` to `path` (0600, rotating `> 2 MiB` to `.1`) only when it is `/dev/null` or closed.
+/// Returns the current PID when redirected, or `0` when left untouched.
+priv fn host_redirect_stderr_if_null(path: str) -> u64 needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(path)
+    hex_host.StatusHost.redirect_stderr_if_null(pb.view_of())
+}
+
 priv fn host_realpath(path: str) -> Option<str> needs { hex_host.StatusHost } {
     provide { Arena } {
         let pb = std.bytes.of_str(path)

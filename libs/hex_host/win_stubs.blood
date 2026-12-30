@@ -232,3 +232,13 @@ pub fn win_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u8]
 @target(os: "windows")
 @export("hex_mac_sym_hotkeys_restore")
 pub fn win_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }
+
+// ---- POSIX stderr redirect & raw Input Monitoring preflight ----
+
+@target(os: "windows")
+@export("hex_mac_redirect_stderr_if_null")
+pub fn win_redirect_stderr_if_null(_path: [u8]) -> u64 { 0 }
+
+@target(os: "windows")
+@export("hex_mac_hotkey_listen_access")
+pub fn win_hotkey_listen_access() -> u64 { 1 }
