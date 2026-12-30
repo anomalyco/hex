@@ -5,13 +5,70 @@
 #import <math.h>
 #import <stdint.h>
 #import <stdio.h>
+#import <stdlib.h>
 #import <string.h>
+#import <ImageIO/ImageIO.h>
 
 static uint64_t g_wake_count = 0;
 void hex_mac_wake_ui(void) { g_wake_count++; }
 
 #define HEX_PARITY_SNAPSHOT 1
 #import "rec_editor_mac.m"
+
+static NSEvent *re_mouse_event(NSEventType type, NSPoint pt) {
+    return [NSEvent mouseEventWithType:type location:pt modifierFlags:0 timestamp:0
+                          windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1.0f];
+}
+
+static NSEvent *re_key_event(NSString *chars, unsigned short keyCode) {
+    return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                        windowNumber:0 context:nil characters:chars charactersIgnoringModifiers:chars
+                          isARepeat:NO keyCode:keyCode];
+}
+
+static NSBitmapImageRep *re_render_view(NSView *v, BOOL dark) {
+    NSSize sz = v.bounds.size;
+    NSInteger pw = (NSInteger)llround(sz.width * 2.0);
+    NSInteger ph = (NSInteger)llround(sz.height * 2.0);
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:pw pixelsHigh:ph bitsPerSample:8
+        samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace
+        bitmapFormat:0 bytesPerRow:0 bitsPerPixel:0];
+    assert(rep != nil);
+    rep.size = sz;
+    NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+    assert(gc != nil);
+    [NSGraphicsContext saveGraphicsState];
+    CGContextRef ctx = gc.CGContext;
+    if (v.isFlipped) {
+        CGContextTranslateCTM(ctx, 0.0, sz.height);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+    }
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:v.isFlipped]];
+    NSAppearance *app = v.appearance ?: [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+    [app performAsCurrentDrawingAppearance:^{
+        [v viewWillDraw];
+        [v drawRect:v.bounds];
+    }];
+    [NSGraphicsContext restoreGraphicsState];
+    return rep;
+}
+
+static void re_write_png(CGImageRef img, NSString *path, double dpi) {
+    assert(img != NULL && path.length > 0);
+    NSMutableData *data = [NSMutableData data];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)data, (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
+    assert(dst != NULL);
+    NSDictionary *props = @{
+        (__bridge NSString *)kCGImagePropertyDPIWidth: @(dpi),
+        (__bridge NSString *)kCGImagePropertyDPIHeight: @(dpi),
+    };
+    CGImageDestinationAddImage(dst, img, (__bridge CFDictionaryRef)props);
+    assert(CGImageDestinationFinalize(dst));
+    CFRelease(dst);
+    assert([data writeToFile:path atomically:YES]);
+}
 
 static void test_parse_and_filter_sessions(void) {
     @autoreleasepool {
@@ -450,6 +507,237 @@ static void test_layers_v1_v2_sidecar_and_popover(void) {
     }
 }
 
+static void test_fmt_clock_and_rate(void) {
+    @autoreleasepool {
+        assert([re_fmt_clock(8.596) isEqualToString:@"0:08.60"]);
+        assert([re_fmt_clock(8.594) isEqualToString:@"0:08.59"]);
+        assert([re_fmt_clock(59.996) isEqualToString:@"1:00.00"]);
+        assert([re_fmt_clock(0.0) isEqualToString:@"0:00.00"]);
+        assert([re_fmt_clock(-1.0) isEqualToString:@"0:00.00"]);
+        assert([re_fmt_rate(0.25) isEqualToString:@"0.25×"]);
+        assert([re_fmt_rate(0.5) isEqualToString:@"0.5×"]);
+        assert([re_fmt_rate(1.0) isEqualToString:@"1×"]);
+        assert([re_fmt_rate(1.5) isEqualToString:@"1.5×"]);
+    }
+}
+
+static void test_renamed_and_exported_events(void) {
+    @autoreleasepool {
+        uint8_t buf[512];
+        uint64_t n = 0;
+        re_send_queue_clear();
+
+        // Reject empty paths and delimiter injection in either path.
+        assert(!re_send_queue_renamed(@"", @"/tmp/b.mp4"));
+        assert(!re_send_queue_renamed(@"/tmp/a.mp4", @""));
+        assert(!re_send_queue_renamed(@"/tmp/a\tb.mp4", @"/tmp/c.mp4"));
+        assert(!re_send_queue_renamed(@"/tmp/a.mp4", @"/tmp/c\nd.mp4"));
+        assert(!re_send_queue_renamed(@"/tmp/a.mp4", @"/tmp/c\rd.mp4"));
+        assert(!re_send_queue_exported(@""));
+        assert(!re_send_queue_exported(@"/tmp/a\tb.mp4"));
+        assert(!re_send_queue_exported(@"/tmp/a\nb.mp4"));
+        assert(hex_mac_rec_editor_poll(buf, sizeof(buf)) == 0);
+
+        assert(re_send_queue_renamed(@"/tmp/a.mp4", @"/tmp/b.mp4"));
+        n = hex_mac_rec_editor_poll(buf, sizeof(buf));
+        NSString *r = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        assert([r isEqualToString:@"renamed\t/tmp/a.mp4\t/tmp/b.mp4"]);
+
+        assert(re_send_queue_exported(@"/tmp/out.mp4"));
+        n = hex_mac_rec_editor_poll(buf, sizeof(buf));
+        NSString *ex = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        assert([ex isEqualToString:@"exported\t/tmp/out.mp4"]);
+
+        // Poll order: send, pref, refresh, renamed, exported.
+        re_send_queue_refresh();
+        assert(re_send_queue_exported(@"/tmp/out2.mp4"));
+        assert(re_send_queue_renamed(@"/tmp/x.mp4", @"/tmp/y.mp4"));
+        assert(re_send_queue_export_pref(1080, @"/tmp/dir"));
+        assert(re_send_queue_delivery(@"ses_7", 2500, @"/tmp/clip.mp4", @""));
+        const char *expect[5] = {
+            "send\tses_7\t2500\t/tmp/clip.mp4\t",
+            "pref\t1080\t/tmp/dir",
+            "refresh",
+            "renamed\t/tmp/x.mp4\t/tmp/y.mp4",
+            "exported\t/tmp/out2.mp4",
+        };
+        for (int i = 0; i < 5; i++) {
+            n = hex_mac_rec_editor_poll(buf, sizeof(buf));
+            NSString *e = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+            assert([e isEqualToString:[NSString stringWithUTF8String:expect[i]]]);
+        }
+        assert(hex_mac_rec_editor_poll(buf, sizeof(buf)) == 0);
+
+        re_send_queue_renamed(@"/tmp/a.mp4", @"/tmp/b.mp4");
+        re_send_queue_exported(@"/tmp/c.mp4");
+        re_send_queue_clear();
+        assert(hex_mac_rec_editor_poll(buf, sizeof(buf)) == 0);
+    }
+}
+
+static void test_popover_self_toggle_and_speed(void) {
+    @autoreleasepool {
+        HexRecEditorView *v = (HexRecEditorView *)hex_snap_rec_editor(@"default", NO);
+        assert(v != nil && v.window == nil);
+        (void)re_render_view(v, NO);
+
+        const int pops[4] = { RE_POP_AUDIO, RE_POP_LAYERS, RE_POP_SHORTCUTS, RE_POP_SEND };
+        const int tags[4] = { RE_HIT_AUDIO, RE_HIT_LAYERS, RE_HIT_SHORTCUTS, RE_HIT_SEND };
+        for (int i = 0; i < 4; i++) {
+            v->_st.openPop = pops[i];
+            (void)re_render_view(v, NO);
+            CGRect tr = CGRectZero;
+            for (int j = 0; j < v->_hits.count; j++) {
+                if (v->_hits.items[j].tag == tags[i]) { tr = v->_hits.items[j].rect; break; }
+            }
+            assert(!CGRectIsEmpty(tr));
+            NSPoint mid = NSMakePoint(CGRectGetMidX(tr), CGRectGetMidY(tr));
+            const ReHit *h = re_hit_test(&v->_hits, mid);
+            assert(h && h->tag == tags[i]);
+            NSPoint wpt = [v convertPoint:mid toView:nil];
+            [v mouseDown:re_mouse_event(NSEventTypeLeftMouseDown, wpt)];
+            assert(v->_st.openPop == RE_POP_NONE);
+            [v mouseUp:re_mouse_event(NSEventTypeLeftMouseUp, wpt)];
+            assert(v->_st.openPop == RE_POP_NONE);
+        }
+
+        // '?' toggles shortcuts closed when open.
+        v->_st.openPop = RE_POP_SHORTCUTS;
+        assert([v handleKeyEvent:re_key_event(@"?", 44)] == YES);
+        assert(v->_st.openPop == RE_POP_NONE);
+
+        // Speed cycles through all five steps including 0.25x.
+        const double cycle[6] = { 0.5, 1.0, 1.5, 2.0, 0.25, 0.5 };
+        v->_st.rate = 0.25;
+        for (int i = 0; i < 6; i++) {
+            [v activateTag:RE_HIT_SPEED];
+            assert(fabs(v->_st.rate - cycle[i]) < 1e-6);
+        }
+        v->_st.rate = 2.0;
+        [v activateTag:RE_HIT_SPEED];
+        assert(fabs(v->_st.rate - 0.25) < 1e-6);
+        assert([re_fmt_rate(v->_st.rate) isEqualToString:@"0.25×"]);
+    }
+}
+
+static void test_slider_drag_edges(void) {
+    @autoreleasepool {
+        CGRect r = CGRectMake(100.0, 40.0, 206.0, 20.0);
+        assert(fabs(hg_slider_x(r, 0.0, 14.0) - (r.origin.x + 7.0)) < 1e-6);
+        assert(fabs(hg_slider_x(r, 1.0, 14.0) - (CGRectGetMaxX(r) - 7.0)) < 1e-6);
+        assert(fabs(re_slider_fraction(r, hg_slider_x(r, 0.0, 14.0))) < 1e-6);
+        assert(fabs(re_slider_fraction(r, hg_slider_x(r, 1.0, 14.0)) - 1.0) < 1e-6);
+        assert(fabs(re_slider_fraction(r, hg_slider_x(r, 0.5, 14.0)) - 0.5) < 1e-6);
+        assert(fabs(re_slider_fraction(r, r.origin.x)) < 1e-6);
+        assert(fabs(re_slider_fraction(r, CGRectGetMaxX(r)) - 1.0) < 1e-6);
+
+        HexRecEditorView *v = (HexRecEditorView *)hex_snap_rec_editor(@"default", NO);
+        v->_st.zoomSliderRect = r;
+        v.dragKind = RE_DRAG_ZOOM;
+        [v dragSliderAt:hg_slider_x(r, 0.0, 14.0)];
+        assert(fabs(v->_st.zoom - 1.0) < 1e-6);
+        [v dragSliderAt:hg_slider_x(r, 1.0, 14.0)];
+        assert(fabs(v->_st.zoom - RE_MAX_ZOOM) < 1e-6);
+
+        v->_st.audioMicSliderRect = r;
+        v.dragKind = RE_DRAG_MIC;
+        v->_st.micOn = YES;
+        [v dragSliderAt:hg_slider_x(r, 0.0, 14.0)];
+        assert(v->_st.micPct == 0);
+        [v dragSliderAt:hg_slider_x(r, 1.0, 14.0)];
+        assert(v->_st.micPct == 100);
+
+        v->_st.audioSysSliderRect = r;
+        v.dragKind = RE_DRAG_SYS;
+        v->_st.sysOn = YES;
+        [v dragSliderAt:hg_slider_x(r, 0.0, 14.0)];
+        assert(v->_st.sysPct == 0);
+        [v dragSliderAt:hg_slider_x(r, 1.0, 14.0)];
+        assert(v->_st.sysPct == 100);
+    }
+}
+
+static void test_export_lock(void) {
+    @autoreleasepool {
+        HexRecEditorView *v = (HexRecEditorView *)hex_snap_rec_editor(@"default", NO);
+        v->_st.trimStartSec = 0.5;
+        v->_st.trimEndSec = 3.0;
+        v->_st.playheadSec = 1.5;
+        v->_st.micOn = NO;
+        v->_st.micPct = 40;
+        v->_st.sysOn = NO;
+        v->_st.sysPct = 30;
+        v->_st.layers.visCam = NO;
+        v->_st.layers.visDraw = NO;
+        v->_st.exporting = YES;
+
+        [v resetEdits];
+        assert(fabs(v->_st.trimStartSec - 0.5) < 1e-6 && fabs(v->_st.trimEndSec - 3.0) < 1e-6);
+        assert(v->_st.micOn == NO && v->_st.micPct == 40 && v->_st.sysOn == NO && v->_st.sysPct == 30);
+        assert(v->_st.layers.visCam == NO && v->_st.layers.visDraw == NO);
+
+        [v activateTag:RE_HIT_RESET];
+        assert(fabs(v->_st.trimStartSec - 0.5) < 1e-6 && v->_st.micPct == 40);
+
+        assert([v handleKeyEvent:re_key_event(@"i", 34)] == NO);
+        assert(fabs(v->_st.trimStartSec - 0.5) < 1e-6 && fabs(v->_st.playheadSec - 1.5) < 1e-6);
+        assert([v handleKeyEvent:re_key_event(@"o", 31)] == NO);
+        assert(fabs(v->_st.trimEndSec - 3.0) < 1e-6);
+        assert([v handleKeyEvent:re_key_event(@"r", 15)] == NO);
+        assert(v->_st.micPct == 40 && v->_st.micOn == NO);
+
+        // beginRename is blocked only by exporting on a non-snapshot view.
+        HexRecEditorView *live = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, 1024, 679)];
+        live.stem = @"Before";
+        live->_st.exporting = YES;
+        [live beginRename];
+        assert(live->_st.renaming == NO && live.renameField == nil && [live.stem isEqualToString:@"Before"]);
+        [live activateTag:RE_HIT_FILENAME];
+        assert(live->_st.renaming == NO && live.renameField == nil);
+    }
+}
+
+static void test_snapshot_scenes(void) {
+    NSArray<NSString *> *scenes = @[
+        @"default", @"trimmed", @"trimmed_hover", @"precision", @"audio",
+        @"layers", @"baked_only", @"shortcuts", @"export", @"send_to", @"narrow",
+    ];
+    const char *envDir = getenv("HEX_REC_SNAP_DIR");
+    NSString *outDir = (envDir && envDir[0]) ? [NSString stringWithUTF8String:envDir] : nil;
+    if (outDir.length) {
+        NSError *err = nil;
+        assert([[NSFileManager defaultManager] createDirectoryAtPath:outDir withIntermediateDirectories:YES attributes:nil error:&err]);
+    }
+    for (NSString *scene in scenes) {
+        for (int di = 0; di < 2; di++) {
+            @autoreleasepool {
+                BOOL dark = (di == 0);
+                NSView *v = hex_snap_rec_editor(scene, dark);
+                assert(v != nil && v.window == nil);
+                NSSize sz = v.bounds.size;
+                assert(sz.width > 0.0 && sz.height > 0.0);
+                NSInteger pw = (NSInteger)llround(sz.width * 2.0);
+                NSInteger ph = (NSInteger)llround(sz.height * 2.0);
+                NSBitmapImageRep *rep = re_render_view(v, dark);
+                assert(rep.pixelsWide == pw && rep.pixelsHigh == ph && rep.CGImage != NULL);
+                if (outDir.length) {
+                    NSString *name = [NSString stringWithFormat:@"%@-%@.png", scene, dark ? @"dark" : @"light"];
+                    re_write_png(rep.CGImage, [outDir stringByAppendingPathComponent:name], 144.0);
+                }
+            }
+        }
+    }
+
+    // Failed waveform extraction: nil peaks still draw the quiet baseline without crashing.
+    @autoreleasepool {
+        HexRecEditorView *v = (HexRecEditorView *)hex_snap_rec_editor(@"default", YES);
+        v.micPeaks = nil;
+        v.sysPeaks = nil;
+        NSBitmapImageRep *rep = re_render_view(v, YES);
+        assert(rep != nil && rep.CGImage != NULL);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         test_parse_and_filter_sessions();
@@ -461,6 +749,12 @@ int main(void) {
         test_export_defaults_and_helpers();
         test_export_pref_queue_and_resolve_dir();
         test_layers_v1_v2_sidecar_and_popover();
+        test_fmt_clock_and_rate();
+        test_renamed_and_exported_events();
+        test_popover_self_toggle_and_speed();
+        test_slider_drag_edges();
+        test_export_lock();
+        test_snapshot_scenes();
         printf("ok: rec_editor_tests\n");
     }
     return 0;

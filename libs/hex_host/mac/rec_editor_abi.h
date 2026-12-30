@@ -56,12 +56,18 @@ static void re_set_open_if_gen(uint64_t gen, int val) {
 - (void)presentPath:(NSString *)path bytes:(uint64_t)bytes gen:(uint64_t)gen {
     if (re_gen_now() != gen) return;
     _activeGen = gen; _view.openGen = gen;
+    if (_window.attachedSheet) [_window endSheet:_window.attachedSheet returnCode:NSModalResponseCancel];
+    _window.title = path.lastPathComponent ?: @"Recording";
     [_view loadVideoAtPath:path bytes:bytes];
     if (!_window.isVisible) { [_window setContentSize:NSMakeSize(RE_WIN_W, RE_WIN_H)]; [_window center]; }
     [_window makeKeyAndOrderFront:nil]; [_window makeFirstResponder:_view]; [NSApp activate];
 }
 - (void)closeAndNotify { uint64_t g = _activeGen; re_send_queue_clear(); [self closeEditor]; re_set_open_if_gen(g, 0); }
-- (void)closeEditor { [_view teardownMedia]; if (_window.isVisible) [_window orderOut:nil]; }
+- (void)closeEditor {
+    if (_window.attachedSheet) [_window endSheet:_window.attachedSheet returnCode:NSModalResponseCancel];
+    [_view teardownMedia];
+    if (_window.isVisible) [_window orderOut:nil];
+}
 - (void)windowWillClose:(NSNotification *)n { (void)n; [self closeAndNotify]; }
 @end
 

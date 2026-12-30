@@ -581,6 +581,94 @@ static void test_optional_audio_tracks_skip_broken_and_keep_valid(void) {
     [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
 }
 
+static void test_audio_track_classification(void) {
+    NSInteger mic = -99, sys = -99;
+    re_classify_audio_tracks(@[], &mic, &sys);
+    assert(mic == -1 && sys == -1);
+
+    re_classify_audio_tracks(@[@""], &mic, &sys);
+    assert(mic == 0 && sys == -1);
+
+    // Untitled pair: writer adds system audio first (track 0), microphone second (track 1).
+    re_classify_audio_tracks(@[@"", @""], &mic, &sys);
+    assert(mic == 1 && sys == 0);
+
+    re_classify_audio_tracks(@[@"Microphone", @"System audio"], &mic, &sys);
+    assert(mic == 0 && sys == 1);
+
+    re_classify_audio_tracks(@[@"System audio", @"Microphone"], &mic, &sys);
+    assert(mic == 1 && sys == 0);
+
+    re_classify_audio_tracks(@[@"Desktop", @"Voice"], &mic, &sys);
+    assert(mic == 1 && sys == 0);
+
+    re_classify_audio_tracks(@[@"Voice"], &mic, &sys);
+    assert(mic == 0 && sys == -1);
+
+    re_classify_audio_tracks(@[@"Mic", @"Extra"], &mic, &sys);
+    assert(mic == 0 && sys == 1);
+
+    re_classify_audio_tracks(@[@"App", @"Extra"], &mic, &sys);
+    assert(mic == 1 && sys == 0);
+}
+
+static void test_valid_stem(void) {
+    assert(re_valid_stem(@"Hex Recording 2026-12-18"));
+    assert(re_valid_stem([@"a" stringByPaddingToLength:235 withString:@"a" startingAtIndex:0]));
+    assert(!re_valid_stem([@"a" stringByPaddingToLength:236 withString:@"a" startingAtIndex:0]));
+    // 78 CJK chars = 234 UTF-8 bytes (fits); 79 = 237 bytes (exceeds 255 - 20).
+    assert(re_valid_stem([@"中" stringByPaddingToLength:78 withString:@"中" startingAtIndex:0]));
+    assert(!re_valid_stem([@"中" stringByPaddingToLength:79 withString:@"中" startingAtIndex:0]));
+    assert(!re_valid_stem(@""));
+    assert(!re_valid_stem(@"."));
+    assert(!re_valid_stem(@".."));
+    assert(!re_valid_stem(@".hidden"));
+    assert(!re_valid_stem(@"bad/name"));
+    assert(!re_valid_stem(@"bad:name"));
+    assert(!re_valid_stem(@"line\nbreak"));
+    assert(!re_valid_stem(@"tab\there"));
+    assert(!re_valid_stem(@"del\x7f!"));
+}
+
+static void test_export_range_clipped_to_video_track(void) {
+    NSString *dir = make_temp_dir();
+    NSURL *src = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"short-video.mp4"] isDirectory:NO];
+    assert(write_black_mp4(src, 160, 90, 10, 10)); // 1.0s video
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:src options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+
+    NSURL *longWav = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"long.wav"] isDirectory:NO];
+    assert(write_silent_wav(longWav, 1.6));
+    double longDur = 0.0;
+    AVAssetTrack *longTrack = load_first_audio_track(longWav, &longDur);
+    assert(longTrack != nil && longDur > 1.4);
+
+    // Requested range extends past video end; audio also runs longer than video.
+    NSURL *out = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"clipped.mp4"] isDirectory:NO];
+    NSString *err = nil;
+    assert(run_export_with_tracks_sync(asset, @[longTrack], 0.0, 1.8, 0, 3, out, &err));
+    assert_no_partial_files(dir);
+
+    AVURLAsset *exported = [AVURLAsset URLAssetWithURL:out options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+    __block NSArray<AVAssetTrack *> *vtr = @[], *atr = @[];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [exported loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) { (void)e; if (tr) vtr = tr; dispatch_semaphore_signal(sem); }];
+    assert(dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+    [exported loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) { (void)e; if (tr) atr = tr; dispatch_semaphore_signal(sem); }];
+    assert(dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+    assert(vtr.count == 1 && atr.count == 1);
+    double outDur = CMTimeGetSeconds(vtr.firstObject.timeRange.duration);
+    assert(outDur > 0.8 && outDur < 1.1);
+
+    // Requested range entirely past video end fails cleanly without leaving partial files.
+    NSURL *miss = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"miss.mp4"] isDirectory:NO];
+    NSString *missErr = nil;
+    assert(!run_export_with_tracks_sync(asset, @[longTrack], 1.2, 1.6, 0, 3, miss, &missErr));
+    assert(missErr != nil && [missErr isEqualToString:@"Could not compose video track"]);
+    assert_no_partial_files(dir);
+
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+}
+
 #import "rec_export_layers_tests.h"
 
 int main(void) {
@@ -594,7 +682,10 @@ int main(void) {
         test_optional_audio_tracks_skip_broken_and_keep_valid();
         test_export_camera_and_ink_layers();
         test_cam_track_writer_synthetic_lifecycle();
-        printf("rec_export_tests: ok (9 suites)\n");
+        test_audio_track_classification();
+        test_valid_stem();
+        test_export_range_clipped_to_video_track();
+        printf("rec_export_tests: ok (12 suites)\n");
     }
     return 0;
 }

@@ -26,7 +26,7 @@ static inline void re_draw_precision(CGContextRef ctx, const RePal *p, const ReL
         CGContextSaveGState(ctx);
         hg_clip(ctx, ir, RE_LANE_R);
         re_fill_rr(ctx, ir, 0.0, (ReRgba){0x000000, 1});
-        if (img) re_draw_img_flipped(ctx, img, ir);
+        if (img) re_draw_img_aspect_fit(ctx, img, ir);
         CGContextRestoreGState(ctx);
         NSString *lbl = [NSString stringWithFormat:@"Frame %d", (fi < 0 ? 0 : fi) + 1];
         re_text(ctx, lbl, CGRectMake(cr.origin.x, cr.origin.y + h - 21, w, 19), mf, i == 3 ? p->textBase : p->textMuted, NSTextAlignmentCenter, YES);
@@ -42,7 +42,9 @@ static inline void re_draw_hover_peek(CGContextRef ctx, const RePal *p, const Re
     CGFloat w = fmin(ly->timeline.size.width, 164.0), pad = 5.0, lblH = 20.0;
     CGFloat iw = w - 2.0 * pad;
     CGImageRef img = re_nearest_frame(frames, st->hoverSec);
-    CGFloat ih = img ? (iw * 162.0 / 308.0) : 0.0;
+    CGFloat aspect = (st->width > 0 && st->height > 0) ? (CGFloat)st->width / (CGFloat)st->height : 308.0 / 162.0;
+    aspect = fmax(0.65, fmin(2.2, aspect));
+    CGFloat ih = img ? (iw / aspect) : 0.0;
     CGFloat h = ih + lblH + 2.0 * pad;
     CGFloat cx = re_time_to_x(ly, st, st->hoverSec);
     CGFloat x = fmax(ly->timeline.origin.x, fmin(CGRectGetMaxX(ly->timeline) - w, cx - w * 0.5));
@@ -53,7 +55,7 @@ static inline void re_draw_hover_peek(CGContextRef ctx, const RePal *p, const Re
         CGRect ir = CGRectMake(x + pad, y + pad, iw, ih);
         CGContextSaveGState(ctx);
         hg_clip(ctx, ir, 10.0 - pad);
-        re_draw_img_flipped(ctx, img, ir);
+        re_draw_img_aspect_fill(ctx, img, ir);
         CGContextRestoreGState(ctx);
     }
     hg_text(ctx, [NSString stringWithFormat:@"%.2fs", st->hoverSec], HG_F_BADGE, x, y + ih + pad + lblH * 0.5 + 1.0, w, 0, hg_white(HG_INK));
@@ -70,7 +72,8 @@ static inline void re_draw_pop_shell(CGContextRef ctx, const RePal *p, ReState *
 
 static inline void re_draw_divider(CGContextRef ctx, const RePal *p, CGFloat x, CGFloat y, CGFloat w) {
     re_fill_rr(ctx, CGRectMake(x, y, w, 0.5), 0, p->borderWeak);
-}static inline void re_pop_row(CGContextRef ctx, const RePal *p, const ReState *st, CGRect r, int tag, BOOL on) {
+}
+static inline void re_pop_row(CGContextRef ctx, const RePal *p, const ReState *st, CGRect r, int tag, BOOL on) {
     if (ctx) hg_draw_control(ctx, r, HG_ROW_R, HG_QUIET, (HgTouch){ st->hoverTag == tag, st->pressedTag == tag, on }, p->dark);
 }
 
@@ -136,7 +139,7 @@ static inline void re_draw_layers_popover(CGContextRef ctx, const RePal *p, cons
     for (int i = 0; i < 4; i++) {
         CGRect rr = CGRectMake(r.origin.x + px, y, inner, rowH);
         BOOL avail = st->layers.hasSidecar && items[i].cap;
-        if (avail) re_pop_row(ctx, p, st, CGRectInset(rr, -10.0, 1.0), RE_HIT_LAYER_BASE + i, NO);
+        if (avail) re_pop_row(ctx, p, st, rr, RE_HIT_LAYER_BASE + i, NO);
         re_text(ctx, items[i].name, CGRectMake(rr.origin.x, y, inner - 110.0, rowH), tf, avail ? p->textBase : p->textMuted, NSTextAlignmentLeft, YES);
         if (!avail && !baked) {
             re_text(ctx, @"Not captured", CGRectMake(rr.origin.x, y, inner - 42.0, rowH), df, p->textMuted, NSTextAlignmentRight, YES);
@@ -404,10 +407,11 @@ static inline void re_draw_export_sheet(CGContextRef ctx, const RePal *p, const 
     CGFloat ew = ceil(re_measure(elbl, bf)) + 32.0;
     CGRect conR = CGRectMake(ix + iw - ew, y, ew, 30.0);
     st->exportConfirmRect = conR;
-    int look = st->exporting ? HG_SOFT : HG_SOLID;
+    BOOL expBusy = st->exporting || st->sending;
+    int look = expBusy ? HG_SOFT : HG_SOLID;
     re_button(ctx, p, conR, look, RE_HIT_EXP_CONFIRM, NO, st);
-    re_text(ctx, elbl, conR, bf, re_button_ink(p, look), NSTextAlignmentCenter, YES);
-    re_hit_add(hits, conR, RE_HIT_EXP_CONFIRM, !st->exporting, 1);
+    re_text(ctx, elbl, conR, bf, expBusy ? p->textMuted : re_button_ink(p, look), NSTextAlignmentCenter, YES);
+    re_hit_add(hits, conR, RE_HIT_EXP_CONFIRM, !expBusy, 1);
 }
 
 static inline void re_draw_res_menu(CGContextRef ctx, const RePal *p, ReState *st, ReHitList *hits) {
@@ -418,9 +422,10 @@ static inline void re_draw_res_menu(CGContextRef ctx, const RePal *p, ReState *s
     for (int i = 0; i < st->resCount; i++) {
         CGRect ir = CGRectMake(mr.origin.x + HG_POP_PAD, mr.origin.y + HG_POP_PAD + (CGFloat)i * rowH, mw - 2.0 * HG_POP_PAD, rowH);
         re_pop_row(ctx, p, st, ir, RE_HIT_EXP_RES_ITEM_BASE + i, NO);
-        if (i == st->expResIdx) re_icon(ctx, RE_IC_CHECK, CGRectMake(ir.origin.x + 8, ir.origin.y, 14, rowH), 13.0, p->textBase);
-        re_text(ctx, re_res_label(st, i), CGRectMake(ir.origin.x + 28, ir.origin.y, ir.size.width - 34, rowH), re_font(13.0, NSFontWeightRegular, NO), p->textBase, NSTextAlignmentLeft, YES);
-        re_hit_add(hits, ir, RE_HIT_EXP_RES_ITEM_BASE + i, YES, 1);
+        ReRgba ink = st->exporting ? p->textMuted : p->textBase;
+        if (i == st->expResIdx) re_icon(ctx, RE_IC_CHECK, CGRectMake(ir.origin.x + 8, ir.origin.y, 14, rowH), 13.0, ink);
+        re_text(ctx, re_res_label(st, i), CGRectMake(ir.origin.x + 28, ir.origin.y, ir.size.width - 34, rowH), re_font(13.0, NSFontWeightRegular, NO), ink, NSTextAlignmentLeft, YES);
+        re_hit_add(hits, ir, RE_HIT_EXP_RES_ITEM_BASE + i, !st->exporting, 1);
     }
 }
 

@@ -66,6 +66,7 @@ static char kReReadyCtx;
     return self;
 }
 - (void)dealloc {
+    _tearingDown = YES;
     [self teardownMedia];
     if (_posterImg) { CGImageRelease(_posterImg); _posterImg = NULL; }
     if (_posterLayerImg) { CGImageRelease(_posterLayerImg); _posterLayerImg = NULL; }
@@ -76,6 +77,13 @@ static char kReReadyCtx;
 - (BOOL)isDarkEffective {
     if (_forceDarkSet) return _forceDark;
     return [[(self.effectiveAppearance ?: NSApp.effectiveAppearance) bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]] isEqualToString:NSAppearanceNameDarkAqua];
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    NSColor *ink = re_col(re_palette([self isDarkEffective]).textBase);
+    if (_renameField) _renameField.textColor = ink;
+    if (_sendField) _sendField.textColor = ink;
+    [self redrawAll];
 }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
@@ -113,7 +121,7 @@ static char kReReadyCtx;
     }
 }
 - (void)teardownMedia {
-    _mediaGen++; _exportGen++;
+    _mediaGen++; _exportGen++; _filmSeq++;
     if (_filmGen) { [_filmGen cancelAllCGImageGeneration]; _filmGen = nil; }
     if (_posterGen) { [_posterGen cancelAllCGImageGeneration]; _posterGen = nil; }
     if (_observingReady) { [_playerLayer removeObserver:self forKeyPath:@"readyForDisplay"]; _observingReady = NO; }
@@ -150,7 +158,13 @@ static char kReReadyCtx;
     re_send_clamp_selection(&_st, [self filteredSendItems].count); [self redrawAll];
 }
 - (void)applySendStatus:(int)kind message:(NSString *)msg {
-    if (kind == RE_SEND_STATUS_SENDING) { _st.sending = YES; self.statusNote = msg.length ? msg : @"Sending…"; [self redrawAll]; return; }
+    if (kind == RE_SEND_STATUS_SENDING) {
+        _flashSeq++;
+        _st.sending = YES;
+        self.statusNote = msg.length ? msg : @"Sending…";
+        [self redrawAll];
+        return;
+    }
     _st.sending = NO;
     BOOL sent = (kind == RE_SEND_STATUS_SENT);
     NSString *fb = sent ? @"Sent" : @"Couldn't send";
@@ -162,11 +176,15 @@ static char kReReadyCtx;
     self.filePath = path;
     NSString *base = path.lastPathComponent ?: @"Hex Recording.mp4";
     self.stem = [base.pathExtension.lowercaseString isEqualToString:@"mp4"] ? base.stringByDeletingPathExtension : base;
+    if (self.window) self.window.title = path.lastPathComponent ?: @"Recording";
     self.statusNote = nil; _frames = @[]; _micPeaks = @[]; _sysPeaks = @[]; _lastFilmCount = 0;
     _st.fileBytes = bytes; _st.playheadSec = 0; _st.trimStartSec = 0; _st.trimEndSec = 0; _st.durationSec = 0;
     _st.rate = 1.0; _st.zoom = 1.0; _st.panSec = 0; _st.playing = NO; _st.looping = NO; _st.precision = NO;
     _st.micOn = YES; _st.sysOn = YES; _st.micPct = 100; _st.sysPct = 100;
     _st.hasMic = NO; _st.hasSys = NO; _st.openPop = RE_POP_NONE; _st.resMenuOpen = NO;
+    _st.hoverTag = RE_HIT_NONE; _st.pressedTag = RE_HIT_NONE; _st.showGrips = NO;
+    _st.hoveringTimeline = NO; _st.hoverSec = 0.0; _st.exportProgress = 0.0f; _st.copiedFlash = NO;
+    _dragKind = RE_DRAG_NONE;
     _st.expResIdx = 0; _st.expQualityIdx = 3; _st.expMicOn = YES; _st.expSysOn = YES;
     NSArray<HexReLayerEvent *> *evts = nil; NSArray<HexReStroke *> *strokes = nil;
     NSArray<HexReCamSpan *> *spans = nil; NSString *cpath = @""; BOOL cmir = NO; CGSize refSz = CGSizeZero;
@@ -218,12 +236,13 @@ static char kReReadyCtx;
         [ss syncCamPreview:NO precise:NO];
         [ss redrawAll];
     }];
-    _endObserver = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
-                                                                     object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-        (void)n; HexRecEditorView *ss = ws; if (!ss) return;
-        if (ss->_st.looping && ss->_st.playing) { [ss seekTo:ss->_st.trimStartSec precise:YES]; [ss.player playImmediatelyAtRate:(float)ss->_st.rate]; }
-        else { ss->_st.playing = NO; [ss syncCamPreview:NO precise:NO]; [ss redrawAll]; }
-    }];
+    [self installEndObserverForItem:item];
+    [self probeAsset:asset bytes:bytes];
+    [self syncStageAndFields]; [self redrawAll];
+}
+- (void)probeAsset:(AVURLAsset *)asset bytes:(uint64_t)bytes {
+    uint64_t seq = _mediaGen;
+    __weak typeof(self) ws = self;
     re_probe_asset_async(asset, bytes, ^(ReMediaMeta meta, NSArray<AVAssetTrack *> *atracks) {
         HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != seq) return;
         ss->_st.width = meta.width; ss->_st.height = meta.height; ss->_st.durationSec = meta.durationSec;
@@ -245,7 +264,6 @@ static char kReReadyCtx;
             });
         }
     });
-    [self syncStageAndFields]; [self redrawAll];
 }
 - (void)applyAudioMix {
     if (_player.currentItem && _audioTracks) _player.currentItem.audioMix = re_build_audio_mix(_audioTracks, _micIdx, _st.micOn, _st.micPct, _sysIdx, _st.sysOn, _st.sysPct);
@@ -256,10 +274,11 @@ static char kReReadyCtx;
     if (want <= _lastFilmCount && _frames.count > 0) return;
     _lastFilmCount = want;
     uint64_t seq = _mediaGen;
+    uint64_t fseq = ++_filmSeq;
     if (_filmGen) [_filmGen cancelAllCGImageGeneration];
     __weak typeof(self) ws = self;
     _filmGen = re_generate_filmstrip_async(_asset, _st.durationSec, want, CGSizeMake(320, 180), ^(NSArray<HexReFilmFrame *> *fr) {
-        HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != seq) return;
+        HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != seq || ss.filmSeq != fseq) return;
         ss.frames = fr; [ss redrawAll];
     });
 }
@@ -303,12 +322,99 @@ static char kReReadyCtx;
     });
 }
 
+- (void)installEndObserverForItem:(AVPlayerItem *)item {
+    if (_endObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_endObserver];
+        _endObserver = nil;
+    }
+    __weak typeof(self) ws = self;
+    _endObserver = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+                                                                     object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n;
+        HexRecEditorView *ss = ws;
+        if (!ss) return;
+        if (ss->_st.looping && ss->_st.playing) {
+            [ss seekTo:ss->_st.trimStartSec precise:YES];
+            [ss.player playImmediatelyAtRate:(float)ss->_st.rate];
+        } else {
+            ss->_st.playing = NO;
+            [ss syncCamPreview:NO precise:NO];
+            [ss redrawAll];
+        }
+    }];
+}
+- (void)rebindMediaToPath:(NSString *)path {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path isDirectory:NO]
+                                            options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+    if (!asset) return;
+    self.mediaGen++;
+    self.filmSeq++;
+    uint64_t seq = _mediaGen;
+    if (_filmGen) {
+        [_filmGen cancelAllCGImageGeneration];
+        _filmGen = nil;
+    }
+    if (_posterGen) {
+        [_posterGen cancelAllCGImageGeneration];
+        _posterGen = nil;
+    }
+    self.asset = asset;
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+    if (_player) {
+        [_player replaceCurrentItemWithPlayerItem:item];
+        _player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+        [self installEndObserverForItem:item];
+    } else {
+        _playerLayer.player = nil;
+    }
+    BOOL needMicPeaks = _st.hasMic && _micPeaks.count == 0;
+    BOOL needSysPeaks = _st.hasSys && _sysPeaks.count == 0;
+    __weak typeof(self) ws = self;
+    [asset loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tracks, NSError *e) {
+        (void)e;
+        if (!tracks) return;
+        NSArray<AVAssetTrack *> *loaded = tracks;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HexRecEditorView *ss = ws;
+            if (!ss || ss.mediaGen != seq) return;
+            ss.audioTracks = loaded;
+            [ss applyAudioMix];
+            if ((needMicPeaks || needSysPeaks) && loaded.count > 0) {
+                re_extract_peaks_async(asset, loaded, ss.micIdx, ss.sysIdx, ^(NSArray<NSNumber *> *mic, NSArray<NSNumber *> *sys) {
+                    HexRecEditorView *s2 = ws;
+                    if (!s2 || s2.mediaGen != seq) return;
+                    s2.micPeaks = mic;
+                    s2.sysPeaks = sys;
+                    [s2 redrawAll];
+                });
+            }
+        });
+    }];
+    if (_camPlayer && _camPath.length > 0) {
+        AVURLAsset *camAsset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:_camPath isDirectory:NO]
+                                                    options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @YES }];
+        [_camPlayer replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithAsset:camAsset]];
+        _camPlayer.muted = YES;
+        _camPlayer.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+    }
+    [self seekTo:_st.playheadSec precise:YES];
+    if (_st.playing && _player) [_player playImmediatelyAtRate:(float)_st.rate];
+    if (_st.durationSec <= 0.0) {
+        [self probeAsset:asset bytes:_st.fileBytes];
+    }
+    if (_frames.count == 0) {
+        _lastFilmCount = 0;
+        [self refreshFilmstrip];
+    }
+    [self redrawAll];
+}
+
 // ---- Inline rename & Send-to search text fields ----
 - (void)beginRename {
-    if (_st.snapshotMode || _st.renaming) return;
+    if (_st.snapshotMode || _st.renaming || _st.exporting || _st.sending) return;
     _st.renaming = YES; _st.openPop = RE_POP_NONE; [self dismissSendField];
     NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    tf.bordered = NO; tf.drawsBackground = NO; tf.focusRingType = NSFocusRingTypeNone; tf.font = re_font(12.5, NSFontWeightRegular, NO);
+    tf.bordered = NO; tf.bezeled = NO; tf.drawsBackground = NO; tf.focusRingType = NSFocusRingTypeNone; tf.font = re_font(12.5, NSFontWeightRegular, NO);
     tf.textColor = re_col(re_palette([self isDarkEffective]).textBase); tf.stringValue = _stem ?: @"Hex Recording";
     tf.delegate = self; tf.cell.wraps = NO; tf.cell.scrollable = YES;
     self.renameField = tf; [self addSubview:tf]; [self syncStageAndFields];
@@ -319,26 +425,39 @@ static char kReReadyCtx;
     NSString *raw = _renameField.stringValue ?: @"";
     _st.renaming = NO;
     NSTextField *tf = _renameField; self.renameField = nil; [tf removeFromSuperview];
-    [self.window makeFirstResponder:self];
+    if (self.window && !_tearingDown) [self.window makeFirstResponder:self];
     if (commit && _filePath.length) {
-        NSString *t = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if ([t.lowercaseString hasSuffix:@".mp4"]) t = [[t substringToIndex:t.length - 4] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (re_valid_stem(t) && ![t isEqualToString:_stem]) {
-            NSString *oldPath = _filePath;
-            NSString *dst = [oldPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:[t stringByAppendingString:@".mp4"]];
-            BOOL exists = NO;
-            if (!re_rename_recording_with_sidecars(oldPath, dst, &exists)) {
-                [self flashNote:(exists ? @"Name already exists" : @"Rename failed") isCopied:NO closeAfter:NO];
+        NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+        NSString *t = [raw stringByTrimmingCharactersInSet:ws];
+        NSString *oldPath = _filePath;
+        NSString *ext = oldPath.pathExtension.length ? oldPath.pathExtension : @"mp4";
+        NSString *suffix = [@"." stringByAppendingString:ext];
+        if (t.length >= suffix.length && [t.lowercaseString hasSuffix:suffix.lowercaseString]) {
+            t = [[t substringToIndex:t.length - suffix.length] stringByTrimmingCharactersInSet:ws];
+        }
+        if (![t isEqualToString:_stem]) {
+            if (!re_valid_stem(t)) {
+                [self flashNote:@"Invalid name" isCopied:NO closeAfter:NO];
             } else {
-                self.filePath = dst; self.stem = t;
-                if (_camPath.length > 0) self.camPath = re_camera_sidecar_path(dst);
+                NSString *dst = [oldPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:[t stringByAppendingPathExtension:ext]];
+                BOOL exists = NO;
+                if (!re_rename_recording_with_sidecars(oldPath, dst, &exists)) {
+                    [self flashNote:(exists ? @"Name already exists" : @"Rename failed") isCopied:NO closeAfter:NO];
+                } else {
+                    self.filePath = dst;
+                    self.stem = t;
+                    if (_camPath.length > 0) self.camPath = re_camera_sidecar_path(dst);
+                    if (self.window) self.window.title = dst.lastPathComponent;
+                    (void)re_send_queue_renamed(oldPath, dst);
+                    [self rebindMediaToPath:dst];
+                }
             }
         }
     }
     [self redrawAll];
 }
 - (void)openSendField {
-    if (_st.snapshotMode) return;
+    if (_st.snapshotMode || _st.exporting) return;
     [self dismissSendField];
     self.sendQuery = @""; _st.sendSelected = 0; _st.sendScroll = 0.0;
     _st.sendState = RE_SEND_LOADING; self.sendItems = @[]; re_send_queue_refresh();
@@ -373,8 +492,10 @@ static char kReReadyCtx;
         [self flashNote:@"Copied" isCopied:YES closeAfter:YES]; return;
     }
     if (!_asset || _st.exporting) return;
-    NSURL *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
-    NSURL *dst = [tmp URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.mp4", _stem.length ? _stem : @"Hex Recording"]];
+    NSString *safeStem = re_valid_stem(_stem) ? _stem : @"Hex Recording";
+    NSString *tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"hex-rec-copy-%@", NSUUID.UUID.UUIDString]];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil]) return;
+    NSURL *dst = [NSURL fileURLWithPath:[tmpDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.mp4", safeStem]] isDirectory:NO];
     uint64_t mgen = _mediaGen, egen = ++_exportGen;
     _st.exporting = YES; _st.exportProgress = 0; self.statusNote = @"Copying…"; [self redrawAll];
     __weak typeof(self) ws = self;
@@ -383,10 +504,17 @@ static char kReReadyCtx;
                                                          _layerStrokes, _camSpans, _camPath, _camMirrored, _layerRefSize, dst,
                                             ^(float p) { HexRecEditorView *ss = ws; if (ss && ss.mediaGen == mgen && ss.exportGen == egen) { ss->_st.exportProgress = p; [ss redrawAll]; } },
                                             ^(BOOL ok, NSString *err) {
-        HexRecEditorView *ss = ws; if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) return;
+        HexRecEditorView *ss = ws;
+        if (!ss || ss.mediaGen != mgen || ss.exportGen != egen) {
+            [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
+            return;
+        }
         ss->_st.exporting = NO; ss.exportSess = nil;
         if (ok) { NSPasteboard *pb = NSPasteboard.generalPasteboard; [pb clearContents]; [pb writeObjects:@[dst]]; [ss flashNote:@"Copied" isCopied:YES closeAfter:YES]; }
-        else [ss flashNote:(err ?: @"Copy failed") isCopied:NO closeAfter:NO];
+        else {
+            [[NSFileManager defaultManager] removeItemAtPath:tmpDir error:nil];
+            [ss flashNote:(err ?: @"Copy failed") isCopied:NO closeAfter:NO];
+        }
     });
 }
 - (void)enqueueSend:(NSString *)sid durMs:(uint64_t)durMs path:(NSString *)path sheet:(NSString *)sheet {
@@ -439,13 +567,16 @@ static char kReReadyCtx;
             s2->_st.exporting = NO; s2.exportSess = nil;
             if (ok) {
                 s2->_st.openPop = RE_POP_NONE;
+                s2->_st.resMenuOpen = NO;
                 (void)re_send_queue_export_pref(prefCap, outDir);
+                (void)re_send_queue_exported(sp.URL.path ?: @"");
                 [s2 flashNote:@"Exported" isCopied:NO closeAfter:YES];
             } else { if (err) [s2 flashNote:err isCopied:NO closeAfter:NO]; [s2 redrawAll]; }
         });
     }];
 }
 - (void)resetEdits {
+    if (_st.exporting) return;
     _st.trimStartSec = 0; _st.trimEndSec = _st.durationSec; _st.micOn = _st.hasMic; _st.sysOn = _st.hasSys; _st.micPct = _st.sysPct = 100;
     _st.layers.visCam = _st.layers.capCam; _st.layers.visDraw = _st.layers.capDraw; _st.layers.visClicks = _st.layers.capClicks; _st.layers.visKeys = _st.layers.capKeys;
     [self applyAudioMix]; [self syncCamPreview:YES precise:YES]; [self redrawAll];
@@ -521,226 +652,8 @@ static char kReReadyCtx;
     if (_st.openPop == RE_POP_NONE) re_draw_hover_peek(ctx, &pal, &_ly, &_st, _frames);
     else if (_st.openPop == RE_POP_EXPORT) re_fill_rr(ctx, _ly.panel, _ly.panelRadius, pal.scrim);
 }
-// ---- Pointer & wheel input ----
-- (void)mouseMoved:(NSEvent *)ev {
-    CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
-    const ReHit *h = re_hit_test(&_hits, pt);
-    int nt = (h && h->enabled) ? h->tag : RE_HIT_NONE;
-    BOOL onTl = (_st.openPop == RE_POP_NONE && CGRectContainsPoint(_ly.timeline, pt) && _st.durationSec > 0.0);
-    BOOL dirty = (nt != _st.hoverTag || onTl != _st.hoveringTimeline);
-    _st.hoverTag = nt; _st.hoveringTimeline = onTl;
-    if (onTl) {
-        double ht = fmax(_st.trimStartSec, fmin(_st.trimEndSec, re_x_to_time(&_ly, &_st, pt.x)));
-        if (fabs(ht - _st.hoverSec) > 0.002) { _st.hoverSec = ht; dirty = YES; }
-    }
-    int ck = (h && h->enabled) ? h->cursorKind : 0;
-    [(ck == 1 ? NSCursor.pointingHandCursor : ck == 2 ? NSCursor.IBeamCursor : ck == 3 ? NSCursor.resizeLeftRightCursor : NSCursor.arrowCursor) set];
-    if (dirty) [self redrawAll];
-}
-- (void)mouseExited:(NSEvent *)ev { (void)ev; _st.hoverTag = RE_HIT_NONE; _st.hoveringTimeline = NO; [self redrawAll]; }
-- (void)scrollWheel:(NSEvent *)ev {
-    CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
-    BOOL sdirty = NO;
-    if (re_send_scroll_wheel(&_st, ev, pt, [self filteredSendItems].count, &sdirty)) { if (sdirty) [self redrawAll]; return; }
-    if (_st.zoom <= 1.001 || _st.durationSec <= 0.0) return;
-    if (!CGRectContainsPoint(_ly.timeline, pt)) return;
-    CGFloat d = fabs(ev.scrollingDeltaX) > fabs(ev.scrollingDeltaY) ? ev.scrollingDeltaX : ev.scrollingDeltaY;
-    double span = re_visible_span(&_st);
-    _st.panSec = fmax(0.0, fmin(_st.durationSec - span, _st.panSec - (d / fmax(1.0, _ly.trackW)) * span));
-    [self redrawAll];
-}
-- (void)togglePopover:(int)pop {
-    BOOL same = (_st.openPop == pop);
-    _st.openPop = same ? RE_POP_NONE : pop; _st.resMenuOpen = NO;
-    if (_st.openPop == RE_POP_SEND) [self openSendField]; else [self dismissSendField];
-    if (_st.openPop == RE_POP_EXPORT) { _st.expMicOn = _st.micOn; _st.expSysOn = _st.sysOn; }
-    [self redrawAll];
-}
-- (void)mouseDown:(NSEvent *)ev {
-    CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
-    if (_st.renaming && !CGRectContainsPoint(_st.renameRect, pt)) [self dismissRename:YES];
-    // Borderless edge resize (6pt margin) when no modal open
-    if (!_st.snapshotMode && self.window && _st.openPop == RE_POP_NONE) {
-        CGFloat m = 6.0, w = self.bounds.size.width, h = self.bounds.size.height;
-        int dx = (pt.x < m) ? -1 : ((pt.x > w - m) ? 1 : 0);
-        int dy = (pt.y < m) ? -1 : ((pt.y > h - m) ? 1 : 0);
-        if (dx != 0 || dy != 0) {
-            _dragKind = RE_DRAG_RESIZE; _resizeDx = dx; _resizeDy = dy;
-            _dragScreenStart = NSEvent.mouseLocation; _dragWinStart = self.window.frame; return;
-        }
-    }
-    const ReHit *h = re_hit_test(&_hits, pt);
-    int tag = h ? h->tag : RE_HIT_NONE;
-    if (_st.openPop != RE_POP_NONE && tag < RE_HIT_POP_SHELL) {
-        if (_st.openPop == RE_POP_EXPORT) return;
-        _st.openPop = RE_POP_NONE; [self dismissSendField]; [self.window makeFirstResponder:self];
-        if (tag == RE_HIT_NONE || tag == RE_HIT_HEADER_DRAG) { [self redrawAll]; return; }
-    }
-    if (!h || !h->enabled) {
-        if (tag == RE_HIT_SCRIM && !_st.exporting) { _st.openPop = RE_POP_NONE; [self redrawAll]; }
-        return;
-    }
-    if (tag == RE_HIT_HEADER_DRAG) { _dragKind = RE_DRAG_WINDOW; _dragScreenStart = NSEvent.mouseLocation; _dragWinStart = self.window.frame; return; }
-    if (tag == RE_HIT_TIMELINE) {
-        _wasPlayingBeforeDrag = _st.playing; if (_st.playing) { [_player pause]; _st.playing = NO; [self syncCamPreview:NO precise:NO]; }
-        _st.showGrips = YES;
-        CGFloat ax = re_time_to_x(&_ly, &_st, _st.trimStartSec), bx = re_time_to_x(&_ly, &_st, _st.trimEndSec);
-        if (pt.y >= _ly.wellTracks.origin.y && fmin(fabs(pt.x - ax), fabs(pt.x - bx)) <= RE_HANDLE_REACH) {
-            BOOL isStart = (fabs(pt.x - ax) < fabs(pt.x - bx)) || (fabs(pt.x - ax) == fabs(pt.x - bx) && pt.x <= ax);
-            _dragKind = isStart ? RE_DRAG_TRIM_START : RE_DRAG_TRIM_END;
-            _dragGrabOffsetX = (isStart ? ax : bx) - pt.x;
-        } else {
-            _dragKind = RE_DRAG_PLAYHEAD; [self seekTo:re_x_to_time(&_ly, &_st, pt.x) precise:NO];
-        }
-        [self redrawAll]; return;
-    }
-    if (tag == RE_HIT_ZOOM_SLIDER || tag == RE_HIT_AUDIO_MIC_SLIDER || tag == RE_HIT_AUDIO_SYS_SLIDER) {
-        _dragKind = (tag == RE_HIT_ZOOM_SLIDER) ? RE_DRAG_ZOOM : (tag == RE_HIT_AUDIO_MIC_SLIDER ? RE_DRAG_MIC : RE_DRAG_SYS);
-        [self dragSliderAt:pt.x]; return;
-    }
-    _st.pressedTag = tag; [self redrawAll];
-}
-- (void)dragSliderAt:(CGFloat)x {
-    if (_dragKind == RE_DRAG_ZOOM && _st.zoomSliderRect.size.width > 1) {
-        double f = fmax(0.0, fmin(1.0, (x - _st.zoomSliderRect.origin.x) / _st.zoomSliderRect.size.width));
-        [self setZoom:1.0 + f * (RE_MAX_ZOOM - 1.0)];
-    } else if (_dragKind == RE_DRAG_MIC && _st.audioMicSliderRect.size.width > 1) {
-        double f = fmax(0.0, fmin(1.0, (x - _st.audioMicSliderRect.origin.x) / _st.audioMicSliderRect.size.width));
-        _st.micPct = (int)llround(f * 100.0); [self applyAudioMix]; [self redrawAll];
-    } else if (_dragKind == RE_DRAG_SYS && _st.audioSysSliderRect.size.width > 1) {
-        double f = fmax(0.0, fmin(1.0, (x - _st.audioSysSliderRect.origin.x) / _st.audioSysSliderRect.size.width));
-        _st.sysPct = (int)llround(f * 100.0); [self applyAudioMix]; [self redrawAll];
-    }
-}
-- (void)mouseDragged:(NSEvent *)ev {
-    if (_dragKind == RE_DRAG_WINDOW && self.window) {
-        NSPoint cur = NSEvent.mouseLocation;
-        [self.window setFrameOrigin:NSMakePoint(_dragWinStart.origin.x + cur.x - _dragScreenStart.x, _dragWinStart.origin.y + cur.y - _dragScreenStart.y)]; return;
-    }
-    if (_dragKind == RE_DRAG_RESIZE && self.window) {
-        NSPoint cur = NSEvent.mouseLocation;
-        CGFloat ddx = cur.x - _dragScreenStart.x, ddy = cur.y - _dragScreenStart.y;
-        NSRect f = _dragWinStart;
-        if (_resizeDx > 0) f.size.width = fmax(RE_MIN_W, _dragWinStart.size.width + ddx);
-        else if (_resizeDx < 0) { CGFloat nw = fmax(RE_MIN_W, _dragWinStart.size.width - ddx); f.origin.x += f.size.width - nw; f.size.width = nw; }
-        if (_resizeDy < 0) f.size.height = fmax(RE_MIN_H, _dragWinStart.size.height + ddy);
-        else if (_resizeDy > 0) { CGFloat nh = fmax(RE_MIN_H, _dragWinStart.size.height - ddy); f.origin.y += f.size.height - nh; f.size.height = nh; }
-        [self.window setFrame:f display:YES]; return;
-    }
-    CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
-    if (_dragKind == RE_DRAG_PLAYHEAD) { [self seekTo:re_x_to_time(&_ly, &_st, pt.x) precise:NO]; [self redrawAll]; }
-    else if (_dragKind == RE_DRAG_TRIM_START) {
-        double t = re_x_to_time(&_ly, &_st, pt.x + _dragGrabOffsetX);
-        _st.trimStartSec = fmax(0.0, fmin(_st.trimEndSec - RE_MIN_TRIM, t));
-        if (_st.playheadSec < _st.trimStartSec) [self seekTo:_st.trimStartSec precise:NO];
-        [self redrawAll];
-    } else if (_dragKind == RE_DRAG_TRIM_END) {
-        double t = re_x_to_time(&_ly, &_st, pt.x + _dragGrabOffsetX);
-        _st.trimEndSec = fmax(_st.trimStartSec + RE_MIN_TRIM, fmin(_st.durationSec, t));
-        if (_st.playheadSec > _st.trimEndSec) [self seekTo:_st.trimEndSec precise:NO];
-        [self redrawAll];
-    } else if (_dragKind == RE_DRAG_ZOOM || _dragKind == RE_DRAG_MIC || _dragKind == RE_DRAG_SYS) {
-        [self dragSliderAt:pt.x];
-    }
-}
-- (void)mouseUp:(NSEvent *)ev {
-    if (_dragKind != RE_DRAG_NONE) {
-        ReDragKind k = _dragKind; _dragKind = RE_DRAG_NONE;
-        if (k == RE_DRAG_PLAYHEAD || k == RE_DRAG_TRIM_START || k == RE_DRAG_TRIM_END) {
-            [self seekTo:_st.playheadSec precise:YES]; _st.showGrips = NO;
-            if (_wasPlayingBeforeDrag) { _st.playing = YES; [_player playImmediatelyAtRate:(float)_st.rate]; [self syncCamPreview:NO precise:NO]; }
-            [self redrawAll];
-        }
-        return;
-    }
-    int tag = _st.pressedTag; _st.pressedTag = RE_HIT_NONE;
-    CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
-    const ReHit *h = re_hit_test(&_hits, pt);
-    if (tag != RE_HIT_NONE && h && h->tag == tag && h->enabled) [self activateTag:tag];
-    [self redrawAll];
-}
-- (void)activateTag:(int)tag {
-    switch (tag) {
-        case RE_HIT_CLOSE: if (self.onRequestClose) self.onRequestClose(); return;
-        case RE_HIT_FILENAME: [self beginRename]; return;
-        case RE_HIT_RESET: [self resetEdits]; return;
-        case RE_HIT_AUDIO: [self togglePopover:RE_POP_AUDIO]; return;
-        case RE_HIT_LAYERS: [self togglePopover:RE_POP_LAYERS]; return;
-        case RE_HIT_SHORTCUTS: [self togglePopover:RE_POP_SHORTCUTS]; return;
-        case RE_HIT_SEND: [self togglePopover:RE_POP_SEND]; return;
-        case RE_HIT_EXPORT: [self togglePopover:RE_POP_EXPORT]; return;
-        case RE_HIT_COPY: [self copyRecordingToPasteboard]; return;
-        case RE_HIT_PLAY: [self togglePlay]; return;
-        case RE_HIT_LOOP: _st.looping = !_st.looping; return;
-        case RE_HIT_PRECISION: _st.precision = !_st.precision; [self syncStageAndFields]; return;
-        case RE_HIT_PREV: [self seekTo:_st.playheadSec - 1.0 / fmax(1.0, _st.fps) precise:YES]; return;
-        case RE_HIT_NEXT: [self seekTo:_st.playheadSec + 1.0 / fmax(1.0, _st.fps) precise:YES]; return;
-        case RE_HIT_ZOOM_IN: [self setZoom:_st.zoom + 1.0]; return;
-        case RE_HIT_ZOOM_OUT: [self setZoom:_st.zoom - 1.0]; return;
-        case RE_HIT_AUDIO_MIC_ROW: _st.micOn = !_st.micOn; [self applyAudioMix]; return;
-        case RE_HIT_AUDIO_SYS_ROW: _st.sysOn = !_st.sysOn; [self applyAudioMix]; return;
-        case RE_HIT_EXP_RES: _st.resMenuOpen = !_st.resMenuOpen; return;
-        case RE_HIT_EXP_MIC: _st.expMicOn = !_st.expMicOn; return;
-        case RE_HIT_EXP_SYS: _st.expSysOn = !_st.expSysOn; return;
-        case RE_HIT_EXP_CONFIRM: [self promptAndExport]; return;
-        default: break;
-    }
-    if (tag == RE_HIT_SPEED) {
-        static const double kR[4] = { 0.5, 1.0, 1.5, 2.0 }; int idx = 1;
-        for (int i = 0; i < 4; i++) if (fabs(_st.rate - kR[i]) < 0.05) { idx = i; break; }
-        _st.rate = kR[(idx + 1) % 4]; if (_st.playing) { _player.rate = (float)_st.rate; [self syncCamPreview:NO precise:NO]; } return;
-    }
-    if (tag >= RE_HIT_LAYER_BASE && tag < RE_HIT_LAYER_BASE + 4) {
-        BOOL cap[4] = { _st.layers.capCam, _st.layers.capDraw, _st.layers.capClicks, _st.layers.capKeys };
-        BOOL *v[4] = { &_st.layers.visCam, &_st.layers.visDraw, &_st.layers.visClicks, &_st.layers.visKeys };
-        int li = tag - RE_HIT_LAYER_BASE;
-        if (_st.layers.hasSidecar && cap[li]) { *(v[li]) = !*(v[li]); if (li == 0) [self syncCamPreview:YES precise:YES]; }
-        return;
-    }
-    if (tag >= RE_HIT_PREC_FRAME_BASE && tag < RE_HIT_PREC_FRAME_BASE + 7) {
-        double fps = fmax(1.0, _st.fps); int ci = (int)llround(_st.playheadSec * fps);
-        [self seekTo:(double)(ci + (tag - RE_HIT_PREC_FRAME_BASE) - 3) / fps precise:YES]; return;
-    }
-    if (tag == RE_HIT_SEND_SEARCH) { if (_sendField) [self.window makeFirstResponder:_sendField]; return; }
-    if (tag >= RE_HIT_SEND_ROW_BASE && tag < RE_HIT_SEND_ROW_BASE + RE_SEND_MAX_SESSIONS) {
-        NSArray *rows = [self filteredSendItems]; int i = tag - RE_HIT_SEND_ROW_BASE;
-        if (i >= 0 && (NSUInteger)i < rows.count) [self runSendAction:rows[(NSUInteger)i][@"id"]]; return;
-    }
-    if (tag >= RE_HIT_EXP_RES_ITEM_BASE && tag < RE_HIT_EXP_RES_ITEM_BASE + _st.resCount) { _st.expResIdx = tag - RE_HIT_EXP_RES_ITEM_BASE; _st.resMenuOpen = NO; return; }
-    if (tag >= RE_HIT_EXP_QUAL_BASE && tag < RE_HIT_EXP_QUAL_BASE + 5) { _st.expQualityIdx = tag - RE_HIT_EXP_QUAL_BASE; return; }
-    if (tag == RE_HIT_EXP_CANCEL) { if (_st.exporting && _exportSess) { _exportGen++; [_exportSess cancelExport]; _exportSess = nil; _st.exporting = NO; } _st.openPop = RE_POP_NONE; _st.resMenuOpen = NO; return; }
-    if (tag == RE_HIT_SCRIM && !_st.exporting) { _st.openPop = RE_POP_NONE; _st.resMenuOpen = NO; return; }
-}
-- (BOOL)handleKeyEvent:(NSEvent *)ev {
-    if (_st.renaming || _st.openPop == RE_POP_SEND) return NO;
-    NSEventModifierFlags m = ev.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-    NSString *ch = ev.charactersIgnoringModifiers.lowercaseString ?: @"";
-    unsigned short kc = ev.keyCode;
-    if (kc == 53) { // Escape
-        if (_st.resMenuOpen) { _st.resMenuOpen = NO; [self redrawAll]; return YES; }
-        if (_st.openPop != RE_POP_NONE) { if (!_st.exporting) { _st.openPop = RE_POP_NONE; [self redrawAll]; } return YES; }
-        if (self.onRequestClose) self.onRequestClose(); return YES;
-    }
-    if (m & NSEventModifierFlagCommand) {
-        if ([ch isEqualToString:@"w"]) { if (self.onRequestClose) self.onRequestClose(); return YES; }
-        if ([ch isEqualToString:@"c"]) { [self copyRecordingToPasteboard]; return YES; }
-        if ([ch isEqualToString:@"e"] || [ch isEqualToString:@"s"]) { [self togglePopover:RE_POP_EXPORT]; return YES; }
-        return NO;
-    }
-    if (_st.openPop != RE_POP_NONE) return NO;
-    BOOL shift = (m & NSEventModifierFlagShift) != 0;
-    double step = shift ? 1.0 : (1.0 / fmax(1.0, _st.fps));
-    if (kc == 49 || [ch isEqualToString:@" "]) { [self togglePlay]; return YES; }
-    if ([ch isEqualToString:@"l"]) { _st.looping = !_st.looping; [self redrawAll]; return YES; }
-    if ([ch isEqualToString:@"p"]) { _st.precision = !_st.precision; [self syncStageAndFields]; [self redrawAll]; return YES; }
-    if ([ch isEqualToString:@"r"]) { [self resetEdits]; return YES; }
-    if ([ch isEqualToString:@"?"] || [ev.characters isEqualToString:@"?"]) { [self togglePopover:RE_POP_SHORTCUTS]; return YES; }
-    if ([ch isEqualToString:@"i"]) { _st.trimStartSec = fmax(0.0, fmin(_st.trimEndSec - RE_MIN_TRIM, _st.playheadSec)); [self redrawAll]; return YES; }
-    if ([ch isEqualToString:@"o"]) { _st.trimEndSec = fmax(_st.trimStartSec + RE_MIN_TRIM, fmin(_st.durationSec, _st.playheadSec)); [self redrawAll]; return YES; }
-    if (kc == 123 || [ch isEqualToString:@","]) { [self seekTo:_st.playheadSec - step precise:YES]; [self redrawAll]; return YES; }
-    if (kc == 124 || [ch isEqualToString:@"."]) { [self seekTo:_st.playheadSec + step precise:YES]; [self redrawAll]; return YES; }
-    return NO;
-}
+// ---- Pointer, wheel, drag, and keyboard input live in rec_editor_input.h ----
 @end
 
+#include "rec_editor_input.h"
 #include "rec_editor_snapshot.h"

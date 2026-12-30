@@ -67,7 +67,12 @@ priv fn cap_rec_deliver_recording(
             io.editor_ok
         } else {
             cap_sync_rec_editor_export_defaults(app.capture.settings)
-            host_rec_editor_open(done_path)
+            if host_rec_editor_open(done_path) {
+                true
+            } else {
+                let _ = host_reveal_path(done_path, true)
+                false
+            }
         }
         if opened {
             if io.in_memory {
@@ -75,6 +80,8 @@ priv fn cap_rec_deliver_recording(
             } else {
                 qa_mark_thumb_editor_open(mut app.capture, done_path)
             }
+        } else {
+            app.capture.delivery_error_cue = true
         }
     }
     true

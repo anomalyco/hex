@@ -65,7 +65,7 @@ static inline RePal re_palette(BOOL dark) {
     return (RePal){
         NO, {0xF3F3F6, 1}, {0x000000, 0.04}, {0xFFFFFF, 0.90}, {0xE4E4E8, 1}, {0x000000, HG_HOVER * 0.6},
         {0x000000, 0.88}, {0x000000, 0.56}, {0x000000, 0.12}, {0x000000, 0.08}, {0xFFFFFF, 0.60},
-        {0xE8F1F7, 1}, {0x436895, 1}, {0xE4F3EB, 1}, {0x1A6650, 1}, {0xF7F7F9, 0.70}, {0x000000, 0.24},
+        {0xE8F1F7, 1}, {0x436895, 1}, {0xE4F3EB, 1}, {0x1A6650, 1}, {0x141416, 0.22}, {0x000000, 0.24},
     };
 }
 typedef struct {
@@ -195,9 +195,29 @@ static inline ReRgba re_alpha(ReRgba c, CGFloat a) { return (ReRgba){ c.hex, c.a
 static inline void re_fill_rr(CGContextRef ctx, CGRect r, CGFloat rad, ReRgba c) { if (ctx && c.a > 0.001) hg_fill(ctx, r, rad, re_col(c)); }
 static inline void re_stroke_rr(CGContextRef ctx, CGRect r, CGFloat rad, CGFloat lw, ReRgba c) { if (ctx && c.a > 0.001) hg_stroke(ctx, r, rad, lw, re_col(c)); }
 static inline void re_draw_img_flipped(CGContextRef ctx, CGImageRef img, CGRect r) {
-    if (!img || r.size.width <= 0 || r.size.height <= 0) return;
+    if (!ctx || !img || r.size.width <= 0 || r.size.height <= 0) return;
     CGContextSaveGState(ctx); CGContextTranslateCTM(ctx, 0.0, r.origin.y * 2.0 + r.size.height);
     CGContextScaleCTM(ctx, 1.0, -1.0); CGContextDrawImage(ctx, r, img); CGContextRestoreGState(ctx);
+}
+static inline CGRect re_img_aspect_rect(CGImageRef img, CGRect dst, BOOL cover) {
+    CGFloat iw = (CGFloat)CGImageGetWidth(img), ih = (CGFloat)CGImageGetHeight(img);
+    if (iw <= 0 || ih <= 0 || dst.size.width <= 0 || dst.size.height <= 0) return dst;
+    CGFloat s = cover ? fmax(dst.size.width / iw, dst.size.height / ih) : fmin(dst.size.width / iw, dst.size.height / ih);
+    CGFloat dw = iw * s, dh = ih * s;
+    return CGRectMake(dst.origin.x + (dst.size.width - dw) * 0.5, dst.origin.y + (dst.size.height - dh) * 0.5, dw, dh);
+}
+static inline void re_draw_img_aspect_fill(CGContextRef ctx, CGImageRef img, CGRect dst) {
+    if (!ctx || !img || dst.size.width <= 0 || dst.size.height <= 0) return;
+    CGRect dr = re_img_aspect_rect(img, dst, YES);
+    CGContextSaveGState(ctx);
+    CGContextClipToRect(ctx, dst);
+    re_draw_img_flipped(ctx, img, dr);
+    CGContextRestoreGState(ctx);
+}
+static inline void re_draw_img_aspect_fit(CGContextRef ctx, CGImageRef img, CGRect dst) {
+    if (!ctx || !img || dst.size.width <= 0 || dst.size.height <= 0) return;
+    CGRect dr = re_img_aspect_rect(img, dst, NO);
+    re_draw_img_flipped(ctx, img, dr);
 }
 
 static inline NSFont *re_font(CGFloat sz, NSFontWeight w, BOOL tab) { return tab ? [NSFont monospacedDigitSystemFontOfSize:sz weight:w] : [NSFont systemFontOfSize:sz weight:w]; }
@@ -212,7 +232,11 @@ static inline void re_text(CGContextRef ctx, NSString *s, CGRect r, NSFont *f, R
     [s drawInRect:r withAttributes:at];
 }
 
-static inline NSString *re_fmt_clock(double sec) { uint64_t ms = (uint64_t)llround(fmax(0.0, sec) * 1000.0); return [NSString stringWithFormat:@"%llu:%02llu.%02llu", ms / 60000ULL, (ms / 1000ULL) % 60ULL, (ms / 10ULL) % 100ULL]; }
+static inline NSString *re_fmt_clock(double sec) {
+    long long cs = llround(fmax(0.0, sec) * 100.0);
+    if (cs < 0) cs = 0;
+    return [NSString stringWithFormat:@"%lld:%02lld.%02lld", cs / 6000LL, (cs / 100LL) % 60LL, cs % 100LL];
+}
 static inline NSString *re_fmt_rate(double r) {
     if (fabs(r - round(r)) < 0.01) return [NSString stringWithFormat:@"%.0f×", round(r)];
     if (fabs(r * 10.0 - round(r * 10.0)) < 0.01) return [NSString stringWithFormat:@"%.1f×", r];
@@ -245,6 +269,8 @@ static inline void re_draw_slider(CGContextRef ctx, const RePal *p, CGRect r, do
     CGContextSaveGState(ctx);
     if (!enabled) CGContextSetAlpha(ctx, 0.45);
     hg_draw_slider(ctx, r, frac, 14.0, p->dark);
+    CGFloat kx = hg_slider_x(r, (CGFloat)frac, 14.0), ky = CGRectGetMidY(r);
+    hg_stroke(ctx, CGRectMake(kx - 7.0, ky - 7.0, 14.0, 14.0), 7.0, 0.5, p->dark ? hg_black(0.18) : hg_black(0.16));
     CGContextRestoreGState(ctx);
 }
 static inline void re_button(CGContextRef ctx, const RePal *p, CGRect r, int kind, int tag, BOOL on, const ReState *st) {
@@ -329,7 +355,7 @@ static inline void re_draw_header(CGContextRef ctx, const RePal *p, const ReLayo
         re_draw_btn_bg(ctx, p, fr, RE_HIT_FILENAME, NO, st);
         re_text(ctx, fullName, CGRectMake(fr.origin.x + 6.0, fr.origin.y, fr.size.width - 12.0, fr.size.height),
                 uiComp, p->textBase, NSTextAlignmentLeft, YES);
-        re_hit_add(hits, fr, RE_HIT_FILENAME, YES, 2);
+        re_hit_add(hits, fr, RE_HIT_FILENAME, !(st->exporting || st->sending), 2);
     } else {
         re_fill_rr(ctx, st->renameRect, 8.0, p->hover);
         re_stroke_rr(ctx, st->renameRect, 8.0, 2.0, (ReRgba){ HG_BLUE, 1.0 });
@@ -460,9 +486,9 @@ static inline void re_draw_waveform(CGContextRef ctx, const RePal *p, const ReLa
     if (gain <= 0.001) CGContextSetAlpha(ctx, 0.25);
     re_fill_rr(ctx, r, 0.0, bg);
     NSUInteger n = peaks.count;
+    CGFloat mid = CGRectGetMidY(r);
     if (n > 0 && st->durationSec > 0.0) {
         CGContextSetFillColorWithColor(ctx, re_col(ink).CGColor);
-        CGFloat mid = CGRectGetMidY(r);
         int nb = (int)ceil(r.size.width / 3.0);
         for (int i = 0; i < nb; i++) {
             CGFloat bx = (CGFloat)i * 3.0;
@@ -477,6 +503,10 @@ static inline void re_draw_waveform(CGContextRef ctx, const RePal *p, const ReLa
             CGFloat half = fmax(0.75, (CGFloat)pk * (0.25 + 0.75 * (CGFloat)gain) * (RE_WAVE_H * 0.5 - 1.0));
             CGContextFillRect(ctx, CGRectMake(r.origin.x + bx, mid - half, 1.5, half * 2.0));
         }
+    } else if (ctx) {
+        // No peaks yet, or the asset had no samples: keep the lane quiet, no fake silence bars.
+        CGContextSetFillColorWithColor(ctx, re_col(re_alpha(ink, 0.30)).CGColor);
+        CGContextFillRect(ctx, CGRectMake(r.origin.x, mid - 0.25, r.size.width, 0.5));
     }
     CGContextRestoreGState(ctx);
 }
@@ -518,16 +548,20 @@ static inline void re_draw_timeline(CGContextRef ctx, const RePal *p, const ReLa
     re_fill_rr(ctx, fsR, 0.0, p->layer02);
     if (frames.count > 0 && st->durationSec > 0.0) {
         CGFloat full = re_time_to_x(ly, st, st->durationSec) - re_time_to_x(ly, st, 0.0);
-        int cnt = (int)fmax(4.0, round(full / 106.0));
+        CGFloat aspect = (st->width > 0 && st->height > 0) ? (CGFloat)st->width / (CGFloat)st->height : 106.0 / RE_VIDEO_H;
+        CGFloat tileW = RE_VIDEO_H * fmax(0.75, fmin(2.0, aspect));
+        int cnt = (int)fmax(4.0, round(full / tileW));
         CGFloat cell = full / (CGFloat)cnt;
         CGFloat orig = re_time_to_x(ly, st, 0.0);
         int i0 = (int)fmax(0.0, floor((tr.origin.x - orig) / cell));
+        ReRgba seam = p->dark ? (ReRgba){0xFFFFFF, 0.12} : (ReRgba){0x000000, 0.10};
         for (int i = i0; i < cnt; i++) {
             CGFloat cx = orig + (CGFloat)i * cell;
             if (cx >= CGRectGetMaxX(tr)) break;
             double at = st->durationSec * ((double)i + 0.5) / (double)cnt;
             CGImageRef img = re_nearest_frame(frames, at);
-            if (img) re_draw_img_flipped(ctx, img, CGRectMake(floor(cx), fsR.origin.y, ceil(cx + cell) - floor(cx), RE_VIDEO_H));
+            if (img) re_draw_img_aspect_fill(ctx, img, CGRectMake(floor(cx), fsR.origin.y, ceil(cx + cell) - floor(cx), RE_VIDEO_H));
+            if (cx > tr.origin.x + 0.5) re_fill_rr(ctx, CGRectMake(floor(cx), fsR.origin.y, 0.5, RE_VIDEO_H), 0, seam);
         }
     }
     CGContextRestoreGState(ctx);
@@ -541,11 +575,16 @@ static inline void re_draw_timeline(CGContextRef ctx, const RePal *p, const ReLa
         re_draw_waveform(ctx, p, ly, st, CGRectMake(tr.origin.x, wy + RE_LANE_GAP, tr.size.width, RE_WAVE_H), sysPeaks, YES, st->sysOn, st->sysPct);
     }
 
-    // Dimmed trim overlays
+    // Dimmed trim overlays, clipped to the rounded track well
     CGFloat ax = fmax(tr.origin.x, fmin(CGRectGetMaxX(tr), re_time_to_x(ly, st, st->trimStartSec)));
     CGFloat bx = fmax(tr.origin.x, fmin(CGRectGetMaxX(tr), re_time_to_x(ly, st, st->trimEndSec)));
-    if (ax > tr.origin.x) re_fill_rr(ctx, CGRectMake(tr.origin.x, tr.origin.y, ax - tr.origin.x, tr.size.height), 0, p->trimDim);
-    if (bx < CGRectGetMaxX(tr)) re_fill_rr(ctx, CGRectMake(bx, tr.origin.y, CGRectGetMaxX(tr) - bx, tr.size.height), 0, p->trimDim);
+    if (ctx && (ax > tr.origin.x || bx < CGRectGetMaxX(tr))) {
+        CGContextSaveGState(ctx);
+        hg_clip(ctx, tr, RE_LANE_R);
+        if (ax > tr.origin.x) re_fill_rr(ctx, CGRectMake(tr.origin.x, tr.origin.y, ax - tr.origin.x, tr.size.height), 0, p->trimDim);
+        if (bx < CGRectGetMaxX(tr)) re_fill_rr(ctx, CGRectMake(bx, tr.origin.y, CGRectGetMaxX(tr) - bx, tr.size.height), 0, p->trimDim);
+        CGContextRestoreGState(ctx);
+    }
 
     CGFloat needleTop = tr.origin.y - RE_PLAYHEAD_RISE, needleH = tr.size.height + RE_PLAYHEAD_RISE;
     double span = re_visible_span(st);
@@ -556,20 +595,31 @@ static inline void re_draw_timeline(CGContextRef ctx, const RePal *p, const ReLa
             re_draw_needle(ctx, p, hx, needleTop, needleH, YES);
         }
     }
-    if (st->playheadSec >= st->panSec - 1e-6 && st->playheadSec <= st->panSec + span + 1e-6) {
-        re_draw_needle(ctx, p, re_time_to_x(ly, st, st->playheadSec), needleTop, needleH, NO);
+    BOOL trimmed = st->trimStartSec > 0.005 || (st->durationSec > 0.0 && st->trimEndSec < st->durationSec - 0.005);
+    ReRgba rail = p->dark ? (ReRgba){0xFFFFFF, 0.90} : (ReRgba){0x141416, 0.90};
+    if (trimmed && bx > ax + 1.0) {
+        re_stroke_rr(ctx, CGRectMake(ax, tr.origin.y + 0.75, bx - ax, tr.size.height - 1.5), RE_LANE_R, 1.5, rail);
     }
-    if (st->showGrips || st->hoveringTimeline) {
+    if (ctx && st->durationSec > 0.0) {
         double ends[2] = { st->trimStartSec, st->trimEndSec };
-        CGFloat gh = fmin(RE_HANDLE_H, tr.size.height);
+        CGFloat gh = tr.size.height;
+        CGFloat gripAlpha = (st->showGrips || st->hoveringTimeline || trimmed) ? 1.0 : 0.65;
+        ReRgba hfill = p->dark ? (ReRgba){0xFFFFFF, 1} : (ReRgba){0x161616, 1};
+        ReRgba hstroke = p->dark ? (ReRgba){0x000000, 0.25} : (ReRgba){0xFFFFFF, 0.70};
+        CGContextSaveGState(ctx);
+        CGContextSetAlpha(ctx, gripAlpha);
         for (int i = 0; i < 2; i++) {
             if (ends[i] < st->panSec - 1e-6 || ends[i] > st->panSec + span + 1e-6) continue;
             CGFloat gx = re_time_to_x(ly, st, ends[i]);
-            CGRect gr = CGRectMake(gx - RE_HANDLE_W * 0.5, tr.origin.y + (tr.size.height - gh) * 0.5, RE_HANDLE_W, gh);
-            re_fill_rr(ctx, gr, 5.0, p->dark ? (ReRgba){0xFFFFFF, 1} : (ReRgba){0x161616, 1});
-            re_stroke_rr(ctx, gr, 5.0, 0.5, p->borderStrong);
-            re_fill_rr(ctx, CGRectMake(gr.origin.x + 4.0, gr.origin.y + (gh - 12.0) * 0.5, 2.0, 12.0), 1.0, p->bgBase);
+            CGRect gr = CGRectMake(gx - RE_HANDLE_W * 0.5, tr.origin.y, RE_HANDLE_W, gh);
+            re_fill_rr(ctx, gr, 5.0, hfill);
+            re_stroke_rr(ctx, gr, 5.0, 0.5, hstroke);
+            re_fill_rr(ctx, CGRectMake(gr.origin.x + 4.0, gr.origin.y + (gh - 14.0) * 0.5, 2.0, 14.0), 1.0, p->bgBase);
         }
+        CGContextRestoreGState(ctx);
+    }
+    if (st->playheadSec >= st->panSec - 1e-6 && st->playheadSec <= st->panSec + span + 1e-6) {
+        re_draw_needle(ctx, p, re_time_to_x(ly, st, st->playheadSec), needleTop, needleH, NO);
     }
     re_hit_add(hits, wb, RE_HIT_TIMELINE, st->durationSec > 0.0, 3);
 }
@@ -589,28 +639,28 @@ static inline void re_draw_footer(CGContextRef ctx, const RePal *p, const ReLayo
     CGFloat padG = nar ? 6.0 : 12.0, padE = nar ? 6.0 : (cmp ? 10.0 : 16.0);
     CGFloat rx = CGRectGetMaxX(fb);
 
+    BOOL busy = st->exporting || st->sending;
     CGFloat expW = ceil(re_measure(@"Export", expF)) + 2.0 * padE;
     CGRect expR = CGRectMake(rx - expW, fb.origin.y, expW, RE_BTN_H);
-    re_button(ctx, p, expR, st->exporting ? HG_SOFT : HG_SOLID, RE_HIT_EXPORT, NO, st);
-    re_text(ctx, @"Export", expR, expF, st->exporting ? p->textMuted : re_button_ink(p, HG_SOLID), NSTextAlignmentCenter, YES);
-    re_hit_add(hits, expR, RE_HIT_EXPORT, !st->exporting, 1);
+    re_button(ctx, p, expR, busy ? HG_SOFT : HG_SOLID, RE_HIT_EXPORT, NO, st);
+    re_text(ctx, @"Export", expR, expF, busy ? p->textMuted : re_button_ink(p, HG_SOLID), NSTextAlignmentCenter, YES);
+    re_hit_add(hits, expR, RE_HIT_EXPORT, !busy, 1);
     rx -= expW + 8.0;
 
-    BOOL sendBusy = st->exporting || st->sending;
     CGFloat sndW = ceil(re_measure(@"Send to", uiF)) + 2.0 * padG;
     CGRect sndR = CGRectMake(rx - sndW, fb.origin.y, sndW, RE_BTN_H);
     st->sendBtnRect = sndR;
     re_draw_btn_bg(ctx, p, sndR, RE_HIT_SEND, st->openPop == RE_POP_SEND, st);
-    re_text(ctx, @"Send to", sndR, uiF, sendBusy ? p->textMuted : p->textBase, NSTextAlignmentCenter, YES);
-    re_hit_add(hits, sndR, RE_HIT_SEND, !sendBusy, 1);
+    re_text(ctx, @"Send to", sndR, uiF, busy ? p->textMuted : p->textBase, NSTextAlignmentCenter, YES);
+    re_hit_add(hits, sndR, RE_HIT_SEND, !busy, 1);
     rx -= sndW + 6.0;
 
     NSString *cpyLbl = st->copiedFlash ? @"Copied" : @"Copy";
     CGFloat cpyW = ceil(re_measure(cpyLbl, uiF)) + 2.0 * padG;
     CGRect cpyR = CGRectMake(rx - cpyW, fb.origin.y, cpyW, RE_BTN_H);
     re_draw_btn_bg(ctx, p, cpyR, RE_HIT_COPY, NO, st);
-    re_text(ctx, cpyLbl, cpyR, uiF, st->exporting ? p->textMuted : p->textBase, NSTextAlignmentCenter, YES);
-    re_hit_add(hits, cpyR, RE_HIT_COPY, !st->exporting, 1);
+    re_text(ctx, cpyLbl, cpyR, uiF, busy ? p->textMuted : p->textBase, NSTextAlignmentCenter, YES);
+    re_hit_add(hits, cpyR, RE_HIT_COPY, !busy, 1);
     rx -= cpyW + 8.0;
 
     NSString *stat = statusNote.length ? statusNote

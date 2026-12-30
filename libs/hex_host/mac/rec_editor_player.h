@@ -17,7 +17,7 @@ typedef enum {
 @interface HexRecEditorView : NSView <NSTextFieldDelegate> {
 @public
     ReState _st; ReLayout _ly; ReHitList _hits;
-    BOOL _forceDarkSet, _forceDark, _observingReady; CGImageRef _posterImg, _posterLayerImg;
+    BOOL _forceDarkSet, _forceDark, _observingReady, _tearingDown; CGImageRef _posterImg, _posterLayerImg;
 }
 @property (nonatomic, copy) NSString *filePath, *stem, *statusNote, *sendQuery;
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *sendItems;
@@ -49,19 +49,50 @@ typedef enum {
 @property (nonatomic, copy) NSString *camPath;
 @property (nonatomic, assign) BOOL camMirrored;
 @property (nonatomic, assign) CGSize layerRefSize;
-@property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen;
+@property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen, filmSeq;
 @property (nonatomic, copy) void (^onRequestClose)(void);
 @property (nonatomic, copy) void (^onDelivered)(void);
 @property (nonatomic, assign) uint64_t openGen, pendingCloseGen;
 - (void)loadVideoAtPath:(NSString *)path bytes:(uint64_t)bytes;
 - (void)teardownMedia;
-- (BOOL)handleKeyEvent:(NSEvent *)ev;
 - (void)setPosterCGImage:(CGImageRef)img;
 - (void)syncStageAndFields;
 - (void)applySendSessions:(NSArray<NSDictionary<NSString *, NSString *> *> *)items state:(int)state;
 - (void)applySendStatus:(int)kind message:(NSString *)msg;
 - (void)clearPosterLayer;
 - (void)applyPosterLayerCGImage:(CGImageRef)img;
+- (void)redrawAll;
+- (void)placeFields;
+- (BOOL)isDarkEffective;
+- (void)syncCamPreview:(BOOL)forceSeek precise:(BOOL)precise;
+- (void)applyAudioMix;
+- (void)refreshFilmstrip;
+- (void)seekTo:(double)sec precise:(BOOL)precise;
+- (void)togglePlay;
+- (void)setZoom:(double)z;
+- (void)flashNote:(NSString *)note isCopied:(BOOL)copied closeAfter:(BOOL)close;
+- (void)beginRename;
+- (void)dismissRename:(BOOL)commit;
+- (void)openSendField;
+- (void)dismissSendField;
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)filteredSendItems;
+- (void)resetSendItems;
+- (void)copyRecordingToPasteboard;
+- (void)runSendAction:(NSString *)sessionId;
+- (void)promptAndExport;
+- (void)resetEdits;
+- (void)popover:(CGContextRef)ctx pane:(int)which hits:(ReHitList *)hits;
+- (void)drawOverlay:(CGContextRef)ctx;
+- (void)rebindMediaToPath:(NSString *)path;
+- (void)installEndObserverForItem:(AVPlayerItem *)item;
+@end
+
+// Input category declarations (implemented in rec_editor_input.h).
+@interface HexRecEditorView (ReInput)
+- (BOOL)handleKeyEvent:(NSEvent *)ev;
+- (void)dragSliderAt:(CGFloat)x;
+- (void)togglePopover:(int)pop;
+- (void)activateTag:(int)tag;
 @end
 
 // ---- Export defaults shared by the C-ABI setter and the open editor ----
