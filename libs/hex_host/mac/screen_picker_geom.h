@@ -340,4 +340,24 @@ static inline CGImageRef hex_picker_crop_scale_image(
 }
 #endif
 
+// Max time a picker open may remain in phase 1 (awaiting freeze / main-thread present)
+// before the poll watchdog cancels it so keyboard interception can never stay stuck (#4867).
+#define HEX_PICKER_FREEZE_TIMEOUT_NS (3000000000ull)
+
+// Returns 1 when an active picker tap state (phase 1 = freezing, phase 2 = visible) has
+// outlived its UI or freeze deadline and must be cancelled.
+static inline int hex_picker_is_stale(
+    uint64_t phase, uint64_t open_ns, uint64_t now_ns,
+    int has_live_ctrl, int has_visible_panel, int app_hidden
+) {
+    if (phase == 0u) return 0;
+    if (phase == 1u) {
+        return (open_ns != 0u && now_ns >= open_ns && (now_ns - open_ns) >= HEX_PICKER_FREEZE_TIMEOUT_NS) ? 1 : 0;
+    }
+    if (phase == 2u) {
+        return (!has_live_ctrl || !has_visible_panel || app_hidden) ? 1 : 0;
+    }
+    return 1;
+}
+
 #endif

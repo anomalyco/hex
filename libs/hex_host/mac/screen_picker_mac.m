@@ -15,11 +15,12 @@
 #import <pthread.h>
 #import <stdatomic.h>
 #import <string.h>
+#import <time.h>
 #import <unistd.h>
 
 #define WKEY(k) ((__bridge NSString *)(k))
 static pthread_mutex_t g_picker_mu = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_picker_seq = 0, g_open_seq = 0, g_picker_close_seq = 0, g_pending_space_seq = 0;
+static uint64_t g_picker_seq = 0, g_open_seq = 0, g_picker_close_seq = 0, g_pending_space_seq = 0, g_open_mono_ns = 0;
 static uint64_t g_slot_status = 0, g_slot_mode = 0, g_slot_target = 0, g_slot_flags = 0;
 static double g_slot_rect[4] = {0.0, 0.0, 0.0, 0.0};
 static atomic_uint_fast64_t g_picker_tap_state = 0; // (open_seq << 2) | phase (0=idle, 1=freezing, 2=visible)
@@ -38,6 +39,7 @@ static BOOL post_result(uint64_t req_seq, uint64_t st, uint64_t m, uint64_t t, c
         g_picker_close_seq = req_seq; // retire seq so a late freeze completion can never reopen it
         g_slot_status = st; g_slot_mode = m; g_slot_target = t; g_slot_flags = fl;
         for (int i = 0; i < 4; i++) g_slot_rect[i] = r4[i];
+        g_open_mono_ns = 0u;
         picker_tap_sync_locked(0u);
         accepted = YES;
     }
@@ -119,6 +121,7 @@ CGImageRef hex_mac_picker_take_frozen_image(uint64_t mode, uint64_t req_id, CGRe
 @property (nonatomic, copy) void (^onEscape)(void);
 @property (nonatomic, copy) void (^onSpace)(void);
 @property (nonatomic, copy) void (^onFlags)(NSEventModifierFlags);
+@property (nonatomic, copy) void (^onDismiss)(void);
 @end
 @implementation HexPickerPanel
 - (BOOL)canBecomeKeyWindow { return YES; }
@@ -131,13 +134,19 @@ static BOOL picker_space_unmodified(NSEvent *e) { return !e.isARepeat && (e.modi
 }
 - (void)flagsChanged:(NSEvent *)e { if (self.onFlags) self.onFlags(e.modifierFlags); [super flagsChanged:e]; }
 - (void)cancelOperation:(nullable id)sender { (void)sender; if (self.onEscape) self.onEscape(); }
+- (void)orderOut:(nullable id)sender {
+    BOOL wasVis = self.isVisible;
+    [super orderOut:sender];
+    if (wasVis && self.onDismiss) self.onDismiss();
+}
 @end
 
 @interface HexPickerController : NSObject {
 @public
     uint64_t openSeq, mode, hoverTarget;
     BOOL recMic, recSys, recWindow, hasHover, completed, showLoupe, hideToolbar;
-    id flagsGlobalMon;
+    id flagsGlobalMon, clickGlobalMon, appHideObs, sessionResignObs;
+    NSMutableArray<id> *closeObservers;
     CGRect hoverRectCG; NSString *hoverTitle;
     NSMutableArray<HexPickerPanel *> *panels; NSMutableArray<HexPickerView *> *views;
     NSArray<NSDictionary *> *windowList; HexPickerBar *bar;
@@ -289,17 +298,48 @@ static void cancel_pending_seq(uint64_t seq) {
     pthread_mutex_lock(&g_picker_mu);
     if (seq != 0u && seq == g_open_seq && seq > g_picker_close_seq) {
         g_picker_close_seq = seq; g_slot_status = 2; g_slot_mode = 0; g_slot_target = 0; g_slot_flags = 0;
-        memset(g_slot_rect, 0, sizeof(g_slot_rect)); picker_tap_sync_locked(0u); wake = YES;
+        memset(g_slot_rect, 0, sizeof(g_slot_rect)); g_open_mono_ns = 0u; picker_tap_sync_locked(0u); wake = YES;
     }
     pthread_mutex_unlock(&g_picker_mu);
     if (wake) { hex_mac_picker_discard_frozen_images(); hex_mac_wake_ui(); }
+}
+static BOOL picker_has_visible_panel(HexPickerController *c) {
+    if (!c || c->completed || !NSApp || NSApp.isHidden) return NO;
+    for (HexPickerPanel *p in c->panels) {
+        if (p.isVisible && !p.isMiniaturized) return YES;
+    }
+    return NO;
+}
+static void picker_reap_stale_main(uint64_t seq) {
+    uint64_t st = atomic_load_explicit(&g_picker_tap_state, memory_order_acquire);
+    if ((st >> 2) != seq || (st & 3u) != 2u) return;
+    BOOL live = (g_picker && g_picker->openSeq == seq && !g_picker->completed);
+    BOOL vis = live && picker_has_visible_panel(g_picker);
+    BOOL hidden = (!NSApp || NSApp.isHidden);
+    if (!hex_picker_is_stale(2u, 0u, 0u, live ? 1 : 0, vis ? 1 : 0, hidden ? 1 : 0)) return;
+    if (live) [g_picker cancel];
+    else cancel_pending_seq(seq);
 }
 // Wait-free tap hook so unmodified Esc/Space work even while another app holds focus behind the non-activating panel.
 static uint64_t picker_tap_intercept(uint64_t kind, uint64_t kc, uint64_t mods, uint64_t active_tap) {
     uint64_t st = atomic_load_explicit(&g_picker_tap_state, memory_order_acquire), phase = st & 3u, seq = st >> 2;
     if (phase == 0u || active_tap == 0u || kind != 1u || mods != 0u || hex_po_menu_open()) return 0u;
     if (kc == 53u) { dispatch_async(dispatch_get_main_queue(), ^{ if (g_picker && g_picker->openSeq == seq) [g_picker cancel]; else cancel_pending_seq(seq); }); return 1u; }
-    if (kc == 49u) { dispatch_async(dispatch_get_main_queue(), ^{ if (g_picker && g_picker->openSeq == seq) [g_picker handleSpace]; else { pthread_mutex_lock(&g_picker_mu); if (seq == g_open_seq && seq > g_picker_close_seq) g_pending_space_seq = (g_pending_space_seq == seq) ? 0u : seq; pthread_mutex_unlock(&g_picker_mu); } }); return 1u; }
+    if (kc == 49u) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_picker && g_picker->openSeq == seq) {
+                if (picker_has_visible_panel(g_picker)) [g_picker handleSpace];
+                else [g_picker cancel];
+            } else if (phase == 1u) {
+                pthread_mutex_lock(&g_picker_mu);
+                if (seq == g_open_seq && seq > g_picker_close_seq) g_pending_space_seq = (g_pending_space_seq == seq) ? 0u : seq;
+                pthread_mutex_unlock(&g_picker_mu);
+            } else {
+                cancel_pending_seq(seq);
+            }
+        });
+        return 1u;
+    }
     return 0u;
 }
 static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRect r, NSString *title);
@@ -498,6 +538,12 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
         p.onEscape = ^{ [weakSelf cancel]; };
         p.onSpace = ^{ [weakSelf handleSpace]; };
         p.onFlags = ^(NSEventModifierFlags fl) { [weakSelf updateLoupeFromFlags:fl]; };
+        p.onDismiss = ^{ [weakSelf cancel]; };
+        if (!closeObservers) closeObservers = [NSMutableArray array];
+        id co = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:p queue:nil usingBlock:^(NSNotification *n) {
+            (void)n; [weakSelf cancel];
+        }];
+        if (co) [closeObservers addObject:co];
         [panels addObject:p]; [views addObject:v];
         if ([s isEqual:mainScreen]) { keyPanel = p; keyView = v; }
     }
@@ -506,12 +552,24 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     flagsGlobalMon = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^(NSEvent *e) {
         [weakSelf updateLoupeFromFlags:e.modifierFlags];
     }];
+    // Global mouse-down only fires when a click reaches another app, proving the overlay was bypassed (#4867).
+    NSEventMask clickMask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
+    clickGlobalMon = [NSEvent addGlobalMonitorForEventsMatchingMask:clickMask handler:^(NSEvent *e) {
+        (void)e; if (!hex_po_menu_open()) [weakSelf cancel];
+    }];
+    appHideObs = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidHideNotification object:NSApp queue:nil usingBlock:^(NSNotification *n) {
+        (void)n; [weakSelf cancel];
+    }];
+    sessionResignObs = [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceSessionDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n; [weakSelf cancel];
+    }];
     if (!keyPanel) { keyPanel = panels.firstObject; keyView = views.firstObject; }
     if (!hideToolbar) {
         toolbarHost = keyView; [self buildToolbarInView:keyView]; [self updateToolbar];
     }
     // Non-activating presentation preserves open menus and tooltips (no [NSApp activate], Hex #4076).
     for (HexPickerPanel *p in panels) [p orderFrontRegardless];
+    if (!picker_has_visible_panel(self)) return NO;
     if (bar) [bar enter];
     [keyPanel makeKeyWindow];
     [keyPanel makeFirstResponder:keyView];
@@ -567,7 +625,12 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     panels = [NSMutableArray array]; views = [NSMutableArray array]; frozenFrames = nil; toolbarHost = nil;
     for (HexPickerView *v in oldViews) hex_rt_release_frozen(&v->frozenImage, &v->frozenLayer, YES);
     if (flagsGlobalMon) { [NSEvent removeMonitor:flagsGlobalMon]; flagsGlobalMon = nil; }
-    for (HexPickerPanel *p in old) { p.onEscape = nil; p.onSpace = nil; p.onFlags = nil; p.contentView = nil; [p orderOut:nil]; [p close]; }
+    if (clickGlobalMon) { [NSEvent removeMonitor:clickGlobalMon]; clickGlobalMon = nil; }
+    if (appHideObs) { [NSNotificationCenter.defaultCenter removeObserver:appHideObs]; appHideObs = nil; }
+    if (sessionResignObs) { [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:sessionResignObs]; sessionResignObs = nil; }
+    for (id co in closeObservers) [NSNotificationCenter.defaultCenter removeObserver:co];
+    closeObservers = nil;
+    for (HexPickerPanel *p in old) { p.onEscape = nil; p.onSpace = nil; p.onFlags = nil; p.onDismiss = nil; p.contentView = nil; [p orderOut:nil]; [p close]; }
     [bar drop]; bar = nil; optsMenu = nil; toolbar = nil; windowList = @[];
     [[NSCursor arrowCursor] set];
 }
@@ -615,7 +678,7 @@ uint64_t hex_mac_picker_open(uint64_t initial_mode, uint64_t rec_mic, uint64_t r
     BOOL hide_toolbar = (freeze_screen & 2u) != 0;
     pthread_mutex_lock(&g_picker_mu);
     uint64_t seq = ++g_picker_seq;
-    g_open_seq = seq; g_pending_space_seq = 0u;
+    g_open_seq = seq; g_pending_space_seq = 0u; g_open_mono_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     g_slot_status = 0; g_slot_mode = 0; g_slot_target = 0; g_slot_flags = 0;
     for (int i = 0; i < 4; i++) g_slot_rect[i] = 0.0;
     picker_tap_sync_locked(1u);
@@ -657,7 +720,7 @@ uint64_t hex_mac_picker_close(void) {
     if (!NSApp) return 0;
     pthread_mutex_lock(&g_picker_mu);
     uint64_t seq = ++g_picker_seq;
-    g_picker_close_seq = seq; g_pending_space_seq = 0u;
+    g_picker_close_seq = seq; g_pending_space_seq = 0u; g_open_mono_ns = 0u;
     g_slot_status = 0; g_slot_mode = 0; g_slot_target = 0; g_slot_flags = 0;
     for (int i = 0; i < 4; i++) g_slot_rect[i] = 0.0;
     picker_tap_sync_locked(0u);
@@ -674,7 +737,23 @@ uint64_t hex_mac_picker_close(void) {
 uint64_t hex_mac_picker_poll(uint64_t *out_words, uint64_t words_cap, double *out_rect, uint64_t rect_cap) {
     pthread_mutex_lock(&g_picker_mu);
     uint64_t status = g_slot_status;
-    if (status == 0) { pthread_mutex_unlock(&g_picker_mu); return 0; }
+    if (status == 0) {
+        uint64_t open_ns = g_open_mono_ns;
+        uint64_t st = atomic_load_explicit(&g_picker_tap_state, memory_order_acquire);
+        pthread_mutex_unlock(&g_picker_mu);
+        uint64_t phase = st & 3u, seq = st >> 2;
+        if (phase == 1u && hex_picker_is_stale(1u, open_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), 0, 0, 0)) {
+            cancel_pending_seq(seq);
+        } else if (phase == 2u) {
+            if ([NSThread isMainThread]) picker_reap_stale_main(seq);
+            else { dispatch_async(dispatch_get_main_queue(), ^{ picker_reap_stale_main(seq); }); return 0; }
+        } else {
+            return 0;
+        }
+        pthread_mutex_lock(&g_picker_mu);
+        status = g_slot_status;
+        if (status == 0) { pthread_mutex_unlock(&g_picker_mu); return 0; }
+    }
     if (out_words && words_cap >= 1) out_words[0] = g_slot_mode;
     if (out_words && words_cap >= 2) out_words[1] = g_slot_target;
     if (out_words && words_cap >= 3) out_words[2] = g_slot_flags;

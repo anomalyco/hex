@@ -359,8 +359,26 @@ static void test_window_framing(void) {
     CGImageRelease(win);
 }
 
+static void test_picker_stale_watchdog(void) {
+    uint64_t t0 = 1000000000ull;
+    assert(hex_picker_is_stale(0u, t0, t0 + HEX_PICKER_FREEZE_TIMEOUT_NS * 2u, 0, 0, 1) == 0);
+    // Phase 1 (freezing / awaiting present): stays alive until deadline, ignores clock skew and unset open_ns.
+    assert(hex_picker_is_stale(1u, 0u, t0 + HEX_PICKER_FREEZE_TIMEOUT_NS * 2u, 0, 0, 0) == 0);
+    assert(hex_picker_is_stale(1u, t0, t0 - 1u, 0, 0, 0) == 0);
+    assert(hex_picker_is_stale(1u, t0, t0 + HEX_PICKER_FREEZE_TIMEOUT_NS - 1u, 0, 0, 0) == 0);
+    assert(hex_picker_is_stale(1u, t0, t0 + HEX_PICKER_FREEZE_TIMEOUT_NS, 0, 0, 0) == 1);
+    // Phase 2 (visible): stale whenever controller is gone, no panel is visible, or app is hidden.
+    assert(hex_picker_is_stale(2u, t0, t0, 1, 1, 0) == 0);
+    assert(hex_picker_is_stale(2u, t0, t0, 0, 1, 0) == 1);
+    assert(hex_picker_is_stale(2u, t0, t0, 1, 0, 0) == 1);
+    assert(hex_picker_is_stale(2u, t0, t0, 1, 1, 1) == 1);
+    // Unknown phase is treated as stale.
+    assert(hex_picker_is_stale(3u, t0, t0, 1, 1, 0) == 1);
+}
+
 int main(void) {
     @autoreleasepool {
+        test_picker_stale_watchdog();
         test_timer_and_toolbar_geom();
         test_picker_bar_options_and_drag();
         test_picker_options_state_and_menu();
