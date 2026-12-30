@@ -108,6 +108,7 @@ const EXECUTABLES: &[(&str, &str)] = &[
     ("brave-browser", "com.brave.Browser"),
     ("helium", "net.imput.helium"),
     ("helium-browser", "net.imput.helium"),
+    ("ardia", "com.ardia.browser"),
     ("firefox", "org.mozilla.firefox"),
     ("firefox-bin", "org.mozilla.firefox"),
     ("firefox-esr", "org.mozilla.firefox"),

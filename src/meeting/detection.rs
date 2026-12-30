@@ -2539,6 +2539,29 @@ mod tests {
         let other = candidate_from_microphone(&ardia_helper, &ContextSnapshot::default()).unwrap();
         assert_eq!(other.source, MeetingSource::BrowserCall);
         assert_eq!(other.offer_title(), "Ardia call detected");
+
+        // On Linux the microphone's process names Ardia by its binary, for
+        // both its ID and its name (#4878).
+        let linux = ActiveMicrophoneApplication {
+            pid: 6150,
+            bundle_id: "ardia".into(),
+            name: "ardia".into(),
+        };
+        assert!(linux.is_browser());
+        let call = candidate_from_microphone(&linux, &ContextSnapshot::default()).unwrap();
+        assert_eq!(call.source, MeetingSource::BrowserCall);
+        assert_eq!(call.application.as_deref(), Some("com.ardia.browser"));
+        assert_eq!(call.offer_title(), "Ardia call detected");
+        let meet = candidate_from_microphone(
+            &linux,
+            &context(
+                "Ardia",
+                Some("https://meet.google.com/abc-defg-hij"),
+                "Meet – Design sync - Ardia",
+            ),
+        )
+        .unwrap();
+        assert_eq!(meet.source, MeetingSource::GoogleMeet);
     }
 
     #[test]
