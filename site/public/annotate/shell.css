@@ -27,7 +27,7 @@ html .hex-shell svg, html .anomaly-menu svg, html .anomaly-brand-menu svg { fill
 
 /* Kit's top row. It keeps its height (his layout under it reckons with it) and all its parts (his script uses
    them); they stand round the shell's parts, on the shell's centre line (37.5 px from the top; 28 px on a phone). */
-#studio .top { width: 100%; max-width: none; }
+#studio .top { width: 100%; max-width: var(--hex-nav-width); }
 #studio .top .mark, #studio .top .links a[href^="https:"] { display: none; }
 #studio .top .links { display: contents; }
 /* The mute button: where the Dictation page's mute button is, left of the GitHub mark (its 44 px box ends where the

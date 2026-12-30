@@ -100,10 +100,7 @@ html { background: #070707; }
 @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 50% -10%, rgba(255,255,255,0.06), transparent 520px), #070707; color: #f2f2ef; font: 16px/1.55 Inter, ui-sans-serif, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-/* The landing page's header, on a static page: the Hex lockup at the window's top-left
-   and the GitHub mark at its top-right, per the Anomaly placement rule
-   (23.5 px and 27.5 px at 641 px and wider, 16 px and 18 px at 640 px and
-   narrower). The header spans the window, so nothing has to cancel a column. */
+/* The kit and site-header.css place both marks in the same row as on the landing page. */
 /* The row stays at the top of the window (the kit fixes the navigation and the GitHub mark): the header keeps the height they gave it, and the ground
    that comes in behind the row on scroll is the page's #070707. */
 .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; min-height: 75.5px; padding: 23.5px 27.5px 24px 23.5px; }
@@ -199,6 +196,7 @@ function head(origin: string, meta: Meta, style: string, code: boolean): string 
     ...(code ? [`<link rel="preload" as="font" type="font/woff2" crossorigin href="${withBase("/fonts/openmono-400-basic.woff2")}">`] : []),
     `<link rel="stylesheet" href="${withBase("/fonts/openmono.css")}">`,
     `<link rel="stylesheet" href="${withBase("/brand/anomaly-nav/anomaly-nav.css")}">`,
+    `<link rel="stylesheet" href="${withBase("/site-header.css")}">`,
     `<link rel="stylesheet" href="${withBase("/site-footer.css")}">`,
     // Warm the landing page, so going back to it is as quick as the switch.
     `<link rel="prefetch" href="${withBase("/")}">`,

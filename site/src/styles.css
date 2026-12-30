@@ -579,10 +579,8 @@ a {
 .header__brand {
   display: flex;
   align-items: center;
-  /* The Anomaly rule: the row's top-left corner (the Hex lockup's; Hex has no
-     Anomaly A or divider) is 23.5 px from the window's
-     top-left, outside the header's centred column. Shift the brand visually
-     only, so the header's height and the tools keep their place. */
+  /* Keep the original header height. The kit and site-header.css position
+     the fixed lockup independently of this column. */
   position: relative;
   top: calc(23.5px - clamp(1.5rem, 4vh, 2.75rem) - 2px);
   left: calc(23.5px - max(0px, (100vw - 88rem) / 2) - clamp(1.25rem, 4vw, 4rem));
@@ -604,9 +602,7 @@ a {
   display: flex;
   align-items: center;
   gap: 1rem;
-  /* The tools keep their 32 px row, so the header's height (and the page
-     below) stays where it was when the A was 32 px. The row sits at the
-     window's top right with its centre on the lockup's row, the GitHub mark last. */
+  /* Keep the tools' original 32 px row so the content below stays in place. */
   position: relative;
   top: calc(21.5px - clamp(1.5rem, 4vh, 2.75rem));
   left: calc(max(0px, (100vw - 88rem) / 2) + clamp(1.25rem, 4vw, 4rem) - 27.5px);
@@ -621,7 +617,7 @@ a {
 }
 
 /* The show's mute button: in the top row, left of the GitHub mark, and of its kind (public/brand/anomaly-nav: a 20 px
-   mark, fixed at the window's top right with its middle 37.5 px from the top, 28 px on a phone, in the page's ink, with a
+   mark, fixed at the row's right with its middle 37.5 px from the top, 28 px on a phone, in the page's ink, with a
    40 px hit area). It stays with the row while the page scrolls and does not move the GitHub mark: 20 px of space
    stand between the two marks, so their hit areas meet and do not overlap. It comes in when the show starts. */
 .sound {

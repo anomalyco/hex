@@ -40,6 +40,7 @@ addEventListener("pagereveal", (event) => {
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="tabs.css">
 <link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">
+<link rel="stylesheet" href="/hex/site-header.css">
 <script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>
 <script src="/hex/brand/anomaly-nav/anomaly-brand-menu.js" defer data-manifest="brand-menu-hex.json"></script>
 <!-- The phone picker's script: blocking, so has-section-picker is on <html> before the first paint. -->
@@ -48,10 +49,7 @@ addEventListener("pagereveal", (event) => {
 /* Cross-document: one page changes into the next (the site's switch.css has what moves and how). The opt-in is here, in
    the page itself, so it is known before the first frame whatever the stylesheets' timing. */
 @view-transition { navigation: auto; }
-/* The site's navigation, in the same place as every other page: the Hex lockup
-   at the window's top-left (Hex has no Anomaly A, divider or product switcher)
-   and the GitHub mark at its top-right. The kit's stylesheet does the rest;
-   this only places them. */
+/* The kit and site-header.css place the Hex lockup and GitHub mark. */
 /* Dictation or Meetings: the site's platform-tab box, in the top centre, on
    the lockup's centre line (on a phone too, smaller: the site's switch.css has its place and size there, for both pages). */
 .install__os { position: relative; display: inline-grid; max-width: 100%; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid rgba(227, 236, 255, 0.1059); border-radius: 0.8rem; }

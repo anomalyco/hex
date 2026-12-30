@@ -145,6 +145,19 @@ test("the header's and footer's stylesheets load once on every page", () => {
   expect(MEETINGS).toContain('<div class="stage" id="stage"')
 })
 
+test("the shared header caps the marks and demo controls at one centered width", () => {
+  expect(read("./index.html")).toContain('href="%BASE_URL%site-header.css"')
+  for (const html of [MEETINGS, ANNOTATE, ...STATIC.map(([, html]) => html)]) {
+    expect(html.split('href="/hex/site-header.css"').length - 1).toBe(1)
+  }
+  const css = read("./public/site-header.css")
+  expect(css).toContain("--hex-nav-width: 1920px;")
+  expect(css).toContain("--hex-nav-inset: max(0px, (100% - var(--hex-nav-width)) / 2);")
+  expect(css).toMatch(/\.anomaly-nav\s*\{[^}]*margin-left: var\(--hex-nav-inset\)/)
+  expect(css).toMatch(/\.anomaly-github,\s*\.header \.sound\s*\{[^}]*margin-right: var\(--hex-nav-inset\)/)
+  expect(read("./public/annotate/shell.css")).toMatch(/#studio \.top\s*\{[^}]*max-width: var\(--hex-nav-width\)/)
+})
+
 test("the surfaces are one grey family on every page: the home page's tokens are the static pages'", () => {
   const css = read("./src/styles.css")
   for (const line of TONES.split("\n")) expect(css).toContain(`\n  ${line.trim()}\n`)
