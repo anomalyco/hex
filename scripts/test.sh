@@ -5,41 +5,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 source "$ROOT/scripts/lib.sh"
-DB="${BLOOD_DB:-${B2_DB:-$ROOT/.blood/store}}"
-BRANCH="${BLOOD_BRANCH:-main}"
 [ -x "$BLOOD" ] || { echo "test.sh: run ./scripts/bootstrap.sh first" >&2; exit 1; }
 if hex_is_windows; then
   # Avoid Blood 0.0.23's corecrt.h/wincrypt.h C-probe cache poisoning on Windows.
   export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 fi
 
-T0="$(hex_now_ms)"
-log_exit() {
-  local rc=$?
-  local t1
-  t1="$(hex_now_ms)"
-  local ms=$((t1 - T0))
-  if [ "$rc" -eq 0 ]; then
-    "$ROOT/scripts/blood-feedback.sh" log test "$ms" "test.sh green (src + hex_dsp + host + 0 lint)" >/dev/null 2>&1 || true
-  else
-    "$ROOT/scripts/blood-feedback.sh" log refusal "$ms" "test.sh failed (exit=$rc)" >/dev/null 2>&1 || true
-  fi
-}
-trap log_exit EXIT
-
-# Only check packages declared in this workspace.
-WORKSPACE_SOURCES=(cmd src libs tools/bench_ledger tools/dsp_bench tools/declick tools/hot_dev tools/hud_bench tools/icon)
-
-# 1. File line-budget invariant (<= 800 lines per .blood file)
-OVER=0
-while IFS= read -r f; do
-  n="$(wc -l < "$f" | tr -d ' ')"
-  if [ "$n" -gt 800 ]; then
-    echo "test.sh: LINE BUDGET EXCEEDED: $f has $n lines (max 800)" >&2
-    OVER=1
-  fi
-done < <(find "${WORKSPACE_SOURCES[@]}" -name node_modules -prune -o -name '*.blood' -print | sort)
-[ "$OVER" -eq 0 ] || exit 1
+# 1. Repository hygiene gate (line budgets <= 800, privacy, icons, zero-new-Python ratchet)
+"$BLOOD" run tools/repo_lint.blood
 
 # 2. Semantic color-lint gate (0 raw color literals outside theme.blood)
 COLOR_LINT="$(command -v color-lint 2>/dev/null || true)"
@@ -53,10 +26,7 @@ if [ "$(uname -s)" = Darwin ] && ! xcrun -sdk macosx metal --version >/dev/null 
   echo "test.sh: note — xcrun metal toolchain not installed; skipping spliced Metal shader compile gate" >&2
 fi
 
-# 3. Warm unit tests + lint gate (Blood 0.0.23 auto-syncs disk edits on check/test/build)
-if [ ! -d "$DB" ]; then
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
-fi
+# 3. Warm unit tests + lint gate (Blood auto-syncs disk edits in its user-cache store)
 TEST_FILES=()
 while IFS= read -r f; do
   f="${f%$'\r'}"
@@ -72,28 +42,27 @@ done < <(
     fi
   } | sort -u
 )
-# Blood 0.0.23 query-v2 tests the captured checkout directly (--store-branch is not accepted by test).
 if hex_is_windows; then
   (
     # Include delayimp.lib because lld-link requires __delayLoadHelper2 whenever /DELAYLOAD is
     # set, including for pure-Blood test binaries (hex_dsp, hex_asr, hex_net) that omit hex_host.
     export _LINK_="/DELAYLOAD:vulkan-1.dll delayimp.lib"
     export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}_LINK_"
-    "$BLOOD" --db "$DB" test "${TEST_FILES[@]}"
+    "$BLOOD" test "${TEST_FILES[@]}"
   )
 elif [ "$(uname -s)" = Linux ]; then
   (
     # Link ggml-vulkan when installed without injecting wgpu-native into test binaries.
     BLOOD_HEX_NO_WGPU=1
     setup_linux_wgpu_cc test-cc
-    "$BLOOD" --db "$DB" test "${TEST_FILES[@]}"
+    "$BLOOD" test "${TEST_FILES[@]}"
   )
 else
-  "$BLOOD" --db "$DB" test "${TEST_FILES[@]}"
+  "$BLOOD" test "${TEST_FILES[@]}"
 fi
 
 LINT_RC=0
-LINT_OUT="$("$BLOOD" --db "$DB" --store-branch "$BRANCH" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
+LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
 printf '%s\n' "$LINT_OUT"
 if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   echo "test.sh: expected 0 lint findings in src/, libs/, and tools/ (rc=$LINT_RC)" >&2
@@ -103,7 +72,7 @@ fi
 # 4. Exercise production host code with sanitizers, without opening any devices.
 if [ "$(uname -s)" = Darwin ]; then
   mkdir -p "$ROOT/.build"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$ROOT/.build/libhex_dsp.dylib"
+  "$BLOOD" build hex_dsp.c --emit cdylib -o "$ROOT/.build/libhex_dsp.dylib"
   make -s -j4 -f libs/hex_host/mac/tests/Makefile test
 elif [ "$(uname -s)" = Linux ]; then
   CC="${BLOOD_CC:-}"

@@ -474,10 +474,10 @@ install_wgpu_native() {
     mkdir -p "$tmp_dl/unpack"
     if command -v unzip >/dev/null 2>&1; then
       unzip -q "$zip_path" -d "$tmp_dl/unpack"
-    elif command -v python3 >/dev/null 2>&1; then
-      python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$zip_path" "$tmp_dl/unpack"
+    elif command -v bsdtar >/dev/null 2>&1; then
+      bsdtar -xf "$zip_path" -C "$tmp_dl/unpack"
     else
-      printf 'install-toolchain.sh: unzip or python3 is required to unpack %s.\n' "$WGPU_ZIP_NAME" >&2
+      printf 'install-toolchain.sh: unzip or bsdtar is required to unpack %s.\n' "$WGPU_ZIP_NAME" >&2
       exit 1
     fi
     if [[ ! -f "$tmp_dl/unpack/include/webgpu/webgpu.h" \

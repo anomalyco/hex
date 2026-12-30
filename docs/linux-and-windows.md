@@ -132,7 +132,7 @@ clang -std=c11 -D_GNU_SOURCE -DHX_EVDEV_DIR='""' -O1 -g -fsanitize=address,undef
 Run the pure-Blood Linux host unit and export tests (also auto-scanned by `scripts/test.sh`):
 
 ```sh
-blood --db .blood/store test libs/hex_host/linux_tests.blood
+blood test libs/hex_host/linux_tests.blood
 ```
 
 ### Full Linux binary

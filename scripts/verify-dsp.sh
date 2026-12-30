@@ -12,8 +12,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 source "$ROOT/scripts/lib.sh"
-DB="${BLOOD_DB:-${B2_DB:-$ROOT/.blood/store}}"
-BRANCH="${BLOOD_BRANCH:-main}"
 CHECK_MODELS=0
 for arg in "$@"; do
   [ "$arg" = "--models" ] && CHECK_MODELS=1
@@ -35,17 +33,14 @@ if hex_is_windows; then
   done < <(find libs/hex_dsp \( -name '*.blood' -o -name '*.c' \) -print | sort)
   [ "$OVER" -eq 0 ] || exit 1
 
-  if [ ! -d "$DB" ]; then
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
-  fi
   # Target the directory instead of individual source files: passing a non-test file such as
   # libs/hex_dsp/resample.blood also pulls in depth-1 TransitiveDef callers from src/ (which
   # depend on hex_host and transcribe.lib), while libs/hex_dsp/ selects every direct hex_dsp
   # test, including inline tests in production files.
-  "$BLOOD" --db "$DB" test libs/hex_dsp/
+  "$BLOOD" test libs/hex_dsp/
 
   LINT_RC=0
-  LINT_OUT="$("$BLOOD" --db "$DB" --store-branch "$BRANCH" lint libs/hex_dsp/ 2>&1)" || LINT_RC=$?
+  LINT_OUT="$("$BLOOD" lint libs/hex_dsp/ 2>&1)" || LINT_RC=$?
   printf '%s\n' "$LINT_OUT"
   if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
     echo "verify-dsp.sh: expected 0 lint findings in libs/hex_dsp/ (rc=$LINT_RC)" >&2
@@ -55,13 +50,13 @@ else
   "$ROOT/scripts/test.sh"
 fi
 
-BLOOD_RT_POISON=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --db "$DB" \
+BLOOD_RT_POISON=1 BLOOD_RT_NOCACHE=1 "$BLOOD" \
   test libs/hex_dsp/dsp_tests.blood libs/hex_dsp/dsp_core_tests.blood libs/hex_dsp/dsp_mel_tests.blood libs/hex_dsp/dsp_text_tests.blood
 
-"$BLOOD" --db "$DB" test --seeds 128 "hex_dsp.sim: gguf_inspect never traps on arbitrary seeded mutated headers"
-"$BLOOD" --db "$DB" test --seeds 128 "hex_dsp.sim: argmax_f32 and tdt_greedy_step invariants hold under random NaN-laced logits"
-"$BLOOD" --db "$DB" test --seeds 128 "hex_dsp.sim: text pipeline & TokenVocab decode preserve UTF-8 tails under arbitrary caps"
-"$BLOOD" --db "$DB" test --seeds 128 "hex_dsp.sim: vad_probs_to_segments produces ordered, non-overlapping, in-bounds segments"
+"$BLOOD" test --seeds 128 "hex_dsp.sim: gguf_inspect never traps on arbitrary seeded mutated headers"
+"$BLOOD" test --seeds 128 "hex_dsp.sim: argmax_f32 and tdt_greedy_step invariants hold under random NaN-laced logits"
+"$BLOOD" test --seeds 128 "hex_dsp.sim: text pipeline & TokenVocab decode preserve UTF-8 tails under arbitrary caps"
+"$BLOOD" test --seeds 128 "hex_dsp.sim: vad_probs_to_segments produces ordered, non-overlapping, in-bounds segments"
 
 "$ROOT/scripts/build.sh" --cdylib --fast
 
@@ -153,5 +148,5 @@ BENCH_BIN="$ROOT/.build/dsp-bench"
 if hex_is_windows; then
   BENCH_BIN="${BENCH_BIN}.exe"
 fi
-"$BLOOD" --db "$DB" --store-branch "$BRANCH" build dsp_bench.main -o "$BENCH_BIN"
+"$BLOOD" build dsp_bench.main -o "$BENCH_BIN"
 "$BENCH_BIN"
