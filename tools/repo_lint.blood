@@ -38,7 +38,7 @@ priv fn is_doc_or_test(path: str) -> bool {
 }
 
 priv fn is_priv_excluded(path: str) -> bool {
-    path == ".github/workflows/ci.yml" || path == "tools/repo_lint.blood"
+    path == "tools/repo_lint.blood"
 }
 
 priv fn is_ascii_alpha(b: u8) -> bool {
@@ -222,8 +222,6 @@ priv fn has_inline_python(line: str) -> bool {
 
 priv fn scans_inline_python(path: str) -> bool {
     if path == "tools/repo_lint.blood" || path == ALLOWED_PYTHON_FILE { return false }
-    // Temporary: remove once .github/workflows/ci.yml calls tools/repo_lint.blood.
-    if path == ".github/workflows/ci.yml" { return false }
     path.starts_with("scripts/") || path.starts_with("tools/") ||
         path.starts_with("src/") || path.starts_with(".github/workflows/")
 }
