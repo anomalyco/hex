@@ -227,6 +227,7 @@ pub struct AudioPipeline {
     priv handle: u64 = 0
     priv device_uid: str = ""
     priv opened_uid: str = ""
+    priv opened_is_bt: bool = false
     priv avoid_bt_hfp: bool = true
     priv keep_mic_open: bool = true
     priv pending_bt_rebind: bool = false
@@ -252,6 +253,7 @@ pub struct AudioPipeline {
     priv last_route_gen: u64 = 0
     priv reopen_after_ns: u64 = 0
     priv backoff_ns: u64 = 0
+    priv bt_silence: BtSilenceGuard = BtSilenceGuard {}
 }
 
 pub fn AudioPipeline.new() -> AudioPipeline {
@@ -289,6 +291,7 @@ priv fn audio_configure_rate(mut ap: AudioPipeline, sr: u32, now_ns: u64) {
     ap.opened_ns = now_ns
     ap.backoff_ns = 0
     ap.reopen_after_ns = 0
+    ap.bt_silence.zero_since_ns = 0
 }
 
 /// After a failed pin, resolve even the default to a concrete UID. Never retry the
@@ -298,7 +301,7 @@ priv fn audio_fallback_uid(devices: [AudioDevice], failed_uid: str, avoid_bt_hfp
     if failed_uid.len() == 0 || (picked.len() > 0 && picked != failed_uid) { return picked }
     let alternate = ""
     for d in devices {
-        if d.uid == failed_uid || (avoid_bt_hfp && d.is_bluetooth) { continue }
+        if d.uid == failed_uid || (avoid_bt_hfp && d.is_bluetooth) || d.is_virtual || is_virtual_loopback_mic(d.name) { continue }
         if d.is_default { return d.uid.clone() }
         if alternate.len() == 0 || !d.is_builtin { alternate = d.uid.clone() }
     }
@@ -332,17 +335,25 @@ priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { Aud
         let (h, sr) = AudioDevIo.open_device(ap.device_uid)
         if h != 0 {
             ap.opened_uid = ap.device_uid.clone()
+            let devs = AudioDevIo.list_inputs()
+            ap.opened_is_bt = audio_device_is_bt(devs.view_of(), ap.opened_uid)
             return (h, sr)
         }
     }
-    if ap.avoid_bt_hfp || ap.device_uid.len() > 0 {
-        let devs = AudioDevIo.list_inputs()
-        ap.opened_uid = audio_fallback_uid(devs.view_of(), ap.device_uid, ap.avoid_bt_hfp)
-        if ap.device_uid.len() > 0 && ap.opened_uid.len() == 0 { return (0, 0u32) }
+    let devs = AudioDevIo.list_inputs()
+    let avoid_bt = ap.avoid_bt_hfp || ap.bt_silence.fallback_active
+    if avoid_bt || ap.device_uid.len() > 0 {
+        ap.opened_uid = audio_fallback_uid(devs.view_of(), ap.device_uid, avoid_bt)
+        if ap.device_uid.len() > 0 && ap.opened_uid.len() == 0 {
+            ap.opened_is_bt = false
+            return (0, 0u32)
+        }
     } else {
         ap.opened_uid = ""
     }
-    AudioDevIo.open_device(ap.opened_uid)
+    let (h, sr) = AudioDevIo.open_device(ap.opened_uid)
+    ap.opened_is_bt = h != 0 && audio_device_is_bt(devs.view_of(), ap.opened_uid)
+    (h, sr)
 }
 
 /// A device-list change can be an unrelated output (including our muffle aggregate).
@@ -368,6 +379,9 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
             let gen_changed = check_gen && audio_target_changed(ap, devs.view_of())
             bt_changed || gen_changed
         } else { false }
+        if dirty || check_gen || target_changed {
+            bt_silence_reset(mut ap.bt_silence)
+        }
         let act = audio_watchdog_step(AudioWatchdogInput {
             has_handle: true,
             route_dirty: dirty,
@@ -378,9 +392,40 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
             opened_ns: ap.opened_ns,
             reopen_after_ns: ap.reopen_after_ns,
         })
-        if act is .Reopen {
+        let do_reopen = act is .Reopen
+        if !do_reopen {
+            match bt_silence_step(ap.bt_silence, ap.opened_is_bt, ap.device_uid.len() > 0, now_ns, ap.reopen_after_ns) {
+                .Keep => {}
+                .Reopen => {
+                    ap.bt_silence.reopens += 1u32
+                    ap.bt_silence.zero_since_ns = 0
+                    ap.bt_silence.notice = .Reopened(ap.bt_silence.reopens)
+                    do_reopen = true
+                }
+                .Fallback => {
+                    let devs = AudioDevIo.list_inputs()
+                    let fb = audio_fallback_uid(devs.view_of(), "", true)
+                    ap.bt_silence.zero_since_ns = 0
+                    if fb.len() > 0 {
+                        ap.bt_silence.fallback_active = true
+                        ap.bt_silence.notice = .FellBack
+                        do_reopen = true
+                    } else {
+                        ap.bt_silence.exhausted = true
+                        ap.bt_silence.notice = .ExhaustedNoFallback
+                    }
+                }
+                .GiveUp => {
+                    ap.bt_silence.zero_since_ns = 0
+                    ap.bt_silence.exhausted = true
+                    ap.bt_silence.notice = .ExhaustedPinned
+                }
+            }
+        }
+        if do_reopen {
             AudioDevIo.close(ap.handle)
             ap.handle = 0
+            ap.opened_is_bt = false
             ap.last_route_gen = gen
             ap.pending_bt_rebind = false
             let (h, sr) = audio_open_effective_io(mut ap)
@@ -404,6 +449,9 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
     if auth is .Authorized {
         if now_ns < ap.reopen_after_ns && gen == ap.last_route_gen {
             return .Authorized
+        }
+        if gen != ap.last_route_gen {
+            bt_silence_reset(mut ap.bt_silence)
         }
         ap.last_route_gen = gen
         ap.pending_bt_rebind = false
@@ -449,7 +497,9 @@ priv fn audio_close_idle_io(mut ap: AudioPipeline) needs { AudioDevIo } {
         ap.handle = 0
     }
     ap.opened_uid = ""
+    ap.opened_is_bt = false
     ap.pending_bt_rebind = false
+    bt_silence_reset(mut ap.bt_silence)
     ap.dec48.reset()
     ap.voice = LiveVoiceGate {}
     if !(ap.take.phase is .Recording) {
@@ -541,6 +591,7 @@ priv fn audio_on_avoid_bt_changed(mut ap: AudioPipeline, active: bool) needs { h
 priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> bool needs { AudioDevIo } {
     ap.device_uid = uid.clone()
     ap.pending_bt_rebind = false
+    bt_silence_reset(mut ap.bt_silence)
     ap.backoff_ns = 0
     ap.reopen_after_ns = 0
     if !ap.keep_mic_open {
@@ -550,6 +601,7 @@ priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> 
     if ap.handle != 0 {
         AudioDevIo.close(ap.handle)
         ap.handle = 0
+        ap.opened_is_bt = false
     }
     if !(AudioDevIo.mic_auth() is .Authorized) { return false }
     ap.last_route_gen = AudioDevIo.route_gen()
@@ -595,6 +647,7 @@ priv fn audio_drain_tick(
     mut events: Vec<Event>,
 ) -> f32 needs { hex_host.AudioHost, std.sys.Stdio } {
     ap.tap_16k.clear()
+    bt_silence_flush_notice(mut ap.bt_silence, ap.opened_uid)
     if ap.handle == 0 { return 0.0 }
     let dropped = host_audio_dropped(ap.handle)
     if recording && dropped > ap.last_dropped {
@@ -602,6 +655,8 @@ priv fn audio_drain_tick(
         std.sys.Stdio.eprintln("warning: microphone dropped ${dropped - ap.last_dropped} frames at ${ap.sample_rate} Hz during capture")
     }
     ap.last_dropped = dropped
+    let raw_got_any = false
+    let raw_all_zero = true
     let got_any = false
     let latest_rms: f32 = 0.0
     provide { Arena } {
@@ -617,6 +672,10 @@ priv fn audio_drain_tick(
         for _pass in 0..audio_drain_passes(ap.sample_rate) {
             let got = host_audio_drain(ap.handle, mut raw_in)
             if got == 0 { break }
+            raw_got_any = true
+            if ap.opened_is_bt && raw_all_zero && !audio_samples_all_zero(raw_in[0..got]) {
+                raw_all_zero = false
+            }
             if !(ap.take.phase is .Off) {
                 if ap.sample_rate == 48_000u32 {
                     ap.take.feed(raw_in[0..got], recording)
@@ -658,6 +717,9 @@ priv fn audio_drain_tick(
         ap.last_audio_ns = now_ns
     } else if ap.last_audio_ns > 0 && now_ns > ap.last_audio_ns + 120_000_000 {
         ap.last_rms = 0.0
+    }
+    if raw_got_any {
+        bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, raw_all_zero, now_ns)
     }
     ap.last_rms
 }
