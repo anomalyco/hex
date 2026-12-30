@@ -14,10 +14,49 @@ typedef enum {
     RE_DRAG_ZOOM, RE_DRAG_MIC, RE_DRAG_SYS,
 } ReDragKind;
 
-@interface HexRecEditorView : NSView <NSTextFieldDelegate> {
+// ---- Undo / Redo: what an edit can change ----
+#define RE_UNDO_MAX 64
+typedef struct {
+    double trimStartSec, trimEndSec;
+    BOOL micOn, sysOn;
+    int micPct, sysPct;
+    ReLayerMask layers;
+} ReEditSnap;
+
+static inline BOOL re_drag_edits(ReDragKind k) {
+    return k == RE_DRAG_TRIM_START || k == RE_DRAG_TRIM_END || k == RE_DRAG_MIC || k == RE_DRAG_SYS;
+}
+static inline ReEditSnap re_edit_snap(const ReState *st) {
+    return (ReEditSnap){ st->trimStartSec, st->trimEndSec, st->micOn, st->sysOn, st->micPct, st->sysPct, st->layers };
+}
+static inline void re_edit_restore(ReState *st, ReEditSnap s) {
+    st->trimStartSec = s.trimStartSec; st->trimEndSec = s.trimEndSec;
+    st->micOn = s.micOn; st->sysOn = s.sysOn; st->micPct = s.micPct; st->sysPct = s.sysPct;
+    st->layers = s.layers;
+}
+static inline BOOL re_edit_same(ReEditSnap a, ReEditSnap b) {
+    return fabs(a.trimStartSec - b.trimStartSec) < 1e-9 && fabs(a.trimEndSec - b.trimEndSec) < 1e-9 &&
+           !a.micOn == !b.micOn && !a.sysOn == !b.sysOn && a.micPct == b.micPct && a.sysPct == b.sysPct &&
+           !a.layers.visCam == !b.layers.visCam && !a.layers.visDraw == !b.layers.visDraw &&
+           !a.layers.visClicks == !b.layers.visClicks && !a.layers.visKeys == !b.layers.visKeys;
+}
+// The oldest step falls off once the stack is full.
+static inline void re_stack_push(ReEditSnap *stack, int *n, ReEditSnap s) {
+    if (*n >= RE_UNDO_MAX) { memmove(stack, stack + 1, sizeof(ReEditSnap) * (RE_UNDO_MAX - 1)); *n = RE_UNDO_MAX - 1; }
+    stack[(*n)++] = s;
+}
+static inline BOOL re_is_history_key(NSEvent *ev) {
+    NSEventModifierFlags m = ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl);
+    return m == NSEventModifierFlagCommand && [ev.charactersIgnoringModifiers.lowercaseString isEqualToString:@"z"];
+}
+
+@interface HexRecEditorView : NSView <NSTextFieldDelegate, NSMenuItemValidation> {
 @public
-    ReState _st; ReLayout _ly; ReHitList _hits;
-    BOOL _forceDarkSet, _forceDark, _observingReady; CGImageRef _posterImg, _posterLayerImg;
+    ReState _st; ReLayout _ly; ReHitList _hits; ReBars _bars;
+    ReEditSnap _undo[RE_UNDO_MAX], _redo[RE_UNDO_MAX], _dragBeforeSnap;
+    int _undoCount, _redoCount;
+    BOOL _dragSnapHeld, _autoFit, _platesStale;
+    BOOL _forceDarkSet, _forceDark, _observingReady, _tearingDown; CGImageRef _posterImg, _posterLayerImg;
 }
 @property (nonatomic, copy) NSString *filePath, *stem, *statusNote, *sendQuery;
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, NSString *> *> *sendItems;
@@ -34,7 +73,7 @@ typedef enum {
 @property (nonatomic, strong) AVAssetExportSession *exportSess;
 @property (nonatomic, strong) NSView *stageView;
 @property (nonatomic, strong) HexReOverlayView *overlayView;
-@property (nonatomic, strong) HexRePanes *panes;
+@property (nonatomic, strong) HexRePanes *platePanes, *popPanes;
 @property (nonatomic, strong) NSTextField *renameField, *sendField;
 @property (nonatomic, strong) NSTrackingArea *trackArea;
 @property (nonatomic, assign) ReDragKind dragKind;
@@ -49,19 +88,62 @@ typedef enum {
 @property (nonatomic, copy) NSString *camPath;
 @property (nonatomic, assign) BOOL camMirrored;
 @property (nonatomic, assign) CGSize layerRefSize;
-@property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen;
+@property (nonatomic, assign) uint64_t flashSeq, mediaGen, exportGen, filmSeq;
 @property (nonatomic, copy) void (^onRequestClose)(void);
 @property (nonatomic, copy) void (^onDelivered)(void);
 @property (nonatomic, assign) uint64_t openGen, pendingCloseGen;
 - (void)loadVideoAtPath:(NSString *)path bytes:(uint64_t)bytes;
 - (void)teardownMedia;
-- (BOOL)handleKeyEvent:(NSEvent *)ev;
 - (void)setPosterCGImage:(CGImageRef)img;
 - (void)syncStageAndFields;
 - (void)applySendSessions:(NSArray<NSDictionary<NSString *, NSString *> *> *)items state:(int)state;
 - (void)applySendStatus:(int)kind message:(NSString *)msg;
 - (void)clearPosterLayer;
 - (void)applyPosterLayerCGImage:(CGImageRef)img;
+- (void)redrawAll;
+- (void)redrawMotion;
+- (void)plan;
+- (void)styleStage:(BOOL)dark;
+- (NSString *)displayName;
+- (void)fitWindowToVideo;
+- (void)placeFields;
+- (BOOL)isDarkEffective;
+- (void)syncCamPreview:(BOOL)forceSeek precise:(BOOL)precise;
+- (void)applyAudioMix;
+- (void)refreshFilmstrip;
+- (void)seekTo:(double)sec precise:(BOOL)precise;
+- (void)togglePlay;
+- (void)setZoom:(double)z;
+- (void)flashNote:(NSString *)note isCopied:(BOOL)copied closeAfter:(BOOL)close;
+- (void)beginRename;
+- (void)dismissRename:(BOOL)commit;
+- (void)openSendField;
+- (void)dismissSendField;
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)filteredSendItems;
+- (void)resetSendItems;
+- (void)copyRecordingToPasteboard;
+- (void)runSendAction:(NSString *)sessionId;
+- (void)promptAndExport;
+- (void)resetEdits;
+- (void)popover:(CGContextRef)ctx pane:(int)which hits:(ReHitList *)hits;
+- (void)drawOverlay:(CGContextRef)ctx;
+- (void)rebindMediaToPath:(NSString *)path;
+- (void)installEndObserverForItem:(AVPlayerItem *)item;
+@end
+
+// Input category declarations (implemented in rec_editor_input.h).
+@interface HexRecEditorView (ReInput)
+- (BOOL)handleKeyEvent:(NSEvent *)ev;
+- (void)dragSliderAt:(CGFloat)x;
+- (void)togglePopover:(int)pop;
+- (void)activateTag:(int)tag;
+- (void)clearHistory;
+- (void)commitEdit:(ReEditSnap)before;
+- (void)undoEdit;
+- (void)redoEdit;
+- (void)undo:(id)sender;
+- (void)redo:(id)sender;
+- (void)copy:(id)sender;
 @end
 
 // ---- Export defaults shared by the C-ABI setter and the open editor ----
@@ -131,6 +213,25 @@ static inline AVAssetImageGenerator *re_make_poster_gen(AVAsset *asset) {
     gen.requestedTimeToleranceBefore = kCMTimeZero;
     gen.requestedTimeToleranceAfter = kCMTimeZero;
     return gen;
+}
+
+// ⌘Z/⇧⌘Z, ⌘C, ⌘W, ⌘E and ⌘S: the chords the editor takes before the app's menu sees them.
+static inline BOOL re_is_editor_chord(NSEvent *ev) {
+    if (re_is_history_key(ev)) return YES;
+    NSEventModifierFlags m = ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagOption | NSEventModifierFlagControl);
+    if (m != NSEventModifierFlagCommand) return NO;
+    return [@[ @"c", @"w", @"e", @"s" ] containsObject:(ev.charactersIgnoringModifiers.lowercaseString ?: @"")];
+}
+
+// Fits a freshly opened window to its recording, unless the difference is too small to be worth the move.
+static inline void re_apply_window_frame(NSWindow *w, NSRect to, BOOL animated) {
+    NSSize was = w.frame.size;
+    if (fabs(was.width - to.size.width) <= 24.0 && fabs(was.height - to.size.height) <= 24.0) return;
+    if (!animated || hg_reduce_motion()) { [w setFrame:to display:YES]; return; }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.32; ctx.timingFunction = hg_springy();
+        [w.animator setFrame:to display:YES];
+    } completionHandler:^{ [w invalidateShadow]; }];
 }
 
 #endif // HEX_REC_EDITOR_PLAYER_H

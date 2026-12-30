@@ -30,7 +30,21 @@ static void re_set_open_if_gen(uint64_t gen, int val) {
 @implementation HexRecEditorWindow
 - (BOOL)canBecomeKeyWindow { return YES; } - (BOOL)canBecomeMainWindow { return YES; }
 - (void)keyDown:(NSEvent *)ev { if (![self.editorView handleKeyEvent:ev]) [super keyDown:ev]; }
+// Ahead of the app's menu, which would otherwise swallow ⌘Z, ⇧⌘Z, ⌘C and ⌘W. A focused text field keeps its own:
+// `handleKeyEvent:` declines those.
+- (BOOL)performKeyEquivalent:(NSEvent *)ev {
+    if (self.isKeyWindow && self.attachedSheet == nil && re_is_editor_chord(ev) && [self.editorView handleKeyEvent:ev]) return YES;
+    return [super performKeyEquivalent:ev];
+}
 @end
+
+static NSScreen *re_screen_for_cursor(void) {
+    NSPoint pt = [NSEvent mouseLocation];
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSMouseInRect(pt, s.frame, NO)) return s;
+    }
+    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
 
 @interface HexRecEditorController : NSObject <NSWindowDelegate>
 @property (nonatomic, strong) HexRecEditorWindow *window;
@@ -43,6 +57,7 @@ static void re_set_open_if_gen(uint64_t gen, int val) {
         _window = [[HexRecEditorWindow alloc] initWithContentRect:NSMakeRect(0, 0, RE_WIN_W, RE_WIN_H) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
         _window.opaque = NO; _window.backgroundColor = NSColor.clearColor; _window.hasShadow = YES; _window.releasedWhenClosed = NO;
         _window.minSize = NSMakeSize(RE_MIN_W, RE_MIN_H); _window.delegate = self;
+        _window.animationBehavior = hg_reduce_motion() ? NSWindowAnimationBehaviorNone : NSWindowAnimationBehaviorDocumentWindow;
         _view = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, RE_WIN_W, RE_WIN_H)];
         _view.layer.cornerRadius = RE_PANEL_R; _view.layer.masksToBounds = YES;
         _view.layer.cornerCurve = kCACornerCurveContinuous;
@@ -56,12 +71,28 @@ static void re_set_open_if_gen(uint64_t gen, int val) {
 - (void)presentPath:(NSString *)path bytes:(uint64_t)bytes gen:(uint64_t)gen {
     if (re_gen_now() != gen) return;
     _activeGen = gen; _view.openGen = gen;
+    if (_window.attachedSheet) [_window endSheet:_window.attachedSheet returnCode:NSModalResponseCancel];
+    _window.title = path.lastPathComponent ?: @"Recording";
+    BOOL fresh = !_window.isVisible;
+    if (fresh) {
+        NSScreen *scr = re_screen_for_cursor();
+        NSRect vf = scr ? scr.visibleFrame : NSZeroRect;
+        _window.animationBehavior = hg_reduce_motion() ? NSWindowAnimationBehaviorNone : NSWindowAnimationBehaviorDocumentWindow;
+        _window.minSize = re_min_window_size(vf);
+        [_window setFrame:re_default_window_frame(vf) display:NO];
+        if (!scr) [_window center];
+    }
     [_view loadVideoAtPath:path bytes:bytes];
-    if (!_window.isVisible) { [_window setContentSize:NSMakeSize(RE_WIN_W, RE_WIN_H)]; [_window center]; }
+    _view->_autoFit = fresh;
     [_window makeKeyAndOrderFront:nil]; [_window makeFirstResponder:_view]; [NSApp activate];
 }
 - (void)closeAndNotify { uint64_t g = _activeGen; re_send_queue_clear(); [self closeEditor]; re_set_open_if_gen(g, 0); }
-- (void)closeEditor { [_view teardownMedia]; if (_window.isVisible) [_window orderOut:nil]; }
+- (void)closeEditor {
+    if (_window.attachedSheet) [_window endSheet:_window.attachedSheet returnCode:NSModalResponseCancel];
+    [_view teardownMedia];
+    if (_window.isVisible) [_window orderOut:nil];
+}
+- (void)windowWillStartLiveResize:(NSNotification *)n { (void)n; _view->_autoFit = NO; }
 - (void)windowWillClose:(NSNotification *)n { (void)n; [self closeAndNotify]; }
 @end
 

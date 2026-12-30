@@ -32,6 +32,32 @@ test "rec_delivery: Processing HUD stays visible through delivery then closes" {
     }
 }
 
+test "rec_delivery: editor open failure sets error cue without marking editor open" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rec-delivery-ed-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.history.captures.needs_refresh = false
+        app.capture.settings.record_copy_file = false
+        app.capture.settings.record_quick_access = false
+        app.capture.settings.record_open_editor = true
+        app.capture.phase = .Stopping
+        app.capture.active_rec_path = "/tmp/editor-fail.mp4"
+        app.capture.rec_hud_shown_kind = RH_KIND_PROCESSING
+
+        let io = RecDeliveryIo { in_memory: true, editor_ok: false }
+        cap_finish_recording_stop_with(mut app, 0, mut io)
+        assert app.capture.phase == .Idle && app.capture.rec_hud_shown_kind == 0
+        assert app.history.captures.needs_refresh
+        assert app.capture.delivery_error_cue
+        assert app.capture.thumb_open_rec_path == ""
+        assert io.events.len() == 2 && io.events[0] == "editor" && io.events[1] == "hud_close"
+        assert io.hud_open_events == 1 && io.hud_closes == 1
+    }
+}
+
 test "rec_delivery: failures and missing output still close the HUD and report errors" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rec-delivery-err-")?

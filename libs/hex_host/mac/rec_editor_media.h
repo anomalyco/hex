@@ -227,10 +227,16 @@ static inline void re_draw_layer_events(CGContextRef ctx, CGRect previewRect, in
 }
 
 static inline BOOL re_valid_stem(NSString *stem) {
-    if (!stem.length || stem.length > 100 || [stem isEqualToString:@"."] || [stem isEqualToString:@".."] ||
-        [stem containsString:@"/"] || [stem containsString:@":"]) return NO;
+    if (!stem.length || [stem hasPrefix:@"."] || [stem containsString:@"/"] || [stem containsString:@":"]) return NO;
     NSData *d = [stem dataUsingEncoding:NSUTF8StringEncoding];
-    return d && memchr(d.bytes, '\0', d.length) == NULL;
+    if (!d || d.length == 0) return NO;
+    // "<stem>.mp4" + ".hex-layers.json" sidecar must stay within the 255-byte filename limit.
+    if (d.length > 255u - 20u) return NO;
+    const uint8_t *b = (const uint8_t *)d.bytes;
+    for (NSUInteger i = 0; i < d.length; i++) {
+        if (b[i] < 0x20u || b[i] == 0x7fu) return NO;
+    }
+    return YES;
 }
 
 static inline BOOL re_layers_changed(ReLayerMask m) {
@@ -249,6 +255,28 @@ static inline NSString *re_track_title(AVAssetTrack *t) {
             return it.stringValue.lowercaseString;
     }
     return @"";
+}
+
+static inline void re_classify_audio_tracks(NSArray<NSString *> *titles, NSInteger *outMic, NSInteger *outSys) {
+    NSInteger mic = -1, sys = -1;
+    NSUInteger count = titles.count;
+    for (NSUInteger i = 0; i < count; i++) {
+        NSString *title = titles[i];
+        NSString *nm = [title isKindOfClass:[NSString class]] ? title.lowercaseString : @"";
+        if (mic < 0 && ([nm containsString:@"mic"] || [nm containsString:@"voice"])) mic = (NSInteger)i;
+        else if (sys < 0 && ([nm containsString:@"sys"] || [nm containsString:@"desktop"] || [nm containsString:@"app"])) sys = (NSInteger)i;
+    }
+    if (mic < 0 && sys < 0) {
+        // Untitled: writer adds system audio first, microphone second (screen_rec_stream.h).
+        if (count >= 2) { sys = 0; mic = 1; }
+        else if (count == 1) mic = 0;
+    } else if (mic < 0 && count >= 2) {
+        mic = (sys == 0) ? 1 : 0;
+    } else if (sys < 0 && count >= 2) {
+        sys = (mic == 0) ? 1 : 0;
+    }
+    if (outMic) *outMic = mic;
+    if (outSys) *outSys = sys;
 }
 
 static inline void re_probe_asset_async(AVURLAsset *asset, uint64_t fileBytes,
@@ -276,18 +304,16 @@ static inline void re_probe_asset_async(AVURLAsset *asset, uint64_t fileBytes,
             CGSize ns = CGSizeApplyAffineTransform(vt.naturalSize, vt.preferredTransform);
             meta.width = (int)llround(fabs(ns.width)); meta.height = (int)llround(fabs(ns.height));
             if (vt.nominalFrameRate > 1.0f && isfinite(vt.nominalFrameRate)) meta.fps = (double)vt.nominalFrameRate;
-            if (meta.durationSec <= 0.0) { double ts = CMTimeGetSeconds(vt.timeRange.duration); if (isfinite(ts) && ts > 0.0) meta.durationSec = ts; }
+            double vtEnd = CMTimeGetSeconds(CMTimeRangeGetEnd(vt.timeRange));
+            if (isfinite(vtEnd) && vtEnd > 0.0 && (meta.durationSec <= 0.0 || vtEnd < meta.durationSec)) {
+                meta.durationSec = vtEnd;
+            }
         }
         if (meta.width <= 0) meta.width = 880;
         if (meta.height <= 0) meta.height = 462;
-        for (NSUInteger i = 0; i < atracks.count; i++) {
-            NSString *nm = re_track_title(atracks[i]);
-            if (meta.micTrackIdx < 0 && ([nm containsString:@"mic"] || [nm containsString:@"voice"])) meta.micTrackIdx = (NSInteger)i;
-            else if (meta.sysTrackIdx < 0 && ([nm containsString:@"sys"] || [nm containsString:@"desktop"] || [nm containsString:@"app"])) meta.sysTrackIdx = (NSInteger)i;
-        }
-        if (meta.micTrackIdx < 0 && meta.sysTrackIdx < 0) { if (atracks.count >= 1) meta.micTrackIdx = 0; if (atracks.count >= 2) meta.sysTrackIdx = 1; }
-        else if (meta.micTrackIdx < 0 && atracks.count >= 2) meta.micTrackIdx = (meta.sysTrackIdx == 0) ? 1 : 0;
-        else if (meta.sysTrackIdx < 0 && atracks.count >= 2) meta.sysTrackIdx = (meta.micTrackIdx == 0) ? 1 : 0;
+        NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithCapacity:atracks.count];
+        for (AVAssetTrack *at in atracks) [titles addObject:re_track_title(at)];
+        re_classify_audio_tracks(titles, &meta.micTrackIdx, &meta.sysTrackIdx);
         meta.hasMic = (meta.micTrackIdx >= 0); meta.hasSys = (meta.sysTrackIdx >= 0);
         if (completion) completion(meta, atracks);
     });
@@ -311,48 +337,75 @@ static inline AVMutableAudioMix * re_build_audio_mix(NSArray<AVAssetTrack *> *tr
     return mix;
 }
 
+static inline void re_accumulate_peaks(const float *sm, size_t totalLen, double pts, double sr, uint32_t ch,
+                                       double dur, int buckets, float *peaks, float *gmax) {
+    if (!sm || !peaks || !gmax || !isfinite(pts) || ch == 0 || sr <= 0.0 || dur <= 0.0 || buckets <= 0) return;
+    size_t nf = (totalLen / sizeof(float)) / ch;
+    if (nf == 0) return;
+    size_t stride = nf > 4096 ? 4 : 1;
+    for (size_t f = 0; f < nf; f += stride) {
+        double t = pts + (double)f / sr;
+        int b = (int)floor((t / dur) * (double)buckets);
+        if (b < 0 || b >= buckets) continue;
+        float a = 0.0f;
+        for (uint32_t c = 0; c < ch; c++) {
+            float v = fabsf(sm[f * ch + c]);
+            if (v > a) a = v;
+        }
+        if (a > peaks[b]) peaks[b] = a;
+        if (a > *gmax) *gmax = a;
+    }
+}
+
 static inline NSArray<NSNumber *> *re_read_track_peaks(AVAsset *asset, AVAssetTrack *track, int buckets) {
-    if (!asset || !track || buckets <= 0) return @[];
+    if (!asset || !track || buckets <= 0) return nil;
     AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:nil];
-    if (!reader) return @[];
+    if (!reader) return nil;
     NSDictionary *set = @{ AVFormatIDKey: @(kAudioFormatLinearPCM), AVLinearPCMBitDepthKey: @32,
                            AVLinearPCMIsFloatKey: @YES, AVLinearPCMIsBigEndianKey: @NO, AVLinearPCMIsNonInterleaved: @NO };
     AVAssetReaderTrackOutput *out = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:set];
     out.alwaysCopiesSampleData = NO;
-    if (![reader canAddOutput:out]) return @[];
+    if (![reader canAddOutput:out]) return nil;
     [reader addOutput:out];
-    if (![reader startReading]) return @[];
+    if (![reader startReading]) { [reader cancelReading]; return nil; }
     double dur = CMTimeGetSeconds(asset.duration);
     if (!isfinite(dur) || dur <= 0.0) dur = CMTimeGetSeconds(track.timeRange.duration);
-    if (!isfinite(dur) || dur <= 0.0) { [reader cancelReading]; return @[]; }
+    if (!isfinite(dur) || dur <= 0.0) { [reader cancelReading]; return nil; }
     float *peaks = (float *)calloc((size_t)buckets, sizeof(float));
-    if (!peaks) { [reader cancelReading]; return @[]; }
+    if (!peaks) { [reader cancelReading]; return nil; }
     float gmax = 0.0f;
     while (reader.status == AVAssetReaderStatusReading) {
         CMSampleBufferRef sb = [out copyNextSampleBuffer];
         if (!sb) break;
         CMBlockBufferRef bb = CMSampleBufferGetDataBuffer(sb);
-        double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
+        CMTime ptsTime = CMSampleBufferGetPresentationTimeStamp(sb);
+        double pts = CMTIME_IS_NUMERIC(ptsTime) ? CMTimeGetSeconds(ptsTime) : NAN;
         CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sb);
         const AudioStreamBasicDescription *asbd = fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt) : NULL;
         double sr = (asbd && asbd->mSampleRate > 0.0) ? asbd->mSampleRate : 48000.0;
         uint32_t ch = (asbd && asbd->mChannelsPerFrame > 0) ? asbd->mChannelsPerFrame : 1;
-        size_t totalLen = 0; char *ptr = NULL;
-        if (bb && CMBlockBufferGetDataPointer(bb, 0, NULL, &totalLen, &ptr) == kCMBlockBufferNoErr && ptr) {
-            size_t nf = (totalLen / sizeof(float)) / ch, stride = nf > 4096 ? 4 : 1;
-            const float *sm = (const float *)ptr;
-            for (size_t f = 0; f < nf; f += stride) {
-                int b = (int)floor(((pts + (double)f / sr) / dur) * (double)buckets);
-                if (b < 0 || b >= buckets) continue;
-                float a = 0.0f;
-                for (uint32_t c = 0; c < ch; c++) { float v = fabsf(sm[f * ch + c]); if (v > a) a = v; }
-                if (a > peaks[b]) peaks[b] = a;
-                if (a > gmax) gmax = a;
+        if (bb) {
+            size_t lenAtOffset = 0, totalLen = 0;
+            char *ptr = NULL;
+            OSStatus st = CMBlockBufferGetDataPointer(bb, 0, &lenAtOffset, &totalLen, &ptr);
+            if (st == kCMBlockBufferNoErr && ptr && lenAtOffset == totalLen && totalLen > 0) {
+                re_accumulate_peaks((const float *)ptr, totalLen, pts, sr, ch, dur, buckets, peaks, &gmax);
+            } else {
+                size_t copyLen = CMBlockBufferGetDataLength(bb);
+                char *tmp = copyLen > 0 ? (char *)malloc(copyLen) : NULL;
+                if (tmp && CMBlockBufferCopyDataBytes(bb, 0, copyLen, tmp) == kCMBlockBufferNoErr) {
+                    re_accumulate_peaks((const float *)tmp, copyLen, pts, sr, ch, dur, buckets, peaks, &gmax);
+                }
+                free(tmp);
             }
         }
         CFRelease(sb);
     }
-    if (reader.status == AVAssetReaderStatusReading) [reader cancelReading];
+    if (reader.status != AVAssetReaderStatusCompleted) {
+        if (reader.status == AVAssetReaderStatusReading) [reader cancelReading];
+        free(peaks);
+        return nil;
+    }
     float norm = (gmax > 0.001f) ? (1.0f / gmax) : 1.0f;
     NSMutableArray<NSNumber *> *res = [NSMutableArray arrayWithCapacity:(NSUInteger)buckets];
     for (int i = 0; i < buckets; i++) [res addObject:@(fminf(1.0f, fmaxf(0.0f, peaks[i] * norm)))];
@@ -389,9 +442,14 @@ static inline AVAssetImageGenerator *re_generate_filmstrip_async(AVAsset *asset,
     NSMutableArray<HexReFilmFrame *> *col = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
     __block NSInteger rem = count;
     [gen generateCGImagesAsynchronouslyForTimes:times completionHandler:^(CMTime req, CGImageRef img, CMTime act, AVAssetImageGeneratorResult r, NSError *e) {
-        (void)act; (void)e;
+        (void)e;
         @synchronized(col) {
-            if (r == AVAssetImageGeneratorSucceeded && img) [col addObject:[[HexReFilmFrame alloc] initWithTime:CMTimeGetSeconds(req) image:img]];
+            double t = CMTimeGetSeconds(req);
+            if (CMTIME_IS_NUMERIC(act)) {
+                double a = CMTimeGetSeconds(act);
+                if (isfinite(a) && a >= 0.0) t = a;
+            }
+            if (r == AVAssetImageGeneratorSucceeded && img) [col addObject:[[HexReFilmFrame alloc] initWithTime:t image:img]];
             if (--rem == 0) {
                 [col sortUsingComparator:^NSComparisonResult(HexReFilmFrame *a, HexReFilmFrame *b) {
                     return a.timeSec < b.timeSec ? NSOrderedAscending : (a.timeSec > b.timeSec ? NSOrderedDescending : NSOrderedSame);
@@ -499,16 +557,27 @@ static inline AVAssetExportSession * re_export_recording_with_sidecar_async(
     double clipDur = fmax(0.05, endSec - s0);
     CMTimeRange range = CMTimeRangeMake(CMTimeMakeWithSeconds(s0, 600),
                                         CMTimeMakeWithSeconds(clipDur, 600));
-    NSArray<HexReLayerEvent *> *fxEvents = re_filter_layer_events_for_export(layerEvents, layers, s0, s0 + clipDur);
-    NSArray<HexReStroke *> *fxStrokes = re_filter_strokes_for_export(
-        layerStrokes, layers.hasSidecar && layers.visDraw, s0, s0 + clipDur);
-    NSArray<HexReCamSpan *> *fxCamSpans = re_filter_cam_spans_for_export(
-        camSpans, layers.hasSidecar && layers.visCam, s0, s0 + clipDur);
     AVAssetTrack *vt = [asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
-    if (!vt) {
+    if (!vt || !CMTIMERANGE_IS_VALID(vt.timeRange)) {
         if (onDone) onDone(NO, @"Could not compose video track");
         return nil;
     }
+    range = CMTimeRangeGetIntersection(vt.timeRange, range);
+    double rangeDurSec = CMTIME_IS_NUMERIC(range.duration) ? CMTimeGetSeconds(range.duration) : 0.0;
+    if (!isfinite(rangeDurSec) || rangeDurSec <= 0.001) {
+        fprintf(stderr, "[blood-hex] rec_editor: requested export range does not overlap video track\n");
+        if (onDone) onDone(NO, @"Could not compose video track");
+        return nil;
+    }
+    double rangeStartSec = CMTimeGetSeconds(range.start);
+    if (!isfinite(rangeStartSec) || rangeStartSec < 0.0) rangeStartSec = 0.0;
+    clipDur = rangeDurSec;
+    double rangeEndSec = rangeStartSec + clipDur;
+    NSArray<HexReLayerEvent *> *fxEvents = re_filter_layer_events_for_export(layerEvents, layers, rangeStartSec, rangeEndSec);
+    NSArray<HexReStroke *> *fxStrokes = re_filter_strokes_for_export(
+        layerStrokes, layers.hasSidecar && layers.visDraw, rangeStartSec, rangeEndSec);
+    NSArray<HexReCamSpan *> *fxCamSpans = re_filter_cam_spans_for_export(
+        camSpans, layers.hasSidecar && layers.visCam, rangeStartSec, rangeEndSec);
     AVMutableVideoComposition *vcomp = nil;
     {
         AVMutableCompositionTrack *cv = [comp addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
@@ -608,7 +677,8 @@ static inline AVAssetExportSession * re_export_recording_with_sidecar_async(
     }
     double origDur = CMTimeGetSeconds(asset.duration);
     if (!isfinite(origDur) || origDur <= 0.0) origDur = vt ? CMTimeGetSeconds(vt.timeRange.duration) : 0.0;
-    BOOL trimmed = (startSec > 0.005) || (isfinite(origDur) && origDur > 0.0 && endSec < origDur - 0.005);
+    BOOL clipped = (fabs(rangeStartSec - s0) > 0.005) || (fabs(rangeEndSec - endSec) > 0.005);
+    BOOL trimmed = clipped || (startSec > 0.005) || (isfinite(origDur) && origDur > 0.0 && endSec < origDur - 0.005);
     BOOL canPass = (!vcomp && !audioModified && !trimmed && targetLongEdge <= 0 && qualityIdx >= 3);
     AVAssetExportSession *sess = [AVAssetExportSession exportSessionWithAsset:comp presetName:re_export_preset(qualityIdx, canPass)];
     BOOL supportsMp4 = (sess && [sess.supportedFileTypes containsObject:AVFileTypeMPEG4]);
@@ -691,78 +761,5 @@ static inline AVAssetExportSession * re_export_recording_async(
 }
 
 #pragma clang diagnostic pop
-
-#ifdef HEX_PARITY_SNAPSHOT
-static inline CGImageRef re_make_hex_logo_image(void) CF_RETURNS_RETAINED {
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(NULL, 128, 128, 8, 512, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    if (!ctx) { CGColorSpaceRelease(cs); return NULL; }
-    CGPathRef bg = CGPathCreateWithRoundedRect(CGRectMake(6, 6, 116, 116), 26, 26, NULL);
-    CGContextSaveGState(ctx); CGContextAddPath(ctx, bg); CGContextClip(ctx);
-    CGFloat locs[2] = {0, 1}, cols[8] = {0.16, 0.16, 0.17, 1, 0.03, 0.03, 0.04, 1};
-    CGGradientRef gr = CGGradientCreateWithColorComponents(cs, cols, locs, 2);
-    CGContextDrawLinearGradient(ctx, gr, CGPointMake(64, 122), CGPointMake(64, 6), 0);
-    CGGradientRelease(gr); CGColorSpaceRelease(cs); CGContextRestoreGState(ctx);
-    CGContextAddPath(ctx, bg); CGContextSetRGBStrokeColor(ctx, 1, 1, 1, 0.24); CGContextSetLineWidth(ctx, 2.0); CGContextStrokePath(ctx);
-    CGPathRelease(bg);
-    const CGFloat radii[3] = {39.0, 26.5, 12.5}, lws[3] = {4.5, 3.6, 0.0}, alphas[3] = {0.95, 0.88, 0.96};
-    for (int k = 0; k < 3; k++) {
-        CGMutablePathRef p = CGPathCreateMutable();
-        for (int i = 0; i < 6; i++) {
-            CGFloat a = (CGFloat)M_PI_2 + (CGFloat)i * (CGFloat)M_PI / 3.0;
-            CGFloat px = 64.0 + radii[k] * cos(a), py = 64.0 + radii[k] * sin(a);
-            if (i == 0) CGPathMoveToPoint(p, NULL, px, py); else CGPathAddLineToPoint(p, NULL, px, py);
-        }
-        CGPathCloseSubpath(p); CGContextAddPath(ctx, p);
-        if (k == 2) { CGContextSetRGBFillColor(ctx, 0.94, 0.94, 0.95, alphas[k]); CGContextFillPath(ctx); }
-        else { CGContextSetRGBStrokeColor(ctx, 0.92, 0.92, 0.94, alphas[k]); CGContextSetLineWidth(ctx, lws[k]); CGContextSetLineJoin(ctx, kCGLineJoinRound); CGContextStrokePath(ctx); }
-        CGPathRelease(p);
-    }
-    CGImageRef img = CGBitmapContextCreateImage(ctx); CGContextRelease(ctx); return img;
-}
-
-static inline CGImageRef re_make_synthetic_frame(int frameIdx, int w, int h, CGImageRef logo) CF_RETURNS_RETAINED {
-    uint8_t *buf = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
-    if (!buf) return NULL;
-    int rad = frameIdx * 2, tol = 3 + (w < 880 ? (880 / w) : 0);
-    for (int y = 0; y < h; y++) {
-        int oy = (y * 462) / h, dy = abs(oy - 231);
-        for (int x = 0; x < w; x++) {
-            int ox = (x * 880) / w, d = abs(ox - 440) + dy;
-            int sh = 10 + (500 - (d < 500 ? d : 500)) / 36;
-            if (abs(d - rad) < tol && ((ox + oy / 2) % 37) < 24) sh = 210;
-            size_t o = ((size_t)y * (size_t)w + (size_t)x) * 4u;
-            buf[o] = buf[o + 1] = buf[o + 2] = (uint8_t)sh; buf[o + 3] = 255;
-        }
-    }
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)w, (size_t)h, 8, (size_t)w * 4u, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-    CGColorSpaceRelease(cs);
-    if (ctx && logo) {
-        CGFloat lw = 128.0 * ((CGFloat)w / 880.0), lh = 128.0 * ((CGFloat)h / 462.0);
-        CGContextDrawImage(ctx, CGRectMake((w - lw) * 0.5, (h - lh) * 0.5, lw, lh), logo);
-    }
-    CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
-    if (ctx) CGContextRelease(ctx);
-    free(buf); return img;
-}
-static inline NSArray<NSNumber *> *re_snap_peaks(int lane) {
-    NSMutableArray<NSNumber *> *out = [NSMutableArray arrayWithCapacity:300];
-    for (int i = 0; i < 300; i++) {
-        int t = (i + 11 * lane) % 47, env = 23 - abs(t - 23), det = 40 + (i * 31 + lane * 7) % 60;
-        [out addObject:@((lane == 0 && (i < 18 || i > 255)) ? 0.0f : (float)(env * det) / 2300.0f)];
-    }
-    return out;
-}
-static inline NSArray<HexReFilmFrame *> *re_snap_frames(CGImageRef logo) {
-    static const int idxs[] = { 0, 30, 60, 90, 120, 132, 133, 134, 135, 136, 137, 138, 150, 175, 180, 210, 240, 269 };
-    NSMutableArray<HexReFilmFrame *> *fr = [NSMutableArray arrayWithCapacity:18];
-    for (size_t i = 0; i < sizeof(idxs) / sizeof(idxs[0]); i++) {
-        CGImageRef im = re_make_synthetic_frame(idxs[i], 440, 231, logo);
-        if (im) { [fr addObject:[[HexReFilmFrame alloc] initWithTime:(double)idxs[i] / 60.0 image:im]]; CGImageRelease(im); }
-    }
-    return fr;
-}
-#endif
 
 #endif // HEX_REC_EDITOR_MEDIA_H

@@ -42,7 +42,8 @@ static inline NSString *re_send_utf8(const uint8_t *bytes, uint64_t len) {
 static inline NSString *re_send_trim(NSString *s) {
     if (!s.length) return @"";
     static NSCharacterSet *ws = nil;
-    if (!ws) ws = [NSCharacterSet characterSetWithCharactersInString:@" \t\r"];
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ ws = [NSCharacterSet characterSetWithCharactersInString:@" \t\r"]; });
     return [s stringByTrimmingCharactersInSet:ws];
 }
 
@@ -136,6 +137,12 @@ static char g_re_pend_send[RE_SEND_EVENT_MAX];
 static size_t g_re_pend_send_len = 0;
 static char g_re_pend_pref[RE_SEND_EVENT_MAX];
 static size_t g_re_pend_pref_len = 0;
+static char g_re_pend_renamed[RE_SEND_EVENT_MAX];
+static size_t g_re_pend_renamed_len = 0;
+static char g_re_pend_exported[RE_SEND_EVENT_MAX];
+static size_t g_re_pend_exported_len = 0;
+static char g_re_pend_trash[RE_SEND_EVENT_MAX];
+static size_t g_re_pend_trash_len = 0;
 
 static inline void re_send_wake_ui(void) {
 #ifndef HEX_PARITY_SNAPSHOT
@@ -161,6 +168,12 @@ static inline void re_send_queue_clear(void) {
     g_re_pend_send[0] = '\0';
     g_re_pend_pref_len = 0;
     g_re_pend_pref[0] = '\0';
+    g_re_pend_renamed_len = 0;
+    g_re_pend_renamed[0] = '\0';
+    g_re_pend_exported_len = 0;
+    g_re_pend_exported[0] = '\0';
+    g_re_pend_trash_len = 0;
+    g_re_pend_trash[0] = '\0';
     pthread_mutex_unlock(&g_re_send_lock);
 }
 
@@ -202,6 +215,50 @@ static inline BOOL re_send_queue_export_pref(uint64_t sizeCap, NSString *folder)
     return YES;
 }
 
+static inline BOOL re_send_queue_renamed(NSString *oldPath, NSString *newPath) {
+    if (!oldPath.length || !newPath.length) return NO;
+    if (re_send_has_delim(oldPath) || re_send_has_delim(newPath)) return NO;
+    NSString *line = [NSString stringWithFormat:@"renamed\t%@\t%@", oldPath, newPath];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length == 0 || d.length >= RE_SEND_EVENT_MAX) return NO;
+    pthread_mutex_lock(&g_re_send_lock);
+    memcpy(g_re_pend_renamed, d.bytes, d.length);
+    g_re_pend_renamed[d.length] = '\0';
+    g_re_pend_renamed_len = d.length;
+    pthread_mutex_unlock(&g_re_send_lock);
+    re_send_wake_ui();
+    return YES;
+}
+
+static inline BOOL re_send_queue_exported(NSString *path) {
+    if (!path.length || re_send_has_delim(path)) return NO;
+    NSString *line = [NSString stringWithFormat:@"exported\t%@", path];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length == 0 || d.length >= RE_SEND_EVENT_MAX) return NO;
+    pthread_mutex_lock(&g_re_send_lock);
+    memcpy(g_re_pend_exported, d.bytes, d.length);
+    g_re_pend_exported[d.length] = '\0';
+    g_re_pend_exported_len = d.length;
+    pthread_mutex_unlock(&g_re_send_lock);
+    re_send_wake_ui();
+    return YES;
+}
+
+// Asks Blood to move `path` to the Trash; Blood closes the editor once that succeeds.
+static inline BOOL re_send_queue_trash(NSString *path) {
+    if (!path.length || re_send_has_delim(path)) return NO;
+    NSString *line = [NSString stringWithFormat:@"trash\t%@", path];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length == 0 || d.length >= RE_SEND_EVENT_MAX) return NO;
+    pthread_mutex_lock(&g_re_send_lock);
+    memcpy(g_re_pend_trash, d.bytes, d.length);
+    g_re_pend_trash[d.length] = '\0';
+    g_re_pend_trash_len = d.length;
+    pthread_mutex_unlock(&g_re_send_lock);
+    re_send_wake_ui();
+    return YES;
+}
+
 static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return 0;
     uint64_t n = 0;
@@ -230,6 +287,30 @@ static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
             memcpy(out, kRef, len);
             n = (uint64_t)len;
         }
+    } else if (g_re_pend_renamed_len > 0) {
+        size_t len = g_re_pend_renamed_len;
+        g_re_pend_renamed_len = 0;
+        if ((uint64_t)len <= cap) {
+            memcpy(out, g_re_pend_renamed, len);
+            n = (uint64_t)len;
+        }
+        g_re_pend_renamed[0] = '\0';
+    } else if (g_re_pend_exported_len > 0) {
+        size_t len = g_re_pend_exported_len;
+        g_re_pend_exported_len = 0;
+        if ((uint64_t)len <= cap) {
+            memcpy(out, g_re_pend_exported, len);
+            n = (uint64_t)len;
+        }
+        g_re_pend_exported[0] = '\0';
+    } else if (g_re_pend_trash_len > 0) {
+        size_t len = g_re_pend_trash_len;
+        g_re_pend_trash_len = 0;
+        if ((uint64_t)len <= cap) {
+            memcpy(out, g_re_pend_trash, len);
+            n = (uint64_t)len;
+        }
+        g_re_pend_trash[0] = '\0';
     }
     pthread_mutex_unlock(&g_re_send_lock);
     return n;
@@ -307,11 +388,13 @@ static inline NSString *re_write_contact_sheet_png(NSArray<HexReFilmFrame *> *fr
 static inline NSTextField *re_send_make_field(id<NSTextFieldDelegate> delegate, BOOL dark) {
     NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
     tf.bordered = NO;
+    tf.bezeled = NO;
     tf.drawsBackground = NO;
     tf.focusRingType = NSFocusRingTypeNone;
     tf.font = re_font(13.0, NSFontWeightRegular, NO);
     tf.textColor = re_col(re_palette(dark).textBase);
     tf.placeholderString = @"Search sessions";
+    tf.accessibilityLabel = @"Search OpenCode sessions";
     tf.delegate = delegate;
     tf.cell.wraps = NO;
     tf.cell.scrollable = YES;

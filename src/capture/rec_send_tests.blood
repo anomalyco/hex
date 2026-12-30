@@ -52,6 +52,45 @@ test "rec_send_parse_event decodes refresh and send and rejects malformed lines"
     }
 }
 
+test "rec_send_parse_event decodes renamed and exported and rejects malformed lines" {
+    assert rec_send_parse_event("renamed") is .None
+    assert rec_send_parse_event("renamed\t/tmp/old.mp4") is .None
+    assert rec_send_parse_event("renamed\t\t/tmp/new.mp4") is .None
+    assert rec_send_parse_event("renamed\t/tmp/old.mp4\t") is .None
+    assert rec_send_parse_event("renamed\t/tmp/old.mp4\t/tmp/new.mp4\textra") is .None
+    assert rec_send_parse_event("renamed\t/tmp/a\nb.mp4\t/tmp/new.mp4") is .None
+    assert rec_send_parse_event("renamed\t/tmp/old.mp4\t/tmp/a\rb.mp4") is .None
+    match rec_send_parse_event("renamed\t/tmp/old.mp4\t/tmp/new.mp4") {
+        .Some(RecEditorEvent.Renamed { old_path, new_path }) => {
+            assert old_path == "/tmp/old.mp4"
+            assert new_path == "/tmp/new.mp4"
+        }
+        _ => assert false
+    }
+
+    assert rec_send_parse_event("exported") is .None
+    assert rec_send_parse_event("exported\t") is .None
+    assert rec_send_parse_event("exported\t/tmp/out.mp4\textra") is .None
+    assert rec_send_parse_event("exported\t/tmp/a\nb.mp4") is .None
+    assert rec_send_parse_event("exported\t/tmp/a\rb.mp4") is .None
+    match rec_send_parse_event("exported\t/tmp/out.mp4") {
+        .Some(RecEditorEvent.Exported { path }) => assert path == "/tmp/out.mp4"
+        _ => assert false
+    }
+}
+
+test "rec_send_parse_event decodes trash and rejects malformed lines" {
+    assert rec_send_parse_event("trash") is .None
+    assert rec_send_parse_event("trash\t") is .None
+    assert rec_send_parse_event("trash\t/tmp/clip.mp4\textra") is .None
+    assert rec_send_parse_event("trash\t/tmp/a\nb.mp4") is .None
+    assert rec_send_parse_event("trash\t/tmp/a\rb.mp4") is .None
+    match rec_send_parse_event("trash\t/tmp/clip.mp4") {
+        .Some(RecEditorEvent.Trash { path }) => assert path == "/tmp/clip.mp4"
+        _ => assert false
+    }
+}
+
 test "rec_send_parse_event decodes export preferences and rejects invalid values" {
     assert ExportSize.Original.size_cap() == 0
     assert ExportSize.P1080.size_cap() == 1080
@@ -163,6 +202,70 @@ test "rec_send session formatting, title lookup, busy flag, and outcome notes" {
     assert k3 == REC_SEND_STATUS_FAILED && n3 == "Couldn't send (HTTP 404)"
     let (k4, n4) = rec_send_outcome_note(AsyncHttpPoll.Failed, "Alpha")
     assert k4 == REC_SEND_STATUS_FAILED && n4 == "Couldn't reach OpenCode"
+}
+
+test "rec_send temp video cleanup only removes hex-rec-send-* outputs" {
+    assert rec_send_is_temp_video_path("/tmp/hex-rec-send-abc/clip.mp4")
+    assert !rec_send_is_temp_video_path("")
+    assert !rec_send_is_temp_video_path("/tmp/clip.mp4")
+    assert !rec_send_is_temp_video_path("/tmp/hex-rec-send-/clip.mp4")
+    assert !rec_send_is_temp_video_path("/tmp/hex-rec-send-abc/sub/clip.mp4")
+    assert !rec_send_is_temp_video_path("/tmp/hex-rec-send-abc/clip.mov")
+    assert !rec_send_is_temp_video_path("/tmp/hex-rec-send-abc/.mp4")
+    assert !rec_send_is_temp_video_path("/tmp/hex-rec-send-abc/a\nb.mp4")
+
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rec-sendvid-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let send_dir = "${root}/hex-rec-send-abc"
+        let keep_dir = "${root}/recordings"
+        std.sys.Fs.make_dir_all(send_dir)?
+        std.sys.Fs.make_dir_all(keep_dir)?
+        let temp_video = "${send_dir}/clip.mp4"
+        let user_video = "${keep_dir}/clip.mp4"
+        std.sys.write_text(temp_video, "ftypmp42")?
+        std.sys.write_text(user_video, "ftypmp42")?
+
+        rec_send_remove_temp_video(user_video)
+        assert std.sys.Fs.exists(user_video)?
+
+        rec_send_remove_temp_video(temp_video)
+        assert !std.sys.Fs.exists(temp_video)?
+        assert !std.sys.Fs.exists(send_dir)?
+        assert std.sys.Fs.exists(user_video)?
+
+        // A non-empty temp directory is never removed recursively.
+        let busy_dir = "${root}/hex-rec-send-busy"
+        std.sys.Fs.make_dir_all(busy_dir)?
+        let busy_video = "${busy_dir}/clip.mp4"
+        let busy_extra = "${busy_dir}/other.txt"
+        std.sys.write_text(busy_video, "ftypmp42")?
+        std.sys.write_text(busy_extra, "keep")?
+        rec_send_remove_temp_video(busy_video)
+        assert !std.sys.Fs.exists(busy_video)?
+        assert std.sys.Fs.exists(busy_dir)?
+        assert std.sys.Fs.exists(busy_extra)?
+    }
+}
+
+test "rec_send_apply_renamed refreshes history and moves Quick Access hold" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rec-ren-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.history.captures.needs_refresh = false
+        app.capture.thumb_open_rec_path = "/data/old.mp4"
+
+        rec_send_apply_renamed(mut app, "/data/other.mp4", "/data/other2.mp4")
+        assert app.history.captures.needs_refresh
+        assert app.capture.thumb_open_rec_path == "/data/old.mp4"
+
+        rec_send_apply_renamed(mut app, "/data/old.mp4", "/data/new.mp4")
+        assert app.capture.thumb_open_rec_path == "/data/new.mp4"
+    }
 }
 
 test "rec_send_prepare_delivery validates inputs and cleans up only temp sheets" {
