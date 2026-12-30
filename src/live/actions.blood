@@ -181,6 +181,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             host_file_drop_detach()
             app.history.drop_hovering = false
             let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)
+            companion_restore_unscaled_size(mut app.history, app.companion.ui_scale(), std.os.macos())
             app.companion.close()
             app.history.window_active = false
             app.history_open = false
@@ -189,6 +190,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.Quit => {
             let _ = request_live_quit(mut app, events.view_of())
         }
+        HistoryUiAction.SetUiZoom { step } => apply_companion_zoom(mut app, step, mut db)
         HistoryUiAction.SetBloodTheme { enabled } => {
             app.history.blood_theme = enabled
             app.history.dirty = true

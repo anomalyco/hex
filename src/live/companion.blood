@@ -403,6 +403,9 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         app.history_open = app.companion.is_open()
         app.companion.core.sidebar_w = 0.0
         if app.history_open {
+            if app.settings.ui_scale_milli != UI_SCALE_DEFAULT_MILLI {
+                let _ = app.companion.set_ui_scale(app.settings.ui_scale_milli)
+            }
             app.history.companion_shader_ready = false
             app.history.companion_shader_pending = load_companion_shader(mut app.companion, host_bundle_resources_dir() ?? "")
             prepare_app_icons(mut app.history, mut app.companion)
