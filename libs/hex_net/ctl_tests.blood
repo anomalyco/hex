@@ -12,6 +12,7 @@ priv layer CtlShortTimeout: Ctl
 
     fn open(path: str) -> u64 { ctl_do_open(tbl, path) }
     fn send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus { ctl_do_send(path, cmd, timeout_ms) }
+    fn request(path: str, cmd: [u8], max_reply: u64, timeout_ms: u64) -> CtlReply { ctl_do_request(path, cmd, max_reply, timeout_ms) }
     fn poll_bytes(handle: u64, max_bytes: u64) -> Option<Vec<u8>> { ctl_do_poll(tbl, handle, max_bytes) }
     fn reply(handle: u64, resp: [u8]) -> bool { ctl_do_reply(tbl, handle, resp) }
     fn busy(handle: u64) -> bool { ctl_do_busy(tbl, handle) }
@@ -437,6 +438,29 @@ test "ctl send returns Replied, NoReply on EOF/timeout, and Unreachable on bad i
         let th2 = spawn_mock_ctl(move l2, 2)?
         assert ctl_send_str(s2, "state\n", 80) == .NoReply
         let _ = std.sys.Thread.join(move th2)
+
+        // Ctl.request returns full reply bytes, respects max_reply, and reports Unreachable/NoReply.
+        let missing = td.join("missing.sock")?
+        assert ctl_request_str(missing, "toggle\n", 1024, 100) == .Unreachable
+        assert ctl_request_str(s0, "toggle\n", 0, 100) == .Unreachable
+
+        let s3 = td.join("s3.sock")?
+        let l3 = ctl_test_mock_listen(s3, tok)?
+        let th3 = spawn_mock_ctl(move l3, 0)?
+        assert ctl_request_str(s3, "settings\n", 1024, 1000) == .Replied { bytes: std.bytes.of_str("ok settings\n") }
+        let _ = std.sys.Thread.join(move th3)
+
+        let s4 = td.join("s4.sock")?
+        let l4 = ctl_test_mock_listen(s4, tok)?
+        let th4 = spawn_mock_ctl(move l4, 0)?
+        assert ctl_request_str(s4, "settings\n", 2, 1000) == .Replied { bytes: std.bytes.of_str("ok") }
+        let _ = std.sys.Thread.join(move th4)
+
+        let s5 = td.join("s5.sock")?
+        let l5 = ctl_test_mock_listen(s5, tok)?
+        let th5 = spawn_mock_ctl(move l5, 1)?
+        assert ctl_request_str(s5, "state\n", 1024, 1000) == .NoReply
+        let _ = std.sys.Thread.join(move th5)
     }
 }
 

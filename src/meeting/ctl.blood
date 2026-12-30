@@ -14,6 +14,38 @@ priv fn sync_meeting_setting_from_ctl(mut app: LiveRuntime, key: str, mut db: bs
     }
 }
 
+priv fn meeting_has_transcript_text(lines: [MeetingLine]) -> bool {
+    for line in lines {
+        if line.text.trim().len() > 0 { return true }
+    }
+    false
+}
+
+/// Selects the active or most recent meeting with non-empty transcript lines (matching Hex 3's
+/// `latest_transcript_markdown` ordering: active/in-progress first, then newest completed).
+priv fn latest_meeting_copy_target(
+    meetings_root: str,
+    active_id: Option<str>,
+    active_manifest: Option<MeetingManifest>,
+    active_lines: [MeetingLine],
+) -> Option<(MeetingManifest, Vec<MeetingLine>)> needs { std.sys.Fs } {
+    if active_manifest is .Some(am) && meeting_has_transcript_text(active_lines) {
+        return .Some((am.clone(), active_lines.to_vec()))
+    }
+    let list = meeting_list_headers(meetings_root, active_id)
+    for pass in 0..2 {
+        let want_active = pass == 0
+        for i in 0..list.len() {
+            if list[i].in_progress != want_active { continue }
+            meeting_ensure_lines(mut list[i])
+            if meeting_has_transcript_text(list[i].lines.view_of()) {
+                return .Some((list[i].manifest.clone(), list[i].lines.clone()))
+            }
+        }
+    }
+    .None
+}
+
 /// Handles `CtlCommand` variants belonging to Meetings (`meeting ...` and `meetings`).
 priv fn handle_live_meeting_ctl(
     mut app: LiveRuntime,
@@ -71,6 +103,23 @@ priv fn handle_live_meeting_ctl(
                 MeetingControlPlan.MeetingMismatch { message } => .Some("err mismatch: ${message}\n")
                 MeetingControlPlan.Busy { message } => .Some("err busy: ${message}\n")
                 _ => .Some("err invalid meeting transition\n")
+            }
+        }
+        CtlCommand.MeetingCopyLast => {
+            let active_m: Option<MeetingManifest> = if app.meetings.menu_state is .Recording { app.meetings.active_manifest.clone() } else { .None }
+            match latest_meeting_copy_target(app.meetings.meetings_root, app.meetings.menu_state.meeting_id(), active_m, app.meetings.live_lines.view_of()) {
+                .Some((manifest, lines)) => {
+                    let md = render_meeting_copy_markdown(manifest, lines.view_of(), app.meetings.settings.speaker_names, meeting_tz_offset_secs(manifest))
+                    if host_paste_copy_user(md) {
+                        app.history.meetings.mark_copied(manifest.id, .Markdown, now_ns)
+                        app.history.status_note = "Copied Markdown"
+                        app.history.dirty = true
+                        .Some("ok Copied the last meeting transcript\n")
+                    } else {
+                        .Some("err couldn't copy transcript to clipboard\n")
+                    }
+                }
+                .None => .Some("err no meeting transcript is available\n")
             }
         }
         CtlCommand.MeetingList { json } => {

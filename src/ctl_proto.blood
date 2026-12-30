@@ -52,6 +52,7 @@ priv enum CtlCommand {
     MeetingStatus { json: bool }
     MeetingStart { title: Option<str> }
     MeetingStop { expected_id: Option<str> }
+    MeetingCopyLast
     MeetingList { json: bool }
     MeetingShow { target: str, json: bool }
     MeetingSearch { query: str, json: bool }
@@ -258,6 +259,7 @@ priv fn parse_ctl_command(raw: str) -> CtlCommand {
         let id = req[13..req.len()].trim()
         return .MeetingStop { expected_id: if id.len() > 0 { .Some(id.clone()) } else { .None } }
     }
+    if req == "meeting copy-last" { return .MeetingCopyLast }
     if req == "meeting list" { return .MeetingList { json: false } }
     if req == "meeting list --json" { return .MeetingList { json: true } }
     if req == "meeting show" { return .MeetingShow { target: "latest", json: false } }

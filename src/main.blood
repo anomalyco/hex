@@ -97,21 +97,35 @@ priv fn exe_path() -> str needs { std.os.Libc } {
     std.os.self_path() ?? ""
 }
 
+/// Resolves the default state directory without creating it on disk.
+priv fn resolve_state_dir(hint_flag: str) -> Result<str, str> needs { std.sys.Env, std.os.Libc } {
+    let env_home = env_or("BLOOD_HEX_HOME", "")
+    if env_home.len() > 0 {
+        return .Ok(env_home)
+    }
+    let home = std.sys.home_dir() ?? ""
+    if home.len() == 0 {
+        return .Err("home directory (HOME/USERPROFILE) and BLOOD_HEX_HOME are unset; pass ${hint_flag} PATH explicitly")
+    }
+    .Ok(default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", "")))
+}
+
+/// Resolves the control-socket path for CLI client commands without creating any directory.
+priv fn resolve_ctl_socket_path(explicit_sock: Option<str>, explicit_db: Option<str>) -> Result<str, str>
+    needs { std.sys.Env, std.os.Libc }
+{
+    if explicit_sock is .Some(s) { return .Ok(s.clone()) }
+    if explicit_db is .Some(db) { return .Ok(path_join(path_dirname(db), "ctl.sock")) }
+    let dir = resolve_state_dir("--socket")?
+    .Ok(path_join(dir, "ctl.sock"))
+}
+
 /// Resolves and creates the default DB directory lazily (never runs for `--help` / `--version`).
 priv fn resolve_db_path(explicit: Option<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
     if explicit is .Some(p) {
         return .Ok(p.clone())
     }
-    let env_home = env_or("BLOOD_HEX_HOME", "")
-    let dir = if env_home.len() > 0 {
-        env_home
-    } else {
-        let home = std.sys.home_dir() ?? ""
-        if home.len() == 0 {
-            return .Err("home directory (HOME/USERPROFILE) and BLOOD_HEX_HOME are unset; pass --db PATH explicitly")
-        }
-        default_home_dir_for_exe_channel(home, exe_path(), env_or("BLOOD_HEX_CHANNEL", ""))
-    }
+    let dir = resolve_state_dir("--db")?
     try {
         std.sys.Fs.make_dir_all(dir)?
     } catch {
@@ -176,6 +190,7 @@ priv struct CliOptions {
     vocab_args: Vec<str> = []
     run_updater_cli: u8 = 0
     updater_args: Vec<str> = []
+    compat_cmd: Option<CompatCommand> = Option<CompatCommand>.None
 }
 
 priv fn need_arg(args: Vec<str>, mut i: u64, flag: str) -> Result<str, str> {
@@ -308,7 +323,13 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
                 k += 1
             }
             return .Ok(o)
-        } else if a == "--meetings" {
+        } else if a == "dictation" {
+            o.compat_cmd = .Some(parse_dictation_cli(args, i + 1, o.sock_path)?)
+            return .Ok(o)
+        } else if a == "meetings" && (i + 1 >= args.len() || !is_meetings_offline_subcmd(args[i + 1])) {
+            o.compat_cmd = .Some(parse_meetings_compat_cli(args, i + 1, o.sock_path)?)
+            return .Ok(o)
+        } else if a == "--meetings" || a == "meetings" {
             o.run_meetings_cli = true
             let k = i + 1
             while k < args.len() {
@@ -478,6 +499,17 @@ pub fn run_main() -> u8
         }
         write_upd_line("ERROR\tIn-app updater is not supported on this platform")
         return 1u8
+    }
+
+    if opts.compat_cmd is .Some(cc) {
+        let sp = match resolve_ctl_socket_path(cc.sock_path, opts.explicit_db) {
+            .Ok(p) => p
+            .Err(msg) => {
+                eprintln("error: ${msg}")
+                return 1u8
+            }
+        }
+        return cmd_cli_compat(cc, sp)
     }
 
     let model_pinned = opts.model_path is .Some || env_or("BLOOD_HEX_MODEL", "").len() > 0

@@ -1,0 +1,212 @@
+/// Unit tests for Hex 3-compatible CLI subcommands (`dictation toggle`, `meetings record|stop|copy-last`),
+/// title sanitization, `ctl` protocol parsing, reply mapping, and latest-transcript selection.
+namespace hex
+
+priv fn expect_compat(args: Vec<str>) -> CompatCommand {
+    match parse_cli_args(args) {
+        .Ok(o) => match o.compat_cmd {
+            .Some(c) => c
+            .None => {
+                assert false
+                CompatCommand { action: .DictationToggle }
+            }
+        }
+        .Err(_) => {
+            assert false
+            CompatCommand { action: .DictationToggle }
+        }
+    }
+}
+
+test "cli_compat: parses all four Hex 3 control commands and flags" {
+    let d = expect_compat(["dictation", "toggle"])
+    assert d == CompatCommand { action: .DictationToggle, sock_path: .None, json: false }
+
+    let ds = expect_compat(["dictation", "toggle", "--socket", "/tmp/hex.sock", "--json"])
+    assert ds == CompatCommand { action: .DictationToggle, sock_path: .Some("/tmp/hex.sock"), json: true }
+
+    let dpre = expect_compat(["--socket", "/tmp/pre.sock", "dictation", "toggle"])
+    assert dpre.sock_path == .Some("/tmp/pre.sock")
+
+    let deq = expect_compat(["dictation", "toggle", "--socket=/tmp/eq.sock"])
+    assert deq.sock_path == .Some("/tmp/eq.sock")
+
+    let r0 = expect_compat(["meetings", "record"])
+    assert r0.action == .MeetingRecord { title: .None }
+
+    let r1 = expect_compat(["meetings", "record", "--title", "Standup"])
+    assert r1.action == .MeetingRecord { title: .Some("Standup") }
+
+    let r2 = expect_compat(["meetings", "record", "--title=Standup"])
+    assert r2.action == .MeetingRecord { title: .Some("Standup") }
+
+    let r3 = expect_compat(["meetings", "record", "--title", ""])
+    assert r3.action == .MeetingRecord { title: .None }
+
+    let r4 = expect_compat(["meetings", "record", "--title", "   "])
+    assert r4.action == .MeetingRecord { title: .None }
+
+    let r5 = expect_compat(["meetings", "record", "--title="])
+    assert r5.action == .MeetingRecord { title: .None }
+
+    let r6 = expect_compat(["meetings", "record", "--title", "  Design Sync  ", "--socket", "/tmp/m.sock", "--json"])
+    assert r6 == CompatCommand { action: .MeetingRecord { title: .Some("Design Sync") }, sock_path: .Some("/tmp/m.sock"), json: true }
+
+    let st = expect_compat(["meetings", "stop"])
+    assert st == CompatCommand { action: .MeetingStop, sock_path: .None, json: false }
+
+    let cp = expect_compat(["meetings", "copy-last", "--socket", "/tmp/c.sock"])
+    assert cp == CompatCommand { action: .MeetingCopyLast, sock_path: .Some("/tmp/c.sock"), json: false }
+}
+
+test "cli_compat: forwards offline meetings subcommands and rejects invalid usage" {
+    let .Ok(list_opts) = parse_cli_args(["meetings", "list", "--json"]) else {
+        assert false
+        return
+    }
+    assert list_opts.compat_cmd is .None
+    assert list_opts.run_meetings_cli
+    assert list_opts.meetings_args == ["list", "--json"]
+
+    assert parse_cli_args(["dictation"]) is .Err
+    assert parse_cli_args(["dictation", "bogus"]) is .Err
+    assert parse_cli_args(["dictation", "toggle", "--bogus"]) is .Err
+    assert parse_cli_args(["dictation", "toggle", "--socket"]) is .Err
+    assert parse_cli_args(["dictation", "toggle", "--socket="]) is .Err
+    assert parse_cli_args(["meetings"]) is .Err
+    assert parse_cli_args(["meetings", "bogus"]) is .Err
+    assert parse_cli_args(["meetings", "record", "--title"]) is .Err
+    assert parse_cli_args(["meetings", "record", "--unknown"]) is .Err
+    assert parse_cli_args(["meetings", "stop", "--title", "Nope"]) is .Err
+    assert parse_cli_args(["meetings", "copy-last", "--unknown"]) is .Err
+}
+
+test "cli_compat: sanitizes title control chars against ctl command injection" {
+    let injected = "Standup\nquit\rclear-history\0\tnow"
+    let clean = sanitize_ctl_title(injected)
+    assert clean == "Standup quit clear-history now"
+    assert !clean.contains("\n") && !clean.contains("\r") && !clean.contains("\0")
+
+    let line = compat_ctl_line(.MeetingRecord { title: .Some(injected) })
+    assert line == "meeting start Standup quit clear-history now\n"
+    let nl_count: u64 = 0
+    for i in 0..line.len() {
+        if line.byte(i) == '\n' { nl_count += 1 }
+    }
+    assert nl_count == 1
+
+    assert sanitize_ctl_title("\r\n\t\0  ") == ""
+    assert compat_ctl_line(.MeetingRecord { title: .Some("\r\n\0") }) == "meeting start\n"
+    assert compat_ctl_line(.MeetingRecord { title: .None }) == "meeting start\n"
+    assert compat_ctl_line(.DictationToggle) == "toggle\n"
+    assert compat_ctl_line(.MeetingStop) == "meeting stop\n"
+    assert compat_ctl_line(.MeetingCopyLast) == "meeting copy-last\n"
+
+    // UTF-8 multi-byte characters remain intact while ASCII control bytes are stripped.
+    assert sanitize_ctl_title("Café\nSync — Q4") == "Café Sync — Q4"
+
+    // Oversized titles are rejected instead of silently failing as Unreachable on the socket.
+    let huge_bytes = Vec.filled<u8>(CLI_COMPAT_MAX_TITLE_BYTES + 1, 'a')
+    let huge = std.text.from_utf8(huge_bytes)?
+    assert parse_cli_args(["meetings", "record", "--title", huge]) is .Err
+}
+
+test "cli_compat: ctl protocol parses meeting start, stop, and copy-last" {
+    assert parse_ctl_command("meeting copy-last\n") is .MeetingCopyLast
+    assert parse_ctl_command("  meeting copy-last  ") is .MeetingCopyLast
+    assert parse_ctl_command("meeting start\n") is .MeetingStart { title } && title is .None
+    assert parse_ctl_command("meeting start Standup\n") is .MeetingStart { title } && title == .Some("Standup")
+    assert parse_ctl_command("meeting stop\n") is .MeetingStop { expected_id } && expected_id is .None
+    assert parse_ctl_command("toggle\n") is .ToggleDictate
+}
+
+test "cli_compat: maps ctl replies to exit codes and human or JSON output" {
+    let nr = format_compat_outcome(.DictationToggle, .Unreachable, false)
+    assert nr == CompatOutcome { exit_code: 1u8, stdout: "", stderr: "error: Hex is not running" }
+
+    let nr_j = format_compat_outcome(.DictationToggle, .Unreachable, true)
+    assert nr_j.exit_code == 1u8 && nr_j.stdout == "{\"ok\":false,\"error\":\"Hex is not running\"}" && nr_j.stderr == ""
+
+    let to = format_compat_outcome(.MeetingStop, .NoReply, false)
+    assert to == CompatOutcome { exit_code: 1u8, stdout: "", stderr: "error: Hex did not respond in time" }
+
+    let d_start = format_compat_outcome(.DictationToggle, .Replied { text: "ok starting\n" }, false)
+    assert d_start == CompatOutcome { exit_code: 0u8, stdout: "Starting dictation", stderr: "" }
+
+    let d_stop = format_compat_outcome(.DictationToggle, .Replied { text: "ok stopping\n" }, false)
+    assert d_stop == CompatOutcome { exit_code: 0u8, stdout: "Stopping dictation", stderr: "" }
+
+    let rec = format_compat_outcome(.MeetingRecord { title: .Some("Standup") }, .Replied { text: "ok recording id=12345\n" }, false)
+    assert rec == CompatOutcome { exit_code: 0u8, stdout: "Recording meeting (12345)", stderr: "" }
+
+    let rec_dup = format_compat_outcome(.MeetingRecord { title: .None }, .Replied { text: "ok Already recording \"Standup\"\n" }, false)
+    assert rec_dup == CompatOutcome { exit_code: 0u8, stdout: "Already recording \"Standup\"", stderr: "" }
+
+    let stop = format_compat_outcome(.MeetingStop, .Replied { text: "ok stopped id=12345 state=transcribing\n" }, false)
+    assert stop == CompatOutcome { exit_code: 0u8, stdout: "Stopped recording; transcribing the meeting", stderr: "" }
+
+    let stop_idle = format_compat_outcome(.MeetingStop, .Replied { text: "ok No meeting is recording\n" }, false)
+    assert stop_idle == CompatOutcome { exit_code: 0u8, stdout: "No meeting is recording", stderr: "" }
+
+    let cp = format_compat_outcome(.MeetingCopyLast, .Replied { text: "ok Copied the last meeting transcript\n" }, false)
+    assert cp == CompatOutcome { exit_code: 0u8, stdout: "Copied the last meeting transcript", stderr: "" }
+
+    let cp_j = format_compat_outcome(.MeetingCopyLast, .Replied { text: "ok Copied the last meeting transcript\n" }, true)
+    assert cp_j.exit_code == 0u8
+    assert cp_j.stdout == "{\"ok\":true,\"message\":\"Copied the last meeting transcript\",\"reply\":\"ok Copied the last meeting transcript\"}"
+
+    let err = format_compat_outcome(.MeetingCopyLast, .Replied { text: "err no meeting transcript is available\n" }, false)
+    assert err == CompatOutcome { exit_code: 1u8, stdout: "", stderr: "error: no meeting transcript is available" }
+
+    let bad = format_compat_outcome(.DictationToggle, .Replied { text: "wat\n" }, false)
+    assert bad == CompatOutcome { exit_code: 1u8, stdout: "", stderr: "error: unexpected reply: wat" }
+}
+
+test "cli_compat: latest_meeting_copy_target prefers active non-empty and skips empty meetings" {
+    provide { std.sys.MemFs } {
+        let root = "/meetings"
+        std.sys.Fs.make_dir_all(root)?
+        let no_lines: Vec<MeetingLine> = []
+        assert latest_meeting_copy_target(root, .None, .None, no_lines.view_of()) is .None
+
+        // Older completed meeting with a transcript.
+        let d1 = "${root}/1000"
+        std.sys.Fs.make_dir_all(d1)?
+        let m1 = MeetingManifest { id: "1000", title: "Older", status: .Complete, created_at_ms: 1000 }
+        let l1: Vec<MeetingLine> = [MeetingLine.new(.Microphone, 0, 1200, "Hello team")]
+        assert write_meeting_manifest(d1, m1) is .Ok
+        assert publish_meeting_transcript_files(d1, m1, l1.view_of()) is .Ok
+
+        // Newer completed meeting with only whitespace/empty lines (must be skipped).
+        let d2 = "${root}/2000"
+        std.sys.Fs.make_dir_all(d2)?
+        let m2 = MeetingManifest { id: "2000", title: "Empty", status: .Complete, created_at_ms: 2000 }
+        let l2: Vec<MeetingLine> = [MeetingLine.new(.Microphone, 0, 500, "   ")]
+        assert write_meeting_manifest(d2, m2) is .Ok
+        assert publish_meeting_transcript_files(d2, m2, l2.view_of()) is .Ok
+
+        let .Some((got1, got1_lines)) = latest_meeting_copy_target(root, .None, .None, no_lines.view_of()) else {
+            assert false
+            return
+        }
+        assert got1.id == "1000" && got1_lines.len() == 1
+
+        // Active recording with no live lines yet falls back to the latest non-empty meeting.
+        let active_m = MeetingManifest { id: "3000", title: "Live", status: .Recording, created_at_ms: 3000 }
+        let .Some((got2, _)) = latest_meeting_copy_target(root, .Some("3000"), .Some(active_m.clone()), no_lines.view_of()) else {
+            assert false
+            return
+        }
+        assert got2.id == "1000"
+
+        // Active recording with spoken live lines wins.
+        let live_lines: Vec<MeetingLine> = [MeetingLine.new(.System, 100, 900, "Live update")]
+        let .Some((got3, got3_lines)) = latest_meeting_copy_target(root, .Some("3000"), .Some(active_m), live_lines.view_of()) else {
+            assert false
+            return
+        }
+        assert got3.id == "3000" && got3_lines.len() == 1
+        let md = render_meeting_copy_markdown(got3, got3_lines.view_of(), true, 0)
+        assert md.contains("Live update")
+    }
+}

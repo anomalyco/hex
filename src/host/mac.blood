@@ -646,6 +646,25 @@ priv fn host_ctl_focus_existing(path: str, timeout_ms: u64) -> u64 needs { hex_n
     hex_net.ctl_send_str(path, "settings\n", timeout_ms).code()
 }
 
+@derive(Eq, Show)
+priv enum HostCtlReply {
+    Unreachable
+    Replied { text: str }
+    NoReply
+}
+
+/// Sends one newline-terminated command to an existing control socket and reads the reply.
+priv fn host_ctl_request(path: str, cmd: str, max_reply: u64, timeout_ms: u64) -> HostCtlReply needs { hex_net.Ctl } {
+    match hex_net.ctl_request_str(path, cmd, max_reply, timeout_ms) {
+        .Unreachable => .Unreachable
+        .NoReply => .NoReply
+        .Replied { bytes } => {
+            let text = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "<invalid utf-8>" }
+            .Replied { text }
+        }
+    }
+}
+
 priv fn host_ctl_poll(h: u64) -> Option<str> needs { hex_net.Ctl } {
     hex_net.ctl_poll(h)
 }

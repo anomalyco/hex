@@ -64,6 +64,8 @@ pub service Ctl {
     fn open(path: str) -> u64
     /// Sends `cmd` to an existing control socket at `path` and waits for at least one reply byte.
     fn send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus
+    /// Sends `cmd` to an existing control socket at `path` and reads the reply up to `min(max_reply, CTL_REPLY_CAP)` bytes.
+    fn request(path: str, cmd: [u8], max_reply: u64, timeout_ms: u64) -> CtlReply
     /// Non-blocking poll for one newline-terminated (or EOF-terminated) request line, up to
     /// `min(max_bytes, CTL_RX_CAP)`. If a previous reply is still draining, performs at most one
     /// non-blocking write chunk and returns `.None`. If still awaiting a reply, drops that client.
@@ -671,66 +673,6 @@ priv fn ctl_do_wake_count(tbl: view std.sync.Mutex<CtlTable>) -> u64 {
     }
 }
 
-/// Stateless client implementation of `Ctl.send`.
-priv fn ctl_do_send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus
-    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Process }
-{
-    if !ctl_path_valid(path) || cmd.len() == 0 || cmd.len() > CTL_RX_CAP {
-        return .Unreachable
-    }
-    let tmo_ms = if timeout_ms > 0 { timeout_ms } else { CTL_DEFAULT_SEND_TIMEOUT_MS }
-    let deadline_ns = deadline_after_ns(ms_to_ns_sat(tmo_ms))
-    if std.os.target() is .Windows {
-        return ctl_win_send(path, cmd, deadline_ns)
-    }
-    let conn = try std.sys.Unix.connect(path)
-    let fd = match move conn {
-        .Ok(f) => f
-        .Err(_) => return .Unreachable
-    }
-    defer std.sys.Net.close_quiet(move fd)
-    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err {
-        return .Unreachable
-    }
-    let p_res = try std.sys.Poll.open()
-    let p = match move p_res {
-        .Ok(poller) => poller
-        .Err(_) => return .NoReply
-    }
-    defer close_poller_quiet(mut p)
-    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
-    let no_stop = std.sync.Shared.new_atomic<bool>(false)
-    defer std.sync.Shared.release_atomic(move no_stop)
-    let sent = send_all_until(
-        mut p,
-        mut evs,
-        fd,
-        IO_TOKEN_RAW,
-        cmd,
-        deadline_ns,
-        CTL_MAX_POLL_SLICE_NS,
-        false,
-        no_stop,
-    )
-    if !sent {
-        return .NoReply
-    }
-    let buf = std.bytes.Bytes.with_capacity(256)
-    let got = recv_some_until(
-        mut p,
-        mut evs,
-        fd,
-        IO_TOKEN_RAW,
-        mut buf,
-        256,
-        deadline_ns,
-        CTL_MAX_POLL_SLICE_NS,
-        false,
-        no_stop,
-    )
-    if got is .Bytes { .Replied } else { .NoReply }
-}
-
 /// Live `Ctl` provider using the standard 2 s client stall timeout.
 pub layer CtlLive: Ctl
     needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads, Wake }
@@ -740,6 +682,7 @@ pub layer CtlLive: Ctl
 
     fn open(path: str) -> u64 { ctl_do_open(tbl, path) }
     fn send(path: str, cmd: [u8], timeout_ms: u64) -> CtlSendStatus { ctl_do_send(path, cmd, timeout_ms) }
+    fn request(path: str, cmd: [u8], max_reply: u64, timeout_ms: u64) -> CtlReply { ctl_do_request(path, cmd, max_reply, timeout_ms) }
     fn poll_bytes(handle: u64, max_bytes: u64) -> Option<Vec<u8>> { ctl_do_poll(tbl, handle, max_bytes) }
     fn reply(handle: u64, resp: [u8]) -> bool { ctl_do_reply(tbl, handle, resp) }
     fn busy(handle: u64) -> bool { ctl_do_busy(tbl, handle) }
