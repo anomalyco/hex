@@ -292,6 +292,7 @@ typedef struct { const char *name; const char *message; unsigned flags; void *pa
 typedef struct { void *d1; void *d2; uint32_t d3; int d4[9]; void *pad[4]; } HxDbusIter;
 
 #define HX_DBUS_MSG_METHOD_CALL 1
+#define HX_SNI_PATH    "/StatusNotifierItem"
 #define HX_SNI_IFACE   "org.kde.StatusNotifierItem"
 #define HX_PROPS_IFACE "org.freedesktop.DBus.Properties"
 #define HX_INTRO_IFACE "org.freedesktop.DBus.Introspectable"
@@ -548,6 +549,25 @@ static bool sni_handle_prop_get_all(const HxDbusApi *db, void *conn, void *m, ui
 }
 
 static bool sni_handle_message(const HxDbusApi *db, void *conn, HexStatus *s, void *m) {
+    if (!db->msg_get_type || db->msg_get_type(m) != HX_DBUS_MSG_METHOD_CALL) return false;
+    if (db->msg_is_call(m, HX_PEER_IFACE, "Ping")) {
+        return sni_send_empty(db, conn, m);
+    }
+    const char *path = db->msg_get_path ? db->msg_get_path(m) : NULL;
+    bool is_root = (path && strcmp(path, "/") == 0);
+    bool is_item = (path && strcmp(path, HX_SNI_PATH) == 0);
+    if (db->msg_is_call(m, HX_INTRO_IFACE, "Introspect") && (is_root || is_item)) {
+        if (!db->msg_ret) return false;
+        const char *xml = is_root ? k_sni_root_xml : k_sni_introspect_xml;
+        void *reply = db->msg_ret(m);
+        if (!reply) return false;
+        if (!db->msg_append(reply, 's', &xml, 0)) { db->msg_unref(reply); return false; }
+        return sni_send_and_unref(db, conn, reply);
+    }
+    if (!is_item) {
+        return sni_send_error(db, conn, m, "org.freedesktop.DBus.Error.UnknownObject",
+                              path ? path : "unknown object");
+    }
     if (db->msg_is_call(m, HX_SNI_IFACE, "Activate")) {
         status_push(s, 1u);
         return sni_send_empty(db, conn, m);
@@ -557,8 +577,7 @@ static bool sni_handle_message(const HxDbusApi *db, void *conn, HexStatus *s, vo
         return sni_send_empty(db, conn, m);
     }
     if (db->msg_is_call(m, HX_SNI_IFACE, "ContextMenu") ||
-        db->msg_is_call(m, HX_SNI_IFACE, "Scroll") ||
-        db->msg_is_call(m, HX_PEER_IFACE, "Ping")) {
+        db->msg_is_call(m, HX_SNI_IFACE, "Scroll")) {
         return sni_send_empty(db, conn, m);
     }
     if (db->msg_is_call(m, HX_PROPS_IFACE, "Get")) {
@@ -567,19 +586,7 @@ static bool sni_handle_message(const HxDbusApi *db, void *conn, HexStatus *s, vo
     if (db->msg_is_call(m, HX_PROPS_IFACE, "GetAll")) {
         return sni_handle_prop_get_all(db, conn, m, atomic_load_explicit(&s->mode, memory_order_acquire));
     }
-    if (db->msg_is_call(m, HX_INTRO_IFACE, "Introspect")) {
-        if (!db->msg_ret) return false;
-        const char *path = db->msg_get_path ? db->msg_get_path(m) : NULL;
-        const char *xml = (path && strcmp(path, "/") == 0) ? k_sni_root_xml : k_sni_introspect_xml;
-        void *reply = db->msg_ret(m);
-        if (!reply) return false;
-        if (!db->msg_append(reply, 's', &xml, 0)) { db->msg_unref(reply); return false; }
-        return sni_send_and_unref(db, conn, reply);
-    }
-    if (db->msg_get_type && db->msg_get_type(m) == HX_DBUS_MSG_METHOD_CALL) {
-        return sni_send_error(db, conn, m, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
-    }
-    return false;
+    return sni_send_error(db, conn, m, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
 }
 
 static void *sni_thread(void *arg) {
@@ -618,7 +625,8 @@ static void *sni_thread(void *arg) {
         .conn_unref       = dlsym(lib, "dbus_connection_unref"),
     };
     if (!db.err_init || !db.bus_get || !db.req_name || !db.msg_call || !db.msg_append ||
-        !db.conn_send || !db.conn_rw || !db.conn_pop || !db.msg_is_call || !db.msg_unref ||
+        !db.conn_send || !db.conn_rw || !db.conn_pop || !db.msg_is_call ||
+        !db.msg_get_type || !db.msg_get_path || !db.msg_unref ||
         !db.conn_close || !db.conn_unref) {
         dlclose(lib);
         return NULL;
