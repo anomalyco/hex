@@ -250,6 +250,11 @@ priv struct HotkeyActiveModes {
     capture_picking: bool = false
 }
 
+@budget(max_heap_allocs: 0)
+priv fn hk_suppress_option_only_start(modes: HotkeyActiveModes, b: HotkeyBinding) -> bool {
+    (modes.capture_picking || modes.annotate) && binding_uses_option_only(b)
+}
+
 /// The recorder owns the entire poll batch, including releases after it commits a key.
 priv fn drain_hotkeys(
     hk: u64, mut ls: LiveSettings, machine: DictationMachine, now_ns: u64,
@@ -585,10 +590,10 @@ priv fn drain_hotkeys_with(
         let (hk_act, hk_b) = hk_step_bank(mut ls, rk, step_active, active)
         match hk_act {
             HotkeyAction.Start { emit_chord_breaker, .. } => {
-                if emit_chord_breaker && hk != 0 { host_hotkey_post_chord_breaker(ls.mod_mask) }
-                if modes.capture_picking && binding_uses_option_only(hk_b) {
+                if hk_suppress_option_only_start(modes, hk_b) {
                     hk_cancel_owner_active(mut ls, ls.mod_mask)
                 } else {
+                    if emit_chord_breaker && hk != 0 { host_hotkey_post_chord_breaker(ls.mod_mask) }
                     active = true
                     capturing = true
                     esc_recording = true
