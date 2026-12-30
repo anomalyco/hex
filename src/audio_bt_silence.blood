@@ -1,0 +1,130 @@
+/// Bounded recovery for Bluetooth inputs that report a running stream without opening a voice link
+/// (SCO) and deliver sustained exact all-zero PCM frames (`s == 0.0`). Pure Blood; zero OS calls.
+namespace hex
+
+priv const AUDIO_BT_SILENCE_NS: u64 = 2_000_000_000
+priv const AUDIO_BT_SILENCE_MAX_REOPENS: u32 = 2u32
+
+@derive(Copy, Eq, Show)
+priv enum BtSilenceAction {
+    Keep
+    Reopen
+    Fallback
+    GiveUp
+}
+
+@derive(Copy, Eq, Show)
+priv enum BtSilenceNotice {
+    None
+    Reopened(u32)
+    FellBack
+    ExhaustedPinned
+    ExhaustedNoFallback
+}
+
+/// Tracks unbroken runs of exact digital silence on an active Bluetooth input.
+/// Non-Bluetooth inputs are ignored; any single non-zero sample resets the timer and retry budget.
+@derive(Copy)
+priv struct BtSilenceGuard {
+    priv zero_since_ns: u64 = 0
+    priv reopens: u32 = 0
+    priv fallback_active: bool = false
+    priv exhausted: bool = false
+    priv notice: BtSilenceNotice = .None
+}
+
+/// Clears all silence-recovery state, including any route-scoped System Default fallback.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_reset(mut g: BtSilenceGuard) {
+    g.zero_since_ns = 0
+    g.reopens = 0u32
+    g.fallback_active = false
+    g.exhausted = false
+    g.notice = .None
+}
+
+/// Records one drained batch of raw (pre-filter, pre-resample) input samples.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_observe(mut g: BtSilenceGuard, is_bt: bool, all_zero: bool, now_ns: u64) {
+    if !is_bt {
+        g.zero_since_ns = 0
+        return
+    }
+    if !all_zero {
+        g.zero_since_ns = 0
+        g.reopens = 0u32
+        g.exhausted = false
+        return
+    }
+    if g.zero_since_ns == 0 {
+        g.zero_since_ns = now_ns
+    }
+}
+
+/// Decides whether a Bluetooth input delivering exact all-zero frames should stay open, reopen,
+/// fall back to a non-Bluetooth/non-virtual mic (System Default only), or stop retrying.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_step(
+    g: BtSilenceGuard,
+    is_bt: bool,
+    pinned: bool,
+    now_ns: u64,
+    reopen_after_ns: u64,
+) -> BtSilenceAction {
+    if !is_bt || g.exhausted || g.zero_since_ns == 0 || now_ns < reopen_after_ns {
+        return .Keep
+    }
+    if now_ns < g.zero_since_ns || now_ns - g.zero_since_ns < AUDIO_BT_SILENCE_NS {
+        return .Keep
+    }
+    if g.reopens < AUDIO_BT_SILENCE_MAX_REOPENS {
+        return .Reopen
+    }
+    if !pinned {
+        return .Fallback
+    }
+    .GiveUp
+}
+
+/// Prints and clears any pending one-shot warning queued during `audio_ensure_open_io`.
+priv fn bt_silence_flush_notice(mut g: BtSilenceGuard, opened_uid: str) needs { std.sys.Stdio } {
+    if g.notice is .None { return }
+    let notice = g.notice
+    g.notice = .None
+    match notice {
+        .None => {}
+        .Reopened(n) => std.sys.Stdio.eprintln(
+            "[blood-hex] audio: Bluetooth input delivered exact silence for 2s; reopening (${n}/${AUDIO_BT_SILENCE_MAX_REOPENS})",
+        )
+        .FellBack => std.sys.Stdio.eprintln(
+            "[blood-hex] audio: Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens; falling back to '${opened_uid}' until next route change",
+        )
+        .ExhaustedPinned => std.sys.Stdio.eprintln(
+            "[blood-hex] audio: pinned Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens; stopping retries",
+        )
+        .ExhaustedNoFallback => std.sys.Stdio.eprintln(
+            "[blood-hex] audio: Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens and no non-Bluetooth fallback mic is available; stopping retries",
+        )
+    }
+}
+
+/// True iff every sample is exact IEEE-754 zero (`+0.0` or `-0.0`).
+@budget(max_heap_allocs: 0)
+priv fn audio_samples_all_zero(samples: [f32]) -> bool {
+    for s in samples {
+        if s != 0.0f32 { return false }
+    }
+    true
+}
+
+/// True when the resolved input (`""` = system default) has Bluetooth transport.
+priv fn audio_device_is_bt(devices: [AudioDevice], opened_uid: str) -> bool {
+    for d in devices {
+        if opened_uid.len() == 0 {
+            if d.is_default { return d.is_bluetooth }
+        } else if d.uid == opened_uid {
+            return d.is_bluetooth
+        }
+    }
+    false
+}

@@ -579,7 +579,8 @@ uint64_t hex_mac_audio_list_inputs(uint8_t *out, uint64_t out_cap) {
                 (void)AudioObjectGetPropertyData(devs[i], &tr_addr, 0, NULL, &tr_sz, &transport);
                 int is_bt = (transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE) ? 1 : 0;
                 int is_bi = (transport == kAudioDeviceTransportTypeBuiltIn) ? 1 : 0;
-                [buf appendFormat:@"%@\t%@\t%d\t%d\t%d\n", clean_uid, clean_name, (devs[i] == def_id) ? 1 : 0, is_bt, is_bi];
+                int is_virt = (transport == kAudioDeviceTransportTypeVirtual) ? 1 : 0;
+                [buf appendFormat:@"%@\t%@\t%d\t%d\t%d\t%d\n", clean_uid, clean_name, (devs[i] == def_id) ? 1 : 0, is_bt, is_bi, is_virt];
             }
         }
         free(devs);

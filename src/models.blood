@@ -20,6 +20,7 @@ priv struct AudioDevice {
     is_default: bool
     is_bluetooth: bool = false
     is_builtin: bool = false
+    is_virtual: bool = false
 }
 
 /// True when `path` is a filesystem root (excluding `"."`) for the host OS.
@@ -521,7 +522,7 @@ priv fn can_delete_installed_model(m: InstalledModel, ctx: ModelDeleteCtx) -> bo
         && model_file_is_regular_deletable(m.path, ctx.blood_hex_home, ctx.hex_models_dir)
 }
 
-/// Parses `uid\tname\tdefault[\tbt\tbuiltin]\n` lines returned by `host_audio_list_inputs()`.
+/// Parses `uid\tname\tdefault[\tbt\tbuiltin[\tvirtual]]\n` lines returned by `host_audio_list_inputs()`.
 priv fn parse_audio_devices(raw: str) -> Vec<AudioDevice> {
     let out: Vec<AudioDevice> = []
     let start: u64 = 0
@@ -533,12 +534,14 @@ priv fn parse_audio_devices(raw: str) -> Vec<AudioDevice> {
                 let t2: Option<u64> = .None
                 let t3: Option<u64> = .None
                 let t4: Option<u64> = .None
+                let t5: Option<u64> = .None
                 for k in 0..line.len() {
                     if line.byte(k) == '\t' {
                         if t1 is .None { t1 = .Some(k) }
                         else if t2 is .None { t2 = .Some(k) }
                         else if t3 is .None { t3 = .Some(k) }
                         else if t4 is .None { t4 = .Some(k) }
+                        else if t5 is .None { t5 = .Some(k) }
                     }
                 }
                 if t1 is .Some(a) && t2 is .Some(b) && a > 0 && b > a + 1 {
@@ -553,8 +556,14 @@ priv fn parse_audio_devices(raw: str) -> Vec<AudioDevice> {
                         .Some(d) => d + 1 < line.len() && line.byte(d + 1) == '1'
                         .None => false
                     }
+                    let is_virt = match t5 {
+                        .Some(e) => e + 1 < line.len() && line.byte(e + 1) == '1'
+                        .None => false
+                    }
                     if is_def || !is_virtual_loopback_mic(name) {
-                        out.push(AudioDevice { uid, name, is_default: is_def, is_bluetooth: is_bt, is_builtin: is_bi })
+                        out.push(AudioDevice {
+                            uid, name, is_default: is_def, is_bluetooth: is_bt, is_builtin: is_bi, is_virtual: is_virt,
+                        })
                     }
                 }
             }
@@ -581,7 +590,7 @@ priv fn pick_hfp_safe_mic_uid(devices: [AudioDevice], avoid_bt_hfp: bool) -> str
     // Prefer wired/USB/Studio microphones first, then Built-in Microphone, skipping virtual loopbacks.
     let builtin_uid = ""
     for d in devices {
-        if d.is_bluetooth || is_virtual_loopback_mic(d.name) { continue }
+        if d.is_bluetooth || d.is_virtual || is_virtual_loopback_mic(d.name) { continue }
         if !d.is_builtin { return d.uid.clone() }
         if builtin_uid.len() == 0 { builtin_uid = d.uid.clone() }
     }
