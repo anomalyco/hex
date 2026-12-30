@@ -248,6 +248,18 @@ pub(in crate::control::settings) const SCREENSHOT_KEYS: &[Key] = &[
         "Ask before moving a quick-access screenshot card to Trash; off by default (macOS)",
     ),
     key(
+        "screenshots.redaction_style",
+        Kind::Choice(&["pixelate", "secure", "smooth", "black"]),
+        "The redaction style last chosen in the screenshot editor, which the next screenshot \
+         starts with while labs.remember_redaction is on; black by default (macOS)",
+    ),
+    key(
+        "screenshots.redaction_strength",
+        Kind::Integer { min: 1, max: 100 },
+        "The redaction strength last chosen in the screenshot editor, from 1 to 100, which the \
+         next screenshot starts with while labs.remember_redaction is on; 40 by default (macOS)",
+    ),
+    key(
         "screenshots.dismiss_hint_shown",
         Kind::Bool,
         "Remember that the one-time notice on first dismissing a saved quick-access card has shown; off by default (macOS)",

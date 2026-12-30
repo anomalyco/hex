@@ -864,6 +864,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // while Shift alone is held.
             #[cfg(hex_capture)]
             rows.push(row(Feature::RecordingShiftInk, Some(&CAMERA)));
+            // The screenshot editor opens stills only on macOS.
+            #[cfg(hex_capture)]
+            rows.push(row(Feature::RememberRedaction, Some(&CAMERA)));
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {

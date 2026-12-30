@@ -1392,6 +1392,7 @@ mod tests {
 
         for (name, accepted, refused) in [
             ("screenshots.jpeg_quality", ["1", "100"], ["0", "101"]),
+            ("screenshots.redaction_strength", ["1", "100"], ["0", "101"]),
             ("screenshots.window_padding", ["0", "128"], ["129", "-1"]),
         ] {
             for raw in accepted {

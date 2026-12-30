@@ -1,5 +1,8 @@
 //! Annotation colors are RGB values stored in the screenshot document.
 
+use crate::app_settings::DEFAULT_REDACTION_STRENGTH;
+pub(crate) use crate::app_settings::ScreenshotRedaction as Redaction;
+
 pub(crate) const PALETTE: [(&str, [u8; 3]); 10] = [
     ("Black", [0x17, 0x17, 0x17]),
     ("Red", [0xed, 0x38, 0x38]),
@@ -139,27 +142,6 @@ impl TextStyle {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Redaction {
-    Pixelate,
-    Secure,
-    Smooth,
-    Black,
-}
-
-impl Redaction {
-    pub(crate) const ALL: [Self; 4] = [Self::Pixelate, Self::Secure, Self::Smooth, Self::Black];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Pixelate => "Pixelate",
-            Self::Secure => "Blur (secure)",
-            Self::Smooth => "Blur (smooth)",
-            Self::Black => "Black Out",
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Style {
     pub(crate) color: [u8; 3],
     pub(crate) size: u16,
@@ -185,7 +167,7 @@ impl Default for Style {
             opacity: 40,
             background_opacity: 100,
             redaction: Redaction::Black,
-            strength: 40,
+            strength: DEFAULT_REDACTION_STRENGTH,
             filled: false,
             arrow_kind: ArrowKind::Straight,
             arrow_start: ArrowCap::None,

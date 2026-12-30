@@ -961,6 +961,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: holding Shift alone during a screen recording draws short-lived ink as the pointer moves over the recorded area, without clicking; the ink ends when Shift is released, and off, Shift ink needs a click and drag (macOS)",
     ),
     key(
+        "labs.remember_redaction",
+        Kind::Bool,
+        "Labs: with labs.capture on, Redact in the screenshot editor starts with the style and strength last chosen there (screenshots.redaction_style and screenshots.redaction_strength); off, it starts at black for every screenshot (macOS)",
+    ),
+    key(
         "labs.annotate_shortcut_pastes",
         Kind::Bool,
         "Labs: pressing the Annotate shortcut while a finished capture's capsule shows Paste, with no list open, pastes it into the app in front as clicking Paste does; the next press records, and a capsule with a suggestion still opens the search (macOS and Windows)",

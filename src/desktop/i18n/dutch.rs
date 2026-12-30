@@ -21,6 +21,7 @@ const PARTS: &[&[(&str, &str)]] = &[
     super::screenshot_arrows::DUTCH,
     super::screenshot_copy_closes::DUTCH,
     super::recording_shift_ink::DUTCH,
+    super::remember_redaction::DUTCH,
     super::remote_transcription::DUTCH,
     super::models_dev::DUTCH,
     super::capture_intro::DUTCH,

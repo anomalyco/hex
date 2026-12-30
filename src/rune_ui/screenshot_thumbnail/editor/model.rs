@@ -8,7 +8,7 @@
 use super::Editor;
 use super::image_layer::Snapshot;
 use super::marks::{Mark, Tool};
-use super::style::Style;
+use super::style::{Redaction, Style};
 
 /// The default dimming around spotlight openings, in percent.
 const DEFAULT_DIM: u8 = 40;
@@ -31,6 +31,9 @@ pub(crate) struct Model {
     /// Slider adjustments coalesce into one history step from press to release.
     adjusting: bool,
     adjust_before: Option<Snapshot>,
+    /// The redaction style and strength saved for the next screenshot, while
+    /// Labs › Remember redaction style is on.
+    saved_redaction: Option<(Redaction, u8)>,
 }
 
 impl Default for Model {
@@ -46,6 +49,7 @@ impl Default for Model {
             arrow_comment: false,
             adjusting: false,
             adjust_before: None,
+            saved_redaction: None,
         }
     }
 }
@@ -72,6 +76,29 @@ impl Model {
 
     fn set_default(&mut self, tool: Tool, style: Style) {
         self.styles[slot(tool)] = style;
+    }
+
+    /// Start Redact with the style and strength saved from an earlier
+    /// screenshot, and watch for a new choice.
+    pub(super) fn restore_redaction(&mut self, redaction: Redaction, strength: u8) {
+        let strength = strength.clamp(1, 100);
+        let style = &mut self.styles[slot(Tool::Redact)];
+        style.redaction = redaction;
+        style.strength = strength;
+        self.saved_redaction = Some((redaction, strength));
+    }
+
+    /// The Redact tool's style and strength when they changed since they were
+    /// last saved. A slider drag counts once, when it ends.
+    fn take_redaction_choice(&mut self) -> Option<(Redaction, u8)> {
+        let saved = self.saved_redaction?;
+        let style = self.style(Tool::Redact);
+        let chosen = (style.redaction, style.strength);
+        if self.adjusting || chosen == saved {
+            return None;
+        }
+        self.saved_redaction = Some(chosen);
+        Some(chosen)
     }
 
     pub(super) fn cancel_adjust(&mut self) {
@@ -242,6 +269,11 @@ impl Editor {
     /// adjustments. The tool default follows only when restyling a mark of the
     /// active drawing tool, matching the reference editor.
     pub(super) fn set_style(&mut self, style: Style) {
+        self.apply_style(style);
+        self.save_redaction_choice();
+    }
+
+    fn apply_style(&mut self, style: Style) {
         if self.typing.is_some() {
             let reflow =
                 self.writing.style.size != style.size || self.writing.style.text != style.text;
@@ -276,6 +308,23 @@ impl Editor {
             return;
         }
         self.model.set_default(self.tool, style);
+    }
+
+    /// Save a newly chosen redaction style and strength as
+    /// `screenshots.redaction_style` and `screenshots.redaction_strength`.
+    fn save_redaction_choice(&mut self) {
+        let Some((redaction, strength)) = self.model.take_redaction_choice() else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        if crate::labs::remember_redaction() {
+            crate::rune_ui::capture_capsule::toolbar::remember("redaction", move |settings| {
+                settings.redaction_style = redaction;
+                settings.redaction_strength = strength;
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (redaction, strength);
     }
 
     /// Whether drawing an arrow opens its comment field automatically.
@@ -330,6 +379,7 @@ impl Editor {
             return;
         }
         self.model.adjusting = false;
+        self.save_redaction_choice();
         if let Some(before) = self.model.adjust_before.take()
             && before != self.snapshot()
         {
@@ -425,6 +475,49 @@ mod tests {
         assert_eq!(s.active_style(), Style::default());
         s.pick(Tool::Pen);
         assert_eq!(s.active_style(), pen);
+    }
+
+    #[test]
+    fn a_remembered_redaction_starts_redact_and_only_new_choices_are_saved() {
+        let mut s = editor();
+        s.pick(Tool::Redact);
+        assert_eq!(s.active_style(), Style::default(), "the lab off: black");
+        s.set_style(Style {
+            redaction: Redaction::Pixelate,
+            ..Style::default()
+        });
+        assert_eq!(s.model.saved_redaction, None, "the lab off saves nothing");
+
+        let mut s = editor();
+        s.model.restore_redaction(Redaction::Pixelate, 70);
+        s.pick(Tool::Redact);
+        let pixelate = Style {
+            redaction: Redaction::Pixelate,
+            strength: 70,
+            ..Style::default()
+        };
+        assert_eq!(s.active_style(), pixelate);
+        s.pick(Tool::Arrow);
+        assert_eq!(s.active_style(), Style::default(), "other tools stay put");
+
+        s.pick(Tool::Redact);
+        s.set_style(Style {
+            redaction: Redaction::Smooth,
+            ..pixelate
+        });
+        assert_eq!(s.model.saved_redaction, Some((Redaction::Smooth, 70)));
+
+        // A strength drag is saved once, at the value it ends on.
+        s.begin_adjust();
+        for strength in [60, 25] {
+            s.set_style(Style {
+                strength,
+                ..s.active_style()
+            });
+            assert_eq!(s.model.saved_redaction, Some((Redaction::Smooth, 70)));
+        }
+        s.end_adjust();
+        assert_eq!(s.model.saved_redaction, Some((Redaction::Smooth, 25)));
     }
 
     #[test]

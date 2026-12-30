@@ -24,6 +24,7 @@ impl Feature {
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
                     | Self::RecordingShiftInk
+                    | Self::RememberRedaction
             )
     }
 
@@ -142,6 +143,7 @@ mod tests {
             Feature::AnnotateRepeatSend,
             Feature::AnnotateArrowSuggestions,
             Feature::RecordingShiftInk,
+            Feature::RememberRedaction,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }
