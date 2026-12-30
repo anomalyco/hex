@@ -41,6 +41,9 @@ priv enum RecEditorEvent {
     Exported {
         path: str
     }
+    Trash {
+        path: str
+    }
 }
 
 priv struct RecSendPrepared {
@@ -150,6 +153,13 @@ priv fn rec_send_parse_event(raw: str) -> Option<RecEditorEvent> {
         let out_path = cols[1].clone()
         if out_path.len() == 0 || out_path.contains("\n") || out_path.contains("\r") { return .None }
         return .Some(RecEditorEvent.Exported { path: out_path })
+    }
+    if raw.starts_with("trash\t") {
+        let cols = rec_send_split_tabs(raw)
+        if cols.len() != 2 { return .None }
+        let trash_path = cols[1].clone()
+        if trash_path.len() == 0 || trash_path.contains("\n") || trash_path.contains("\r") { return .None }
+        return .Some(RecEditorEvent.Trash { path: trash_path })
     }
     if raw.starts_with("pref\t") {
         let cols = rec_send_split_tabs(raw)
@@ -485,9 +495,46 @@ priv fn rec_send_apply_renamed(mut app: LiveRuntime, old_path: str, new_path: st
     host_thumb_set_editor_open(new_path, true)
 }
 
+/// Applies `trash\t<path>`: moves a recording, its posters, sidecars, and local hold
+/// to the OS Trash when the path is inside Hex's capture folder.
+priv fn rec_send_apply_trash(mut app: LiveRuntime, path: str)
+    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+{
+    let send_path = app.rec_send.send_video_path.clone()
+    if app.rec_send.send_tok != 0 && send_path.len() > 0 && path_eq(send_path, path) {
+        let _ = host_show_error_dialog(
+            "Couldn't move to Trash",
+            "Wait for this recording to finish sending to OpenCode.",
+        )
+        return
+    }
+    let root = capture_root_dir(app.capture)
+    let allowed = !path.is_empty() && capture_can_trash_path(root, app.capture.base_dir, path)
+    if allowed && host_trash_path(path) {
+        if is_editable_video_path(path) {
+            let _ = capture_remove_posters_for(app.capture.base_dir, path)
+            capture_trash_recording_sidecars(root, app.capture.base_dir, path)
+        }
+        let open_rec = app.capture.thumb_open_rec_path.clone()
+        if open_rec.len() > 0 && path_eq(open_rec, path) {
+            host_thumb_set_editor_open(open_rec, false)
+            app.capture.thumb_open_rec_path = ""
+        }
+        app.capture.disk_cache.invalidate()
+        app.history.captures.needs_refresh = true
+        host_thumb_dismiss(path)
+        host_rec_editor_close()
+    } else {
+        let _ = host_show_error_dialog(
+            "Couldn't move to Trash",
+            "This file is outside Hex's capture folder or could not be removed.",
+        )
+    }
+}
+
 /// Polls native Recording Editor Send-to events and advances in-flight OpenCode HTTP jobs.
 priv fn step_live_rec_editor(mut app: LiveRuntime)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
 {
     let open = host_rec_editor_is_open()
     if !open {
@@ -519,8 +566,12 @@ priv fn step_live_rec_editor(mut app: LiveRuntime)
             .Some(RecEditorEvent.Exported { .. }) => {
                 app.history.captures.needs_refresh = true
             }
+            .Some(RecEditorEvent.Trash { path }) => {
+                rec_send_apply_trash(mut app, path)
+                if !host_rec_editor_is_open() { break }
+            }
             .None => {}
         }
     }
-    rec_send_poll_http(mut app, true)
+    rec_send_poll_http(mut app, host_rec_editor_is_open())
 }

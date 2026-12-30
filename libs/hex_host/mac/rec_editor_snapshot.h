@@ -34,11 +34,15 @@ static inline CGImageRef re_make_hex_logo_image(void) CF_RETURNS_RETAINED {
 static inline CGImageRef re_make_synthetic_frame(int frameIdx, int w, int h, CGImageRef logo) CF_RETURNS_RETAINED {
     uint8_t *buf = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
     if (!buf) return NULL;
-    int rad = frameIdx * 2, tol = 3 + (w < 880 ? (880 / w) : 0);
+    // Other shapes than the usual 880x462 keep the pattern and the logo unstretched.
+    BOOL odd = abs(w * 462 - h * 880) > 880 * 2;
+    double k = odd ? 660.0 / (double)MAX(w, h) : 0.0;
+    int vw = odd ? (int)lround(w * k) : 880, vh = odd ? (int)lround(h * k) : 462;
+    int rad = frameIdx * 2, tol = 3 + (w < vw ? (vw / w) : 0);
     for (int y = 0; y < h; y++) {
-        int oy = (y * 462) / h, dy = abs(oy - 231);
+        int oy = (y * vh) / h, dy = abs(oy - vh / 2);
         for (int x = 0; x < w; x++) {
-            int ox = (x * 880) / w, d = abs(ox - 440) + dy;
+            int ox = (x * vw) / w, d = abs(ox - vw / 2) + dy;
             int sh = 10 + (500 - (d < 500 ? d : 500)) / 36;
             if (abs(d - rad) < tol && ((ox + oy / 2) % 37) < 24) sh = 210;
             size_t o = ((size_t)y * (size_t)w + (size_t)x) * 4u;
@@ -49,7 +53,7 @@ static inline CGImageRef re_make_synthetic_frame(int frameIdx, int w, int h, CGI
     CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)w, (size_t)h, 8, (size_t)w * 4u, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(cs);
     if (ctx && logo) {
-        CGFloat lw = 128.0 * ((CGFloat)w / 880.0), lh = 128.0 * ((CGFloat)h / 462.0);
+        CGFloat lw = 128.0 * ((CGFloat)w / vw), lh = odd ? lw : 128.0 * ((CGFloat)h / 462.0);
         CGContextDrawImage(ctx, CGRectMake((w - lw) * 0.5, (h - lh) * 0.5, lw, lh), logo);
     }
     CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
@@ -64,20 +68,22 @@ static inline NSArray<NSNumber *> *re_snap_peaks(int lane) {
     }
     return out;
 }
-static inline NSArray<HexReFilmFrame *> *re_snap_frames(CGImageRef logo) {
+static inline NSArray<HexReFilmFrame *> *re_snap_frames_sized(CGImageRef logo, int w, int h) {
     static const int idxs[] = { 0, 30, 60, 90, 120, 132, 133, 134, 135, 136, 137, 138, 150, 175, 180, 210, 240, 269 };
     NSMutableArray<HexReFilmFrame *> *fr = [NSMutableArray arrayWithCapacity:18];
     for (size_t i = 0; i < sizeof(idxs) / sizeof(idxs[0]); i++) {
-        CGImageRef im = re_make_synthetic_frame(idxs[i], 440, 231, logo);
+        CGImageRef im = re_make_synthetic_frame(idxs[i], w, h, logo);
         if (im) { [fr addObject:[[HexReFilmFrame alloc] initWithTime:(double)idxs[i] / 60.0 image:im]]; CGImageRelease(im); }
     }
     return fr;
 }
+static inline NSArray<HexReFilmFrame *> *re_snap_frames(CGImageRef logo) { return re_snap_frames_sized(logo, 440, 231); }
 
 NSView *hex_snap_rec_editor(NSString *scene, BOOL dark) {
     NSString *sc = [(scene ?: @"default") stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
     CGFloat w = 1024.0, h = 679.0;
-    if ([sc isEqualToString:@"narrow"]) { w = 389.0; h = 548.0; }
+    if ([sc isEqualToString:@"narrow"]) { w = 580.0; h = 620.0; }
+    else if ([sc isEqualToString:@"portrait"]) { w = RE_PREF_MIN_W; h = 800.0; }
     else if ([sc isEqualToString:@"precision"]) { w = 1024.0; h = 784.5; }
     HexRecEditorView *v = [[HexRecEditorView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     v->_forceDarkSet = YES; v->_forceDark = dark;
@@ -89,9 +95,10 @@ NSView *hex_snap_rec_editor(NSString *scene, BOOL dark) {
     if (snapSend) v.sendItems = snapSend;
     v.micPeaks = re_snap_peaks(0); v.sysPeaks = re_snap_peaks(1);
     CGImageRef logo = re_make_hex_logo_image();
-    v.frames = re_snap_frames(logo);
-    int posterIdx = ([sc isEqualToString:@"trimmed"] || [sc isEqualToString:@"trimmed_hover"] || [sc isEqualToString:@"precision"]) ? 135 : 0;
-    CGImageRef poster = re_make_synthetic_frame(posterIdx, 880, 462, logo);
+    v.frames = re_snap_frames_sized(logo, v->_st.width / 2, v->_st.height / 2);
+    int posterIdx = (int)llround(v->_st.playheadSec * 60.0);
+    if ([sc isEqualToString:@"portrait"]) posterIdx = 120;
+    CGImageRef poster = re_make_synthetic_frame(posterIdx, v->_st.width, v->_st.height, logo);
     if (poster) { [v setPosterCGImage:poster]; CGImageRelease(poster); }
     if (logo) CGImageRelease(logo);
     [v syncStageAndFields]; v.needsDisplay = YES;

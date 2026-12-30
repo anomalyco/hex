@@ -141,7 +141,8 @@ static void test_popover_anchor_and_scroll_hits(void) {
         st.openPop = RE_POP_SEND;
         ReLayout ly = re_compute_layout(CGRectMake(0, 0, 1024, 679), &st);
         RePal pal = re_palette(YES);
-        re_draw_footer(NULL, &pal, &ly, &st, nil, NULL);
+        ReBars bars = re_layout_bars(&ly, &st, @"clip.mp4", nil);
+        re_store_anchors(&bars, &st);
 
         // Fixed height and anchor while loading, empty, and populated with >5 rows.
         ReHitList hits;
@@ -701,6 +702,7 @@ static void test_snapshot_scenes(void) {
     NSArray<NSString *> *scenes = @[
         @"default", @"trimmed", @"trimmed_hover", @"precision", @"audio",
         @"layers", @"baked_only", @"shortcuts", @"export", @"send_to", @"narrow",
+        @"trash", @"four_three", @"portrait",
     ];
     const char *envDir = getenv("HEX_REC_SNAP_DIR");
     NSString *outDir = (envDir && envDir[0]) ? [NSString stringWithUTF8String:envDir] : nil;
@@ -738,6 +740,8 @@ static void test_snapshot_scenes(void) {
     }
 }
 
+#include "rec_editor_v4_tests.h"
+
 int main(void) {
     @autoreleasepool {
         test_parse_and_filter_sessions();
@@ -754,6 +758,7 @@ int main(void) {
         test_popover_self_toggle_and_speed();
         test_slider_drag_edges();
         test_export_lock();
+        test_v4_all();
         test_snapshot_scenes();
         printf("ok: rec_editor_tests\n");
     }

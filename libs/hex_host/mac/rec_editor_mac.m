@@ -41,8 +41,9 @@ static char kReReadyCtx;
         _frames = @[]; _micPeaks = @[]; _sysPeaks = @[]; _sendItems = @[];
 
         _stageView = [[NSView alloc] initWithFrame:NSZeroRect];
-        _stageView.wantsLayer = YES; _stageView.layer.backgroundColor = [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:1].CGColor;
-        _stageView.layer.cornerRadius = RE_WELL_R; _stageView.layer.cornerCurve = kCACornerCurveContinuous; _stageView.layer.masksToBounds = YES;
+        _stageView.wantsLayer = YES;
+        _stageView.layer.cornerRadius = RE_INNER_R; _stageView.layer.cornerCurve = kCACornerCurveContinuous; _stageView.layer.masksToBounds = YES;
+        [self styleStage:[self isDarkEffective]];
         _playerLayer = [AVPlayerLayer layer]; _playerLayer.videoGravity = AVLayerVideoGravityResizeAspect;
         _posterLayer = [CALayer layer]; _posterLayer.contentsGravity = kCAGravityResizeAspect; _posterLayer.hidden = YES;
         _camShadowLayer = [CALayer layer]; _camShadowLayer.hidden = YES;
@@ -80,11 +81,14 @@ static char kReReadyCtx;
 }
 - (void)viewDidChangeEffectiveAppearance {
     [super viewDidChangeEffectiveAppearance];
-    NSColor *ink = re_col(re_palette([self isDarkEffective]).textBase);
+    BOOL dark = [self isDarkEffective];
+    [self styleStage:dark];
+    NSColor *ink = re_col(re_palette(dark).textBase);
     if (_renameField) _renameField.textColor = ink;
     if (_sendField) _sendField.textColor = ink;
     [self redrawAll];
 }
+- (void)styleStage:(BOOL)dark { hg_quiet(^{ self->_stageView.layer.backgroundColor = hg_ink(dark, 0.06).CGColor; }); }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_trackArea) [self removeTrackingArea:_trackArea];
@@ -92,21 +96,35 @@ static char kReReadyCtx;
     [self addTrackingArea:_trackArea];
 }
 - (void)setFrameSize:(NSSize)newSize { [super setFrameSize:newSize]; [self syncStageAndFields]; [self redrawAll]; }
-- (void)redrawAll { self.needsDisplay = YES; _overlayView.needsDisplay = YES; }
+- (void)redrawAll { _platesStale = YES; [self redrawMotion]; }
+// For what only moves the playhead: the bar plates stay as they are.
+- (void)redrawMotion { self.needsDisplay = YES; _overlayView.needsDisplay = YES; }
+- (NSString *)displayName { return re_display_name(_stem, _filePath.pathExtension); }
+- (void)fitWindowToVideo {
+    if (!_autoFit) return;
+    _autoFit = NO;
+    NSWindow *w = self.window;
+    if (!w || !w.isVisible || _st.snapshotMode || _st.durationSec <= 0.0) return;
+    NSScreen *scr = w.screen ?: re_screen_for_cursor();
+    if (!scr) return;
+    re_apply_window_frame(w, re_initial_window_frame(_st.width, _st.height, re_video_scale(_st.width, _layerRefSize, scr.backingScaleFactor), re_wave_lane_count(&_st), scr.visibleFrame), !hg_reduce_motion());
+}
 - (void)syncCamPreview:(BOOL)forceSeek precise:(BOOL)precise {
     if (_st.snapshotMode) return;
+    // The camera lives inside the stage, which is exactly `_ly.videoRect`.
+    CGRect local = CGRectMake(0.0, 0.0, _ly.videoRect.size.width, _ly.videoRect.size.height);
     re_sync_cam_preview(_camShadowLayer, _camClipLayer, _camPlayerLayer, _camPlayer,
-                        _stageView.bounds, _st.width, _st.height, _layerRefSize,
+                        local, _st.width, _st.height, _layerRefSize,
                         _camSpans, _st.layers.hasSidecar && _st.layers.visCam, _camMirrored,
                         _st.playheadSec, _st.playing, _st.rate, forceSeek, precise);
 }
 - (void)syncStageAndFields {
-    _ly = re_compute_layout(self.bounds, &_st);
+    [self plan];
     _stageView.hidden = _st.snapshotMode;
     _overlayView.hidden = _st.snapshotMode;
     if (!_st.snapshotMode) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
-        _stageView.frame = _ly.preview; _playerLayer.frame = _stageView.bounds; _posterLayer.frame = _stageView.bounds;
+        _stageView.frame = _ly.videoRect; _playerLayer.frame = _stageView.bounds; _posterLayer.frame = _stageView.bounds;
         [CATransaction commit];
         [self syncCamPreview:NO precise:NO];
         _overlayView.frame = self.bounds;
@@ -114,7 +132,10 @@ static char kReReadyCtx;
     [self placeFields];
 }
 - (void)placeFields {
-    if (_renameField && _st.renaming) _renameField.frame = NSMakeRect(_st.renameRect.origin.x + 5, _st.renameRect.origin.y + 4, fmax(40, _st.renameRect.size.width - 10), 20);
+    if (_renameField && _st.renaming) {
+        CGRect rr = _st.renameRect; CGFloat in = RE_TITLE_PAD - RE_PLATE_IN - 2.0;
+        _renameField.frame = NSMakeRect(rr.origin.x + in, floor(CGRectGetMidY(rr) - 9.0), fmax(40, rr.size.width - 2.0 * in), 18);
+    }
     if (_sendField && _st.openPop == RE_POP_SEND && _st.sendSearchRect.size.width > 40) {
         CGRect sr = _st.sendSearchRect;
         _sendField.frame = NSMakeRect(sr.origin.x + 30, sr.origin.y + 6, sr.size.width - 38, 20);
@@ -175,7 +196,9 @@ static char kReReadyCtx;
     uint64_t seq = _mediaGen;
     self.filePath = path;
     NSString *base = path.lastPathComponent ?: @"Hex Recording.mp4";
-    self.stem = [base.pathExtension.lowercaseString isEqualToString:@"mp4"] ? base.stringByDeletingPathExtension : base;
+    self.stem = base.pathExtension.length ? base.stringByDeletingPathExtension : base;
+    _st.hasFile = (path.length > 0); _autoFit = NO; self.toolTip = nil;
+    [self clearHistory];
     if (self.window) self.window.title = path.lastPathComponent ?: @"Recording";
     self.statusNote = nil; _frames = @[]; _micPeaks = @[]; _sysPeaks = @[]; _lastFilmCount = 0;
     _st.fileBytes = bytes; _st.playheadSec = 0; _st.trimStartSec = 0; _st.trimEndSec = 0; _st.durationSec = 0;
@@ -234,7 +257,7 @@ static char kReReadyCtx;
             else { ss->_st.playheadSec = ss->_st.trimEndSec; ss->_st.playing = NO; [ss.player pause]; }
         } else ss->_st.playheadSec = fmax(ss->_st.trimStartSec, s);
         [ss syncCamPreview:NO precise:NO];
-        [ss redrawAll];
+        [ss redrawMotion];
     }];
     [self installEndObserverForItem:item];
     [self probeAsset:asset bytes:bytes];
@@ -256,6 +279,7 @@ static char kReReadyCtx;
         ss.audioTracks = atracks; ss.micIdx = meta.micTrackIdx; ss.sysIdx = meta.sysTrackIdx;
         re_populate_resolutions(&ss->_st);
         ss->_st.expResIdx = re_pick_default_res_idx(&ss->_st, re_export_default_size_cap());
+        [ss clearHistory]; [ss fitWindowToVideo];
         [ss applyAudioMix]; [ss syncStageAndFields]; [ss redrawAll]; [ss refreshFilmstrip];
         if (meta.hasMic || meta.hasSys) {
             re_extract_peaks_async(asset, atracks, meta.micTrackIdx, meta.sysTrackIdx, ^(NSArray<NSNumber *> *mic, NSArray<NSNumber *> *sys) {
@@ -414,7 +438,8 @@ static char kReReadyCtx;
     if (_st.snapshotMode || _st.renaming || _st.exporting || _st.sending) return;
     _st.renaming = YES; _st.openPop = RE_POP_NONE; [self dismissSendField];
     NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
-    tf.bordered = NO; tf.bezeled = NO; tf.drawsBackground = NO; tf.focusRingType = NSFocusRingTypeNone; tf.font = re_font(12.5, NSFontWeightRegular, NO);
+    tf.bordered = NO; tf.bezeled = NO; tf.drawsBackground = NO; tf.focusRingType = NSFocusRingTypeNone; tf.font = hg_font(HG_F_BODY);
+    tf.accessibilityLabel = @"Recording filename";
     tf.textColor = re_col(re_palette([self isDarkEffective]).textBase); tf.stringValue = _stem ?: @"Hex Recording";
     tf.delegate = self; tf.cell.wraps = NO; tf.cell.scrollable = YES;
     self.renameField = tf; [self addSubview:tf]; [self syncStageAndFields];
@@ -461,7 +486,7 @@ static char kReReadyCtx;
     [self dismissSendField];
     self.sendQuery = @""; _st.sendSelected = 0; _st.sendScroll = 0.0;
     _st.sendState = RE_SEND_LOADING; self.sendItems = @[]; re_send_queue_refresh();
-    self.sendField = re_send_make_field(self, [self isDarkEffective]); [self addSubview:_sendField]; [self redrawAll];
+    self.sendField = re_send_make_field(self, [self isDarkEffective]); [self addSubview:_sendField]; [self plan]; [self placeFields]; [self redrawAll];
     __weak typeof(self) ws = self;
     dispatch_async(dispatch_get_main_queue(), ^{ [ws syncStageAndFields]; [ws.window makeFirstResponder:ws.sendField]; });
 }
@@ -576,13 +601,37 @@ static char kReReadyCtx;
     }];
 }
 - (void)resetEdits {
-    if (_st.exporting) return;
+    if (re_is_busy(&_st) || !re_is_modified(&_st)) return;
+    ReEditSnap before = re_edit_snap(&_st);
     _st.trimStartSec = 0; _st.trimEndSec = _st.durationSec; _st.micOn = _st.hasMic; _st.sysOn = _st.hasSys; _st.micPct = _st.sysPct = 100;
     _st.layers.visCam = _st.layers.capCam; _st.layers.visDraw = _st.layers.capDraw; _st.layers.visClicks = _st.layers.capClicks; _st.layers.visKeys = _st.layers.capKeys;
+    [self commitEdit:before];
     [self applyAudioMix]; [self syncCamPreview:YES precise:YES]; [self redrawAll];
 }
 
-// ---- Drawing. Popovers are on glass over the picture; the rest is this view's ----
+// ---- Drawing. Bars and popovers are on glass; the canvas, transport, timeline and Export are this view's ----
+- (void)drawPlate:(int)which in:(CGContextRef)ctx pal:(const RePal *)pal hits:(ReHitList *)hits {
+    re_draw_bar_plate(ctx, which, pal, &_st, &_bars, which == RE_PLATE_TITLE ? [self displayName] : nil, _statusNote, hits);
+}
+- (void)drawBody:(CGContextRef)ctx pal:(const RePal *)pal hits:(ReHitList *)hits {
+    re_draw_transport(ctx, pal, &_ly, &_st, hits);
+    if (_ly.hasPrecision) re_draw_precision(ctx, pal, &_ly, &_st, _frames, hits);
+    re_draw_timeline(ctx, pal, &_ly, &_st, _frames, _micPeaks, _sysPeaks, hits);
+}
+// Lays everything out and records what can be clicked, before anything is drawn.
+- (void)plan {
+    RePal pal = re_palette([self isDarkEffective]);
+    _ly = re_compute_layout(self.bounds, &_st);
+    _bars = re_layout_bars(&_ly, &_st, [self displayName], _statusNote);
+    re_store_anchors(&_bars, &_st);
+    memset(_st.pops, 0, sizeof(_st.pops));
+    _hits.count = 0;
+    re_hit_add(&_hits, CGRectMake(_ly.panel.origin.x, _ly.panel.origin.y, _ly.panel.size.width, RE_BAR_RESERVE), RE_HIT_HEADER_DRAG, YES, 0);
+    [self drawBody:NULL pal:&pal hits:&_hits];
+    for (int i = 0; i < RE_PLATE_COUNT; i++) [self drawPlate:i in:NULL pal:&pal hits:&_hits];
+    re_draw_export(NULL, &pal, &_st, &_bars, &_hits);
+    for (int i = 0; i < RE_PANE_COUNT; i++) [self popover:NULL pane:i hits:&_hits];
+}
 - (void)popover:(CGContextRef)ctx pane:(int)which hits:(ReHitList *)hits {
     RePal pal = re_palette([self isDarkEffective]);
     if (which == 0) re_draw_popover(ctx, &pal, &_ly, &_st, [self filteredSendItems], _sendQuery, _stem, hits);
@@ -590,65 +639,86 @@ static char kReReadyCtx;
 }
 - (void)viewWillDraw {
     [super viewWillDraw];
-    if (_st.snapshotMode) return;
+    if (_st.snapshotMode || !_overlayView) return;
     BOOL dark = [self isDarkEffective];
-    RePal pal = re_palette(dark);
-    _ly = re_compute_layout(self.bounds, &_st);
-    memset(_st.pops, 0, sizeof(_st.pops));
-    re_draw_footer(NULL, &pal, &_ly, &_st, _statusNote, NULL); // Send to opens from its button
-    for (int i = 0; i < 2; i++) [self popover:NULL pane:i hits:NULL];
-    [self placeFields];
-    if (!_panes || _panes->dark != dark) {
-        [_panes removeFromSuperview];
+    CGRect was = _ly.videoRect;
+    [self plan];
+    if (!CGRectEqualToRect(was, _ly.videoRect) || !CGRectEqualToRect(_stageView.frame, _ly.videoRect)) [self syncStageAndFields];
+    else [self placeFields];
+    if (!_platePanes || !_popPanes || _platePanes->dark != dark || _popPanes->dark != dark) {
+        [_platePanes removeFromSuperview]; [_popPanes removeFromSuperview];
+        [self styleStage:dark];
         __weak HexRecEditorView *ws = self;
-        self.panes = [[HexRePanes alloc] initWithFrame:self.bounds dark:dark count:2 specs:RE_PANES behind:NO paint:^(CGContextRef ctx, int which) { [ws popover:ctx pane:which hits:NULL]; }];
-        [self addSubview:_panes positioned:NSWindowAbove relativeTo:_overlayView];
+        self.platePanes = [[HexRePanes alloc] initWithFrame:self.bounds dark:dark count:RE_PLATE_COUNT specs:RE_GLASS behind:NO paint:^(CGContextRef ctx, int which) {
+            HexRecEditorView *ss = ws; if (!ss) return;
+            RePal pal = re_palette(dark); [ss drawPlate:which in:ctx pal:&pal hits:NULL];
+        }];
+        self.popPanes = [[HexRePanes alloc] initWithFrame:self.bounds dark:dark count:RE_PANE_COUNT specs:RE_POP_GLASS behind:NO paint:^(CGContextRef ctx, int which) {
+            [ws popover:ctx pane:which hits:NULL];
+        }];
+        // Stage, bars, the overlay that shades them, popovers, then any text field already in place.
+        [self addSubview:_platePanes positioned:NSWindowBelow relativeTo:_overlayView];
+        [self addSubview:_popPanes positioned:NSWindowAbove relativeTo:_overlayView];
+        _platesStale = YES;
     }
-    [_panes place:0 at:_st.pops[0] radius:re_pop_radius(&_st) kind:_st.openPop];
-    [_panes place:1 at:_st.pops[1] radius:HG_POP_R kind:1];
-    [_panes redraw];
+    for (int i = 0; i < RE_PLATE_COUNT; i++) {
+        NSView *g = _platePanes->glass[i].view;
+        BOOL moved = g.hidden || !CGRectEqualToRect(g.frame, _bars.plate[i]);
+        [_platePanes place:i at:_bars.plate[i] radius:RE_PLATE_R kind:0];
+        if (moved || _platesStale) [_platePanes redraw:i in:_bars.plate[i]];
+    }
+    _platesStale = NO;
+    [_popPanes place:RE_PANE_POP at:_st.pops[RE_PANE_POP] radius:re_pop_radius(&_st) kind:_st.openPop];
+    [_popPanes place:RE_PANE_MENU at:_st.pops[RE_PANE_MENU] radius:HG_POP_R kind:1];
+    [_popPanes redraw];
 }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext; if (!ctx) return;
+    BOOL flat = _st.snapshotMode;
+    if (flat || !_platePanes) [self plan];
     RePal pal = re_palette([self isDarkEffective]);
-    _ly = re_compute_layout(self.bounds, &_st);
-    _hits.count = 0;
+    CGRect vr = _ly.videoRect;
     CGContextSaveGState(ctx);
-    if (_st.snapshotMode) hg_draw_sheet(ctx, _ly.panel, _ly.panelRadius, pal.dark);
-    re_fill_rr(ctx, _ly.panel, _ly.panelRadius, pal.bgBase); re_stroke_rr(ctx, _ly.panel, _ly.panelRadius, 0.5, pal.borderWeak);
-    re_draw_header(ctx, &pal, &_ly, &_st, _stem, &_hits);
-    re_fill_rr(ctx, _ly.preview, RE_WELL_R, (ReRgba){0x000000, 1});
-    if (_st.snapshotMode && _posterImg) {
+    CGContextSaveGState(ctx);
+    hg_clip(ctx, _ly.panel, _ly.panelRadius);
+    re_fill_rr(ctx, _ly.panel, 0.0, pal.bgBase);
+    re_draw_video_shadow(ctx, &pal, &_ly);
+    if (flat) {
         CGContextSaveGState(ctx);
-        hg_clip(ctx, _ly.preview, RE_WELL_R);
-        CGFloat iw = (CGFloat)_st.width, ih = (CGFloat)_st.height;
-        CGFloat fit = fmin(_ly.preview.size.width / fmax(1, iw), _ly.preview.size.height / fmax(1, ih));
-        CGRect dst = CGRectMake(_ly.preview.origin.x + (_ly.preview.size.width - iw * fit) * 0.5,
-                                _ly.preview.origin.y + (_ly.preview.size.height - ih * fit) * 0.5, iw * fit, ih * fit);
-        re_draw_img_flipped(ctx, _posterImg, dst);
+        hg_clip(ctx, vr, RE_INNER_R);
+        hg_fill(ctx, vr, 0.0, hg_ink(pal.dark, 0.06));
+        if (_posterImg) re_draw_img_flipped(ctx, _posterImg, vr);
         CGContextRestoreGState(ctx);
     }
-    re_draw_transport(ctx, &pal, &_ly, &_st, &_hits);
-    if (_ly.hasPrecision) re_draw_precision(ctx, &pal, &_ly, &_st, _frames, &_hits);
-    re_draw_timeline(ctx, &pal, &_ly, &_st, _frames, _micPeaks, _sysPeaks, &_hits);
-    re_draw_footer(ctx, &pal, &_ly, &_st, _statusNote, &_hits);
-    CGContextRef flat = _st.snapshotMode ? ctx : NULL;
-    if (flat) [self drawOverlay:ctx];
-    for (int i = 0; i < 2; i++) [self popover:flat pane:i hits:&_hits];
+    [self drawBody:ctx pal:&pal hits:NULL];
+    CGContextRestoreGState(ctx);
+    re_stroke_rr(ctx, _ly.panel, _ly.panelRadius, 0.5, pal.edge);
+    for (int i = 0; flat && i < RE_PLATE_COUNT; i++) {
+        re_draw_flat_plate(ctx, &pal, _bars.plate[i]);
+        [self drawPlate:i in:ctx pal:&pal hits:NULL];
+    }
+    re_draw_export(ctx, &pal, &_st, &_bars, NULL);
+    if (flat) {
+        [self drawOverlay:ctx];
+        for (int i = 0; i < RE_PANE_COUNT; i++) [self popover:ctx pane:i hits:NULL];
+    }
     CGContextRestoreGState(ctx);
 }
-// Over the video, which has a layer of its own: what was drawn on the recording, the frame under the pointer, and
-// the shade behind the Export sheet.
+// Over the video and the bars: what was drawn on the recording, the video's rim, the frame under the pointer,
+// and the shade behind the Export sheet.
 - (void)drawOverlay:(CGContextRef)ctx {
-    if (!_st.snapshotMode && _layerStrokes.count > 0) {
-        re_draw_layer_strokes(ctx, _ly.preview, _st.width, _st.height, _layerRefSize, _st.playheadSec, _st.layers, _layerStrokes);
-    }
-    if (!_st.snapshotMode && _layerEvents.count > 0) {
-        CGFloat sc = self.window.backingScaleFactor > 0.0 ? self.window.backingScaleFactor : (NSScreen.mainScreen.backingScaleFactor > 0.0 ? NSScreen.mainScreen.backingScaleFactor : 1.0);
-        re_draw_layer_events(ctx, _ly.preview, _st.width, _st.height, _layerRefSize, sc, _st.playheadSec, _st.layers, _layerEvents);
-    }
     RePal pal = re_palette([self isDarkEffective]);
+    CGRect vr = _ly.videoRect;
+    if (!_st.snapshotMode && (_layerStrokes.count > 0 || _layerEvents.count > 0) && !CGRectIsEmpty(vr)) {
+        CGContextSaveGState(ctx);
+        hg_clip(ctx, vr, RE_INNER_R);
+        re_draw_layer_strokes(ctx, vr, _st.width, _st.height, _layerRefSize, _st.playheadSec, _st.layers, _layerStrokes);
+        CGFloat sc = self.window.backingScaleFactor > 0.0 ? self.window.backingScaleFactor : (NSScreen.mainScreen.backingScaleFactor > 0.0 ? NSScreen.mainScreen.backingScaleFactor : 1.0);
+        re_draw_layer_events(ctx, vr, _st.width, _st.height, _layerRefSize, sc, _st.playheadSec, _st.layers, _layerEvents);
+        CGContextRestoreGState(ctx);
+    }
+    hg_stroke(ctx, vr, RE_INNER_R, 0.5, hg_ink(pal.dark, 0.16));
     if (_st.openPop == RE_POP_NONE) re_draw_hover_peek(ctx, &pal, &_ly, &_st, _frames);
     else if (_st.openPop == RE_POP_EXPORT) re_fill_rr(ctx, _ly.panel, _ly.panelRadius, pal.scrim);
 }

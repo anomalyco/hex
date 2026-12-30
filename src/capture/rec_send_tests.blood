@@ -79,6 +79,18 @@ test "rec_send_parse_event decodes renamed and exported and rejects malformed li
     }
 }
 
+test "rec_send_parse_event decodes trash and rejects malformed lines" {
+    assert rec_send_parse_event("trash") is .None
+    assert rec_send_parse_event("trash\t") is .None
+    assert rec_send_parse_event("trash\t/tmp/clip.mp4\textra") is .None
+    assert rec_send_parse_event("trash\t/tmp/a\nb.mp4") is .None
+    assert rec_send_parse_event("trash\t/tmp/a\rb.mp4") is .None
+    match rec_send_parse_event("trash\t/tmp/clip.mp4") {
+        .Some(RecEditorEvent.Trash { path }) => assert path == "/tmp/clip.mp4"
+        _ => assert false
+    }
+}
+
 test "rec_send_parse_event decodes export preferences and rejects invalid values" {
     assert ExportSize.Original.size_cap() == 0
     assert ExportSize.P1080.size_cap() == 1080

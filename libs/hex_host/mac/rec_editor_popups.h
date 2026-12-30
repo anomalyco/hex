@@ -1,9 +1,9 @@
-// The recording editor's frame-by-frame strip, and what opens over it: Audio, Layers, Keyboard shortcuts, Send to
-// and the Export sheet.
+// The recording editor's frame-by-frame strip, and what opens over it: Audio, Layers, Keyboard shortcuts, Send to,
+// the Trash confirmation and the Export sheet.
 #ifndef HEX_REC_EDITOR_POPUPS_H
 #define HEX_REC_EDITOR_POPUPS_H
 
-#import "rec_editor_views.h"
+#import "rec_editor_chrome.h"
 #import "rec_editor_send.h"
 
 static inline CGFloat re_pop_radius(const ReState *st) { return st->openPop == RE_POP_EXPORT ? 22.0 : HG_POP_R; }
@@ -23,11 +23,13 @@ static inline void re_draw_precision(CGContextRef ctx, const RePal *p, const ReL
         else if (st->hoverTag == RE_HIT_PREC_FRAME_BASE + i) re_fill_rr(ctx, cr, 8.0, p->hover);
         CGRect ir = CGRectMake(cr.origin.x + 3, cr.origin.y + 3, fmax(0, w - 6), fmax(0, h - 26));
         CGImageRef img = re_nearest_frame(frames, t);
-        CGContextSaveGState(ctx);
-        hg_clip(ctx, ir, RE_LANE_R);
-        re_fill_rr(ctx, ir, 0.0, (ReRgba){0x000000, 1});
-        if (img) re_draw_img_aspect_fit(ctx, img, ir);
-        CGContextRestoreGState(ctx);
+        if (ctx && !CGRectIsEmpty(ir)) {
+            CGContextSaveGState(ctx);
+            hg_clip(ctx, ir, RE_LANE_R);
+            re_fill_rr(ctx, ir, 0.0, (ReRgba){0x000000, 1});
+            if (img) re_draw_img_aspect_fit(ctx, img, ir);
+            CGContextRestoreGState(ctx);
+        }
         NSString *lbl = [NSString stringWithFormat:@"Frame %d", (fi < 0 ? 0 : fi) + 1];
         re_text(ctx, lbl, CGRectMake(cr.origin.x, cr.origin.y + h - 21, w, 19), mf, i == 3 ? p->textBase : p->textMuted, NSTextAlignmentCenter, YES);
         re_hit_add(hits, cr, RE_HIT_PREC_FRAME_BASE + i, YES, 1);
@@ -45,14 +47,18 @@ static inline void re_draw_hover_peek(CGContextRef ctx, const RePal *p, const Re
     CGFloat aspect = (st->width > 0 && st->height > 0) ? (CGFloat)st->width / (CGFloat)st->height : 308.0 / 162.0;
     aspect = fmax(0.65, fmin(2.2, aspect));
     CGFloat ih = img ? (iw / aspect) : 0.0;
+    if (ih > ly->preview.size.height - 40.0 && ih > 0.0) { // a tall frame shrinks to stay on the stage
+        ih = fmax(40.0, ly->preview.size.height - 40.0);
+        iw = ih * aspect; w = fmax(iw, 48.0) + 2.0 * pad;
+    }
     CGFloat h = ih + lblH + 2.0 * pad;
     CGFloat cx = re_time_to_x(ly, st, st->hoverSec);
     CGFloat x = fmax(ly->timeline.origin.x, fmin(CGRectGetMaxX(ly->timeline) - w, cx - w * 0.5));
-    CGFloat y = CGRectGetMaxY(ly->preview) - 8.0 - h;
+    CGFloat y = fmax(ly->preview.origin.y, CGRectGetMaxY(ly->preview) - h);
     CGRect br = CGRectMake(x, y, w, h);
     hg_draw_plate(ctx, br, 10.0); // it follows the pointer
     if (img) {
-        CGRect ir = CGRectMake(x + pad, y + pad, iw, ih);
+        CGRect ir = CGRectMake(x + (w - iw) * 0.5, y + pad, iw, ih);
         CGContextSaveGState(ctx);
         hg_clip(ctx, ir, 10.0 - pad);
         re_draw_img_aspect_fill(ctx, img, ir);
@@ -77,15 +83,22 @@ static inline void re_pop_row(CGContextRef ctx, const RePal *p, const ReState *s
     if (ctx) hg_draw_control(ctx, r, HG_ROW_R, HG_QUIET, (HgTouch){ st->hoverTag == tag, st->pressedTag == tag, on }, p->dark);
 }
 
-static inline CGFloat re_header_pop_x(const ReLayout *ly, CGFloat w) {
-    CGFloat right = CGRectGetMaxX(ly->header) - (ly->stacked ? 0.0 : (RE_BTN_H + 6.0));
-    return fmax(ly->header.origin.x, right - w);
+// Hangs a popover off the button that opened it, never nearer the panel's edge than RE_PAD.
+static inline CGRect re_pop_rect(const ReLayout *ly, CGRect anchor, BOOL above, BOOL alignRight, CGFloat w, CGFloat h) {
+    CGRect in = CGRectInset(ly->panel, RE_PAD, RE_PAD);
+    if (CGRectIsEmpty(anchor)) anchor = above ? ly->footer : ly->header;
+    w = fmin(w, in.size.width);
+    CGFloat x = alignRight ? CGRectGetMaxX(anchor) - w : anchor.origin.x;
+    CGFloat y = above ? anchor.origin.y - RE_POP_GAP - h : CGRectGetMaxY(anchor) + RE_POP_GAP;
+    x = fmax(in.origin.x, fmin(CGRectGetMaxX(in) - w, x));
+    y = fmax(in.origin.y, fmin(CGRectGetMaxY(in) - h, y));
+    return CGRectMake(round(x), round(y), w, h);
 }
 
 static inline void re_draw_audio_popover(CGContextRef ctx, const RePal *p, const ReLayout *ly, ReState *st, ReHitList *hits) {
     int cnt = (st->hasMic ? 1 : 0) + (st->hasSys ? 1 : 0);
     CGFloat h = cnt == 0 ? 32.0 : (72.0 * (CGFloat)cnt + (CGFloat)(cnt - 1));
-    CGRect r = CGRectMake(re_header_pop_x(ly, RE_AUDIO_W), CGRectGetMaxY(ly->header) + RE_POP_GAP, RE_AUDIO_W, h);
+    CGRect r = re_pop_rect(ly, st->audioBtnRect, NO, NO, RE_AUDIO_W, h);
     re_draw_pop_shell(ctx, p, st, 0, r, hits);
     CGFloat px = 16.0, inner = RE_AUDIO_W - 2.0 * px, y = r.origin.y;
     NSFont *tf = re_font(13.0, NSFontWeightRegular, NO);
@@ -125,7 +138,7 @@ static inline void re_draw_layers_popover(CGContextRef ctx, const RePal *p, cons
     BOOL baked = !st->layers.hasSidecar;
     CGFloat px = 16.0, inner = RE_AUDIO_W - 2.0 * px, rowH = 36.0;
     CGFloat h = 2.0 * HG_POP_PAD + 4.0 * rowH + (baked ? 48.0 : 0.0);
-    CGRect r = CGRectMake(re_header_pop_x(ly, RE_AUDIO_W), CGRectGetMaxY(ly->header) + RE_POP_GAP, RE_AUDIO_W, h);
+    CGRect r = re_pop_rect(ly, st->layersBtnRect, NO, NO, RE_AUDIO_W, h);
     re_draw_pop_shell(ctx, p, st, 0, r, hits);
     struct { NSString *name; BOOL cap, vis; } items[4] = {
         { @"Camera", st->layers.capCam, st->layers.visCam },
@@ -139,13 +152,13 @@ static inline void re_draw_layers_popover(CGContextRef ctx, const RePal *p, cons
     for (int i = 0; i < 4; i++) {
         CGRect rr = CGRectMake(r.origin.x + px, y, inner, rowH);
         BOOL avail = st->layers.hasSidecar && items[i].cap;
-        if (avail) re_pop_row(ctx, p, st, rr, RE_HIT_LAYER_BASE + i, NO);
+        if (avail) re_pop_row(ctx, p, st, CGRectInset(rr, HG_POP_PAD - px, 0.0), RE_HIT_LAYER_BASE + i, NO);
         re_text(ctx, items[i].name, CGRectMake(rr.origin.x, y, inner - 110.0, rowH), tf, avail ? p->textBase : p->textMuted, NSTextAlignmentLeft, YES);
         if (!avail && !baked) {
             re_text(ctx, @"Not captured", CGRectMake(rr.origin.x, y, inner - 42.0, rowH), df, p->textMuted, NSTextAlignmentRight, YES);
         }
         re_draw_switch(ctx, p, CGRectGetMaxX(rr) - RE_SWITCH_W, CGRectGetMidY(rr), items[i].vis, avail);
-        re_hit_add(hits, rr, RE_HIT_LAYER_BASE + i, avail, avail ? 1 : 0);
+        re_hit_add(hits, CGRectInset(rr, HG_POP_PAD - px, 0.0), RE_HIT_LAYER_BASE + i, avail, avail ? 1 : 0);
         y += rowH;
     }
     if (baked) {
@@ -164,53 +177,80 @@ static inline CGFloat re_draw_keycap(CGContextRef ctx, const RePal *p, CGFloat r
     return w;
 }
 static inline void re_draw_shortcuts_popover(CGContextRef ctx, const RePal *p, const ReLayout *ly, ReState *st, ReHitList *hits) {
-    CGRect r = CGRectMake(ly->header.origin.x, ly->footer.origin.y - RE_POP_GAP - RE_SHORTCUTS_H, RE_SHORTCUTS_W, RE_SHORTCUTS_H);
+    CGRect r = re_pop_rect(ly, st->shortcutsBtnRect, NO, YES, RE_SHORTCUTS_W, RE_SHORTCUTS_H);
     re_draw_pop_shell(ctx, p, st, 0, r, hits);
-    CGFloat px = 16.0, inner = RE_SHORTCUTS_W - 2.0 * px, y = r.origin.y + px;
-    re_text(ctx, @"Keyboard shortcuts", CGRectMake(r.origin.x + px, y, inner - 20, 21), re_font(13.0, NSFontWeightSemibold, NO), p->textBase, NSTextAlignmentLeft, YES);
-    re_text(ctx, @"?", CGRectMake(r.origin.x + px, y, inner, 21), re_font(12.0, NSFontWeightRegular, NO), p->textMuted, NSTextAlignmentRight, YES);
-    y += 21.0;
+    if (!ctx) return;
+    CGFloat px = 16.0, x = r.origin.x + px, inner = r.size.width - 2.0 * px, y = r.origin.y + 13.0;
+    NSColor *ink = re_col(p->textBase), *muted = re_col(p->textMuted);
+    hg_text(ctx, @"Keyboard shortcuts", HG_F_STRONG, x, y + 11.0, inner - 30.0, -1, ink);
+    re_draw_keycap(ctx, p, x + inner, y + 11.0, @"?");
+    y += 22.0;
 
-    NSFont *gf = re_font(11.0, NSFontWeightSemibold, NO);
-    NSFont *rf = re_font(13.0, NSFontWeightRegular, NO);
-    struct { NSString *label; NSString *k1; NSString *k2; } pb[3] = {
+    // 13 + 22 + 2 * 26 + 9 * 27 + 7 + 13 = RE_SHORTCUTS_H
+    struct { NSString *label; NSString *k1; NSString *k2; } pb[4] = {
         { @"Play or pause", @"Space", nil },
         { @"Loop selection", @"L", nil },
-        { @"Precision", @"P", nil },
-    };
-    struct { NSString *label; NSString *k1; NSString *k2; } ed[4] = {
         { @"Step one frame", @"←", @"→" },
-        { @"Jump one second", @"Shift", @"← / →" },
+        { @"Jump one second", @"⇧", @"← / →" },
+    };
+    struct { NSString *label; NSString *k1; NSString *k2; } ed[5] = {
         { @"Set start or end", @"I", @"O" },
+        { @"Precision frames", @"P", nil },
+        { @"Undo", @"⌘Z", nil },
+        { @"Redo", @"⇧⌘Z", nil },
         { @"Reset edits", @"R", nil },
     };
     for (int g = 0; g < 2; g++) {
-        y += 12.0;
-        re_text(ctx, g == 0 ? @"Playback" : @"Edit", CGRectMake(r.origin.x + px, y, inner, 20), gf, p->textMuted, NSTextAlignmentLeft, YES);
-        y += 20.0;
-        int n = g == 0 ? 3 : 4;
+        y += 8.0;
+        hg_text(ctx, g == 0 ? @"Playback" : @"Edit", HG_F_HEAD, x, y + 9.0, inner, -1, muted);
+        y += 18.0;
+        int n = g == 0 ? 4 : 5;
         for (int i = 0; i < n; i++) {
-            NSString *lbl = g == 0 ? pb[i].label : ed[i].label;
-            NSString *k1 = g == 0 ? pb[i].k1 : ed[i].k1;
-            NSString *k2 = g == 0 ? pb[i].k2 : ed[i].k2;
-            CGFloat rh = (i + 1 < n) ? 28.0 : 29.0;
-            re_text(ctx, lbl, CGRectMake(r.origin.x + px, y, inner - 90, rh), rf, p->textBase, NSTextAlignmentLeft, YES);
-            CGFloat kx = r.origin.x + px + inner;
-            if (k2) kx -= re_draw_keycap(ctx, p, kx, y + rh * 0.5, k2) + 4.0;
-            re_draw_keycap(ctx, p, kx, y + rh * 0.5, k1);
+            NSString *k1 = g == 0 ? pb[i].k1 : ed[i].k1, *k2 = g == 0 ? pb[i].k2 : ed[i].k2;
+            CGFloat rh = 27.0, mid = y + rh * 0.5;
+            hg_text(ctx, g == 0 ? pb[i].label : ed[i].label, HG_F_LEAD, x, mid, inner - 90.0, -1, ink);
+            CGFloat kx = x + inner;
+            if (k2) kx -= re_draw_keycap(ctx, p, kx, mid, k2) + 4.0;
+            re_draw_keycap(ctx, p, kx, mid, k1);
             y += rh;
-            if (i + 1 < n) { re_draw_divider(ctx, p, r.origin.x + px, y, inner); y += 1.0; }
+            if (i + 1 < n) { re_draw_divider(ctx, p, x, y, inner); y += 1.0; }
         }
     }
+}
+
+static inline CGFloat re_pop_button(CGContextRef ctx, const RePal *p, const ReState *st, CGFloat right, CGFloat y, NSString *label,
+                                    int kind, int tag, BOOL en, ReHitList *hits) {
+    CGFloat w = ceil(hg_text_w(label, HG_F_BODY)) + 28.0;
+    CGRect r = CGRectMake(right - w, y, w, 30.0);
+    re_hit_add(hits, r, tag, en, 1);
+    if (ctx) {
+        HgTouch t = { en && st->hoverTag == tag, en && st->pressedTag == tag, 0.0 };
+        int look = en ? kind : HG_SOFT;
+        hg_draw_control(ctx, r, 15.0, look, t, p->dark);
+        hg_text(ctx, label, HG_F_BODY, r.origin.x, CGRectGetMidY(r), w, 0,
+                en ? hg_control_ink(look, t, NO, p->dark) : hg_ink(p->dark, HG_INK_3));
+    }
+    return w;
+}
+
+static inline void re_draw_trash_popover(CGContextRef ctx, const RePal *p, const ReLayout *ly, ReState *st, ReHitList *hits) {
+    CGRect r = re_pop_rect(ly, st->trashBtnRect, YES, NO, RE_TRASH_W, RE_TRASH_H);
+    re_draw_pop_shell(ctx, p, st, 0, r, hits);
+    if (ctx) {
+        CGFloat x = r.origin.x + 16.0, w = r.size.width - 32.0;
+        hg_text(ctx, @"Move recording to Trash?", HG_F_STRONG, x, r.origin.y + 24.0, w, -1, re_col(p->textBase));
+        hg_text(ctx, @"You can restore it from the Trash.", HG_F_SMALL, x, r.origin.y + 44.0, w, -1, re_col(p->textMuted));
+    }
+    CGFloat right = CGRectGetMaxX(r) - 12.0, by = CGRectGetMaxY(r) - 12.0 - 30.0;
+    right -= re_pop_button(ctx, p, st, right, by, @"Move to Trash", HG_STOP, RE_HIT_TRASH_CONFIRM, !re_is_busy(st), hits) + 8.0;
+    (void)re_pop_button(ctx, p, st, right, by, @"Cancel", HG_SOFT, RE_HIT_TRASH_CANCEL, YES, hits);
 }
 
 static inline void re_draw_send_popover(CGContextRef ctx, const RePal *p, const ReLayout *ly, ReState *st,
                                         NSArray<NSDictionary<NSString *, NSString *> *> *rows,
                                         NSString *query, ReHitList *hits) {
-    CGFloat maxX = fmax(ly->header.origin.x, CGRectGetMaxX(ly->header) - RE_SEND_W);
-    CGFloat x = fmax(ly->header.origin.x, fmin(maxX, CGRectGetMaxX(st->sendBtnRect) - RE_SEND_W));
-    CGFloat y = ly->footer.origin.y - RE_POP_GAP - RE_SEND_H;
-    CGRect r = CGRectMake(x, y, RE_SEND_W, RE_SEND_H);
+    CGRect r = re_pop_rect(ly, st->sendBtnRect, YES, YES, RE_SEND_W, RE_SEND_H);
+    CGFloat x = r.origin.x, y = r.origin.y;
     re_draw_pop_shell(ctx, p, st, 0, r, hits);
 
     CGRect sr = CGRectMake(x + RE_SEND_INSET, y + RE_SEND_INSET, RE_SEND_W - 2.0 * RE_SEND_INSET, 32.0);
@@ -437,9 +477,8 @@ static inline void re_draw_popover(CGContextRef ctx, const RePal *p, const ReLay
     else if (st->openPop == RE_POP_SHORTCUTS) re_draw_shortcuts_popover(ctx, p, ly, st, hits);
     else if (st->openPop == RE_POP_SEND) re_draw_send_popover(ctx, p, ly, st, rows, query, hits);
     else if (st->openPop == RE_POP_EXPORT) re_draw_export_sheet(ctx, p, ly, st, stem, hits);
+    else if (st->openPop == RE_POP_TRASH) re_draw_trash_popover(ctx, p, ly, st, hits);
 }
-
-static const HgPaneSpec RE_PANES[2] = { { HG_FROSTED, HG_TINT_SHEET }, { HG_FROSTED, HG_TINT_SHEET } };
 
 // Drawn above the AVPlayerLayer, and passes every click to the editor.
 @interface HexReOverlayView : NSView
@@ -453,7 +492,9 @@ static const HgPaneSpec RE_PANES[2] = { { HG_FROSTED, HG_TINT_SHEET }, { HG_FROS
 
 #ifdef HEX_PARITY_SNAPSHOT
 static inline void re_snap_apply_scene(ReState *st, NSString *sc, NSArray<NSDictionary<NSString *, NSString *> *> * __autoreleasing *outSend) {
-    st->snapshotMode = YES; st->width = 880; st->height = 462; st->fps = 60.0;
+    st->snapshotMode = YES; st->hasFile = YES; st->width = 880; st->height = 462; st->fps = 60.0;
+    if ([sc isEqualToString:@"four_three"]) { st->width = 1106; st->height = 812; }
+    else if ([sc isEqualToString:@"portrait"]) { st->width = 540; st->height = 960; }
     st->durationSec = 4.5; st->trimStartSec = 0.0; st->trimEndSec = 4.5; st->playheadSec = 0.0;
     st->fileBytes = 1230000; st->hasMic = YES; st->hasSys = YES;
     st->micOn = YES; st->sysOn = YES; st->micPct = 100; st->sysPct = 100;
@@ -463,13 +504,17 @@ static inline void re_snap_apply_scene(ReState *st, NSString *sc, NSArray<NSDict
     if ([sc isEqualToString:@"trimmed"] || [sc isEqualToString:@"trimmed_hover"] || [sc isEqualToString:@"precision"]) {
         st->trimStartSec = 0.9; st->trimEndSec = 3.6; st->playheadSec = 2.25;
     }
+    if ([sc isEqualToString:@"four_three"]) { st->trimEndSec = 4.41; st->playheadSec = 1.45; }
+    if ([sc isEqualToString:@"narrow"]) { st->trimEndSec = 4.41; st->playheadSec = 1.45; }
     if ([sc isEqualToString:@"trimmed_hover"]) { st->hoveringTimeline = YES; st->hoverSec = 2.916667; }
+    st->canUndo = re_is_modified(st);
     if ([sc isEqualToString:@"precision"]) st->precision = YES;
     if ([sc isEqualToString:@"audio"]) st->openPop = RE_POP_AUDIO;
     else if ([sc isEqualToString:@"layers"]) { st->openPop = RE_POP_LAYERS; st->layers = (ReLayerMask){ YES, NO, YES, YES, YES, NO, YES, YES, YES }; }
     else if ([sc isEqualToString:@"baked_only"]) st->openPop = RE_POP_LAYERS;
     else if ([sc isEqualToString:@"shortcuts"]) st->openPop = RE_POP_SHORTCUTS;
     else if ([sc isEqualToString:@"export"]) st->openPop = RE_POP_EXPORT;
+    else if ([sc isEqualToString:@"trash"]) st->openPop = RE_POP_TRASH;
     else if ([sc isEqualToString:@"send_to"]) {
         st->openPop = RE_POP_SEND;
         st->sendState = RE_SEND_READY;

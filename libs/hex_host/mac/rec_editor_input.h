@@ -32,21 +32,96 @@ static inline int re_pop_trigger_tag(int pop) {
     if (pop == RE_POP_LAYERS) return RE_HIT_LAYERS;
     if (pop == RE_POP_SHORTCUTS) return RE_HIT_SHORTCUTS;
     if (pop == RE_POP_SEND) return RE_HIT_SEND;
+    if (pop == RE_POP_TRASH) return RE_HIT_TRASH;
     return RE_HIT_NONE;
 }
 
+static inline NSString *re_tooltip(int tag) {
+    switch (tag) {
+        case RE_HIT_CLOSE: return @"Close (Esc)";
+        case RE_HIT_LAYERS: return @"Layers";
+        case RE_HIT_AUDIO: return @"Audio";
+        case RE_HIT_COPY: return @"Copy (⌘C)";
+        case RE_HIT_EXPORT: return @"Export (⌘E)";
+        case RE_HIT_SHORTCUTS: return @"Keyboard shortcuts (?)";
+        case RE_HIT_TRASH: return @"Move to Trash";
+        case RE_HIT_RESET: return @"Reset (R)";
+        case RE_HIT_UNDO: return @"Undo (⌘Z)";
+        case RE_HIT_REDO: return @"Redo (⇧⌘Z)";
+        case RE_HIT_SEND: return @"Send to OpenCode";
+        case RE_HIT_SPEED: return @"Playback speed";
+        case RE_HIT_LOOP: return @"Loop (L)";
+        case RE_HIT_PREV: return @"Previous frame (←)";
+        case RE_HIT_PLAY: return @"Play/Pause (Space)";
+        case RE_HIT_NEXT: return @"Next frame (→)";
+        case RE_HIT_PRECISION: return @"Precision frames (P)";
+        case RE_HIT_ZOOM_OUT: return @"Zoom out";
+        case RE_HIT_ZOOM_IN: return @"Zoom in";
+        default: return nil;
+    }
+}
+
 @implementation HexRecEditorView (ReInput)
+- (void)syncHistory { _st.canUndo = _undoCount > 0; _st.canRedo = _redoCount > 0; }
+- (void)clearHistory { _undoCount = _redoCount = 0; _dragSnapHeld = NO; [self syncHistory]; }
+// Records the step from `before` to now, if anything changed.
+- (void)commitEdit:(ReEditSnap)before {
+    if (re_edit_same(before, re_edit_snap(&_st))) return;
+    re_stack_push(_undo, &_undoCount, before);
+    _redoCount = 0;
+    [self syncHistory]; [self redrawAll];
+}
+- (void)stepHistory:(BOOL)back {
+    if (re_is_busy(&_st) || re_drag_edits(_dragKind)) return;
+    ReEditSnap *from = back ? _undo : _redo, *to = back ? _redo : _undo;
+    int *nf = back ? &_undoCount : &_redoCount, *nt = back ? &_redoCount : &_undoCount;
+    if (*nf <= 0) return;
+    ReEditSnap was = re_edit_snap(&_st);
+    re_stack_push(to, nt, was);
+    re_edit_restore(&_st, from[--(*nf)]);
+    if (_st.openPop == RE_POP_EXPORT) { // choices made in the sheet survive unless this step changes that track
+        if (was.micOn != _st.micOn) _st.expMicOn = _st.micOn;
+        if (was.sysOn != _st.sysOn) _st.expSysOn = _st.sysOn;
+    }
+    double held = fmax(_st.trimStartSec, fmin(_st.trimEndSec, _st.playheadSec));
+    if (held != _st.playheadSec) [self seekTo:held precise:YES];
+    [self applyAudioMix]; [self syncCamPreview:NO precise:YES];
+    [self syncHistory]; [self redrawAll];
+}
+- (void)undoEdit { [self stepHistory:YES]; }
+- (void)redoEdit { [self stepHistory:NO]; }
+// The Edit menu's actions, which is how these arrive under non-Latin and Dvorak–QWERTY ⌘ layouts.
+- (BOOL)canStepHistory:(BOOL)back { return (back ? _st.canUndo : _st.canRedo) && !re_is_busy(&_st) && !re_drag_edits(_dragKind) && !_st.renaming; }
+- (BOOL)canCopy { return _st.hasFile && !re_is_busy(&_st) && !_st.renaming; }
+- (void)undo:(id)sender { (void)sender; if ([self canStepHistory:YES]) [self undoEdit]; }
+- (void)redo:(id)sender { (void)sender; if ([self canStepHistory:NO]) [self redoEdit]; }
+- (void)copy:(id)sender { (void)sender; if ([self canCopy]) [self copyRecordingToPasteboard]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    SEL a = item.action;
+    if (a == @selector(undo:)) return [self canStepHistory:YES];
+    if (a == @selector(redo:)) return [self canStepHistory:NO];
+    if (a == @selector(copy:)) return [self canCopy];
+    return YES;
+}
+- (void)beginEditDrag { _dragBeforeSnap = re_edit_snap(&_st); _dragSnapHeld = YES; }
+- (void)toggleAudio:(BOOL)sys {
+    ReEditSnap before = re_edit_snap(&_st);
+    if (sys) _st.sysOn = !_st.sysOn; else _st.micOn = !_st.micOn;
+    [self commitEdit:before]; [self applyAudioMix];
+}
+
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 - (void)mouseMoved:(NSEvent *)ev {
     CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
     const ReHit *h = re_hit_test(&_hits, pt);
     int nt = (h && h->enabled) ? h->tag : RE_HIT_NONE;
     BOOL onTl = (_st.openPop == RE_POP_NONE && CGRectContainsPoint(_ly.timeline, pt) && _st.durationSec > 0.0);
-    BOOL dirty = (nt != _st.hoverTag || onTl != _st.hoveringTimeline);
+    BOOL dirty = (nt != _st.hoverTag || onTl != _st.hoveringTimeline), moved = NO;
+    if (nt != _st.hoverTag && !_st.snapshotMode) self.toolTip = re_tooltip(nt);
     _st.hoverTag = nt; _st.hoveringTimeline = onTl;
     if (onTl) {
         double ht = fmax(_st.trimStartSec, fmin(_st.trimEndSec, re_x_to_time(&_ly, &_st, pt.x)));
-        if (fabs(ht - _st.hoverSec) > 0.002) { _st.hoverSec = ht; dirty = YES; }
+        if (fabs(ht - _st.hoverSec) > 0.002) { _st.hoverSec = ht; moved = YES; }
     }
     NSCursor *cur = nil;
     if (!_st.snapshotMode && self.window && _st.openPop == RE_POP_NONE) {
@@ -64,8 +139,9 @@ static inline int re_pop_trigger_tag(int pop) {
     }
     [cur set];
     if (dirty) [self redrawAll];
+    else if (moved) [self redrawMotion];
 }
-- (void)mouseExited:(NSEvent *)ev { (void)ev; _st.hoverTag = RE_HIT_NONE; _st.hoveringTimeline = NO; [self redrawAll]; }
+- (void)mouseExited:(NSEvent *)ev { (void)ev; _st.hoverTag = RE_HIT_NONE; _st.hoveringTimeline = NO; if (!_st.snapshotMode) self.toolTip = nil; [self redrawAll]; }
 - (void)scrollWheel:(NSEvent *)ev {
     CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
     BOOL sdirty = NO;
@@ -92,6 +168,7 @@ static inline int re_pop_trigger_tag(int pop) {
     [self redrawAll];
 }
 - (void)mouseDown:(NSEvent *)ev {
+    if (_dragKind != RE_DRAG_NONE) [self endDrag]; // its mouse-up never came
     CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
     if (_st.renaming && !CGRectContainsPoint(_st.renameRect, pt)) [self dismissRename:YES];
     // Borderless edge resize (6pt margin) when no modal open
@@ -142,6 +219,7 @@ static inline int re_pop_trigger_tag(int pop) {
             _dragKind = isStart ? RE_DRAG_TRIM_START : RE_DRAG_TRIM_END;
             CGFloat hx = re_time_to_x(&_ly, &_st, isStart ? _st.trimStartSec : _st.trimEndSec);
             _dragGrabOffsetX = hx - pt.x;
+            [self beginEditDrag];
         } else {
             _dragKind = RE_DRAG_PLAYHEAD; [self seekTo:re_x_to_time(&_ly, &_st, pt.x) precise:NO];
         }
@@ -150,6 +228,7 @@ static inline int re_pop_trigger_tag(int pop) {
     if (tag == RE_HIT_ZOOM_SLIDER || tag == RE_HIT_AUDIO_MIC_SLIDER || tag == RE_HIT_AUDIO_SYS_SLIDER) {
         if (_st.exporting && tag != RE_HIT_ZOOM_SLIDER) return;
         _dragKind = (tag == RE_HIT_ZOOM_SLIDER) ? RE_DRAG_ZOOM : (tag == RE_HIT_AUDIO_MIC_SLIDER ? RE_DRAG_MIC : RE_DRAG_SYS);
+        if (re_drag_edits(_dragKind)) [self beginEditDrag];
         [self dragSliderAt:pt.x]; return;
     }
     _st.pressedTag = tag; [self redrawAll];
@@ -171,16 +250,20 @@ static inline int re_pop_trigger_tag(int pop) {
 - (void)mouseDragged:(NSEvent *)ev {
     if (_dragKind == RE_DRAG_WINDOW && self.window) {
         NSPoint cur = NSEvent.mouseLocation;
+        if (cur.x != _dragScreenStart.x || cur.y != _dragScreenStart.y) _autoFit = NO;
         [self.window setFrameOrigin:NSMakePoint(_dragWinStart.origin.x + cur.x - _dragScreenStart.x, _dragWinStart.origin.y + cur.y - _dragScreenStart.y)]; return;
     }
     if (_dragKind == RE_DRAG_RESIZE && self.window) {
         NSPoint cur = NSEvent.mouseLocation;
         CGFloat ddx = cur.x - _dragScreenStart.x, ddy = cur.y - _dragScreenStart.y;
         NSRect f = _dragWinStart;
-        if (_resizeDx > 0) f.size.width = fmax(RE_MIN_W, _dragWinStart.size.width + ddx);
-        else if (_resizeDx < 0) { CGFloat nw = fmax(RE_MIN_W, _dragWinStart.size.width - ddx); f.origin.x += f.size.width - nw; f.size.width = nw; }
-        if (_resizeDy < 0) f.size.height = fmax(RE_MIN_H, _dragWinStart.size.height + ddy);
-        else if (_resizeDy > 0) { CGFloat nh = fmax(RE_MIN_H, _dragWinStart.size.height - ddy); f.origin.y += f.size.height - nh; f.size.height = nh; }
+        NSSize least = re_min_window_size(self.window.screen ? self.window.screen.visibleFrame : NSZeroRect);
+        CGFloat minW = least.width, minH = least.height;
+        _autoFit = NO;
+        if (_resizeDx > 0) f.size.width = fmax(minW, _dragWinStart.size.width + ddx);
+        else if (_resizeDx < 0) { CGFloat nw = fmax(minW, _dragWinStart.size.width - ddx); f.origin.x += f.size.width - nw; f.size.width = nw; }
+        if (_resizeDy < 0) f.size.height = fmax(minH, _dragWinStart.size.height + ddy);
+        else if (_resizeDy > 0) { CGFloat nh = fmax(minH, _dragWinStart.size.height - ddy); f.origin.y += f.size.height - nh; f.size.height = nh; }
         [self.window setFrame:f display:YES]; return;
     }
     CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
@@ -201,16 +284,18 @@ static inline int re_pop_trigger_tag(int pop) {
         [self dragSliderAt:pt.x];
     }
 }
-- (void)mouseUp:(NSEvent *)ev {
-    if (_dragKind != RE_DRAG_NONE) {
-        ReDragKind k = _dragKind; _dragKind = RE_DRAG_NONE;
-        if (k == RE_DRAG_PLAYHEAD || k == RE_DRAG_TRIM_START || k == RE_DRAG_TRIM_END) {
-            [self seekTo:_st.playheadSec precise:YES]; _st.showGrips = NO;
-            if (_wasPlayingBeforeDrag) { _st.playing = YES; [_player playImmediatelyAtRate:(float)_st.rate]; [self syncCamPreview:NO precise:NO]; }
-            [self redrawAll];
-        }
-        return;
+- (void)endDrag {
+    ReDragKind k = _dragKind; _dragKind = RE_DRAG_NONE;
+    if (re_drag_edits(k) && _dragSnapHeld) [self commitEdit:_dragBeforeSnap];
+    _dragSnapHeld = NO;
+    if (k == RE_DRAG_PLAYHEAD || k == RE_DRAG_TRIM_START || k == RE_DRAG_TRIM_END) {
+        [self seekTo:_st.playheadSec precise:YES]; _st.showGrips = NO;
+        if (_wasPlayingBeforeDrag) { _st.playing = YES; [_player playImmediatelyAtRate:(float)_st.rate]; [self syncCamPreview:NO precise:NO]; }
+        [self redrawAll];
     }
+}
+- (void)mouseUp:(NSEvent *)ev {
+    if (_dragKind != RE_DRAG_NONE) { [self endDrag]; return; }
     int tag = _st.pressedTag; _st.pressedTag = RE_HIT_NONE;
     CGPoint pt = [self convertPoint:ev.locationInWindow fromView:nil];
     const ReHit *h = re_hit_test(&_hits, pt);
@@ -243,6 +328,14 @@ static inline int re_pop_trigger_tag(int pop) {
         case RE_HIT_SEND: [self togglePopover:RE_POP_SEND]; return;
         case RE_HIT_EXPORT: [self togglePopover:RE_POP_EXPORT]; return;
         case RE_HIT_COPY: [self copyRecordingToPasteboard]; return;
+        case RE_HIT_UNDO: [self undoEdit]; return;
+        case RE_HIT_REDO: [self redoEdit]; return;
+        case RE_HIT_TRASH: if (_st.hasFile && !re_is_busy(&_st)) [self togglePopover:RE_POP_TRASH]; return;
+        case RE_HIT_TRASH_CANCEL: _st.openPop = RE_POP_NONE; [self redrawAll]; return;
+        case RE_HIT_TRASH_CONFIRM:
+            _st.openPop = RE_POP_NONE; [self redrawAll];
+            if (_filePath.length > 0 && !re_is_busy(&_st)) (void)re_send_queue_trash(_filePath);
+            return;
         case RE_HIT_PLAY: [self togglePlay]; return;
         case RE_HIT_LOOP: _st.looping = !_st.looping; return;
         case RE_HIT_PRECISION: _st.precision = !_st.precision; [self syncStageAndFields]; return;
@@ -250,8 +343,8 @@ static inline int re_pop_trigger_tag(int pop) {
         case RE_HIT_NEXT: [self seekTo:_st.playheadSec + 1.0 / fmax(1.0, _st.fps) precise:YES]; return;
         case RE_HIT_ZOOM_IN: [self setZoom:_st.zoom + 1.0]; return;
         case RE_HIT_ZOOM_OUT: [self setZoom:_st.zoom - 1.0]; return;
-        case RE_HIT_AUDIO_MIC_ROW: _st.micOn = !_st.micOn; [self applyAudioMix]; return;
-        case RE_HIT_AUDIO_SYS_ROW: _st.sysOn = !_st.sysOn; [self applyAudioMix]; return;
+        case RE_HIT_AUDIO_MIC_ROW: [self toggleAudio:NO]; return;
+        case RE_HIT_AUDIO_SYS_ROW: [self toggleAudio:YES]; return;
         case RE_HIT_EXP_RES: _st.resMenuOpen = !_st.resMenuOpen; return;
         case RE_HIT_EXP_MIC: _st.expMicOn = !_st.expMicOn; return;
         case RE_HIT_EXP_SYS: _st.expSysOn = !_st.expSysOn; return;
@@ -268,7 +361,11 @@ static inline int re_pop_trigger_tag(int pop) {
         BOOL cap[4] = { _st.layers.capCam, _st.layers.capDraw, _st.layers.capClicks, _st.layers.capKeys };
         BOOL *v[4] = { &_st.layers.visCam, &_st.layers.visDraw, &_st.layers.visClicks, &_st.layers.visKeys };
         int li = tag - RE_HIT_LAYER_BASE;
-        if (_st.layers.hasSidecar && cap[li]) { *(v[li]) = !*(v[li]); if (li == 0) [self syncCamPreview:YES precise:YES]; }
+        if (_st.layers.hasSidecar && cap[li]) {
+            ReEditSnap before = re_edit_snap(&_st);
+            *(v[li]) = !*(v[li]); [self commitEdit:before];
+            if (li == 0) [self syncCamPreview:YES precise:YES];
+        }
         return;
     }
     if (tag >= RE_HIT_PREC_FRAME_BASE && tag < RE_HIT_PREC_FRAME_BASE + 7) {
@@ -287,8 +384,12 @@ static inline int re_pop_trigger_tag(int pop) {
 - (BOOL)handleKeyEvent:(NSEvent *)ev {
     if (_st.renaming) return NO;
     NSResponder *fr = self.window.firstResponder;
-    BOOL sendFocused = (_st.openPop == RE_POP_SEND && _sendField && (fr == _sendField || fr == _sendField.currentEditor));
+    BOOL sendFocused = (_sendField && fr && (fr == _sendField || fr == _sendField.currentEditor));
     if (sendFocused) return NO;
+    if (re_is_history_key(ev)) {
+        if (ev.modifierFlags & NSEventModifierFlagShift) [self redoEdit]; else [self undoEdit];
+        return YES;
+    }
     NSEventModifierFlags m = ev.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     NSString *ch = ev.charactersIgnoringModifiers.lowercaseString ?: @"";
     unsigned short kc = ev.keyCode;
@@ -338,22 +439,19 @@ static inline int re_pop_trigger_tag(int pop) {
     if (kc == 49 || [ch isEqualToString:@" "]) { [self togglePlay]; return YES; }
     if ([ch isEqualToString:@"l"]) { _st.looping = !_st.looping; [self redrawAll]; return YES; }
     if ([ch isEqualToString:@"p"]) { _st.precision = !_st.precision; [self syncStageAndFields]; [self redrawAll]; return YES; }
-    if ([ch isEqualToString:@"r"]) { [self resetEdits]; return YES; }
+    BOOL markIn = [ch isEqualToString:@"i"], markOut = [ch isEqualToString:@"o"], reset = [ch isEqualToString:@"r"];
+    if ((markIn || markOut || reset) && _dragKind != RE_DRAG_NONE) return YES; // one edit at a time
+    if (reset) { [self resetEdits]; return YES; }
     if (isHelp) { [self togglePopover:RE_POP_SHORTCUTS]; return YES; }
-    if ([ch isEqualToString:@"i"]) {
+    if (markIn || markOut) {
         if (_st.playing) { [_player pause]; _st.playing = NO; }
-        _st.playheadSec = fmax(_st.trimStartSec, fmin(_st.trimEndSec, _st.playheadSec));
-        _st.trimStartSec = fmax(0.0, fmin(_st.trimEndSec - RE_MIN_TRIM, _st.playheadSec));
-        _st.playheadSec = fmax(_st.trimStartSec, fmin(_st.trimEndSec, _st.playheadSec));
-        [self syncCamPreview:NO precise:YES];
-        [self redrawAll];
-        return YES;
-    }
-    if ([ch isEqualToString:@"o"]) {
-        if (_st.playing) { [_player pause]; _st.playing = NO; }
-        _st.playheadSec = fmax(_st.trimStartSec, fmin(_st.trimEndSec, _st.playheadSec));
-        _st.trimEndSec = fmax(_st.trimStartSec + RE_MIN_TRIM, fmin(_st.durationSec, _st.playheadSec));
-        _st.playheadSec = fmax(_st.trimStartSec, fmin(_st.trimEndSec, _st.playheadSec));
+        if (_st.durationSec <= 0.0) return YES;
+        ReEditSnap before = re_edit_snap(&_st);
+        double at = fmax(_st.trimStartSec, fmin(_st.trimEndSec, _st.playheadSec));
+        if (markIn) _st.trimStartSec = fmax(0.0, fmin(_st.trimEndSec - RE_MIN_TRIM, at));
+        else _st.trimEndSec = fmax(_st.trimStartSec + RE_MIN_TRIM, fmin(_st.durationSec, at));
+        [self commitEdit:before];
+        _st.playheadSec = fmax(_st.trimStartSec, fmin(_st.trimEndSec, at));
         [self syncCamPreview:NO precise:YES];
         [self redrawAll];
         return YES;

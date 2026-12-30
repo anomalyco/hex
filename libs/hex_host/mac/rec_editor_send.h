@@ -141,6 +141,8 @@ static char g_re_pend_renamed[RE_SEND_EVENT_MAX];
 static size_t g_re_pend_renamed_len = 0;
 static char g_re_pend_exported[RE_SEND_EVENT_MAX];
 static size_t g_re_pend_exported_len = 0;
+static char g_re_pend_trash[RE_SEND_EVENT_MAX];
+static size_t g_re_pend_trash_len = 0;
 
 static inline void re_send_wake_ui(void) {
 #ifndef HEX_PARITY_SNAPSHOT
@@ -170,6 +172,8 @@ static inline void re_send_queue_clear(void) {
     g_re_pend_renamed[0] = '\0';
     g_re_pend_exported_len = 0;
     g_re_pend_exported[0] = '\0';
+    g_re_pend_trash_len = 0;
+    g_re_pend_trash[0] = '\0';
     pthread_mutex_unlock(&g_re_send_lock);
 }
 
@@ -240,6 +244,21 @@ static inline BOOL re_send_queue_exported(NSString *path) {
     return YES;
 }
 
+// Asks Blood to move `path` to the Trash; Blood closes the editor once that succeeds.
+static inline BOOL re_send_queue_trash(NSString *path) {
+    if (!path.length || re_send_has_delim(path)) return NO;
+    NSString *line = [NSString stringWithFormat:@"trash\t%@", path];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (!d || d.length == 0 || d.length >= RE_SEND_EVENT_MAX) return NO;
+    pthread_mutex_lock(&g_re_send_lock);
+    memcpy(g_re_pend_trash, d.bytes, d.length);
+    g_re_pend_trash[d.length] = '\0';
+    g_re_pend_trash_len = d.length;
+    pthread_mutex_unlock(&g_re_send_lock);
+    re_send_wake_ui();
+    return YES;
+}
+
 static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return 0;
     uint64_t n = 0;
@@ -284,6 +303,14 @@ static inline uint64_t re_send_queue_poll(uint8_t *out, uint64_t cap) {
             n = (uint64_t)len;
         }
         g_re_pend_exported[0] = '\0';
+    } else if (g_re_pend_trash_len > 0) {
+        size_t len = g_re_pend_trash_len;
+        g_re_pend_trash_len = 0;
+        if ((uint64_t)len <= cap) {
+            memcpy(out, g_re_pend_trash, len);
+            n = (uint64_t)len;
+        }
+        g_re_pend_trash[0] = '\0';
     }
     pthread_mutex_unlock(&g_re_send_lock);
     return n;
@@ -367,6 +394,7 @@ static inline NSTextField *re_send_make_field(id<NSTextFieldDelegate> delegate, 
     tf.font = re_font(13.0, NSFontWeightRegular, NO);
     tf.textColor = re_col(re_palette(dark).textBase);
     tf.placeholderString = @"Search sessions";
+    tf.accessibilityLabel = @"Search OpenCode sessions";
     tf.delegate = delegate;
     tf.cell.wraps = NO;
     tf.cell.scrollable = YES;
