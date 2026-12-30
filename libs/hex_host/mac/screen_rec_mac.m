@@ -79,6 +79,7 @@ static void hex_screen_rec_cap_codec(uint32_t w, uint32_t h, int hevc, uint32_t 
 
 #ifndef HEX_TEST_SCREEN_REC_FIT_ONLY
 #import "hex_host.h"
+#import "rec_area_frame.h"
 #import "rec_partial_path.h"
 #import "screen_rec_audio_level.h"
 #import "screen_rec_effects.h"
@@ -340,7 +341,10 @@ static inline int hex_ctw_finish(const char *final_path, bool save, double stop_
         pthread_cond_broadcast(&g_rec_cond);
     }
     pthread_mutex_unlock(&g_rec_mu);
-    if (wasOwner) hex_cam_pip_set_selection_rect(0.0, 0.0, 0.0, 0.0);
+    if (wasOwner) {
+        hex_cam_pip_set_selection_rect(0.0, 0.0, 0.0, 0.0);
+        raf_hide();
+    }
     hex_mac_wake_ui();
 }
 /// Startup never writes a file, so any non-cancelled abort reports FAILED so callers never publish a missing path.
@@ -552,7 +556,13 @@ uint64_t hex_mac_screen_rec_start(uint64_t mode, uint64_t display_or_wid, double
         g_run_since_ms = 0;
         hex_state_set_locked(HEX_REC_STARTING);
         pthread_mutex_unlock(&g_rec_mu);
-        if (mode == 2 && w > 0.0 && h > 0.0) hex_cam_pip_set_selection_rect(x, y, w, h);
+        if (mode == 2 && w > 0.0 && h > 0.0) {
+            hex_cam_pip_set_selection_rect(x, y, w, h);
+            uint32_t did = display_or_wid <= (uint64_t)UINT32_MAX ? (uint32_t)display_or_wid : 0u;
+            raf_show(did, CGRectMake(x, y, w, h));
+        } else {
+            raf_hide();
+        }
         dispatch_async(hex_ctrl_queue(), ^{ @autoreleasepool { [rec begin]; } });
         return 1;
     }
@@ -615,6 +625,7 @@ uint64_t hex_mac_screen_rec_stop(uint64_t mode) {
         needDispatch = YES;
     }
     pthread_mutex_unlock(&g_rec_mu);
+    raf_hide();
     if (needDispatch) {
         if (stopSec >= 0.0) { [rec setStopHostSeconds:stopSec]; }
         dispatch_async(hex_ctrl_queue(), ^{ @autoreleasepool { [rec requestStopOnCtrl]; } });

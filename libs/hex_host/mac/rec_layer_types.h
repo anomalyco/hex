@@ -120,6 +120,8 @@ static inline BOOL hex_screen_rec_should_exclude_window(pid_t ownerPid, pid_t se
                                                         BOOL showOverlaysInRecordings) {
     if (ownerPid != selfPid) return NO;
     if (hex_screen_rec_is_editable_layer_window(title)) return YES;
+    // Recording-area HUD frame is private chrome (like Rust Hex's HUD); always excluded.
+    if ([title isEqualToString:@"HexRecAreaFrame"]) return YES;
     if (showOverlaysInRecordings) return NO;
     return !isCapturableSelf;
 }
