@@ -1,12 +1,98 @@
 #if DEBUG
+import AVFAudio
 import Foundation
 import SwiftUI
+
+#if targetEnvironment(simulator)
+@MainActor
+private final class SimulatorFixtureCapture: ActiveAudioCapture {
+    let url: URL
+    private(set) var isRecording = true
+    private let startedAt = Date()
+    private let minimumDuration: TimeInterval
+
+    init(url: URL, minimumDuration: TimeInterval) {
+        self.url = url
+        self.minimumDuration = minimumDuration
+    }
+
+    var currentTime: TimeInterval {
+        max(minimumDuration, Date().timeIntervalSince(startedAt))
+    }
+
+    func normalizedPowerLevel() -> Float {
+        0.55
+    }
+
+    func stop() {
+        isRecording = false
+    }
+}
+
+/// Simulator-only debug audio backend (`--opencode-audio-fixture <wavPath>`) so real dictation
+/// flows through `DictationController.startRecording()` and `finishRecording()` without a
+/// simulator microphone.
+@MainActor
+final class SimulatorAudioFixtureManager: AudioManaging {
+    static let launchFlag = "--opencode-audio-fixture"
+
+    let fixtureURL: URL
+    var isKeepaliveRunning = false
+    var onSystemEvent: ((AudioSystemEvent) -> Void)?
+    var onUnexpectedCaptureEnd: ((URL, Bool) -> Void)?
+
+    static func fromLaunchArguments() -> SimulatorAudioFixtureManager? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: launchFlag), idx + 1 < args.count else { return nil }
+        let url = URL(fileURLWithPath: args[idx + 1])
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return SimulatorAudioFixtureManager(fixtureURL: url)
+    }
+
+    init(fixtureURL: URL) {
+        self.fixtureURL = fixtureURL
+    }
+
+    func requestPermission() async -> Bool { true }
+    func startKeepalive() throws { isKeepaliveRunning = true }
+    func stopKeepalive() { isKeepaliveRunning = false }
+    func deactivateSession() { isKeepaliveRunning = false }
+
+    func beginCapture(
+        at url: URL,
+        maxDuration: TimeInterval,
+        microphone: MicrophoneChoice
+    ) throws -> any ActiveAudioCapture {
+        try? FileManager.default.removeItem(at: url)
+        try FileManager.default.copyItem(at: fixtureURL, to: url)
+        let duration: TimeInterval
+        if let file = try? AVAudioFile(forReading: url), file.fileFormat.sampleRate > 0 {
+            duration = Double(file.length) / file.fileFormat.sampleRate
+        } else {
+            duration = 1.5
+        }
+        return SimulatorFixtureCapture(url: url, minimumDuration: max(0.5, duration))
+    }
+}
+#endif
 
 extension DictationController {
     // MARK: - Launch Fixtures for Simulator Verification (`--snap-state <name>`)
 
     static func applyLaunchFixtureIfPresent(to controller: DictationController) -> Bool {
         let args = ProcessInfo.processInfo.arguments
+        #if targetEnvironment(simulator)
+        if SimulatorAudioFixtureManager.fromLaunchArguments() != nil,
+           !args.contains("--snap-state") {
+            controller.engine = .appleSpeech
+            controller.transcriptionLanguage = "English"
+            controller.transcriptionLanguageID = "en-US"
+            controller.keyboardBridge.setModelInstalled(true)
+            controller.isModelReady = true
+            controller.transition(model: .ready)
+            return true
+        }
+        #endif
         guard let flagIndex = args.firstIndex(of: "--snap-state"),
               flagIndex + 1 < args.count else {
             return false
