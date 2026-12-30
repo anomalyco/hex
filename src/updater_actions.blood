@@ -419,8 +419,16 @@ priv fn finish_updater_on_exit(mut app: LiveRuntime, move child: Option<std.sys.
 {
     if move child is .Some(ch) {
         ch.close_stdin()
-        if app.updater.staged && !app.updater.applying {
-            let done = try { ch.wait_within(2_000_000_000u64)? } catch { std.sys.IoError { .. } => .None }
+        // Never abort an in-flight two-phase swap mid-rename; wait boundedly for apply or discard.
+        let wait_ns: u64 = if app.updater.applying {
+            UPDATER_APPLY_TIMEOUT_NS
+        } else if app.updater.staged {
+            2_000_000_000u64
+        } else {
+            0u64
+        }
+        if wait_ns > 0 {
+            let done = try { ch.wait_within(wait_ns)? } catch { std.sys.IoError { .. } => .None }
             if done is .Some {
                 let _reaped = try {
                     let _ = ch.close_exit()?

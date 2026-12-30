@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -79,6 +80,68 @@ static const char *l_pick_tool(const char *a, const char *b) {
     if (access(a, X_OK) == 0) return a;
     if (b && access(b, X_OK) == 0) return b;
     return NULL;
+}
+
+// Strict subprocess capture: requires absolute argv[0], EOF before deadline without
+// overflowing out_cap - 1, and WIFEXITED(st) && WEXITSTATUS(st) == 0.
+static ssize_t l_spawn_capture_strict(char *const argv[], char *out, size_t out_cap, int timeout_ms) {
+    if (!argv || !argv[0] || argv[0][0] != '/' || !out || out_cap < 2u) return -1;
+    out[0] = '\0';
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
+    posix_spawn_file_actions_t fa;
+    if (posix_spawn_file_actions_init(&fa) != 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    (void)posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    (void)posix_spawn_file_actions_adddup2(&fa, pfd[1], 1);
+    (void)posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[1]);
+    char env_path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+    char env_lc[] = "LC_ALL=C";
+    char *clean_env[] = { env_path, env_lc, NULL };
+    pid_t pid = -1;
+    int rc = posix_spawn(&pid, argv[0], &fa, NULL, argv, clean_env);
+    posix_spawn_file_actions_destroy(&fa);
+    close(pfd[1]);
+    if (rc != 0 || pid <= 0) { close(pfd[0]); return -1; }
+
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    size_t got = 0;
+    bool saw_eof = false;
+    uint64_t deadline = hex_mac_now_ns() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 3000) * 1000000uLL;
+    while (got + 1u < out_cap) {
+        uint64_t now = hex_mac_now_ns();
+        if (now >= deadline) break;
+        int rem = (int)((deadline - now) / 1000000uLL);
+        if (rem < 1) rem = 1;
+        struct pollfd pf = { .fd = pfd[0], .events = POLLIN };
+        int pr = poll(&pf, 1, rem);
+        if (pr < 0) { if (errno == EINTR) continue; break; }
+        if (pr == 0) break;
+        ssize_t n = read(pfd[0], out + got, out_cap - 1u - got);
+        if (n > 0) { got += (size_t)n; continue; }
+        if (n == 0) { saw_eof = true; break; }
+        if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+        break;
+    }
+    close(pfd[0]);
+    out[got] = '\0';
+
+    int st = 0;
+    bool exited_ok = false;
+    for (;;) {
+        pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) { exited_ok = WIFEXITED(st) && WEXITSTATUS(st) == 0; break; }
+        if (w < 0) { if (errno == EINTR) continue; break; }
+        if (!saw_eof || hex_mac_now_ns() >= deadline) {
+            (void)kill(pid, SIGKILL);
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            break;
+        }
+        usleep(5000);
+    }
+    return (saw_eof && exited_ok) ? (ssize_t)got : -1;
 }
 
 static bool l_valid_abs_dir(const char *p) {
@@ -234,7 +297,7 @@ uint64_t hex_mac_updater_fetch(
         "--output", dst, "--write-out", "%{http_code}", "--", u, NULL
     };
     char code[32] = { 0 };
-    ssize_t cn = hx_spawn_capture(argv, code, sizeof(code), (int)((timeout_s + 5u) * 1000u));
+    ssize_t cn = l_spawn_capture_strict(argv, code, sizeof(code), (int)((timeout_s + 5u) * 1000u));
     struct stat st;
     if (cn == 3 && memcmp(code, "200", 3u) == 0 &&
         lstat(dst, &st) == 0 && S_ISREG(st.st_mode) &&
@@ -270,7 +333,7 @@ static bool l_verify_sha256(const char *path, const char *want_hex, uint64_t exp
     if (!sha) { *err = "sha256sum not found"; return false; }
     char *argv[] = { (char *)sha, "-b", "--", (char *)path, NULL };
     char out[HX_LUPD_MAX_PATH + 128];
-    ssize_t n = hx_spawn_capture(argv, out, sizeof(out), 30000);
+    ssize_t n = l_spawn_capture_strict(argv, out, sizeof(out), 30000);
     if (n < 64) { *err = "SHA-256 computation failed"; return false; }
     uint8_t diff = 0;
     for (size_t i = 0; i < 64u; i++) diff |= (uint8_t)((uint8_t)out[i] ^ (uint8_t)want_hex[i]);
@@ -278,39 +341,64 @@ static bool l_verify_sha256(const char *path, const char *want_hex, uint64_t exp
     return true;
 }
 
+// Pre-extract audit via `tar --numeric-owner -tvzf` (LC_ALL=C): rejects symlinks, hardlinks,
+// FIFOs/devices, unsafe paths, and gzip bombs (> 512 MiB total) before writing files to disk.
 static bool l_audit_tar_listing(const char *tar_bin, const char *tar_path, const char **err) {
-    size_t cap = 512u * 1024u;
+    size_t cap = 1024u * 1024u;
     char *buf = (char *)malloc(cap);
     if (!buf) { *err = "Out of memory"; return false; }
-    char *argv[] = { (char *)tar_bin, "-tzf", (char *)tar_path, NULL };
-    ssize_t n = hx_spawn_capture(argv, buf, cap, 30000);
-    if (n <= 0 || (size_t)n >= cap - 1u) {
+    char *argv[] = { (char *)tar_bin, "--numeric-owner", "--quoting-style=literal", "-tvzf", (char *)tar_path, NULL };
+    ssize_t n = l_spawn_capture_strict(argv, buf, cap, 30000);
+    if (n <= 0) {
         free(buf);
         *err = "Could not list update archive";
         return false;
     }
-    buf[n] = '\0';
     const size_t tlen = strlen(HX_LUPD_TOP_DIR);
     uint32_t count = 0;
+    uint64_t total = 0;
     char *line = buf;
     while (*line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = '\0';
-        size_t ll = strlen(line);
-        if (ll > 0) {
-            if (++count > HX_LUPD_MAX_ENTRIES || ll > 512u) {
+        if (*line != '\0') {
+            if (++count > HX_LUPD_MAX_ENTRIES) {
                 free(buf); *err = "Update archive has too many entries"; return false;
             }
-            if (strncmp(line, HX_LUPD_TOP_DIR, tlen) != 0 ||
-                (line[tlen] != '\0' && line[tlen] != '/')) {
+            if (line[0] != '-' && line[0] != 'd') {
+                free(buf); *err = "Disallowed symlink or special file"; return false;
+            }
+            // GNU tar -tv format: <mode> <uid/gid> <size> <YYYY-MM-DD> <HH:MM> <name>
+            char *p = line;
+            for (int f = 0; f < 2; f++) {
+                while (*p && *p != ' ') p++;
+                while (*p == ' ') p++;
+            }
+            errno = 0;
+            char *endp = NULL;
+            unsigned long long sz = strtoull(p, &endp, 10);
+            if (endp == p || errno != 0 || *endp != ' ' ||
+                (uint64_t)sz > HX_LUPD_MAX_EXPANDED - total) {
+                free(buf); *err = "Update archive expands too large"; return false;
+            }
+            total += (uint64_t)sz;
+            p = endp;
+            for (int f = 0; f < 2; f++) {
+                while (*p == ' ') p++;
+                while (*p && *p != ' ') p++;
+            }
+            while (*p == ' ') p++;
+            size_t ll = strlen(p);
+            if (ll == 0 || ll > 512u || strncmp(p, HX_LUPD_TOP_DIR, tlen) != 0 ||
+                (p[tlen] != '\0' && p[tlen] != '/')) {
                 free(buf); *err = "Unexpected update archive layout"; return false;
             }
-            if (strstr(line, "/../") || (ll >= 3u && strcmp(line + ll - 3u, "/..") == 0) ||
-                strchr(line, '\\') != NULL) {
+            if (strstr(p, "/../") || (ll >= 3u && strcmp(p + ll - 3u, "/..") == 0) ||
+                strchr(p, '\\') != NULL) {
                 free(buf); *err = "Unsafe path in update archive"; return false;
             }
             for (size_t i = 0; i < ll; i++) {
-                unsigned char c = (unsigned char)line[i];
+                unsigned char c = (unsigned char)p[i];
                 if (c < 0x20u || c == 0x7Fu) {
                     free(buf); *err = "Unsafe path in update archive"; return false;
                 }
@@ -352,7 +440,7 @@ static bool l_walk_share(const char *dir, uint32_t depth, uint64_t *total, const
         }
         if (S_ISDIR(st.st_mode)) {
             if (!l_walk_share(full, depth + 1u, total, err)) { ok = false; break; }
-        } else if (S_ISREG(st.st_mode)) {
+        } else if (S_ISREG(st.st_mode) && st.st_nlink == 1) {
             if ((uint64_t)st.st_size > HX_LUPD_MAX_EXPANDED - *total) {
                 *err = "Staged update exceeds size limit"; ok = false; break;
             }
@@ -416,8 +504,11 @@ static bool l_verify_staged(const char *stage, const char *expected_ver, const c
 
     struct stat st;
     uint64_t total = 0;
-    if (lstat(exe, &st) != 0 || !S_ISREG(st.st_mode) || l_check_elf(exe) != 1) {
+    if (lstat(exe, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || l_check_elf(exe) != 1) {
         *err = "Invalid blood-hex binary in update"; return false;
+    }
+    if ((uint64_t)st.st_size > HX_LUPD_MAX_EXPANDED) {
+        *err = "Staged update exceeds size limit"; return false;
     }
     total += (uint64_t)st.st_size;
     (void)chmod(exe, 0755);
@@ -428,7 +519,7 @@ static bool l_verify_staged(const char *stage, const char *expected_ver, const c
             char so[HX_LUPD_MAX_PATH];
             if (!l_join(lib, kLib[i], so, sizeof(so))) return false;
             if (lstat(so, &st) == 0) {
-                if (!S_ISREG(st.st_mode) || l_check_elf(so) != 1) {
+                if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || l_check_elf(so) != 1) {
                     *err = "Invalid shared library in update"; return false;
                 }
                 if ((uint64_t)st.st_size > HX_LUPD_MAX_EXPANDED - total) {
@@ -436,8 +527,12 @@ static bool l_verify_staged(const char *stage, const char *expected_ver, const c
                 }
                 total += (uint64_t)st.st_size;
                 (void)chmod(so, 0755);
+            } else if (errno != ENOENT) {
+                *err = "Could not stat shared library"; return false;
             }
         }
+    } else if (errno != ENOENT) {
+        *err = "Could not stat staged lib directory"; return false;
     }
     if (!l_walk_share(sbh, 0u, &total, err)) return false;
 
@@ -536,6 +631,18 @@ int64_t hex_mac_updater_apply(
         return l_write_err("Could not create backup folder", out, out_cap);
     }
 
+    // Re-check required staged entries before touching live files.
+    char req_exe[HX_LUPD_MAX_PATH], req_sbh[HX_LUPD_MAX_PATH], req_ver[HX_LUPD_MAX_PATH];
+    if (!l_join(pkg, "bin/blood-hex", req_exe, sizeof(req_exe)) ||
+        !l_join(pkg, "share/blood-hex", req_sbh, sizeof(req_sbh)) ||
+        !l_join(pkg, "share/blood-hex/VERSION", req_ver, sizeof(req_ver)) ||
+        lstat(req_exe, &st) != 0 || !S_ISREG(st.st_mode) ||
+        lstat(req_sbh, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        lstat(req_ver, &st) != 0 || !S_ISREG(st.st_mode)) {
+        (void)l_remove_tree_nofollow(old_dir, 0u);
+        return l_write_err("Staged update is incomplete", out, out_cap);
+    }
+
     bool moved_old[4] = { false }, moved_new[4] = { false }, ok = true;
     for (size_t i = 0; i < 4u; i++) {
         char cur[HX_LUPD_MAX_PATH], bak[HX_LUPD_MAX_PATH];
@@ -544,6 +651,8 @@ int64_t hex_mac_updater_apply(
         if (lstat(cur, &st) == 0) {
             if (S_ISLNK(st.st_mode) || rename(cur, bak) != 0) { ok = false; break; }
             moved_old[i] = true;
+        } else if (errno != ENOENT) {
+            ok = false; break;
         }
     }
     for (size_t i = 0; ok && i < 4u; i++) {
@@ -553,6 +662,8 @@ int64_t hex_mac_updater_apply(
         if (lstat(src, &st) == 0) {
             if (S_ISLNK(st.st_mode) || rename(src, dst) != 0) { ok = false; break; }
             moved_new[i] = true;
+        } else if (i == 0u || i == 3u || errno != ENOENT) {
+            ok = false; break;
         }
     }
     if (!ok) {
@@ -634,8 +745,17 @@ uint64_t hex_mac_linux_relaunch_dir(const uint8_t *install_dir, uint64_t dir_len
     posix_spawnattr_t attr;
     if (posix_spawnattr_init(&attr) != 0) return 0u;
     (void)posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    posix_spawn_file_actions_t fa;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        (void)posix_spawnattr_destroy(&attr);
+        return 0u;
+    }
+    (void)posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    (void)posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    (void)posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     pid_t child = 0;
-    int rc = posix_spawn(&child, sh, NULL, &attr, argv, environ);
+    int rc = posix_spawn(&child, sh, &fa, &attr, argv, environ);
+    (void)posix_spawn_file_actions_destroy(&fa);
     (void)posix_spawnattr_destroy(&attr);
     return rc == 0 ? 1u : 0u;
 }

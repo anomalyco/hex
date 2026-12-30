@@ -124,10 +124,52 @@ static bool hx_upd_valid_zip_name(const uint8_t *name, uint16_t len) {
     return true;
 }
 
-// Audits a ZIP32 archive's EOCD and central directory before invoking System32\tar.exe.
+// Allow only benign timestamp/UID extra fields (never 0x0001 ZIP64 or 0x7075 Unicode Path).
+static bool hx_upd_valid_zip_extra(const uint8_t *extra, uint16_t elen) {
+    size_t p = 0;
+    while (p < (size_t)elen) {
+        if (p + 4u > (size_t)elen) return false;
+        uint16_t id = hx_upd_u16(extra + p);
+        uint16_t sz = hx_upd_u16(extra + p + 2u);
+        if (id != 0x5455u && id != 0x5855u && id != 0x7855u && id != 0x7875u && id != 0x000Au) {
+            return false;
+        }
+        if (p + 4u + (size_t)sz > (size_t)elen) return false;
+        p += 4u + (size_t)sz;
+    }
+    return true;
+}
+
+static uint8_t hx_upd_ascii_lower(uint8_t b) {
+    return (b >= 'A' && b <= 'Z') ? (uint8_t)(b + ('a' - 'A')) : b;
+}
+
+static bool hx_upd_name_eq_ci(const uint8_t *a, size_t al, const uint8_t *b, size_t bl) {
+    if (al != bl) return false;
+    for (size_t i = 0; i < al; i++) {
+        if (hx_upd_ascii_lower(a[i]) != hx_upd_ascii_lower(b[i])) return false;
+    }
+    return true;
+}
+
+typedef struct {
+    const uint8_t *name;
+    uint16_t       len; // trailing '/' stripped
+    bool           is_dir;
+    uint64_t       hash;
+} HxZipSeen;
+
+// Audits a single-disk ZIP32 archive before invoking System32\tar.exe (mirrors vendor/release/src/zip.blood):
+// requires PK\x03\x04 at offset 0 and contiguous LFH coverage of [0, cd_off) (blocks polyglots),
+// allowlists extra fields, matches LFH/CD metadata (incl. data descriptors), and rejects
+// duplicate/case-colliding names and file-as-parent collisions.
 static bool hx_upd_audit_zip_bytes(const uint8_t *data, size_t len, const char **err_out) {
     if (!data || len < 22u || (uint64_t)len > HX_UPD_MAX_ARCHIVE_BYTES) {
         *err_out = "Invalid update archive size";
+        return false;
+    }
+    if (hx_upd_u32(data) != 0x04034b50u) {
+        *err_out = "Update archive must start with ZIP header";
         return false;
     }
     size_t min_eocd = len > 65557u ? len - 65557u : 0u;
@@ -156,16 +198,21 @@ static bool hx_upd_audit_zip_bytes(const uint8_t *data, size_t len, const char *
         *err_out = "Unsupported update archive directory";
         return false;
     }
+    HxZipSeen *seen = (HxZipSeen *)calloc((size_t)cnt, sizeof(HxZipSeen));
+    if (!seen) { *err_out = "Out of memory"; return false; }
     size_t pos = (size_t)cd_off;
+    size_t expect_off = 0u;
     uint64_t total_uncomp = 0;
+    bool ok = false;
     for (uint16_t i = 0; i < cnt; i++) {
-        if (pos + 46u > eocd || hx_upd_u32(data + pos) != 0x02014b50u) {
-            *err_out = "Corrupt update archive entry";
-            return false;
+        if (pos + 46u > eocd || hx_upd_u32(data + pos) != 0x02014b50u ||
+            hx_upd_u16(data + pos + 34u) != 0u) {
+            *err_out = "Corrupt update archive entry"; goto done;
         }
         uint16_t ver_made = hx_upd_u16(data + pos + 4u);
         uint16_t flags = hx_upd_u16(data + pos + 8u);
         uint16_t method = hx_upd_u16(data + pos + 10u);
+        uint32_t crc = hx_upd_u32(data + pos + 16u);
         uint32_t comp_sz = hx_upd_u32(data + pos + 20u);
         uint32_t uncomp_sz = hx_upd_u32(data + pos + 24u);
         uint16_t nlen = hx_upd_u16(data + pos + 28u);
@@ -173,58 +220,119 @@ static bool hx_upd_audit_zip_bytes(const uint8_t *data, size_t len, const char *
         uint16_t clen = hx_upd_u16(data + pos + 32u);
         uint32_t ext_attr = hx_upd_u32(data + pos + 38u);
         uint32_t lfh_off = hx_upd_u32(data + pos + 42u);
-        if ((flags & 0x0001u) != 0 || (flags & 0x0040u) != 0) {
-            *err_out = "Encrypted update archive rejected";
-            return false;
+        if ((flags & 0xF7F1u) != 0u) {
+            *err_out = "Unsupported or encrypted archive flags"; goto done;
         }
         if (method != 0u && method != 8u) {
-            *err_out = "Unsupported archive compression";
-            return false;
+            *err_out = "Unsupported archive compression"; goto done;
         }
         if (comp_sz == 0xFFFFFFFFu || uncomp_sz == 0xFFFFFFFFu || lfh_off == 0xFFFFFFFFu) {
-            *err_out = "ZIP64 update archive rejected";
-            return false;
+            *err_out = "ZIP64 update archive rejected"; goto done;
+        }
+        if ((size_t)lfh_off != expect_off) {
+            *err_out = "Non-contiguous update archive"; goto done;
         }
         if ((ext_attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-            *err_out = "Archive symlink rejected";
-            return false;
+            *err_out = "Archive symlink rejected"; goto done;
+        }
+        if (pos + 46u + (size_t)nlen + (size_t)elen + (size_t)clen > eocd) {
+            *err_out = "Truncated archive entry"; goto done;
+        }
+        const uint8_t *name = data + pos + 46u;
+        if (!hx_upd_valid_zip_name(name, nlen)) {
+            *err_out = "Unsafe path in update archive"; goto done;
+        }
+        if (!hx_upd_valid_zip_extra(name + nlen, elen)) {
+            *err_out = "Disallowed archive extra field"; goto done;
+        }
+        bool is_dir = (name[nlen - 1u] == '/');
+        if ((is_dir && uncomp_sz != 0u) || (method == 0u && comp_sz != uncomp_sz)) {
+            *err_out = "Inconsistent archive entry size"; goto done;
         }
         uint8_t host_os = (uint8_t)(ver_made >> 8);
         if (host_os == 3u || host_os == 19u) {
             uint32_t mode = (ext_attr >> 16) & 0xF000u;
             if (mode != 0u && mode != 0x8000u && mode != 0x4000u) {
-                *err_out = "Archive special file rejected";
-                return false;
+                *err_out = "Archive special file rejected"; goto done;
+            }
+            if (mode != 0u && ((mode == 0x4000u) != is_dir)) {
+                *err_out = "Mismatched archive entry type"; goto done;
             }
         }
-        if (pos + 46u + (size_t)nlen + (size_t)elen + (size_t)clen > eocd) {
-            *err_out = "Truncated archive entry";
-            return false;
+        // Reject duplicate / case-colliding names and file-as-parent collisions.
+        uint16_t norm_len = is_dir ? (uint16_t)(nlen - 1u) : nlen;
+        uint64_t h = 0xCBF29CE484222325uLL;
+        for (uint16_t k = 0; k < norm_len; k++) {
+            h ^= (uint64_t)hx_upd_ascii_lower(name[k]);
+            h *= 0x100000001B3uLL;
         }
-        const uint8_t *name = data + pos + 46u;
-        if (!hx_upd_valid_zip_name(name, nlen)) {
-            *err_out = "Unsafe path in update archive";
-            return false;
+        for (uint16_t j = 0; j < i; j++) {
+            if (seen[j].hash == h && hx_upd_name_eq_ci(seen[j].name, seen[j].len, name, norm_len)) {
+                *err_out = "Duplicate path in update archive"; goto done;
+            }
+            if (!seen[j].is_dir && seen[j].len < norm_len && name[seen[j].len] == '/' &&
+                hx_upd_name_eq_ci(seen[j].name, seen[j].len, name, seen[j].len)) {
+                *err_out = "Conflicting path in update archive"; goto done;
+            }
+            if (!is_dir && norm_len < seen[j].len && seen[j].name[norm_len] == '/' &&
+                hx_upd_name_eq_ci(name, norm_len, seen[j].name, norm_len)) {
+                *err_out = "Conflicting path in update archive"; goto done;
+            }
         }
-        if ((size_t)lfh_off + 30u > (size_t)cd_off || hx_upd_u32(data + lfh_off) != 0x04034b50u) {
-            *err_out = "Corrupt archive local header";
-            return false;
+        seen[i] = (HxZipSeen){ .name = name, .len = norm_len, .is_dir = is_dir, .hash = h };
+
+        // Validate matching LFH and advance contiguous offset (including data descriptor).
+        if (expect_off + 30u > (size_t)cd_off || hx_upd_u32(data + expect_off) != 0x04034b50u ||
+            hx_upd_u16(data + expect_off + 6u) != flags ||
+            hx_upd_u16(data + expect_off + 8u) != method) {
+            *err_out = "Corrupt archive local header"; goto done;
         }
-        uint16_t lnlen = hx_upd_u16(data + lfh_off + 26u);
-        if (lnlen != nlen || (size_t)lfh_off + 30u + lnlen > (size_t)cd_off ||
-            memcmp(data + lfh_off + 30u, name, nlen) != 0) {
-            *err_out = "Mismatched archive entry name";
-            return false;
+        uint16_t lnlen = hx_upd_u16(data + expect_off + 26u);
+        uint16_t lelen = hx_upd_u16(data + expect_off + 28u);
+        uint64_t body = (uint64_t)expect_off + 30u + (uint64_t)lnlen + (uint64_t)lelen;
+        uint64_t next_off = body + (uint64_t)comp_sz;
+        if (lnlen != nlen || next_off > (uint64_t)cd_off ||
+            memcmp(data + expect_off + 30u, name, nlen) != 0 ||
+            !hx_upd_valid_zip_extra(data + expect_off + 30u + lnlen, lelen)) {
+            *err_out = "Mismatched archive local header"; goto done;
+        }
+        uint32_t lcrc = hx_upd_u32(data + expect_off + 14u);
+        uint32_t lcomp = hx_upd_u32(data + expect_off + 18u);
+        uint32_t luncomp = hx_upd_u32(data + expect_off + 22u);
+        if ((flags & 0x0008u) == 0u) {
+            if (lcrc != crc || lcomp != comp_sz || luncomp != uncomp_sz) {
+                *err_out = "Mismatched archive entry sizes"; goto done;
+            }
+        } else {
+            if ((lcrc != 0u && lcrc != crc) || (lcomp != 0u && lcomp != comp_sz) ||
+                (luncomp != 0u && luncomp != uncomp_sz)) {
+                *err_out = "Mismatched archive entry sizes"; goto done;
+            }
+            if (next_off + 4u <= (uint64_t)cd_off && hx_upd_u32(data + next_off) == 0x08074b50u) {
+                next_off += 4u;
+            }
+            if (next_off + 12u > (uint64_t)cd_off ||
+                hx_upd_u32(data + next_off) != crc ||
+                hx_upd_u32(data + next_off + 4u) != comp_sz ||
+                hx_upd_u32(data + next_off + 8u) != uncomp_sz) {
+                *err_out = "Mismatched archive data descriptor"; goto done;
+            }
+            next_off += 12u;
+        }
+        if ((uint64_t)uncomp_sz > HX_UPD_MAX_EXPANDED_BYTES - total_uncomp) {
+            *err_out = "Update archive expands too large"; goto done;
         }
         total_uncomp += (uint64_t)uncomp_sz;
-        if (total_uncomp > HX_UPD_MAX_EXPANDED_BYTES) {
-            *err_out = "Update archive expands too large";
-            return false;
-        }
+        expect_off = (size_t)next_off;
         pos += 46u + (size_t)nlen + (size_t)elen + (size_t)clen;
     }
-    if (pos != eocd) { *err_out = "Trailing archive directory bytes"; return false; }
-    return true;
+    if (pos != eocd || expect_off != (size_t)cd_off) {
+        *err_out = "Trailing archive bytes"; goto done;
+    }
+    ok = true;
+done:
+    free(seen);
+    return ok;
 }
 
 static bool hx_upd_parse_hex64(const char *hex, size_t len, uint8_t out[32]) {
@@ -458,10 +566,17 @@ static inline bool hx_upd_check_exe_version(const wchar_t *exe_path, const wchar
             UINT vlen = 0;
             _snwprintf(sub, 96u, L"\\StringFileInfo\\%04x%04x\\ProductVersion", tr[0].lang, tr[0].cp);
             if (!VerQueryValueW(blob, sub, (LPVOID *)&val, &vlen) || !val || vlen == 0) {
+                val = NULL;
+                vlen = 0;
                 _snwprintf(sub, 96u, L"\\StringFileInfo\\%04x%04x\\FileVersion", tr[0].lang, tr[0].cp);
-                (void)VerQueryValueW(blob, sub, (LPVOID *)&val, &vlen);
+                if (!VerQueryValueW(blob, sub, (LPVOID *)&val, &vlen)) {
+                    val = NULL;
+                    vlen = 0;
+                }
             }
-            if (val && wcscmp(val, expected_ver) == 0) ok = true;
+            if (val && vlen > 0 && wcsnlen(val, vlen) < vlen && wcscmp(val, expected_ver) == 0) {
+                ok = true;
+            }
         }
     }
     free(blob);

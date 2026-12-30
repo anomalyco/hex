@@ -121,7 +121,7 @@ priv fn updater_is_eligible_win(install_dir: str, exe_path: str, version: str, r
     }
     let low_exe = std.text.lower(exe_path)
     if !low_exe.ends_with("\\blood-hex.exe") && !low_exe.ends_with("/blood-hex.exe") { return false }
-    if version.starts_with("0.0.0-dev") { return false }
+    if version.starts_with("0.0.0-dev") || version == "0.1.0" || version == "0.1.0-blood" { return false }
     release.is_version(version)
 }
 
@@ -160,7 +160,7 @@ priv fn updater_is_eligible_linux(prefix: str, exe_path: str, version: str, repl
         if prefix == s || prefix.starts_with("${s}/") { return false }
     }
     if !exe_path.ends_with("/bin/blood-hex") { return false }
-    if version.starts_with("0.0.0-dev") { return false }
+    if version.starts_with("0.0.0-dev") || version == "0.1.0" || version == "0.1.0-blood" { return false }
     release.is_version(version)
 }
 

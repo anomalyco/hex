@@ -232,6 +232,7 @@ bool hx_win_find_resource(const wchar_t *rel_path, wchar_t *dst, size_t dst_cap)
 }
 
 uint64_t hex_mac_win_self_exe(uint8_t *out, uint64_t cap) {
+    hx_win_init_once();
     if (!out || cap == 0) return 0;
     wchar_t *wexe = get_self_exe_wide();
     if (!wexe) return 0;

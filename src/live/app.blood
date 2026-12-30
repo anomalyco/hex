@@ -165,6 +165,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     let cli_hotkey = launch.cli_hotkey
     let cli_scope = launch.cli_scope
     let open_settings = launch.open_settings
+    // Trigger hx_win_init_once() (DLL search hardening + HEX_RELAUNCH_WAIT_PID wait)
+    // before acquiring the control socket or opening SQLite after an in-app update.
+    if std.os.windows() { let _ = host_bundle_executable_path() }
     let ctl: u64 = match acquire_live_ctl_socket(sock_path) { .Ok(ch) => ch, .Err(code) => return code }
     defer { host_ctl_close(ctl) }
     let db = try {

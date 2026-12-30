@@ -74,6 +74,18 @@ static void test_zip_audit(void) {
     assert(!hx_upd_audit_zip_bytes(z, make_zip1(z, ok_name, 0, 8, 20, 0, 600u * 1024u * 1024u, ok_name), &err));
     assert(!hx_upd_audit_zip_bytes(z, make_zip1(z, ok_name, 0, 0, 20, 0, 0, "blood-hex-windows-x86_64/other.exe"), &err));
     assert(!hx_upd_audit_zip_bytes(z, 10, &err));
+    // Polyglot: leading non-ZIP bytes before a valid ZIP must be rejected.
+    uint8_t poly[1040];
+    memcpy(poly, "NOTAZIP!", 8);
+    size_t zl = make_zip1(poly + 8, ok_name, 0, 8, 20, 0, 100, ok_name);
+    assert(!hx_upd_audit_zip_bytes(poly, zl + 8u, &err));
+    // Disallowed extra field (0x7075 Unicode Path) and ZIP64 (0x0001) rejected.
+    uint8_t ex_bad[4] = { 0x75, 0x70, 0x00, 0x00 };
+    uint8_t ex_z64[4] = { 0x01, 0x00, 0x00, 0x00 };
+    uint8_t ex_ok[4]  = { 0x55, 0x54, 0x00, 0x00 };
+    assert(!hx_upd_valid_zip_extra(ex_bad, 4));
+    assert(!hx_upd_valid_zip_extra(ex_z64, 4));
+    assert(hx_upd_valid_zip_extra(ex_ok, 4));
     printf("  zip_audit: ok\n");
 }
 
@@ -159,12 +171,22 @@ static void test_replaceable_and_swap(void) {
     (void)hex_mac_updater_cleanup((const uint8_t *)dir_u8, strlen(dir_u8));
     assert(file_eq_w(exe, "new-exe") && file_eq_w(keep, "keep-me"));
 
-    // Verify PE allowlist rejects an MZ file hiding inside resources/.
+    // Missing required staged file at apply time must fail without touching live files.
+    assert(CreateDirectoryW(stg, NULL) && CreateDirectoryW(pkg, NULL) && CreateDirectoryW(sres, NULL));
+    write_file_w(sexe, "partial", 7);
+    assert(hex_mac_updater_apply((const uint8_t *)stg_u8, strlen(stg_u8),
+                                 (const uint8_t *)dir_u8, strlen(dir_u8), out, sizeof(out)) < 0);
+    assert(file_eq_w(exe, "new-exe") && file_eq_w(com, "new-com") && file_eq_w(dsp, "new-dsp"));
+    assert(hex_mac_updater_discard((const uint8_t *)stg_u8, strlen(stg_u8)) == 1);
+
+    // Remove user-keep.txt first so hx_upd_walk_pkg exercises the MZ check specifically.
+    assert(DeleteFileW(keep));
     wchar_t *bad_mz = hx_upd_join(res, L"sneaky.png");
     write_file_w(bad_mz, "MZ\x90\x00", 4);
     uint64_t total = 0;
     const char *err = NULL;
     assert(!hx_upd_walk_pkg(dir, 0u, &total, &err));
+    assert(err && strcmp(err, "Disallowed executable in update") == 0);
     DeleteFileW(bad_mz);
     free(bad_mz);
 

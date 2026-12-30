@@ -331,23 +331,35 @@ static bool verify_staged_tree(const wchar_t *stage_dir, const wchar_t *expected
             ok = false;
         }
     }
-    if (ok) {
-        wchar_t *exe = hx_upd_join(pkg, L"blood-hex.exe");
-        ok = exe && hx_upd_check_exe_version(exe, expected_ver, err_out);
-        free(exe);
-    }
+    // Verify Authenticode signatures before parsing VERSIONINFO on blood-hex.exe.
     for (size_t i = 0; ok && i < 3u; i++) {
         wchar_t *p = hx_upd_join(pkg, kHxUpdFirstParty[i]);
-        ok = p && hx_upd_verify_pe_sig(p, 0, err_out);
+        if (!p) { *err_out = "Out of memory"; ok = false; break; }
+        ok = hx_upd_verify_pe_sig(p, 0, err_out);
         free(p);
     }
     for (size_t i = 0; ok && i < 3u; i++) {
         wchar_t *p = hx_upd_join(pkg, kHxUpdAllowedCrt[i]);
-        DWORD a = p ? GetFileAttributesW(p) : INVALID_FILE_ATTRIBUTES;
-        if (a != INVALID_FILE_ATTRIBUTES) {
+        if (!p) { *err_out = "Out of memory"; ok = false; break; }
+        DWORD a = GetFileAttributesW(p);
+        if (a == INVALID_FILE_ATTRIBUTES) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+                *err_out = "Could not inspect bundled CRT DLL";
+                ok = false;
+            }
+        } else if ((a & FILE_ATTRIBUTE_DIRECTORY) != 0 || hx_upd_is_reparse_attr(a)) {
+            *err_out = "Invalid bundled CRT DLL";
+            ok = false;
+        } else {
             ok = hx_upd_verify_pe_sig(p, 1, err_out);
         }
         free(p);
+    }
+    if (ok) {
+        wchar_t *exe = hx_upd_join(pkg, L"blood-hex.exe");
+        if (!exe) { *err_out = "Out of memory"; ok = false; }
+        else ok = hx_upd_check_exe_version(exe, expected_ver, err_out);
+        free(exe);
     }
     free(pkg);
     return ok;
@@ -465,6 +477,23 @@ int64_t hex_mac_updater_apply(
         return write_err("Could not create backup folder", out, out_cap);
     }
 
+    // Re-check required staged entries before touching live files (e.g. AV quarantine after STAGED).
+    static const struct { const wchar_t *name; bool is_dir; } kReqApply[4] = {
+        { L"blood-hex.exe", false }, { L"blood-hex.com", false },
+        { L"hex_dsp.dll", false },   { L"resources", true },
+    };
+    for (size_t i = 0; i < 4u; i++) {
+        wchar_t *rp = hx_upd_join(pkg, kReqApply[i].name);
+        DWORD a = rp ? GetFileAttributesW(rp) : INVALID_FILE_ATTRIBUTES;
+        free(rp);
+        bool dir_bit = (a != INVALID_FILE_ATTRIBUTES) && ((a & FILE_ATTRIBUTE_DIRECTORY) != 0);
+        if (a == INVALID_FILE_ATTRIBUTES || hx_upd_is_reparse_attr(a) || dir_bit != kReqApply[i].is_dir) {
+            (void)remove_tree_nofollow(old_dir, 0u);
+            free(old_dir); free(pkg); free(wstage); free(wdir);
+            return write_err("Staged update is incomplete", out, out_cap);
+        }
+    }
+
     bool moved_old[7] = { false };
     bool moved_new[7] = { false };
     bool ok = true;
@@ -474,7 +503,9 @@ int64_t hex_mac_updater_apply(
         wchar_t *bak = hx_upd_join(old_dir, kHxUpdManaged[i]);
         if (!cur || !bak) { free(cur); free(bak); ok = false; break; }
         DWORD a = GetFileAttributesW(cur);
-        if (a != INVALID_FILE_ATTRIBUTES) {
+        if (a == INVALID_FILE_ATTRIBUTES) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) { free(cur); free(bak); ok = false; break; }
+        } else {
             if (hx_upd_is_reparse_attr(a) || !move_retry(cur, bak)) {
                 free(cur); free(bak); ok = false; break;
             }
@@ -488,7 +519,12 @@ int64_t hex_mac_updater_apply(
         wchar_t *dst = hx_upd_join(wdir, kHxUpdManaged[i]);
         if (!src || !dst) { free(src); free(dst); ok = false; break; }
         DWORD a = GetFileAttributesW(src);
-        if (a != INVALID_FILE_ATTRIBUTES) {
+        if (a == INVALID_FILE_ATTRIBUTES) {
+            bool required = (i < 3u || i == 6u);
+            if (required || GetLastError() != ERROR_FILE_NOT_FOUND) {
+                free(src); free(dst); ok = false; break;
+            }
+        } else {
             if (hx_upd_is_reparse_attr(a) || !move_retry(src, dst)) {
                 free(src); free(dst); ok = false; break;
             }
