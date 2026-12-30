@@ -83,6 +83,9 @@ impl Feature {
                 "Another dictation shortcut that always pastes with Ctrl+Shift+V (terminal_paste_hotkey)"
             }
             Self::SmartSpacing => "Add a space before a dictation pasted right after a word",
+            Self::FitToCursor => {
+                "Match a dictation's first capital and final period to the text around the cursor, and leave the automatic period off a single word. Names, acronyms, and \"I\" keep their capitals; the text is read on this Mac and password fields are never read"
+            }
             Self::SpokenSymbols => {
                 "Turn spoken \"comma\", \"colon\", \"hashtag\", \"underscore\", and similar words into symbols joined to their words"
             }

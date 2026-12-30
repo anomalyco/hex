@@ -170,6 +170,7 @@ define_features! {
     SecondDictationShortcut => labs(second_dictation_shortcut), "second-dictation-shortcut", Shortcuts, Everyone, EVERY, 20261031;
     TerminalPasteShortcut => labs(terminal_paste_shortcut), "terminal-paste-shortcut", Shortcuts, Everyone, WINDOWS_LINUX, 20261108;
     SmartSpacing => labs(smart_spacing), "smart-spacing", Output, Everyone, MACOS, 20261031;
+    FitToCursor => labs(fit_to_cursor), "fit-to-cursor", Output, Everyone, MACOS, 20261228;
     SpokenSymbols => labs(spoken_symbols), "spoken-symbols", Output, Everyone, EVERY, 20261031;
     PickerSortFilter => labs(picker_sort_filter), "picker-sort-filter", Models, Everyone, EVERY, 20261031;
     SidedChords => labs(sided_modifier_chords), "sided-modifier-chords", Shortcuts, Everyone, MACOS, 20261031;

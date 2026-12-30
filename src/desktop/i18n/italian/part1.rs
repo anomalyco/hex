@@ -149,6 +149,8 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.", "Escludi dalle riunioni imminenti, dai promemoria e dall'abbinamento delle chiamate gli inviti di calendario a cui non hai risposto."),
     ("Join Meet with calendar account", "Partecipa a Meet con l'account del calendario"),
     ("Join Google Meet calls in the Google account of the meeting's calendar, for browsers signed in to more than one.", "Partecipa alle chiamate Google Meet con l'account Google del calendario della riunione, per i browser con più account connessi."),
+    ("Fit dictation to the cursor", "Adatta la dettatura al cursore"),
+    ("Match capitals and the final period to the text around the cursor, and leave the period off a single word", "Adatta le maiuscole e il punto finale al testo intorno al cursore e omette il punto dopo una sola parola"),
     ("History actions", "Azioni della cronologia"),
     ("Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes", "Confronta una dettatura con la trascrizione da cui è partita e copia una vecchia dettatura riscritta da una delle tue modalità"),
     ("Compare", "Confronta"),

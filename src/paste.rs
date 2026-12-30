@@ -1,6 +1,7 @@
 //! Clipboard insertion and generation-safe clipboard restoration.
 
 pub(crate) mod clipboard_restore;
+pub(crate) mod fit;
 
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) mod browse;
