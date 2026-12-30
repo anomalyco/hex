@@ -40,6 +40,7 @@ static BOOL gSwallowSwipeMomentum = NO;
 - (instancetype)initWithPath:(NSString *)path kind:(uint64_t)kind snapshot:(BOOL)snapshot;
 - (void)setSourceCGImage:(CGImageRef)img cover:(CGImageRef)cover hover:(CGImageRef)hover;
 - (void)refreshChrome; - (void)updateIdleTimer; - (void)cancelSwipeAnimated:(BOOL)animated; - (void)stop;
+- (BOOL)hasFocus;
 @end
 
 @implementation ThumbCardView { CGImageRef _srcImage, _coverImage, _hoverImage; ThumbSwipeState _swipe; }
@@ -92,7 +93,7 @@ static BOOL gSwallowSwipeMomentum = NO;
     __weak ThumbCardView *ws = self;
     b.onStateChange = ^{ [ws setNeedsDisplay:YES]; };
     b.onBeginDrag = ^(NSEvent *ev) { [ws beginFileDragWithEvent:ev]; };
-    b.onFocusChange = ^(BOOL focused) { ws.focused = focused; };
+    b.onFocusChange = ^(BOOL focused) { ThumbCardView *s = ws; if (s) s.focused = focused && (!s.window || s.window.isKeyWindow); };
     [self addSubview:b];
     return b;
 }
@@ -136,7 +137,13 @@ static BOOL gSwallowSwipeMomentum = NO;
 - (void)setEditorOpen:(BOOL)v { if (_editorOpen == v) return; _editorOpen = v; [self updateIdleTimer]; }
 - (void)setFocused:(BOOL)v { if (_focused == v) return; _focused = v; [self updateIdleTimer]; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; if (ok) self.focused = YES; return ok; }
+- (BOOL)needsPanelToBecomeKey { return NO; }
+- (BOOL)hasFocus {
+    if (_focused && self.window && !self.window.isKeyWindow) _focused = NO;
+    if (!_focused) return NO;
+    return self.window == nil || self.window.isKeyWindow;
+}
+- (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; if (ok) self.focused = self.window ? self.window.isKeyWindow : YES; return ok; }
 - (BOOL)resignFirstResponder { BOOL ok = [super resignFirstResponder]; if (ok) self.focused = NO; return ok; }
 - (BOOL)isFocusOwner {
     NSWindow *w = self.window; NSResponder *r = w.firstResponder;
@@ -159,7 +166,7 @@ static BOOL gSwallowSwipeMomentum = NO;
     if (self.snapshotMode) return;
     BOOL on = atomic_load_explicit(&gThumbAutoClose, memory_order_acquire);
     // Skip auto-close for non-restorable temporary-lease cards (Hex #4319), editor-open cards, and keyboard focus.
-    if (!on || self.tempLease || self.editorOpen || self.focused || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
+    if (!on || self.tempLease || self.editorOpen || [self hasFocus] || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
         [self.idleTimer invalidate]; self.idleTimer = nil; return;
     }
     if (self.idleTimer) return;
@@ -168,7 +175,7 @@ static BOOL gSwallowSwipeMomentum = NO;
         (void)t; ThumbCardView *s = ws; if (!s) return;
         s.idleTimer = nil;
         if (!atomic_load_explicit(&gThumbAutoClose, memory_order_acquire)) return;
-        if (!s.tempLease && !s.editorOpen && !s.focused && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
+        if (!s.tempLease && !s.editorOpen && ![s hasFocus] && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
     }];
     [[NSRunLoop mainRunLoop] addTimer:self.idleTimer forMode:NSRunLoopCommonModes];
 }
@@ -202,6 +209,11 @@ static BOOL gSwallowSwipeMomentum = NO;
 }
 - (void)mouseEntered:(NSEvent *)e { (void)e; self.hovered = YES; }
 - (void)mouseExited:(NSEvent *)e { (void)e; self.hovered = NO; }
+- (void)syncHoverFromPointer {
+    if (self.snapshotMode || !self.window) return;
+    NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    self.hovered = NSPointInRect(p, self.bounds);
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (void)beginFileDragWithEvent:(NSEvent *)e {
     if (self.dragStarted || self.deletePending || self.filePath.length == 0) return;
@@ -296,7 +308,7 @@ static BOOL gSwallowSwipeMomentum = NO;
     (void)s; (void)c; return NSDragOperationCopy | NSDragOperationMove | NSDragOperationGeneric;
 }
 - (void)draggingSession:(NSDraggingSession *)s endedAtPoint:(NSPoint)p operation:(NSDragOperation)o {
-    (void)s; (void)p; (void)o; self.dragStarted = NO; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
+    (void)s; (void)p; (void)o; self.dragStarted = NO; [self syncHoverFromPointer]; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
 }
 - (NSMenu *)buildMenuFull:(BOOL)full {
     BOOL rec = (self.kind == 1);
@@ -324,7 +336,7 @@ static BOOL gSwallowSwipeMomentum = NO;
 }
 - (NSMenu *)menuForEvent:(NSEvent *)e { (void)e; return [self buildMenuFull:YES]; }
 - (void)menuWillOpen:(NSMenu *)m { (void)m; self.menuOpen = YES; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
-- (void)menuDidClose:(NSMenu *)m { (void)m; self.menuOpen = NO; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
+- (void)menuDidClose:(NSMenu *)m { (void)m; self.menuOpen = NO; [self syncHoverFromPointer]; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
@@ -502,7 +514,7 @@ static BOOL gSwallowSwipeMomentum = NO;
         NSUInteger evict = self.cards.count - 1u;
         for (NSUInteger k = self.cards.count; k > 0; k--) {
             ThumbCardView *c = self.cards[k - 1u];
-            if (!c.dragStarted && !c.menuOpen && !c.swipeActive && !c.deletePending && !c.editorOpen && !c.focused) { evict = k - 1u; break; }
+            if (!c.dragStarted && !c.menuOpen && !c.swipeActive && !c.deletePending && !c.editorOpen && ![c hasFocus]) { evict = k - 1u; break; }
         }
         ThumbCardView *evicted = self.cards[evict];
         if (evicted.tempLease) thumbEnqueue(kThumbActDismiss, evicted.filePath, evicted.token);

@@ -137,6 +137,7 @@ static inline ThumbSwipePhase thumbMapEventPhase(NSEventPhase p) {
 @implementation ThumbHitButton
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)needsPanelToBecomeKey { return NO; }
 - (BOOL)becomeFirstResponder {
     BOOL ok = [super becomeFirstResponder];
     if (ok && self.onFocusChange) self.onFocusChange(YES);
