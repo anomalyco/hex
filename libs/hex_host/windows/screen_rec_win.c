@@ -3,6 +3,7 @@
 // Windows marked WDA_EXCLUDEFROMCAPTURE (such as the HUD) are hidden by DWM.
 #include "win_util.h"
 #include "screen_rec_scale_win.h"
+#include "screen_rec_audio_win.h"
 #include <dwmapi.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -183,35 +184,54 @@ static void hx_audio_attach(HxRecAudio *a, IMFSinkWriter *wr, bool loopback, con
     }
     if (ok) a->has_stream = true; else hx_audio_close(a);
 }
-static void hx_audio_pump(HxRecAudio *a, IMFSinkWriter *wr, bool paused, bool muted,
-                          bool on, LONGLONG cur_pts, _Atomic uint32_t *slot) {
-    if (!a->cap || !a->started) return;
+static bool hx_rec_should_stop(const HxRecorder *rec) {
+    AcquireSRWLockShared(&g_mu);
+    bool stop = g_cancel || g_rec != rec || g_state == HEX_REC_STOPPING;
+    ReleaseSRWLockShared(&g_mu);
+    return stop;
+}
+static void hx_audio_pump(const HxRecorder *rec, HxRecAudio *a, IMFSinkWriter *wr, bool paused,
+                          bool muted, bool on, LONGLONG cur_pts, _Atomic uint32_t *slot) {
     if (muted) atomic_store_explicit(slot, 0u, memory_order_relaxed);
-    UINT32 pkt = 0;
-    while (SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(a->cap, &pkt)) && pkt > 0) {
-        BYTE *data = NULL; UINT32 fr = 0; DWORD fl = 0;
-        if (FAILED(IAudioCaptureClient_GetBuffer(a->cap, &data, &fr, &fl, NULL, NULL))) break;
-        if (!paused && !muted && fr > 0) {
-            bool silent = ((fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0) || !data;
-            float peak = 0.0f, prev = 0.0f;
-            if (!silent) {
-                const int16_t *s = (const int16_t *)data;
-                for (UINT32 i = 0; i < fr * HX_ACH; i++) { float v = fabsf((float)s[i] / 32768.0f); if (v > peak) peak = v; }
+    uint32_t n = 0u; bool got_pkt = false;
+    if (a->cap && a->started) {
+        UINT32 pkt = 0;
+        for (; n < HX_REC_MAX_PACKETS_PER_PUMP && !hx_rec_should_stop(rec) &&
+             SUCCEEDED(IAudioCaptureClient_GetNextPacketSize(a->cap, &pkt)) && pkt > 0u; n++) {
+            BYTE *data = NULL; UINT32 fr = 0; DWORD fl = 0;
+            if (FAILED(IAudioCaptureClient_GetBuffer(a->cap, &data, &fr, &fl, NULL, NULL))) break;
+            if (!paused && fr > 0u) {
+                got_pkt = true;
+                bool silent = muted || ((fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0u) || !data;
+                if (!muted) {
+                    uint32_t pb = atomic_load_explicit(slot, memory_order_relaxed);
+                    uint32_t nb = hx_rec_audio_level_bits(silent ? NULL : (const int16_t *)data, fr * HX_ACH, pb);
+                    atomic_store_explicit(slot, nb, memory_order_relaxed);
+                }
+                if (on && a->has_stream && !a->failed) {
+                    LONGLONG dur = ((LONGLONG)fr * 10000000LL) / (LONGLONG)HX_ARATE;
+                    LONGLONG pts = (LONGLONG)hx_rec_audio_packet_pts((int64_t)a->next_pts, (int64_t)cur_pts);
+                    if (SUCCEEDED(hx_write_sample(wr, a->idx, silent ? NULL : data, (DWORD)(fr * 4u), pts, dur))) {
+                        a->next_pts = pts + dur; a->wrote_any = true;
+                    } else { a->failed = true; atomic_store_explicit(slot, 0u, memory_order_relaxed); }
+                }
             }
-            uint32_t pb = atomic_load_explicit(slot, memory_order_relaxed), nb = 0;
-            memcpy(&prev, &pb, sizeof(prev));
-            if (!isfinite(prev) || prev < 0.0f || prev > 1.0f) prev = 0.0f;
-            float sm = fminf(1.0f, fmaxf(0.0f, prev * 0.55f + fminf(1.0f, peak * 2.5f) * 0.45f));
-            memcpy(&nb, &sm, sizeof(nb)); atomic_store_explicit(slot, nb, memory_order_relaxed);
-            if (on && a->has_stream && !a->failed) {
-                LONGLONG dur = ((LONGLONG)fr * 10000000LL) / HX_ARATE, pts = a->next_pts;
-                if (pts < 0 || llabs(cur_pts - pts) > 1000000LL) pts = cur_pts > pts ? cur_pts : pts;
-                if (SUCCEEDED(hx_write_sample(wr, a->idx, silent ? NULL : data, fr * 4u, pts, dur))) {
-                    a->next_pts = pts + dur; a->wrote_any = true;
-                } else { a->failed = true; atomic_store_explicit(slot, 0u, memory_order_relaxed); }
-            }
+            (void)IAudioCaptureClient_ReleaseBuffer(a->cap, fr);
         }
-        (void)IAudioCaptureClient_ReleaseBuffer(a->cap, fr);
+    }
+    if (paused || !on || !a->has_stream || a->failed || n >= HX_REC_MAX_PACKETS_PER_PUMP || hx_rec_should_stop(rec)) return;
+    // WASAPI loopback emits no packets while silent; pad gaps so IMFSinkWriter does not throttle.
+    HxRecSilencePlan sp = hx_rec_silence_plan((int64_t)a->next_pts, (int64_t)cur_pts);
+    if (sp.chunks == 0u) return;
+    if (!got_pkt) atomic_store_explicit(slot, 0u, memory_order_relaxed);
+    LONGLONG pts = (LONGLONG)sp.start_pts;
+    for (uint32_t i = 0u; i < sp.chunks && !hx_rec_should_stop(rec); i++) {
+        if (FAILED(hx_write_sample(wr, a->idx, NULL, (DWORD)HX_REC_SILENCE_BYTES,
+                                   pts, (LONGLONG)HX_REC_SILENCE_CHUNK_HNS))) {
+            a->failed = true; break;
+        }
+        pts += (LONGLONG)HX_REC_SILENCE_CHUNK_HNS;
+        a->next_pts = pts; a->wrote_any = true;
     }
 }
 
@@ -528,8 +548,8 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
         bool sm = atomic_load_explicit(&g_sys_muted, memory_order_acquire) != 0u;
         bool mm = atomic_load_explicit(&g_mic_muted, memory_order_acquire) != 0u;
         if (st == HEX_REC_PAUSED) {
-            hx_audio_pump(&sys_a, wr, true, sm, on, 0, &g_sys_lvl);
-            hx_audio_pump(&mic_a, wr, true, mm, on, 0, &g_mic_lvl);
+            hx_audio_pump(rec, &sys_a, wr, true, sm, on, 0, &g_sys_lvl);
+            hx_audio_pump(rec, &mic_a, wr, true, mm, on, 0, &g_mic_lvl);
             WaitForSingleObject(rec->wake_ev, 40); next_tick = hx_now_hns(); continue;
         }
         LONGLONG now = hx_now_hns();
@@ -551,8 +571,8 @@ static DWORD WINAPI hx_rec_thread(LPVOID param) {
             hx_set_err_hr("Failed to encode video frame", hr); failed = true; break;
         }
         on = true; last_pts = pts;
-        hx_audio_pump(&sys_a, wr, false, sm, true, pts, &g_sys_lvl);
-        hx_audio_pump(&mic_a, wr, false, mm, true, pts, &g_mic_lvl);
+        hx_audio_pump(rec, &sys_a, wr, false, sm, true, pts, &g_sys_lvl);
+        hx_audio_pump(rec, &mic_a, wr, false, mm, true, pts, &g_mic_lvl);
         next_tick += dur;
         LONGLONG after = hx_now_hns();
         if (next_tick <= after) next_tick = after;
