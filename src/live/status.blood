@@ -738,7 +738,7 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
                 }
             }
             MenuBarAction.OpenHistory => open_companion_window(mut app, .History, mut db)
-            MenuBarAction.OpenCaptures => open_companion_window(mut app, .Captures, mut db)
+            MenuBarAction.OpenCaptures => open_live_capture_history(mut app, mut db)
             MenuBarAction.OpenVocab => open_companion_window(mut app, .Vocabulary, mut db)
             MenuBarAction.OpenScope => open_companion_window(mut app, .AppIcon, mut db)
             MenuBarAction.OpenSettings => open_companion_window(mut app, .General, mut db)

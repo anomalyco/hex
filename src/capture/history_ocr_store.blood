@@ -1,0 +1,639 @@
+/// SQLite storage for the native Capture History window: opt-in text-only OCR captures and
+/// the per-screenshot OCR index, plus the pure JSON item serializer and event parsers.
+namespace hex
+
+priv const CAP_OCR_MAX_TEXT_BYTES: u64 = 65_536
+priv const CAP_OCR_I64_MAX: u64 = 9_223_372_036_854_775_807
+priv const CAP_OCR_ITEM_COLS: str = "id, created_ms, text, clipboard_conflict"
+priv const CAP_OCR_CACHE_COLS: str = "path, mtime_ms, size_bytes, text"
+
+@derive(Copy, Eq, Show)
+pub enum CaptureOcrMode {
+    Off
+    OnDemand
+    Indexed
+}
+
+pub fn CaptureOcrMode.code(m: CaptureOcrMode) -> u64 {
+    match m {
+        CaptureOcrMode.Off => 0
+        CaptureOcrMode.OnDemand => 1
+        CaptureOcrMode.Indexed => 2
+    }
+}
+
+pub fn CaptureOcrMode.slug(m: CaptureOcrMode) -> str {
+    match m {
+        CaptureOcrMode.Off => "off"
+        CaptureOcrMode.OnDemand => "on_demand"
+        CaptureOcrMode.Indexed => "indexed"
+    }
+}
+
+pub fn CaptureOcrMode.try_from_slug(raw: str) -> Option<CaptureOcrMode> {
+    match std.text.lower(raw.trim()) {
+        "off" => .Some(CaptureOcrMode.Off)
+        "on_demand" => .Some(CaptureOcrMode.OnDemand)
+        "indexed" => .Some(CaptureOcrMode.Indexed)
+        _ => .None
+    }
+}
+
+pub fn CaptureOcrMode.from_slug(raw: str) -> CaptureOcrMode {
+    CaptureOcrMode.try_from_slug(raw) ?? CaptureOcrMode.OnDemand
+}
+
+priv struct CaptureOcrItem {
+    id: i64
+    created_ms: u64
+    text: str
+    clipboard_conflict: bool
+}
+
+priv struct CaptureOcrCacheEntry {
+    path: str
+    mtime_ms: u64
+    size_bytes: u64
+    text: str
+}
+
+/// Caps stored OCR text at 64 KiB without splitting a UTF-8 sequence.
+priv fn cap_ocr_cap_text(text: str) -> str {
+    if text.len() <= CAP_OCR_MAX_TEXT_BYTES { return text.clone() }
+    let end = CAP_OCR_MAX_TEXT_BYTES
+    while end > 0 && (text.byte(end) & 0xC0u8) == 0x80u8 { end -= 1 }
+    text[0..end].clone()
+}
+
+priv fn cap_ocr_int(v: u64) -> bsqlite.OwnedVal {
+    .Int(if v > CAP_OCR_I64_MAX { std.i64.MAX } else { v.to_i64() })
+}
+
+priv fn cap_ocr_row_u64(rows: bsqlite.RowSet, r: u64, c: u64) -> u64 fails { bsqlite.Error } {
+    let n = row_i64(rows, r, c)?
+    if n > 0 { n.to_u64() } else { 0u64 }
+}
+
+/// Additive, idempotent schema; runs inside `init_schema`'s transaction on every open.
+priv fn cap_ocr_init_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS capture_ocr_items (id INTEGER PRIMARY KEY AUTOINCREMENT, created_ms INTEGER NOT NULL, text TEXT NOT NULL, clipboard_conflict INTEGER NOT NULL DEFAULT 0)")?
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS idx_capture_ocr_items_created_ms ON capture_ocr_items(created_ms DESC)")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS capture_ocr_cache (path TEXT PRIMARY KEY, mtime_ms INTEGER NOT NULL, size_bytes INTEGER NOT NULL, text TEXT NOT NULL, updated_ms INTEGER NOT NULL)")?
+}
+
+// ---------------------------------------------------------------------------
+// Text-only OCR captures. Failures degrade to empty results in these best-effort helpers.
+// ---------------------------------------------------------------------------
+
+priv fn cap_ocr_exec(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> u64 needs { std.sys.Fs } {
+    let n: i64 = db.exec_params(sql, params) ?? 0
+    if n > 0 { n.to_u64() } else { 0u64 }
+}
+
+/// Stores one text-only capture and returns its id (`0` on failure).
+priv fn cap_ocr_item_insert(mut db: bsqlite.Database, created_ms: u64, text: str, clipboard_conflict: bool) -> i64 needs { std.sys.Fs } {
+    let n = cap_ocr_exec(mut db,
+        "INSERT INTO capture_ocr_items (created_ms, text, clipboard_conflict) VALUES (?1, ?2, ?3)",
+        [cap_ocr_int(created_ms), bsqlite.OwnedVal.text(cap_ocr_cap_text(text)), .Int(if clipboard_conflict { 1 } else { 0 })])
+    if n > 0 { db.last_insert_rowid() } else { 0i64 }
+}
+
+priv fn cap_ocr_select_items(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> Vec<CaptureOcrItem> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(sql, params)?
+    let out: Vec<CaptureOcrItem> = []
+    for i in 0..rows.len() {
+        out.push(CaptureOcrItem {
+            id: row_i64(rows, i, 0)?,
+            created_ms: cap_ocr_row_u64(rows, i, 1)?,
+            text: row_str(rows, i, 2)?,
+            clipboard_conflict: row_i64(rows, i, 3)? != 0,
+        })
+    }
+    out
+}
+
+priv fn cap_ocr_items_list(mut db: bsqlite.Database, limit: u64) -> Vec<CaptureOcrItem> needs { std.sys.Fs } {
+    let sql = "SELECT ${CAP_OCR_ITEM_COLS} FROM capture_ocr_items ORDER BY created_ms DESC, id DESC LIMIT ?1"
+    cap_ocr_select_items(mut db, sql, [cap_ocr_int(limit)]) ?? []
+}
+
+priv fn cap_ocr_item_get(mut db: bsqlite.Database, id: i64) -> Option<CaptureOcrItem> needs { std.sys.Fs } {
+    let sql = "SELECT ${CAP_OCR_ITEM_COLS} FROM capture_ocr_items WHERE id = ?1"
+    let items = cap_ocr_select_items(mut db, sql, [.Int(id)]) ?? []
+    if items.is_empty() { .None } else { .Some(items[0].clone()) }
+}
+
+priv fn cap_ocr_item_delete(mut db: bsqlite.Database, id: i64) -> bool needs { std.sys.Fs } {
+    cap_ocr_exec(mut db, "DELETE FROM capture_ocr_items WHERE id = ?1", [.Int(id)]) > 0
+}
+
+priv fn cap_ocr_overflow_ids(mut db: bsqlite.Database, max_items: u64) -> Vec<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT id FROM capture_ocr_items ORDER BY created_ms DESC, id DESC")?
+    let ids: Vec<i64> = []
+    for i in 0..rows.len() {
+        if i >= max_items { ids.push(row_i64(rows, i, 0)?) }
+    }
+    ids
+}
+
+/// Deletes items older than `cutoff_ms`, then all but the `max_items` newest. Returns rows removed.
+priv fn cap_ocr_items_sweep(mut db: bsqlite.Database, cutoff_ms: u64, max_items: u64) -> u64 needs { std.sys.Fs } {
+    let removed: u64 = 0
+    if cutoff_ms > 0 {
+        removed = cap_ocr_exec(mut db, "DELETE FROM capture_ocr_items WHERE created_ms < ?1", [cap_ocr_int(cutoff_ms)])
+    }
+    let extra = cap_ocr_overflow_ids(mut db, max_items) ?? []
+    for id in extra {
+        if cap_ocr_item_delete(mut db, id) { removed += 1 }
+    }
+    removed
+}
+
+priv fn cap_ocr_items_clear(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } {
+    cap_ocr_exec(mut db, "DELETE FROM capture_ocr_items", [])
+}
+
+// ---------------------------------------------------------------------------
+// Per-screenshot OCR index
+// ---------------------------------------------------------------------------
+
+priv fn cap_ocr_cache_upsert(mut db: bsqlite.Database, path: str, mtime_ms: u64, size_bytes: u64, text: str, updated_ms: u64) -> bool needs { std.sys.Fs } {
+    cap_ocr_exec(mut db,
+        "INSERT INTO capture_ocr_cache (path, mtime_ms, size_bytes, text, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(path) DO UPDATE SET mtime_ms = excluded.mtime_ms, size_bytes = excluded.size_bytes, text = excluded.text, updated_ms = excluded.updated_ms",
+        [bsqlite.OwnedVal.text(path), cap_ocr_int(mtime_ms), cap_ocr_int(size_bytes), bsqlite.OwnedVal.text(cap_ocr_cap_text(text)), cap_ocr_int(updated_ms)]) > 0
+}
+
+priv fn cap_ocr_select_cache(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> Vec<CaptureOcrCacheEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(sql, params)?
+    let out: Vec<CaptureOcrCacheEntry> = []
+    for i in 0..rows.len() {
+        out.push(CaptureOcrCacheEntry {
+            path: row_str(rows, i, 0)?,
+            mtime_ms: cap_ocr_row_u64(rows, i, 1)?,
+            size_bytes: cap_ocr_row_u64(rows, i, 2)?,
+            text: row_str(rows, i, 3)?,
+        })
+    }
+    out
+}
+
+priv fn cap_ocr_cache_get(mut db: bsqlite.Database, path: str) -> Option<CaptureOcrCacheEntry> needs { std.sys.Fs } {
+    let sql = "SELECT ${CAP_OCR_CACHE_COLS} FROM capture_ocr_cache WHERE path = ?1"
+    let found = cap_ocr_select_cache(mut db, sql, [bsqlite.OwnedVal.text(path)]) ?? []
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+/// Lists every indexed entry sorted by path (binary order).
+priv fn cap_ocr_cache_list(mut db: bsqlite.Database) -> Vec<CaptureOcrCacheEntry> needs { std.sys.Fs } {
+    cap_ocr_select_cache(mut db, "SELECT ${CAP_OCR_CACHE_COLS} FROM capture_ocr_cache ORDER BY path ASC", []) ?? []
+}
+
+/// Lists indexed entries without loading their text bodies (for freshness checks).
+priv fn cap_ocr_cache_meta(mut db: bsqlite.Database) -> Vec<CaptureOcrCacheEntry> needs { std.sys.Fs } {
+    cap_ocr_select_cache(mut db, "SELECT path, mtime_ms, size_bytes, '' FROM capture_ocr_cache ORDER BY path ASC", []) ?? []
+}
+
+/// Lists indexed paths without loading their text.
+priv fn cap_ocr_cache_paths(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } {
+    select_audio_paths(mut db, "SELECT path FROM capture_ocr_cache", 0, false) ?? []
+}
+
+priv fn cap_ocr_cache_delete(mut db: bsqlite.Database, path: str) -> bool needs { std.sys.Fs } {
+    cap_ocr_exec(mut db, "DELETE FROM capture_ocr_cache WHERE path = ?1", [bsqlite.OwnedVal.text(path)]) > 0
+}
+
+priv fn cap_ocr_cache_clear(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } {
+    cap_ocr_exec(mut db, "DELETE FROM capture_ocr_cache", [])
+}
+
+/// Finds a fresh entry for `row` in `entries`.
+priv fn cap_ocr_find_entry(entries: [CaptureOcrCacheEntry], row: CapturesUiRow) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].mtime_ms == row.at_ms && entries[i].size_bytes == row.size_bytes && entries[i].path == row.path {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Item JSON
+// ---------------------------------------------------------------------------
+
+priv fn ch_has_path(paths: [str], path: str) -> bool {
+    for p in paths {
+        if p == path { return true }
+    }
+    false
+}
+
+priv fn ch_json_needs_escape(b: u8) -> bool {
+    b == '"' || b == '\\' || b < 0x20u8
+}
+
+/// Appends `s` escaped for the inside of a JSON string; UTF-8 bytes pass through unchanged.
+priv fn ch_push_json_escaped(mut out: str, s: str) {
+    let digits = "0123456789abcdef"
+    let n = s.len()
+    let start: u64 = 0
+    for i in 0..n {
+        let b = s.byte(i)
+        if !ch_json_needs_escape(b) { continue }
+        if i > start { out.push(s[start..i]) }
+        start = i + 1
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 0x0fu8).to_u64()
+            out.push("\\u00")
+            out.push(digits[hi..(hi + 1)])
+            out.push(digits[lo..(lo + 1)])
+        }
+    }
+    if n > start { out.push(s[start..n]) }
+}
+
+priv fn ch_json_escape(s: str) -> str {
+    let out = std.text.with_capacity(s.len() + 8)
+    ch_push_json_escaped(mut out, s)
+    out
+}
+
+priv fn ch_push_json_str(mut out: str, lead: str, s: str) {
+    out.push(lead)
+    out.push("\"")
+    ch_push_json_escaped(mut out, s)
+    out.push("\"")
+}
+
+/// Per-row facts gathered from disk for the native window's item list.
+priv struct ChRowExtra {
+    path: str
+    summary: str = ""
+    sidecar: bool = false
+}
+
+priv struct ChItemsInput {
+    rows: Vec<CapturesUiRow> = []
+    extras: Vec<ChRowExtra> = []
+    ocr_items: Vec<CaptureOcrItem> = []
+    include_ocr: bool = false
+    /// In-memory results take precedence over the on-disk index.
+    ocr_mem: Vec<CaptureOcrCacheEntry> = []
+    ocr_cache: Vec<CaptureOcrCacheEntry> = []
+    extracting: str = ""
+    pinned: Vec<str> = []
+    hidden_path: str = ""
+    hidden_ocr_id: i64 = 0
+    tz_offset_secs: i64 = 0
+}
+
+priv fn ch_ocr_item_key(id: i64) -> str { "ocr:${id}" }
+
+priv fn ch_parse_ocr_key(key: str) -> Option<i64> {
+    if !key.starts_with("ocr:") { return .None }
+    let digits = key[4..key.len()]
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    let .Some(n) = parse_u64_opt(digits) else { return .None }
+    if n == 0 || n > CAP_OCR_I64_MAX { return .None }
+    .Some(n.to_i64())
+}
+
+/// Local wall-clock `YYYY-MM-DD HH.MM.SS` stamp.
+priv fn ch_stamp(at_ms: u64, tz_offset_secs: i64) -> str {
+    let local = capture_local_epoch_ms(at_ms, tz_offset_secs)
+    let (y, m, d) = civil_date_from_epoch_ms(local)
+    let secs = (local / 1_000) % 86_400
+    "${y}-${cap_pad2_u64(m)}-${cap_pad2_u64(d)} ${cap_pad2_u64(secs / 3_600)}.${cap_pad2_u64((secs % 3_600) / 60)}.${cap_pad2_u64(secs % 60)}"
+}
+
+priv fn ch_ocr_item_name(item: CaptureOcrItem, tz_offset_secs: i64) -> str {
+    if item.created_ms == 0 { return "OCR #${item.id}" }
+    "OCR ${ch_stamp(item.created_ms, tz_offset_secs)}"
+}
+
+priv struct ChItemJson {
+    id: str
+    kind: str
+    name: str
+    path: str = ""
+    preview: str = ""
+    at_ms: u64 = 0
+    size_bytes: u64 = 0
+    duration_ms: u64 = 0
+    is_private: bool = false
+    pinned: bool = false
+    sidecar: bool = false
+    conflict: bool = false
+    summary: str = ""
+    ocr: str = ""
+    ocr_state: u64 = 0
+}
+
+priv fn ch_push_item_json(mut out: str, it: ChItemJson) {
+    ch_push_json_str(mut out, "{\"id\":", it.id)
+    ch_push_json_str(mut out, ",\"kind\":", it.kind)
+    ch_push_json_str(mut out, ",\"name\":", it.name)
+    ch_push_json_str(mut out, ",\"path\":", it.path)
+    ch_push_json_str(mut out, ",\"preview\":", it.preview)
+    out.push(",\"at_ms\":${it.at_ms},\"size_bytes\":${it.size_bytes},\"duration_ms\":${it.duration_ms}")
+    out.push(",\"private\":${cap_json_bool(it.is_private)},\"pinned\":${cap_json_bool(it.pinned)},\"sidecar\":${cap_json_bool(it.sidecar)},\"conflict\":${cap_json_bool(it.conflict)}")
+    ch_push_json_str(mut out, ",\"summary\":", it.summary)
+    ch_push_json_str(mut out, ",\"ocr\":", it.ocr)
+    out.push(",\"ocr_state\":${it.ocr_state}}")
+}
+
+priv fn ch_file_item(inp: ChItemsInput, idx: u64) -> ChItemJson {
+    let row = inp.rows[idx]
+    let it = ChItemJson {
+        id: row.path.clone(),
+        kind: row.kind.slug(),
+        name: row.name.clone(),
+        path: row.path.clone(),
+        preview: row.preview_path.clone(),
+        at_ms: row.at_ms,
+        size_bytes: row.size_bytes,
+        duration_ms: row.duration_ms,
+        is_private: row.is_private,
+        pinned: ch_has_path(inp.pinned.view_of(), row.path),
+    }
+    if !(row.kind is .Screenshot) {
+        for ex in inp.extras {
+            if ex.path != row.path { continue }
+            it.summary = ex.summary.clone()
+            it.sidecar = ex.sidecar && (row.kind is .Recording)
+            break
+        }
+        return it
+    }
+    if cap_ocr_find_entry(inp.ocr_mem.view_of(), row) is .Some(i) {
+        it.ocr = inp.ocr_mem[i].text.clone()
+        it.ocr_state = 1
+    } else if cap_ocr_find_entry(inp.ocr_cache.view_of(), row) is .Some(i) {
+        it.ocr = inp.ocr_cache[i].text.clone()
+        it.ocr_state = 1
+    } else if !inp.extracting.is_empty() && inp.extracting == row.path {
+        it.ocr_state = 2
+    }
+    it
+}
+
+priv fn ch_text_item(item: CaptureOcrItem, tz_offset_secs: i64) -> ChItemJson {
+    ChItemJson {
+        id: ch_ocr_item_key(item.id),
+        kind: "ocr",
+        name: ch_ocr_item_name(item, tz_offset_secs),
+        at_ms: item.created_ms,
+        size_bytes: item.text.len(),
+        is_private: true,
+        conflict: item.clipboard_conflict,
+        ocr: item.text.clone(),
+        ocr_state: 1,
+    }
+}
+
+/// Serializes file rows and (when enabled) text-only OCR rows as one newest-first JSON array.
+/// Rows staged for removal are omitted. Ties keep file rows first, then input order.
+priv fn ch_format_items_json(inp: ChItemsInput) -> str {
+    // (at_ms, position) where positions past `rows` index into `ocr_items`.
+    let order: Vec<(u64, u64)> = []
+    let n_rows = inp.rows.len()
+    for i in 0..n_rows {
+        if !inp.hidden_path.is_empty() && inp.rows[i].path == inp.hidden_path { continue }
+        order.push((inp.rows[i].at_ms, i))
+    }
+    if inp.include_ocr {
+        for i in 0..inp.ocr_items.len() {
+            if inp.ocr_items[i].id == inp.hidden_ocr_id { continue }
+            order.push((inp.ocr_items[i].created_ms, n_rows + i))
+        }
+    }
+    order.sort_by { a, b =>
+        if a.0 > b.0 { .Less }
+        else if a.0 < b.0 { .Greater }
+        else if a.1 < b.1 { .Less }
+        else if a.1 > b.1 { .Greater }
+        else { .Equal }
+    }
+    let out = std.text.with_capacity(order.len() * 384 + 2)
+    out.push("[")
+    let first = true
+    for (_, pos) in order {
+        if !first { out.push(",") }
+        first = false
+        let it = if pos < n_rows { ch_file_item(inp, pos) } else { ch_text_item(inp.ocr_items[pos - n_rows], inp.tz_offset_secs) }
+        ch_push_item_json(mut out, it)
+    }
+    out.push("]")
+    out
+}
+
+/// Collects sidecar and annotation summary facts for non-screenshot rows.
+priv fn ch_collect_extras(rt: LiveCaptureRuntime, rows: [CapturesUiRow]) -> Vec<ChRowExtra> needs { std.sys.Fs } {
+    let out: Vec<ChRowExtra> = []
+    for row in rows {
+        if row.kind is .Recording {
+            let sidecar = cap_path_exists("${row.path}.hex-layers.json") || cap_path_exists("${row.path}.hex-camera.mp4")
+            if sidecar { out.push(ChRowExtra { path: row.path.clone(), sidecar }) }
+        } else if row.kind is .Annotation {
+            for a in rt.disk_cache.annots {
+                if a.dir != row.path { continue }
+                let summary = a.summary.trim()
+                if !summary.is_empty() { out.push(ChRowExtra { path: row.path.clone(), summary: cap_ocr_cap_text(summary) }) }
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Bytes counted against the private history quota.
+priv fn ch_used_bytes(inp: ChItemsInput) -> u64 {
+    let used: u64 = 0
+    for row in inp.rows {
+        if row.is_private && row.path != inp.hidden_path { used += row.size_bytes }
+    }
+    if inp.include_ocr {
+        for it in inp.ocr_items {
+            if it.id != inp.hidden_ocr_id { used += it.text.len() }
+        }
+    }
+    used
+}
+
+// ---------------------------------------------------------------------------
+// Event payload parsing
+// ---------------------------------------------------------------------------
+
+/// Maps a native `SET_SETTING` key (or its registry alias) to an allowed SQLite key.
+priv fn ch_setting_db_key(key: str) -> Option<str> {
+    let k = std.text.lower(key.trim())
+    match k {
+        "history_enabled" => return .Some("capture_history_enabled")
+        "history_days" | "retention_days" => return .Some("capture_history_days")
+        "confirm_delete" => return .Some("confirm_quick_access_delete")
+        "default_rail" | "show_rail" | "history_show_rail" => return .Some("capture_history_show_rail")
+        "default_inspector" | "show_inspector" | "history_show_inspector" => return .Some("capture_history_show_inspector")
+        "remember_panes" | "history_remember_panes" => return .Some("capture_history_remember_panes")
+        "save_ocr_captures" | "save_ocr" | "history_save_ocr" => return .Some("capture_history_save_ocr")
+        "ocr_mode" | "history_ocr_mode" => return .Some("capture_history_ocr_mode")
+        _ => {}
+    }
+    let .Some(db) = capture_setting_db_key(k) else { return .None }
+    let allowed = db == "capture_history_enabled" || db == "capture_history_days" || db == "confirm_quick_access_delete" || cap_is_history_pane_key(db)
+    if allowed { .Some(db) } else { .None }
+}
+
+/// Accepts OCR mode slugs plus the wire codes `0|1|2` and the `on-demand` spelling.
+priv fn ch_parse_ocr_mode(raw: str) -> Option<CaptureOcrMode> {
+    let v = std.text.lower(raw.trim())
+    match v {
+        "0" => .Some(CaptureOcrMode.Off)
+        "1" | "on-demand" | "ondemand" => .Some(CaptureOcrMode.OnDemand)
+        "2" | "index" => .Some(CaptureOcrMode.Indexed)
+        _ => CaptureOcrMode.try_from_slug(v)
+    }
+}
+
+/// Parses and validates a `CH_EVT_SET_SETTING` `key=value` payload into `(db_key, canonical value)`.
+priv fn ch_parse_setting(payload: str) -> Option<(str, str)> {
+    let eq = payload.find("=") ?? return .None
+    let .Some(db) = ch_setting_db_key(payload[0..eq]) else { return .None }
+    let val = payload[(eq + 1)..payload.len()].trim()
+    if db == "capture_history_ocr_mode" {
+        let .Some(mode) = ch_parse_ocr_mode(val) else { return .None }
+        return .Some((db, mode.slug()))
+    }
+    match cap_validate_db_kv(db, val) {
+        .Ok(canon) => .Some((db, canon))
+        .Err(_) => .None
+    }
+}
+
+priv fn ch_join_note(note: str, text: str) -> str {
+    let lead = note.trim()
+    if lead.is_empty() { text.clone() } else { "${lead}\n\n${text}" }
+}
+
+/// Builds the OpenCode prompt body for a file row.
+priv fn ch_build_send_body(row: CapturesUiRow, note: str, busy: bool) -> Result<str, str> needs { std.sys.Fs, hex_host.StatusHost } {
+    match row.kind {
+        CaptureKind.Screenshot => shot_send_build_from_file(row.path, note, busy)
+        CaptureKind.Recording => .Ok(rec_send_format_prompt_body(row.path, row.duration_ms, "", "", busy))
+        CaptureKind.Annotation => {
+            if rst_is_symlink(row.path) { return .Err("Annotation unavailable") }
+            let .Some(real) = host_realpath(row.path) else { return .Err("Annotation unavailable") }
+            let (pkg, _) = match annot_read_dir(real) {
+                .Ok(v) => v
+                .Err(_) => return .Err("Couldn't read annotation")
+            }
+            let md = annot_render_summary_md(pkg.annotation, real)
+            let sheet = pkg.annotation.contact_sheet.clone()
+            let sheet_path = if !sheet.is_empty() && annot_is_safe_rel_path(sheet) {
+                ract_contained_real(real, "${real}/${sheet}") ?? ""
+            } else { "" }
+            let (b64, mime) = router_read_inline_sheet(sheet_path)
+            .Ok(router_format_opencode_prompt_body(RouterPromptInput {
+                summary_md: ch_join_note(note, md),
+                bundle_dir: real,
+                contact_sheet_name: sheet,
+                contact_sheet_b64: b64,
+                contact_sheet_mime: mime,
+                duration_ms: pkg.annotation.duration_ms,
+                queue: busy,
+            }))
+        }
+    }
+}
+
+priv fn ch_export_dir(s: CaptureSettings) -> str {
+    if s.export_folder.is_empty() { cap_parse_export_folder(s.folder) } else { s.export_folder.clone() }
+}
+
+priv fn ch_find_row(cs: CapturesUiState, id: str) -> Option<u64> {
+    if id.is_empty() || captures_is_pending_path(cs, id) { return .None }
+    for i in 0..cs.rows.len() {
+        if cs.rows[i].path == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn ch_find_ocr(br: CaptureHistoryBridge, mut db: bsqlite.Database, key: str, enabled: bool) -> Option<CaptureOcrItem> needs { std.sys.Fs } {
+    let .Some(id) = ch_parse_ocr_key(key) else { return .None }
+    if !enabled { return .None }
+    if br.pending_ocr_del is .Some(p) && p.id == id { return .None }
+    cap_ocr_item_get(mut db, id)
+}
+
+priv fn ch_http_body(res: AsyncHttpPoll) -> Option<str> {
+    match res {
+        AsyncHttpPoll.Done { status, body } => if status >= 200 && status < 300 { .Some(body.clone()) } else { .None }
+        AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Send to OpenCode (reuses the Shot Editor bridge's endpoint and HTTP state)
+// ---------------------------------------------------------------------------
+
+priv fn ch_sessions(code: u64, tsv: str) needs { hex_host.StatusHost } { ch_state(CH_STATE_SESSIONS, code, tsv) }
+
+priv fn ch_send_state(code: u64, msg: str) needs { hex_host.StatusHost } { ch_state(CH_STATE_SEND, code, msg) }
+
+priv fn ch_submit(br: ShotEditorBridge, path: str, body: str, timeout_ms: u64) -> u64 needs { hex_net.LoopbackHttp } {
+    let method = if body.is_empty() { "GET" } else { "POST" }
+    host_loopback_http_submit(method, br.ep_host, br.ep_port, path, br.ep_auth, body, timeout_ms)
+}
+
+priv fn ch_request_sessions(mut br: ShotEditorBridge) needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery } {
+    br.fetch_tok = 0
+    br.probe_tok = 0
+    if seb_store_endpoint(mut br, router_discover_endpoint()) {
+        br.probe_tok = ch_submit(br, "/api/info", "", SE_BRIDGE_PROBE_TIMEOUT_MS)
+    }
+    ch_sessions(if br.probe_tok == 0 { SE_SEND_DISCONNECTED } else { SE_SEND_LOADING }, "")
+}
+
+priv fn ch_poll_http(mut br: ShotEditorBridge, open: bool) needs { hex_host.StatusHost, hex_net.LoopbackHttp } {
+    if br.probe_tok != 0 {
+        let res = host_loopback_http_poll(br.probe_tok)
+        if !(res is AsyncHttpPoll.Pending) {
+            br.probe_tok = 0
+            if ch_http_body(res) is .Some(body) && router_parse_opencode_info_ok(body) {
+                br.fetch_tok = ch_submit(br, ROUTER_SESSIONS_QUERY_PATH, "", ROUTER_SESSIONS_TIMEOUT_MS)
+            }
+            if br.fetch_tok == 0 { ch_sessions(SE_SEND_DISCONNECTED, "") }
+        }
+    }
+    if br.fetch_tok != 0 {
+        let res = host_loopback_http_poll(br.fetch_tok)
+        if !(res is AsyncHttpPoll.Pending) {
+            br.fetch_tok = 0
+            match ch_http_body(res) {
+                .Some(body) => {
+                    let parsed = router_parse_opencode_sessions_json(body)
+                    br.sessions = router_rank_sessions(parsed.view_of(), "", ROUTER_MAX_SESSIONS)
+                    let tsv = shot_send_format_sessions_tsv(br.sessions.view_of())
+                    ch_sessions(if br.sessions.is_empty() { SE_SEND_EMPTY } else { SE_SEND_READY }, tsv)
+                }
+                .None => ch_sessions(SE_SEND_DISCONNECTED, "")
+            }
+        }
+    }
+    if br.send_tok != 0 {
+        let res = host_loopback_http_poll(br.send_tok)
+        if !(res is AsyncHttpPoll.Pending) {
+            br.send_tok = 0
+            if !open { return }
+            if ch_http_body(res) is .Some { ch_send_state(SE_SEND_SENT, "Sent to ${br.pending_send_title}") }
+            else { ch_send_state(SE_SEND_FAILED, "Couldn't send to OpenCode") }
+        }
+    }
+}

@@ -17,6 +17,10 @@ pub fn linux_screen_list_windows(mut _out: [u8]) -> u64 { 0 }
 pub fn linux_screen_ocr_start(_display_or_wid: u64, _x: f64, _y: f64, _w: f64, _h: f64) -> u64 { 0 }
 
 @target(os: "linux")
+@export("hex_mac_image_ocr_start")
+pub fn linux_image_ocr_start(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
 @export("hex_mac_screen_ocr_poll")
 pub fn linux_screen_ocr_poll(_job_id: u64, mut _out: [u8], mut status: [u64]) -> u64 {
     if !status.is_empty() { status[0] = 9 }
@@ -453,6 +457,37 @@ pub fn linux_rec_editor_set_send_status(_kind: u64, _msg: [u8]) {}
 @target(os: "linux")
 @export("hex_mac_rec_editor_set_export_defaults")
 pub fn linux_rec_editor_set_export_defaults(_size_cap: u64, _folder: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_open")
+pub fn linux_capture_history_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_is_open")
+pub fn linux_capture_history_is_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_close")
+pub fn linux_capture_history_close() {}
+
+@target(os: "linux")
+@export("hex_mac_capture_history_set_config")
+pub fn linux_capture_history_set_config(_flags: u64, _retention_days: u64, _used_bytes: u64, _cap_bytes: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_set_items")
+pub fn linux_capture_history_set_items(_json: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_set_state")
+pub fn linux_capture_history_set_state(_kind: u64, _code: u64, _payload: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_poll")
+pub fn linux_capture_history_poll(mut out_action: [u64], mut _out_payload: [u8]) -> u64 {
+    if !out_action.is_empty() { out_action[0] = 0 }
+    0
+}
 
 @target(os: "linux")
 @export("hex_mac_cam_pip_set")

@@ -1,0 +1,432 @@
+/// Unit tests for the native Capture History bridge, OCR store, and window settings.
+namespace hex
+
+// 2026-01-01 00:00:00 UTC
+priv const CHT_EPOCH: u64 = 1_767_225_600_000
+
+priv fn cht_row(kind: CaptureKind, path: str, at_ms: u64) -> CapturesUiRow {
+    CapturesUiRow { kind, name: path_basename(path), path: path.clone(), detail: "", at_ms, size_bytes: 100 }
+}
+
+priv fn cht_entry(path: str, mtime_ms: u64, text: str) -> CaptureOcrCacheEntry {
+    CaptureOcrCacheEntry { path: path.clone(), mtime_ms, size_bytes: 100, text: text.clone() }
+}
+
+priv fn cht_item_text(mut db: bsqlite.Database, id: i64) -> str needs { std.sys.Fs } {
+    match cap_ocr_item_get(mut db, id) {
+        .Some(it) => it.text
+        .None => "<missing>"
+    }
+}
+
+priv fn cht_cache_text(mut db: bsqlite.Database, path: str) -> str needs { std.sys.Fs } {
+    match cap_ocr_cache_get(mut db, path) {
+        .Some(e) => e.text
+        .None => "<missing>"
+    }
+}
+
+priv fn cht_before(hay: str, a: str, b: str) -> bool {
+    (hay.find(a) ?? hay.len()) < (hay.find(b) ?? 0u64)
+}
+
+test "history bridge: CaptureOcrMode slugs and codes" {
+    assert CaptureOcrMode.Off.slug() == "off" && CaptureOcrMode.Off.code() == 0
+    assert CaptureOcrMode.OnDemand.slug() == "on_demand" && CaptureOcrMode.OnDemand.code() == 1
+    assert CaptureOcrMode.Indexed.slug() == "indexed" && CaptureOcrMode.Indexed.code() == 2
+    assert CaptureOcrMode.from_slug("off") == CaptureOcrMode.Off
+    assert CaptureOcrMode.from_slug("on_demand") == CaptureOcrMode.OnDemand
+    assert CaptureOcrMode.from_slug(" INDEXED ") == CaptureOcrMode.Indexed
+    assert CaptureOcrMode.from_slug("bogus") == CaptureOcrMode.OnDemand
+    assert CaptureOcrMode.try_from_slug("") is .None
+}
+
+test "history bridge: OCR item insert, list, get, delete, sweep, and clear" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        cap_ocr_init_schema(mut db)?
+        cap_ocr_init_schema(mut db)?
+        assert schema_user_version(mut db)? == HISTORY_SCHEMA_VERSION
+
+        let a = cap_ocr_item_insert(mut db, 1_000, "alpha", false)
+        let b = cap_ocr_item_insert(mut db, 3_000, "beta \"quoted\"\n'line'", true)
+        let c = cap_ocr_item_insert(mut db, 2_000, "gamma", false)
+        assert a > 0 && b > a && c > b
+        let all = cap_ocr_items_list(mut db, 10)
+        assert all.len() == 3
+        assert all[0].id == b && all[1].id == c && all[2].id == a
+        assert all[0].created_ms == 3_000 && all[0].clipboard_conflict && !all[1].clipboard_conflict
+        assert cap_ocr_items_list(mut db, 2).len() == 2
+        assert cap_ocr_items_list(mut db, 0).is_empty()
+        assert cht_item_text(mut db, b) == "beta \"quoted\"\n'line'"
+        assert cap_ocr_item_get(mut db, 999) is .None
+
+        assert cap_ocr_item_delete(mut db, c)
+        assert !cap_ocr_item_delete(mut db, c)
+        assert cap_ocr_item_get(mut db, c) is .None
+
+        // Cutoff keeps items exactly at the boundary.
+        let _ = cap_ocr_item_insert(mut db, 2_000, "delta", false)
+        let _ = cap_ocr_item_insert(mut db, 4_000, "epsilon", false)
+        assert cap_ocr_items_sweep(mut db, 2_000, 500) == 1
+        assert cap_ocr_item_get(mut db, a) is .None
+        assert cap_ocr_items_sweep(mut db, 0, 2) == 1
+        let kept = cap_ocr_items_list(mut db, 10)
+        assert kept.len() == 2 && kept[0].text == "epsilon" && kept[1].id == b
+        assert cap_ocr_items_sweep(mut db, 0, 2) == 0
+        assert cap_ocr_items_clear(mut db) == 2
+        assert cap_ocr_items_list(mut db, 10).is_empty()
+    }
+}
+
+test "history bridge: OCR cache upsert, get, list, delete, clear, and UTF-8 cap" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        assert cap_ocr_cache_get(mut db, "/x/a.png") is .None
+        assert cap_ocr_cache_upsert(mut db, "/x/a.png", 10, 20, "one", 30)
+        assert cap_ocr_cache_upsert(mut db, "/x/a.png", 11, 21, "two", 31)
+        assert cap_ocr_cache_upsert(mut db, "/x/b.png", 12, 22, "", 32)
+        let list = cap_ocr_cache_list(mut db)
+        assert list.len() == 2
+        assert list[0].path == "/x/a.png" && list[0].mtime_ms == 11 && list[0].size_bytes == 21 && list[0].text == "two"
+        assert cht_cache_text(mut db, "/x/b.png") == ""
+        assert cap_ocr_cache_delete(mut db, "/x/a.png")
+        assert cap_ocr_cache_get(mut db, "/x/a.png") is .None
+        assert cap_ocr_cache_clear(mut db) == 1
+        assert cap_ocr_cache_list(mut db).is_empty()
+
+        let long = "a${std.text.repeat("é", 40_000)}"
+        let id = cap_ocr_item_insert(mut db, 1, long, false)
+        let stored = cht_item_text(mut db, id)
+        assert stored.len() == CAP_OCR_MAX_TEXT_BYTES - 1 && stored.ends_with("é")
+        assert cap_ocr_cache_upsert(mut db, "/x/c.png", 1, 1, long, 1)
+        assert cht_cache_text(mut db, "/x/c.png").len() == CAP_OCR_MAX_TEXT_BYTES - 1
+    }
+}
+
+test "history bridge: JSON escaping" {
+    assert ch_json_escape("plain") == "plain"
+    assert ch_json_escape("") == ""
+    assert ch_json_escape("say \"hi\"") == "say \\\"hi\\\""
+    assert ch_json_escape("a\\b") == "a\\\\b"
+    assert ch_json_escape("1\n2\r\n3\t4") == "1\\n2\\r\\n3\\t4"
+    assert ch_json_escape("\u{01}x\u{1f}\u{08}") == "\\u0001x\\u001f\\u0008"
+    assert ch_json_escape("héllo 世界 ✓") == "héllo 世界 ✓"
+    let raw = "mix \"q\" \\ \n\t\u{07} 世界"
+    let decoded = std.json.decode<str>("\"${ch_json_escape(raw)}\"")?
+    assert decoded == raw
+}
+
+test "history bridge: item JSON shape, ordering, OCR rows, sidecars, and OCR state" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ch-json-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let rec = "${tmp.path()}/r.mp4"
+        let rec2 = "${tmp.path()}/plain.mp4"
+        let cam = "${tmp.path()}/c.mp4"
+        std.sys.write_text("${rec}.hex-layers.json", "{}")?
+        std.sys.write_text("${cam}.hex-camera.mp4", "x")?
+
+        let rt = LiveCaptureRuntime {}
+        rt.disk_cache.annots = [DiscoveredAnnotation { id: "n1", dir: "/x/n1.hexannotation", manifest_path: "", is_legacy: false, created_at_ms: 50, duration_ms: 900, summary: "Fix spacing", contact_sheet: "", has_video: false, has_audio: false, pinned: false, destination_title: "" }]
+        let inp = ChItemsInput {}
+        assert ch_format_items_json(inp) == "[]"
+
+        inp.rows = [cht_row(.Screenshot, "/x/s.png", 100), cht_row(.Recording, rec, 200), cht_row(.Recording, rec2, 150), cht_row(.Annotation, "/x/n1.hexannotation", 50), cht_row(.Recording, cam, 10)]
+        inp.rows[0].preview_path = "/x/s.png"
+        inp.rows[0].is_private = true
+        inp.rows[3].duration_ms = 900
+        inp.extras = ch_collect_extras(rt, inp.rows.view_of())
+        inp.pinned = ["/x/s.png"]
+        inp.ocr_cache = [cht_entry("/x/s.png", 100, "hi\nthere")]
+        inp.ocr_items = [CaptureOcrItem { id: 7, created_ms: CHT_EPOCH + 3_723_000, text: "scanned", clipboard_conflict: true }]
+
+        let js = ch_format_items_json(inp)
+        let _ = std.json.decode<std.json.Value>(js)?
+        assert js.contains(r#"{"id":"/x/s.png","kind":"screenshot","name":"s.png","path":"/x/s.png","preview":"/x/s.png","at_ms":100,"size_bytes":100,"duration_ms":0,"private":true,"pinned":true,"sidecar":false,"conflict":false,"summary":"","ocr":"hi\nthere","ocr_state":1}"#)
+        assert js.contains(r#""kind":"recording","name":"r.mp4""#)
+        assert js.contains(r#""at_ms":200,"size_bytes":100,"duration_ms":0,"private":false,"pinned":false,"sidecar":true"#)
+        assert js.contains(r#""at_ms":150,"size_bytes":100,"duration_ms":0,"private":false,"pinned":false,"sidecar":false"#)
+        assert js.contains(r#""at_ms":10,"size_bytes":100,"duration_ms":0,"private":false,"pinned":false,"sidecar":true"#)
+        assert js.contains(r#""kind":"annotation""#) && js.contains(r#""duration_ms":900"#) && js.contains(r#""summary":"Fix spacing""#)
+        assert !js.contains("ocr:7")
+        assert cht_before(js, "r.mp4", "plain.mp4") && cht_before(js, "plain.mp4", "s.png") && cht_before(js, "s.png", "n1.hex")
+        assert ch_used_bytes(inp) == 100
+
+        inp.include_ocr = true
+        let with_ocr = ch_format_items_json(inp)
+        let _ = std.json.decode<std.json.Value>(with_ocr)?
+        assert with_ocr.starts_with("[{\"id\":\"ocr:7\",\"kind\":\"ocr\",\"name\":\"OCR 2026-01-01 01.02.03\",\"path\":\"\",\"preview\":\"\",\"at_ms\":${CHT_EPOCH + 3_723_000},\"size_bytes\":7,\"duration_ms\":0,\"private\":true,\"pinned\":false,\"sidecar\":false,\"conflict\":true,\"summary\":\"\",\"ocr\":\"scanned\",\"ocr_state\":1}")
+        assert ch_used_bytes(inp) == 107
+        let undated = CaptureOcrItem { id: 9, created_ms: 0, text: "t", clipboard_conflict: false }
+        assert ch_ocr_item_name(undated, 0) == "OCR #9"
+
+        // Stale cache entries are ignored; an in-flight job reports state 2.
+        inp.ocr_cache = [cht_entry("/x/s.png", 99, "stale")]
+        assert ch_format_items_json(inp).contains(r#""summary":"","ocr":"","ocr_state":0}"#)
+        assert !ch_format_items_json(inp).contains("stale")
+        inp.extracting = "/x/s.png"
+        assert ch_format_items_json(inp).contains(r#""ocr":"","ocr_state":2"#)
+        inp.extracting = ""
+        inp.ocr_mem = [cht_entry("/x/s.png", 100, "")]
+        assert ch_format_items_json(inp).contains(r#""ocr":"","ocr_state":1"#)
+
+        inp.hidden_path = "/x/s.png"
+        inp.hidden_ocr_id = 7
+        let hidden = ch_format_items_json(inp)
+        assert !hidden.contains("/x/s.png") && !hidden.contains("ocr:7")
+    }
+}
+
+test "history bridge: setting and OCR key parsing" {
+    assert ch_parse_setting("history_enabled=true") == .Some(("capture_history_enabled", "1"))
+    assert ch_parse_setting("history_days=30") == .Some(("capture_history_days", "30"))
+    assert ch_parse_setting("confirm_delete=false") == .Some(("confirm_quick_access_delete", "0"))
+    assert ch_parse_setting("default_rail=0") == .Some(("capture_history_show_rail", "0"))
+    assert ch_parse_setting("default_inspector=true") == .Some(("capture_history_show_inspector", "1"))
+    assert ch_parse_setting(" remember_panes = false ") == .Some(("capture_history_remember_panes", "0"))
+    assert ch_parse_setting("save_ocr_captures=true") == .Some(("capture_history_save_ocr", "1"))
+    assert ch_parse_setting("ocr_mode=indexed") == .Some(("capture_history_ocr_mode", "indexed"))
+    assert ch_parse_setting("ocr_mode=1") == .Some(("capture_history_ocr_mode", "on_demand"))
+    assert ch_parse_setting("ocr_mode=on-demand") == .Some(("capture_history_ocr_mode", "on_demand"))
+    assert ch_parse_setting("screenshots.history_save_ocr=on") == .Some(("capture_history_save_ocr", "1"))
+    for bad in ["", "history_enabled", "=true", "history_days=14", "ocr_mode=always", "confirm_delete=maybe", "nope=1", "screenshots.folder=/x/y", "capture_enabled=0"] {
+        assert ch_parse_setting(bad) is .None
+    }
+    assert ch_parse_ocr_key(ch_ocr_item_key(42)) == .Some(42i64)
+    for bad in ["ocr:", "ocr:0", "ocr:-1", "ocr:1x", "/x/ocr:1", "ocr:99999999999999999999"] {
+        assert ch_parse_ocr_key(bad) is .None
+    }
+}
+
+test "history bridge: window settings default, round-trip, and registry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let s = load_capture_settings(mut db)
+        assert s.history_show_rail && !s.history_show_inspector && s.history_remember_panes
+        assert !s.history_save_ocr && s.history_ocr_mode == CaptureOcrMode.OnDemand
+        s.history_show_rail = false
+        s.history_show_inspector = true
+        s.history_remember_panes = false
+        s.history_save_ocr = true
+        s.history_ocr_mode = CaptureOcrMode.Indexed
+        save_capture_settings(mut db, s)?
+        let back = load_capture_settings(mut db)
+        assert !back.history_show_rail && back.history_show_inspector && !back.history_remember_panes
+        assert back.history_save_ocr && back.history_ocr_mode == CaptureOcrMode.Indexed
+        assert history_get_setting(mut db, "capture_history_ocr_mode")? == .Some("indexed")
+
+        for k in ["show_rail", "show_inspector", "remember_panes", "save_ocr"] {
+            let key = "screenshots.history_${k}"
+            let want = "capture_history_${k}"
+            assert setting_db_key(key) == want
+            assert validate_setting_kv(key, "true") == .Ok("1")
+            assert validate_setting_kv(want, "maybe") is .Err
+        }
+        assert setting_db_key("screenshots.history_ocr_mode") == "capture_history_ocr_mode"
+        assert validate_setting_kv("screenshots.history_ocr_mode", "OFF") == .Ok("off")
+        assert validate_setting_kv("screenshots.history_ocr_mode", "x") == .Err("expected off|on_demand|indexed")
+        let frag = "{\"lead\":0${capture_format_json_fragment(back, false)}}"
+        let _ = std.json.decode<std.json.Value>(frag)?
+        assert frag.contains(r#""screenshots.history_show_rail":false"#)
+        assert frag.contains(r#""screenshots.history_show_inspector":true"#)
+        assert frag.contains(r#""screenshots.history_remember_panes":false"#)
+        assert frag.contains(r#""screenshots.history_save_ocr":true"#)
+        assert frag.contains(r#""screenshots.history_ocr_mode":"indexed""#)
+    }
+}
+
+test "history bridge: config flags, live settings, guard, and wait clamp" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ch-cfg-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings = CaptureSettings {}
+        app.settings.labs.confirm_quick_access_delete = false
+        app.history.theme_mode = ThemeMode.System
+        assert !open_native_capture_history(mut app, mut db, 1_000)
+        assert !app.capture.history_bridge.open
+        assert ch_build_config_flags(app) == (4u64 | 16u64 | 64u64)
+
+        app.capture.settings.history_enabled = true
+        app.settings.labs.confirm_quick_access_delete = true
+        app.capture.settings.history_show_inspector = true
+        app.capture.settings.history_save_ocr = true
+        app.capture.settings.history_ocr_mode = CaptureOcrMode.Indexed
+        app.history.theme_mode = ThemeMode.Dark
+        assert ch_build_config_flags(app) == (63u64 | 128u64 | 512u64)
+        app.capture.history_bridge.ocr_job_id = 5
+        app.capture.history_bridge.ocr_job_bg = true
+        app.history.theme_mode = ThemeMode.Light
+        assert ch_build_config_flags(app) == (63u64 | 128u64 | 256u64 | 1024u64)
+        assert ch_wait_clamp_ms(app.capture.history_bridge, 1_000, 0) == 50
+        ch_clear_ocr_job(mut app.capture.history_bridge)
+        assert ch_wait_clamp_ms(app.capture.history_bridge, 1_000, 0) == 1_000
+        app.capture.history_bridge.send.send_tok = 3
+        assert ch_wait_clamp_ms(app.capture.history_bridge, 1_000, 0) == 50
+        assert ch_wait_clamp_ms(app.capture.history_bridge, 16, 0) == 16
+        app.capture.history_bridge.pending_ocr_del = .Some(PendingOcrRemoval { id: 1, name: "n", due_ms: 1_020 })
+        assert ch_wait_clamp_ms(app.capture.history_bridge, 1_000, 1_000) == 20
+        assert ch_wait_clamp_ms(app.capture.history_bridge, 1_000, 2_000) == 0
+        app.capture.history_bridge = CaptureHistoryBridge {}
+
+        // Exercise the settings path with history off so no real Trash sweep runs.
+        app.capture.settings.history_enabled = false
+        assert ch_apply_setting(mut app, mut db, "default_rail=false", 1_000)
+        assert ch_apply_setting(mut app, mut db, "ocr_mode=off", 1_000)
+        assert ch_apply_setting(mut app, mut db, "confirm_delete=false", 1_000)
+        assert !ch_apply_setting(mut app, mut db, "ocr_mode=nope", 1_000)
+        assert !app.capture.settings.history_show_rail && !app.history.captures.settings_data.cfg.history_show_rail
+        let (labs, _) = load_labs_settings(mut db)
+        assert !app.settings.labs.confirm_quick_access_delete && !labs.confirm_quick_access_delete
+        assert load_capture_settings(mut db).history_ocr_mode == CaptureOcrMode.Off
+        assert capture_get_setting(app, "screenshots.history_show_rail") == .Some("0")
+        assert capture_get_setting(app, "screenshots.history_ocr_mode") == .Some("off")
+        assert app.capture.history_bridge.dirty
+    }
+}
+
+test "history bridge: live OCR is queued only when opted in, including conflicts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ch-live-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let io = OcrIo { in_memory: true, change_count: 5 }
+
+        cap_ocr_finish_with(mut app, OCR_STATUS_OK, "skipped", 5, 1_000, mut io)
+        cap_ocr_finish_with(mut app, OCR_STATUS_OK, "skipped too", 1, 1_000, mut io)
+        assert app.capture.ocr.pending_history.is_empty()
+
+        app.capture.settings.history_save_ocr = true
+        cap_ocr_finish_with(mut app, OCR_STATUS_NO_TEXT, "", 6, 1_000, mut io)
+        cap_ocr_finish_with(mut app, OCR_STATUS_OK, "", 6, 1_000, mut io)
+        cap_ocr_finish_with(mut app, OCR_STATUS_VISION_FAILED, "x", 6, 1_000, mut io)
+        assert app.capture.ocr.pending_history.is_empty()
+
+        cap_ocr_finish_with(mut app, OCR_STATUS_OK, "saved", 6, 2_000, mut io)
+        cap_ocr_finish_with(mut app, OCR_STATUS_TRUNCATED, "rescued", 1, 3_000, mut io)
+        let q = app.capture.ocr.pending_history.clone()
+        assert q.len() == 2
+        assert q[0].text == "saved" && q[0].created_ms == 2_000 && !q[0].conflict
+        assert q[1].text == "rescued" && q[1].created_ms == 3_000 && q[1].conflict
+
+        // Drains while the window is closed.
+        ch_maintain(mut app, mut db, 4_000)
+        assert app.capture.ocr.pending_history.is_empty() && app.capture.history_bridge.dirty
+        let items = cap_ocr_items_list(mut db, 10)
+        assert items.len() == 2 && items[0].text == "rescued" && items[0].clipboard_conflict
+
+        for _ in 0..20u64 { ocr_queue_history(mut app.capture.ocr, "n", 5, false) }
+        ocr_queue_history(mut app.capture.ocr, "last", 6, false)
+        assert app.capture.ocr.pending_history.len() == 16
+        assert app.capture.ocr.pending_history[15].text == "last"
+    }
+}
+
+test "history bridge: deferred removal, sweep, and cache clearing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ch-del-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.base_dir = "${tmp.path()}/app"
+        app.capture.settings.history_save_ocr = true
+        app.capture.settings.history_days = 1
+        app.capture.settings.history_ocr_mode = CaptureOcrMode.Indexed
+        let now = CHT_EPOCH
+        let a = cap_ocr_item_insert(mut db, now - 100, "a", false)
+        let b = cap_ocr_item_insert(mut db, now - 50, "b", false)
+        let old = cap_ocr_item_insert(mut db, now - 2 * CAP_HISTORY_DAY_MS, "old", false)
+        ch_maintain(mut app, mut db, now)
+        assert cap_ocr_item_get(mut db, old) is .None
+
+        ch_delete(mut app, mut db, ch_ocr_item_key(a), now)
+        assert !app.capture.history_bridge.last_undo_key.is_empty()
+        assert ch_find_ocr(app.capture.history_bridge, mut db, ch_ocr_item_key(a), true) is .None
+        ch_maintain(mut app, mut db, now + 8_999)
+        assert cht_item_text(mut db, a) == "a"
+        // A second delete commits the first.
+        ch_delete(mut app, mut db, ch_ocr_item_key(b), now + 8_999)
+        assert cap_ocr_item_get(mut db, a) is .None
+        ch_maintain(mut app, mut db, now + 17_999)
+        assert cap_ocr_item_get(mut db, b) is .None
+        ch_sync_undo(mut app, now + 17_999, false)
+        assert app.capture.history_bridge.last_undo_key.is_empty()
+
+        // The cache entry outlives the Undo window and goes once the file is gone.
+        let sdir = capture_default_dir(app.capture.base_dir, .Screenshot)
+        std.sys.Fs.make_dir_all(sdir)?
+        let f = "${sdir}/one.png"
+        std.sys.write_text(f, "1")?
+        app.history.captures.rows = [cht_row(.Screenshot, f, 10)]
+        app.history.captures.needs_refresh = false
+        assert cap_ocr_cache_upsert(mut db, f, 10, 100, "one", 10)
+        ch_delete(mut app, mut db, f, now)
+        assert app.capture.history_bridge.pending_file_del_path == f
+        ch_maintain(mut app, mut db, now + 1)
+        assert cht_cache_text(mut db, f) == "one"
+        captures_undo_trash(mut app)
+        ch_maintain(mut app, mut db, now + 2)
+        assert cht_cache_text(mut db, f) == "one"
+        ch_delete(mut app, mut db, f, now + 3)
+        // Removing the file directly keeps the user's Trash out of this test.
+        std.sys.Fs.remove(f)?
+        ch_flush_removals(mut app, mut db)
+        assert cap_ocr_cache_get(mut db, f) is .None
+
+        let c = cap_ocr_item_insert(mut db, now, "c", false)
+        assert cap_ocr_cache_upsert(mut db, "/x/z.png", 1, 1, "z", 1)
+        app.capture.history_bridge.clear_cache_pending = true
+        ch_maintain(mut app, mut db, now + 4)
+        assert cap_ocr_cache_list(mut db).is_empty() && !app.capture.history_bridge.clear_cache_pending
+        assert cht_item_text(mut db, c) == "c"
+
+        ch_delete(mut app, mut db, ch_ocr_item_key(c), now + 5)
+        flush_and_close_native_capture_history(mut app, mut db)
+        assert cap_ocr_item_get(mut db, c) is .None
+    }
+}
+
+test "history bridge: OCR results storage and indexer selection" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let br = CaptureHistoryBridge { open: true }
+        let cs = CapturesUiState {}
+        cs.rows = [cht_row(.Recording, "/x/r.mp4", 500), cht_row(.Screenshot, "/x/new.png", 300), cht_row(.Screenshot, "/x/old.png", 100)]
+        assert ch_next_index_row(br, cs, []) == .Some(1u64)
+
+        br.ocr_job_id = 1
+        br.ocr_job_path = "/x/new.png"
+        br.ocr_job_mtime = 300
+        br.ocr_job_size = 100
+        assert ch_store_ocr(mut br, mut db, OCR_STATUS_OK, "mem", 1) == (true, "mem")
+        assert br.ocr_job_id == 0 && br.ocr_mem.len() == 1 && cap_ocr_cache_list(mut db).is_empty()
+        assert ch_lookup_ocr(br, mut db, cs.rows[1]) == .Some("mem")
+
+        br.ocr_job_id = 2
+        br.ocr_job_path = "/x/new.png"
+        br.ocr_job_mtime = 300
+        br.ocr_job_size = 100
+        br.ocr_job_persist = true
+        assert ch_store_ocr(mut br, mut db, OCR_STATUS_NO_TEXT, "", 1) == (true, "")
+        assert br.ocr_mem.is_empty() && cht_cache_text(mut db, "/x/new.png") == ""
+        let cache = cap_ocr_cache_list(mut db)
+        assert ch_next_index_row(br, cs, cache.view_of()) == .Some(2u64)
+
+        br.ocr_job_id = 3
+        br.ocr_job_path = "/x/old.png"
+        assert !ch_store_ocr(mut br, mut db, OCR_STATUS_TIMED_OUT, "", 1).0
+        assert ch_next_index_row(br, cs, cache.view_of()) is .None
+
+        assert ch_join_note(" look ", "body") == "look\n\nbody" && ch_join_note("", "body") == "body"
+    }
+}

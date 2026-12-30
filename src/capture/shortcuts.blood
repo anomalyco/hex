@@ -204,10 +204,15 @@ priv fn trigger_live_capture_direct_with(
     cap_shoot_still_with(mut app, shot, now_ms, mut picker)
 }
 
-/// Opens or focuses the companion window on the Captures history list (not the Settings sub-pane).
+/// Opens or focuses the native Capture History window on macOS, falling back to the companion
+/// window on the Captures history list (not the Settings sub-pane).
 priv fn open_live_capture_history(mut app: LiveRuntime, mut db: bsqlite.Database)
     needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
+    if std.os.macos() {
+        let now_ms = app.capture.last_now_ms
+        if open_native_capture_history(mut app, mut db, now_ms) { return }
+    }
     if app.history.captures.settings_open {
         app.history.captures.settings_open = false
         cancel_hidden_hotkey_recording(mut app)

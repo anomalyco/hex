@@ -1,0 +1,84 @@
+/// Thin host wrappers for the native Capture History browser bridge and image OCR.
+namespace hex
+
+priv const CH_CFG_HISTORY_ENABLED: u64 = 1
+priv const CH_CFG_CONFIRM_DELETE: u64 = 2
+priv const CH_CFG_DEFAULT_RAIL: u64 = 4
+priv const CH_CFG_DEFAULT_INSPECTOR: u64 = 8
+priv const CH_CFG_REMEMBER_PANES: u64 = 16
+priv const CH_CFG_SAVE_OCR_CAPTURES: u64 = 32
+priv const CH_CFG_OCR_MODE_SHIFT: u64 = 6
+priv const CH_CFG_OCR_MODE_MASK: u64 = 192
+priv const CH_CFG_OCR_INDEXING: u64 = 256
+priv const CH_CFG_THEME_SHIFT: u64 = 9
+priv const CH_CFG_THEME_MASK: u64 = 1536
+
+priv const CH_STATE_TOAST: u64 = 1
+priv const CH_STATE_UNDO: u64 = 2
+priv const CH_STATE_SESSIONS: u64 = 3
+priv const CH_STATE_SEND: u64 = 4
+priv const CH_STATE_COPIED: u64 = 5
+priv const CH_STATE_OCR_RESULT: u64 = 6
+priv const CH_STATE_EXPORT_DIR: u64 = 7
+
+priv const CH_EVT_NONE: u64 = 0
+priv const CH_EVT_CLOSED: u64 = 1
+priv const CH_EVT_REFRESH: u64 = 2
+priv const CH_EVT_COPY: u64 = 3
+priv const CH_EVT_COPY_OCR: u64 = 4
+priv const CH_EVT_EXTRACT_OCR: u64 = 5
+priv const CH_EVT_OPEN_EDIT: u64 = 6
+priv const CH_EVT_PIN: u64 = 7
+priv const CH_EVT_REVEAL: u64 = 8
+priv const CH_EVT_SAVE_AS: u64 = 9
+priv const CH_EVT_DELETE: u64 = 10
+priv const CH_EVT_UNDO: u64 = 11
+priv const CH_EVT_DISMISS_UNDO: u64 = 12
+priv const CH_EVT_SET_SETTING: u64 = 13
+priv const CH_EVT_TRIGGER_CAPTURE: u64 = 14
+priv const CH_EVT_REQUEST_SESSIONS: u64 = 15
+priv const CH_EVT_SEND_SESSION: u64 = 16
+priv const CH_EVT_OPEN_COMP_SETTINGS: u64 = 17
+
+priv fn host_image_ocr_start(path: str) -> u64 needs { hex_host.PasteHost } {
+    if path.is_empty() { return 0 }
+    let pb = std.bytes.of_str(path)
+    hex_host.PasteHost.image_ocr_start(pb.view_of())
+}
+
+priv fn host_capture_history_open() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.capture_history_open() != 0
+}
+
+priv fn host_capture_history_is_open() -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.capture_history_is_open() != 0
+}
+
+priv fn host_capture_history_close() needs { hex_host.StatusHost } {
+    hex_host.StatusHost.capture_history_close()
+}
+
+priv fn host_capture_history_set_config(flags: u64, retention_days: u64, used_bytes: u64, cap_bytes: u64) -> bool needs { hex_host.StatusHost } {
+    hex_host.StatusHost.capture_history_set_config(flags, retention_days, used_bytes, cap_bytes) != 0
+}
+
+priv fn host_capture_history_set_items(json: str) -> bool needs { hex_host.StatusHost } {
+    let jb = std.bytes.of_str(json)
+    hex_host.StatusHost.capture_history_set_items(jb.view_of()) != 0
+}
+
+priv fn host_capture_history_set_state(kind: u64, code: u64, payload: str) -> bool needs { hex_host.StatusHost } {
+    let pb = std.bytes.of_str(payload)
+    hex_host.StatusHost.capture_history_set_state(kind, code, pb.view_of()) != 0
+}
+
+priv fn host_capture_history_poll() -> (u64, str) needs { hex_host.StatusHost } {
+    provide { Arena } {
+        let act: [u64] = std.slice.new<u64>(1, 0u64)
+        let buf: [u8] = std.slice.new<u8>(16_384, 0u8)
+        let raw_n = hex_host.StatusHost.capture_history_poll(mut act, mut buf)
+        let n = if raw_n > buf.len() { buf.len() } else { raw_n }
+        if act[0] == 0 { return (0u64, "") }
+        (act[0], hex_host.slice_to_str_exact(buf, n) ?? "")
+    }
+}

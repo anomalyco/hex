@@ -13,6 +13,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreML/CoreML.h>
 #import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 #import <Vision/Vision.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
@@ -414,16 +415,14 @@ uint64_t hex_mac_screen_ocr_prewarm(void) {
     return 1u;
 }
 
-uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid,
-                                  double x, double y, double w, double h) {
-    uint64_t mode = (w > 0.0 && h > 0.0) ? 2u : 0u;
+// Claims the single OCR slot shared by screen and file jobs. Returns 0 when busy.
+// File OCR passes a lower `max_in_flight` so one worker stays reserved for live screen OCR
+// while a cancelled file job is still finishing inside Vision.
+static uint64_t hex_ocr_claim_slot(uint32_t max_in_flight, uint64_t *deadline_out, bool *cold_out) {
     uint64_t now = hex_mac_now_ns();
-
     pthread_mutex_lock(&g_ocr_mu);
-    if (!hex_ocr_can_start_locked()) {
+    if (!hex_ocr_can_start_locked() || g_ocr.in_flight >= max_in_flight) {
         pthread_mutex_unlock(&g_ocr_mu);
-        hex_mac_picker_discard_frozen_images();
-        fprintf(stderr, "[blood-hex] ocr: WARN request refused (busy)\n");
         return 0u;
     }
     if (g_ocr.active_id != 0) hex_ocr_clear_slot_locked();
@@ -439,6 +438,63 @@ uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid,
     g_ocr.status = HEX_OCR_STATUS_PENDING;
     g_ocr.in_flight++;
     pthread_mutex_unlock(&g_ocr_mu);
+    *deadline_out = deadline_ns;
+    *cold_out = cold;
+    return job_id;
+}
+
+// Worker tail shared by screen and file jobs: waits for prewarm, recognizes `image` if the job
+// is still live, releases `image`, and finishes the job.
+static void hex_ocr_run_image_job(uint64_t job_id, uint64_t deadline_ns, bool cold, CGImageRef image) {
+    uint64_t st = HEX_OCR_STATUS_CANCELLED;
+    NSData *utf8 = nil;
+
+    hex_ocr_wait_prewarm(job_id, deadline_ns);
+    pthread_mutex_lock(&g_ocr_mu);
+    bool still_active = (g_ocr.active_id == job_id) && (hex_mac_now_ns() < deadline_ns);
+    pthread_mutex_unlock(&g_ocr_mu);
+
+    if (still_active) {
+        int32_t fallback = 0;
+        NSString *err_summary = nil;
+        NSString *text = hex_ocr_recognize_image(image, &fallback, &err_summary);
+        if (![err_summary isEqualToString:@"invalid-image"]) {
+            pthread_mutex_lock(&g_ocr_mu);
+            hex_ocr_gate_mark_finished(&g_ocr.gate);
+            pthread_mutex_unlock(&g_ocr_mu);
+        }
+        if (!text) {
+            fprintf(stderr, "[blood-hex] ocr: WARN Vision OCR failed cold=%d error=%s\n",
+                    cold ? 1 : 0, err_summary.UTF8String ?: "unknown");
+            st = HEX_OCR_STATUS_VISION_FAILED;
+        } else {
+            if (fallback != 0) {
+                fprintf(stderr, "[blood-hex] ocr: WARN Vision OCR recovered fallback=%s error=%s\n",
+                        hex_ocr_fallback_name(fallback), err_summary.UTF8String ?: "unknown");
+            }
+            if (text.length > 0) {
+                utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+                st = (utf8.length > 0) ? HEX_OCR_STATUS_OK : HEX_OCR_STATUS_NO_TEXT;
+            } else {
+                st = HEX_OCR_STATUS_NO_TEXT;
+            }
+        }
+    }
+    CFRelease(image);
+    hex_ocr_finish_job(job_id, st, utf8);
+}
+
+uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid,
+                                  double x, double y, double w, double h) {
+    uint64_t mode = (w > 0.0 && h > 0.0) ? 2u : 0u;
+    uint64_t deadline_ns = 0;
+    bool cold = false;
+    uint64_t job_id = hex_ocr_claim_slot(HEX_OCR_MAX_WORKERS, &deadline_ns, &cold);
+    if (job_id == 0u) {
+        hex_mac_picker_discard_frozen_images();
+        fprintf(stderr, "[blood-hex] ocr: WARN request refused (busy)\n");
+        return 0u;
+    }
 
     // Take any staged frozen picker snapshot immediately (fast mutex swap) before it expires.
     CGImageRef frozen = NULL;
@@ -453,7 +509,6 @@ uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid,
         @autoreleasepool {
             CGImageRef image = frozen;
             uint64_t st = HEX_OCR_STATUS_NO_TEXT;
-            NSData *utf8 = nil;
 
             if (!image) {
                 if (!CGPreflightScreenCaptureAccess()) {
@@ -467,46 +522,55 @@ uint64_t hex_mac_screen_ocr_start(uint64_t display_or_wid,
             }
 
             if (image) {
-                hex_ocr_wait_prewarm(job_id, deadline_ns);
-                bool still_active = false;
-                pthread_mutex_lock(&g_ocr_mu);
-                still_active = (g_ocr.active_id == job_id) && (hex_mac_now_ns() < deadline_ns);
-                pthread_mutex_unlock(&g_ocr_mu);
-
-                if (still_active) {
-                    int32_t fallback = 0;
-                    NSString *err_summary = nil;
-                    NSString *text = hex_ocr_recognize_image(image, &fallback, &err_summary);
-                    if (![err_summary isEqualToString:@"invalid-image"]) {
-                        pthread_mutex_lock(&g_ocr_mu);
-                        hex_ocr_gate_mark_finished(&g_ocr.gate);
-                        pthread_mutex_unlock(&g_ocr_mu);
-                    }
-                    if (!text) {
-                        fprintf(stderr, "[blood-hex] ocr: WARN Vision OCR failed cold=%d error=%s\n",
-                                cold ? 1 : 0, err_summary.UTF8String ?: "unknown");
-                        st = HEX_OCR_STATUS_VISION_FAILED;
-                    } else {
-                        if (fallback != 0) {
-                            fprintf(stderr, "[blood-hex] ocr: WARN Vision OCR recovered fallback=%s error=%s\n",
-                                    hex_ocr_fallback_name(fallback), err_summary.UTF8String ?: "unknown");
-                        }
-                        if (text.length > 0) {
-                            utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
-                            st = (utf8.length > 0) ? HEX_OCR_STATUS_OK : HEX_OCR_STATUS_NO_TEXT;
-                        } else {
-                            st = HEX_OCR_STATUS_NO_TEXT;
-                        }
-                    }
-                } else {
-                    st = HEX_OCR_STATUS_CANCELLED;
-                }
-                CGImageRelease(image);
-            } else if (st == HEX_OCR_STATUS_CAPTURE_FAILED) {
+                hex_ocr_run_image_job(job_id, deadline_ns, cold, image);
+                return;
+            }
+            if (st == HEX_OCR_STATUS_CAPTURE_FAILED) {
                 fprintf(stderr, "[blood-hex] ocr: WARN screen capture failed for OCR\n");
             }
+            hex_ocr_finish_job(job_id, st, nil);
+        }
+    });
+    return job_id;
+}
 
-            hex_ocr_finish_job(job_id, st, utf8);
+// Decodes the first frame of an image file. Returns an owned CGImageRef (+1) or NULL.
+static CGImageRef hex_ocr_load_image_file(NSString *path) CF_RETURNS_RETAINED {
+    NSURL *url = [NSURL fileURLWithPath:path isDirectory:NO];
+    if (!url) return NULL;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+    if (!src) return NULL;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    return image;
+}
+
+// Async OCR of an existing image file, using the same slot as screen OCR.
+// Needs no Screen Recording permission and never touches staged picker snapshots.
+uint64_t hex_mac_image_ocr_start(const uint8_t *path, uint64_t path_len) {
+    if (!path || path_len == 0 || path_len > 4096u) return 0u;
+    if (memchr(path, 0, (size_t)path_len) != NULL) return 0u;
+
+    NSString *file = [[NSString alloc] initWithBytes:path
+                                              length:(NSUInteger)path_len
+                                            encoding:NSUTF8StringEncoding];
+    // nil for invalid UTF-8; empty when the input is only a stripped byte order mark.
+    if (file.length == 0) return 0u;
+
+    uint64_t deadline_ns = 0;
+    bool cold = false;
+    uint32_t file_cap = HEX_OCR_MAX_WORKERS > 1u ? HEX_OCR_MAX_WORKERS - 1u : 1u;
+    uint64_t job_id = hex_ocr_claim_slot(file_cap, &deadline_ns, &cold);
+    if (job_id == 0u) return 0u;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            CGImageRef image = hex_ocr_load_image_file(file);
+            if (!image) {
+                hex_ocr_finish_job(job_id, HEX_OCR_STATUS_CAPTURE_FAILED, nil);
+                return;
+            }
+            hex_ocr_run_image_job(job_id, deadline_ns, cold, image);
         }
     });
     return job_id;

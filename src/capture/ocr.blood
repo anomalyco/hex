@@ -71,6 +71,15 @@ priv fn ocr_timeout_ms(cold: bool) -> u64 {
     if cold { OCR_COLD_TIMEOUT_MS } else { OCR_WARM_TIMEOUT_MS }
 }
 
+priv const OCR_PENDING_HISTORY_MAX: u64 = 16
+
+/// Opt-in text-only OCR capture waiting for the history bridge to persist it.
+priv struct PendingOcrCapture {
+    text: str
+    created_ms: u64
+    conflict: bool
+}
+
 priv struct LiveOcrState {
     active_job_id: u64 = 0
     baseline_cc: i64 = 0
@@ -85,6 +94,15 @@ priv struct LiveOcrState {
     prewarm_started: bool = false
     prewarm_next_ms: u64 = 0
     busy_cue_pending: bool = false
+    pending_history: Vec<PendingOcrCapture> = []
+}
+
+/// Queues a finished scan for history, dropping the oldest entry once the queue is full.
+priv fn ocr_queue_history(mut st: LiveOcrState, text: str, created_ms: u64, conflict: bool) {
+    if st.pending_history.len() >= OCR_PENDING_HISTORY_MAX {
+        let _ = (try st.pending_history.remove(0)).is_ok()
+    }
+    st.pending_history.push(PendingOcrCapture { text: cap_ocr_cap_text(text), created_ms, conflict })
 }
 
 priv fn ocr_take_busy_cue(mut st: LiveOcrState) -> bool {
@@ -200,6 +218,9 @@ priv fn cap_ocr_finish_with(
     let keys = ocr_hotkey_label_for(app.capture.settings.text_hotkey, KeycapPlatform.current())
     if (ocr_st == OCR_STATUS_OK || ocr_st == OCR_STATUS_TRUNCATED) && text.len() > 0 {
         let cur_cc = ocr_io_change_count(io)
+        if app.capture.settings.history_save_ocr {
+            ocr_queue_history(mut app.capture.ocr, text, now_ms, cur_cc != baseline_cc)
+        }
         if cur_cc != baseline_cc {
             app.capture.ocr.recovery_text = text.clone()
             app.capture.ocr.recovery_until_ms = now_ms + OCR_RECOVERY_TTL_MS
@@ -276,6 +297,10 @@ priv fn cap_ocr_begin_with(
 ) -> bool needs { hex_host.PasteHost, hex_host.StatusHost } {
     app.capture.ocr.clear_recovery()
     if !app.capture.settings.enabled || app.quit_requested { return false }
+    // Live `Copy Text (OCR)` always preempts the history window's OCR job.
+    if app.capture.history_bridge.ocr_job_id != 0 && !io.in_memory {
+        ch_preempt_ocr_job(mut app.capture.history_bridge)
+    }
     let async_on = if io.in_memory { io.async_supported } else { std.os.macos() }
     let baseline_cc = ocr_io_change_count(io)
     if !async_on {

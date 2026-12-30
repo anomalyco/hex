@@ -338,6 +338,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         close_live_annotate(mut app.annot)
         cap_ocr_close(mut app.capture)
         let _ = captures_flush_pending_removal(mut app)
+        flush_and_close_native_capture_history(mut app, mut db)
         close_live_capture(mut app.capture)
         close_live_meetings(mut app.meetings, host_epoch_ms().to_u64())
     }
@@ -468,6 +469,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             if (cap_vis && app.history.captures.thumbs_pending) || app.history.captures.pending_removal is .Some {
                 wait_ms = captures_wait_clamp_ms(app.history.captures, cap_vis, wait_ms, host_epoch_ms().to_u64())
             }
+            wait_ms = ch_wait_clamp_ms(app.capture.history_bridge, wait_ms, host_epoch_ms().to_u64())
             let pause_dl = app.settings.pause.next_deadline_ns()
             if pause_dl is .Some {
                 wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, pause_dl)
@@ -652,6 +654,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         if cap_take_delivery_error_cue(mut app.capture) { let _ = app.settings.sfx.play(.Error) }
         step_blood_shot_editor(mut app, cap_now_ms)
         step_native_shot_editor(mut app, cap_now_ms)
+        step_native_capture_history(mut app, mut db, cap_now_ms)
         step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
         step_model_downloads(mut app)
         step_live_drop_transcribe(mut app, now_ns)
