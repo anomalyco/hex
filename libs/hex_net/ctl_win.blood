@@ -452,11 +452,11 @@ priv fn ctl_win_auth_server(mut s: CtlServer) -> CtlWinAuthStep {
     step
 }
 
-/// Stateless Windows client implementation of `Ctl.send`.
+/// Stateless Windows client implementation of `Ctl.send` and `Ctl.request`.
 /// Reads the endpoint file without following symlinks, checks PID liveness to avoid dialing a
 /// recycled ephemeral port, sends `AUTH <token>\n` + `cmd` in one buffer (avoiding Nagle/delayed
-/// ACK stalls), wipes the wire buffer, and waits for at least one reply byte.
-priv fn ctl_win_send(path: str, cmd: [u8], deadline_ns: u64) -> CtlSendStatus
+/// ACK stalls), wipes the wire buffer, and reads the reply.
+priv fn ctl_win_request(path: str, cmd: [u8], max_reply: u64, stop_on_first: bool, deadline_ns: u64) -> CtlReply
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Process }
 {
     let ep_opt = ctl_win_read_endpoint(path)
@@ -505,18 +505,5 @@ priv fn ctl_win_send(path: str, cmd: [u8], deadline_ns: u64) -> CtlSendStatus
     if !sent {
         return .NoReply
     }
-    let buf = std.bytes.Bytes.with_capacity(256)
-    let got = recv_some_until(
-        mut p,
-        mut evs,
-        fd,
-        IO_TOKEN_RAW,
-        mut buf,
-        256,
-        deadline_ns,
-        CTL_MAX_POLL_SLICE_NS,
-        false,
-        no_stop,
-    )
-    if got is .Bytes { .Replied } else { .NoReply }
+    ctl_recv_reply_until(mut p, mut evs, fd, max_reply, stop_on_first, deadline_ns, no_stop)
 }

@@ -1,0 +1,251 @@
+/// Hex 3-compatible control CLI subcommands (`dictation toggle`, `meetings record|stop|copy-last`).
+/// Each command sends a single newline-terminated request to the running app's control socket
+/// without starting the GUI, initializing ASR logging, or creating state directories.
+namespace hex
+
+/// Bounded wait for a control-socket reply (10 s covers opening/stopping a meeting audio tap).
+priv const CLI_COMPAT_TIMEOUT_MS: u64 = 10_000
+
+/// Maximum control-socket reply bytes read by a compat CLI invocation (16 KiB).
+priv const CLI_COMPAT_MAX_REPLY: u64 = 16_384
+
+/// Maximum sanitized meeting title length in bytes (stays comfortably inside the 4096-byte ctl line cap).
+priv const CLI_COMPAT_MAX_TITLE_BYTES: u64 = 4_000
+
+@derive(Eq, Show)
+priv enum CompatAction {
+    DictationToggle
+    MeetingRecord { title: Option<str> }
+    MeetingStop
+    MeetingCopyLast
+}
+
+@derive(Eq, Show)
+priv struct CompatCommand {
+    action: CompatAction
+    sock_path: Option<str> = Option<str>.None
+    json: bool = false
+}
+
+@derive(Eq, Show)
+priv struct CompatOutcome {
+    exit_code: u8
+    stdout: str
+    stderr: str
+}
+
+/// Strips ASCII control characters from a user-supplied meeting title so `\r`, `\n`, and `\0`
+/// can never inject a second command into the newline-delimited control-socket protocol.
+/// Replaces `\r`, `\n`, and `\t` with spaces, drops other ASCII control bytes (`< 0x20` or `0x7f`),
+/// and trims surrounding whitespace. Multi-byte UTF-8 sequences (`>= 0x80`) pass through intact.
+priv fn sanitize_ctl_title(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '\r' || b == '\n' || b == '\t' {
+            out.push_byte(' ')
+        } else if b >= 0x20u8 && b != 0x7fu8 {
+            out.push_byte(b)
+        }
+    }
+    let clean = std.bytes.Bytes.into_str_lossy(move out)
+    clean.trim().clone()
+}
+
+/// True when `sub` is handled by the offline `cmd_meetings_cli` (`--meetings`) dispatcher.
+priv fn is_meetings_offline_subcmd(sub: str) -> bool {
+    sub == "list" || sub == "show" || sub == "search" || sub == "transcribe-tracks"
+        || sub == "import" || sub == "import-hex" || sub == "speaker" || sub == "rename"
+        || sub == "delete" || sub == "prompt" || sub == "mcp"
+}
+
+priv fn parse_compat_socket_value(val: str) -> Result<str, str> {
+    if val.len() == 0 {
+        return .Err("flag --socket requires a non-empty path")
+    }
+    .Ok(val.clone())
+}
+
+/// Parses `hex dictation <subcmd> [--socket PATH] [--json]`.
+priv fn parse_dictation_cli(args: Vec<str>, start: u64, initial_sock: Option<str>) -> Result<CompatCommand, str> {
+    if start >= args.len() {
+        return .Err("usage: hex dictation toggle [--socket PATH] [--json]")
+    }
+    let sub = args[start]
+    if sub != "toggle" {
+        return .Err("unknown dictation subcommand '${sub}' (expected toggle)")
+    }
+    let sock = initial_sock.clone()
+    let json = false
+    let k = start + 1
+    while k < args.len() {
+        let a = args[k]
+        if a == "--json" {
+            json = true
+        } else if a == "--socket" {
+            let v = need_arg(args, mut k, a)?
+            sock = .Some(parse_compat_socket_value(v)?)
+        } else if a.starts_with("--socket=") {
+            let v = a[9..a.len()].clone()
+            sock = .Some(parse_compat_socket_value(v)?)
+        } else {
+            return .Err("unknown dictation toggle argument '${a}' (expected --socket PATH | --json)")
+        }
+        k += 1
+    }
+    .Ok(CompatCommand { action: .DictationToggle, sock_path: sock, json })
+}
+
+/// Parses `hex meetings <record|stop|copy-last> [options]`.
+priv fn parse_meetings_compat_cli(args: Vec<str>, start: u64, initial_sock: Option<str>) -> Result<CompatCommand, str> {
+    if start >= args.len() {
+        return .Err("usage: hex meetings <record|stop|copy-last|list|show|search|...> [options]")
+    }
+    let sub = args[start]
+    let is_record = sub == "record"
+    if !is_record && sub != "stop" && sub != "copy-last" {
+        return .Err("unknown meetings subcommand '${sub}' (expected record|stop|copy-last|list|show|search|transcribe-tracks|import|import-hex|speaker|rename|delete|prompt|mcp)")
+    }
+    let sock = initial_sock.clone()
+    let json = false
+    let title: Option<str> = .None
+    let k = start + 1
+    while k < args.len() {
+        let a = args[k]
+        if a == "--json" {
+            json = true
+        } else if a == "--socket" {
+            let v = need_arg(args, mut k, a)?
+            sock = .Some(parse_compat_socket_value(v)?)
+        } else if a.starts_with("--socket=") {
+            let v = a[9..a.len()].clone()
+            sock = .Some(parse_compat_socket_value(v)?)
+        } else if is_record && a == "--title" {
+            let raw = need_arg(args, mut k, a)?
+            let clean = sanitize_ctl_title(raw)
+            if clean.len() > CLI_COMPAT_MAX_TITLE_BYTES {
+                return .Err("meeting title is too long (max ${CLI_COMPAT_MAX_TITLE_BYTES} bytes)")
+            }
+            title = if clean.len() > 0 { .Some(clean) } else { .None }
+        } else if is_record && a.starts_with("--title=") {
+            let clean = sanitize_ctl_title(a[8..a.len()])
+            if clean.len() > CLI_COMPAT_MAX_TITLE_BYTES {
+                return .Err("meeting title is too long (max ${CLI_COMPAT_MAX_TITLE_BYTES} bytes)")
+            }
+            title = if clean.len() > 0 { .Some(clean) } else { .None }
+        } else if is_record {
+            return .Err("unknown meetings record argument '${a}' (expected --title TITLE | --socket PATH | --json)")
+        } else {
+            return .Err("unknown meetings ${sub} argument '${a}' (expected --socket PATH | --json)")
+        }
+        k += 1
+    }
+    let action: CompatAction = if is_record {
+        .MeetingRecord { title }
+    } else if sub == "stop" {
+        .MeetingStop
+    } else {
+        .MeetingCopyLast
+    }
+    .Ok(CompatCommand { action, sock_path: sock, json })
+}
+
+/// Encodes a `CompatAction` as one newline-terminated control-socket command line.
+priv fn compat_ctl_line(action: CompatAction) -> str {
+    match action {
+        CompatAction.DictationToggle => "toggle\n"
+        CompatAction.MeetingRecord { title } => match title {
+            .Some(t) => {
+                let clean = sanitize_ctl_title(t)
+                if clean.len() > 0 { "meeting start ${clean}\n" } else { "meeting start\n" }
+            }
+            .None => "meeting start\n"
+        }
+        CompatAction.MeetingStop => "meeting stop\n"
+        CompatAction.MeetingCopyLast => "meeting copy-last\n"
+    }
+}
+
+priv fn format_compat_ok_message(action: CompatAction, body: str) -> str {
+    match action {
+        CompatAction.DictationToggle => {
+            if body == "starting" { "Starting dictation" }
+            else if body == "stopping" { "Stopping dictation" }
+            else if body == "already-active" { "Dictation is already active" }
+            else { body.clone() }
+        }
+        CompatAction.MeetingRecord { .. } => {
+            if body.starts_with("recording id=") {
+                let id = body[13..body.len()].trim()
+                if id.len() > 0 { "Recording meeting (${id})" } else { "Recording meeting" }
+            } else {
+                body.clone()
+            }
+        }
+        CompatAction.MeetingStop => {
+            if body.starts_with("stopped ") {
+                "Stopped recording; transcribing the meeting"
+            } else {
+                body.clone()
+            }
+        }
+        CompatAction.MeetingCopyLast => body.clone()
+    }
+}
+
+priv fn compat_err_outcome(detail: str, json: bool) -> CompatOutcome {
+    if json {
+        CompatOutcome {
+            exit_code: 1u8,
+            stdout: "{\"ok\":false,\"error\":\"${json_escape_str(detail)}\"}",
+            stderr: "",
+        }
+    } else {
+        CompatOutcome {
+            exit_code: 1u8,
+            stdout: "",
+            stderr: "error: ${detail}",
+        }
+    }
+}
+
+/// Maps a control-socket reply to a CLI exit code and output lines.
+priv fn format_compat_outcome(action: CompatAction, reply: HostCtlReply, json: bool) -> CompatOutcome {
+    match reply {
+        HostCtlReply.Unreachable => compat_err_outcome("Hex is not running", json)
+        HostCtlReply.NoReply => compat_err_outcome("Hex did not respond in time", json)
+        HostCtlReply.Replied { text } => {
+            let trimmed = text.trim()
+            if trimmed == "err" || trimmed.starts_with("err ") {
+                let detail = if trimmed.len() > 4 { trimmed[4..trimmed.len()].trim() } else { "command failed" }
+                return compat_err_outcome(detail, json)
+            }
+            if trimmed == "ok" || trimmed.starts_with("ok ") {
+                let body = if trimmed.len() > 3 { trimmed[3..trimmed.len()].trim() } else { "ok" }
+                let msg = format_compat_ok_message(action, body)
+                let out = if json {
+                    "{\"ok\":true,\"message\":\"${json_escape_str(msg)}\",\"reply\":\"${json_escape_str(trimmed)}\"}"
+                } else {
+                    msg
+                }
+                return CompatOutcome { exit_code: 0u8, stdout: out, stderr: "" }
+            }
+            let detail = if trimmed.len() > 0 { "unexpected reply: ${trimmed}" } else { "empty reply from Hex" }
+            compat_err_outcome(detail, json)
+        }
+    }
+}
+
+/// Runs one Hex 3-compatible control CLI subcommand against the running app's control socket.
+priv fn cmd_cli_compat(cmd: CompatCommand, sock_path: str) -> u8 needs { hex_net.Ctl, std.sys.Stdio } {
+    let line = compat_ctl_line(cmd.action)
+    let reply = host_ctl_request(sock_path, line, CLI_COMPAT_MAX_REPLY, CLI_COMPAT_TIMEOUT_MS)
+    let outcome = format_compat_outcome(cmd.action, reply, cmd.json)
+    if outcome.stdout.len() > 0 {
+        println(outcome.stdout)
+    }
+    if outcome.stderr.len() > 0 {
+        eprintln(outcome.stderr)
+    }
+    outcome.exit_code
+}
