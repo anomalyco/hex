@@ -4,6 +4,7 @@
 //! the origin, like CoreGraphics' points on macOS.
 
 pub mod clipboard;
+mod closing;
 pub mod media;
 mod media_decode;
 pub mod media_once;

@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -34,9 +34,9 @@ use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::Interface;
 
+use super::closing::{Closing, keep_process_mta};
 use crate::model::RgbaFrame;
 
 /// How long the one-shot waits for its first frame, which is all this covers:
@@ -97,28 +97,34 @@ pub fn capture_window_once(window: isize, long_edge: u32) -> Result<WindowImage,
     {
         return Err(ShotError::Empty);
     }
+    // The helper thread that asks for this image initializes no apartment of its
+    // own: it runs in the process's, so there is nothing to undo when it exits.
+    keep_process_mta()
+        .map_err(|error| ShotError::Failed(format!("the WinRT apartment: {error}")))?;
     // IsSupported answers before any device or session work, so a Windows
     // session where capture is unavailable reports Unsupported, not a failure.
     match GraphicsCaptureSession::IsSupported() {
         Ok(true) => {}
         Ok(false) | Err(_) => return Err(ShotError::Unsupported),
     }
-    capture(window, long_edge).map_err(|error| ShotError::Failed(format!("{error:#}")))
+    match capture(window, long_edge) {
+        Ok(Some(image)) => Ok(image),
+        Ok(None) => Err(ShotError::TimedOut),
+        Err(error) => Err(ShotError::Failed(format!("{error:#}"))),
+    }
 }
 
 /// A D3D11 device and its WinRT projection: BGRA only, no video support, and
 /// no Media Foundation, because the pixels are scaled on the CPU.
 struct Device {
+    /// First, so the projection closes before the device it wraps is released.
+    winrt: Closing<IDirect3DDevice>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    winrt: IDirect3DDevice,
 }
 
 impl Device {
     fn new() -> Result<Self> {
-        // The helper thread that asks for this image owns its apartment; an
-        // already-initialized MTA reports S_FALSE and is left as it is.
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
         let mut device = None;
         let mut context = None;
         unsafe {
@@ -141,14 +147,18 @@ impl Device {
         let winrt: IDirect3DDevice =
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?;
         Ok(Self {
+            winrt: Closing(winrt),
             device,
             context,
-            winrt,
         })
     }
 }
 
-fn capture(window: isize, long_edge: u32) -> Result<WindowImage> {
+/// None when no frame arrived within FRAME_WAIT.
+///
+/// Each capture object is wrapped as soon as it exists and declared after what
+/// it depends on, so an early return closes them in the right order too.
+fn capture(window: isize, long_edge: u32) -> Result<Option<WindowImage>> {
     let device = Device::new().context("the capture device")?;
     let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
         .context("the capture interop")?;
@@ -157,23 +167,28 @@ fn capture(window: isize, long_edge: u32) -> Result<WindowImage> {
     let size = item.Size().context("the window's size")?;
     ensure!(size.Width > 0 && size.Height > 0, "the window has no area");
 
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &device.winrt,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        2,
-        size,
-    )
-    .context("the frame pool")?;
-    let session = pool
-        .CreateCaptureSession(&item)
-        .context("the capture session")?;
+    let pool = Closing(
+        Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &*device.winrt,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            size,
+        )
+        .context("the frame pool")?,
+    );
+    let session = Closing(
+        pool.CreateCaptureSession(&item)
+            .context("the capture session")?,
+    );
     // The image is context for a dictation, so it carries no pointer; Windows 11
     // can also drop the capture border, which Windows 10 shows for the session.
     let _ = session.SetIsCursorCaptureEnabled(false);
     let _ = session.SetIsBorderRequired(false);
     session.StartCapture().context("starting the capture")?;
 
-    let frame = wait_for_frame(&pool)?;
+    let Some(frame) = wait_for_frame(&pool) else {
+        return Ok(None);
+    };
     let content = frame.ContentSize().context("the frame's size")?;
     let surface = frame.Surface().context("the frame's surface")?;
     let access: IDirect3DDxgiInterfaceAccess = surface.cast()?;
@@ -188,10 +203,14 @@ fn capture(window: isize, long_edge: u32) -> Result<WindowImage> {
         content_area((content.Width, content.Height), (desc.Width, desc.Height))?;
 
     // The pool recycles the frame's texture, so copy it into our own staging
-    // texture, then drop the frame, the session, and the pool before the CPU
-    // reads a byte: nothing can write under the readback.
+    // texture, then let go of the frame's texture and close the frame, the
+    // session, and the pool before the CPU reads a byte: nothing can write
+    // under the readback.
     let staging = staging_texture(&device.device, desc.Width, desc.Height)?;
     unsafe { device.context.CopyResource(&staging, &texture) };
+    drop(texture);
+    drop(access);
+    drop(surface);
     drop(frame);
     drop(session);
     drop(pool);
@@ -229,11 +248,11 @@ fn capture(window: isize, long_edge: u32) -> Result<WindowImage> {
     } else {
         crate::scale::resize(&frame, width, height)
     };
-    Ok(WindowImage {
+    Ok(Some(WindowImage {
         width: image.width,
         height: image.height,
         rgba: image.rgba.to_vec(),
-    })
+    }))
 }
 
 /// A CPU-readable texture the size and format of a capture frame.
@@ -259,16 +278,16 @@ fn staging_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3
     texture.context("no staging texture")
 }
 
-/// The first frame the pool offers, waited for at most FRAME_WAIT.
-fn wait_for_frame(pool: &Direct3D11CaptureFramePool) -> Result<Direct3D11CaptureFrame> {
+/// The first frame the pool offers, or None after FRAME_WAIT without one.
+fn wait_for_frame(pool: &Direct3D11CaptureFramePool) -> Option<Closing<Direct3D11CaptureFrame>> {
     let deadline = Instant::now() + FRAME_WAIT;
     loop {
         // No frame yet is the ordinary case while the session starts.
         if let Ok(frame) = pool.TryGetNextFrame() {
-            return Ok(frame);
+            return Some(Closing(frame));
         }
         if Instant::now() >= deadline {
-            bail!("no frame arrived in {} ms", FRAME_WAIT.as_millis());
+            return None;
         }
         std::thread::sleep(POLL);
     }
@@ -400,7 +419,7 @@ mod tests {
         assert_eq!(frame.width, 3);
         assert_eq!(frame.height, 2);
         assert_eq!(
-            frame.rgba,
+            frame.rgba.as_slice(),
             [
                 3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, //
                 12, 11, 10, 255, 15, 14, 13, 255, 18, 17, 16, 255,
