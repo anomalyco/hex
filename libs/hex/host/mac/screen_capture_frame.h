@@ -304,15 +304,18 @@ static inline CGImageRef hex_wf_style_window_image(
 #import "screen_self_filter.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-static inline SCContentFilter *hex_sc_display_filter(
-    SCShareableContent *content, SCDisplay *display, pid_t self_pid, BOOL hide_desktop_icons
+static inline SCContentFilter *hex_sc_display_filter_with_self(
+    SCShareableContent *content, SCDisplay *display, pid_t self_pid,
+    BOOL hide_desktop_icons, NSSet<NSNumber *> *allowed_self
 ) {
     if (!content || !display) return nil;
-    NSSet<NSNumber *> *allowed_self = ssf_capturable_self_window_ids();
     if (!hide_desktop_icons) {
         NSMutableArray<SCRunningApplication *> *excluded = [NSMutableArray array];
         for (SCRunningApplication *app in content.applications) {
             if (app.processID == self_pid) [excluded addObject:app];
+        }
+        if (excluded.count == 0) {
+            return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
         }
         NSArray<SCWindow *> *excepted = ssf_self_except_sc_windows(content.windows, self_pid, allowed_self);
         return [[SCContentFilter alloc] initWithDisplay:display excludingApplications:excluded exceptingWindows:excepted];
@@ -343,6 +346,13 @@ static inline SCContentFilter *hex_sc_display_filter(
     }
     if (!has_finder || !found_icons) return nil;
     return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded_wins];
+}
+
+static inline SCContentFilter *hex_sc_display_filter(
+    SCShareableContent *content, SCDisplay *display, pid_t self_pid, BOOL hide_desktop_icons
+) {
+    return hex_sc_display_filter_with_self(
+        content, display, self_pid, hide_desktop_icons, ssf_capturable_self_window_ids());
 }
 #endif // HEX_SC_NO_SCK
 

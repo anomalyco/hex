@@ -340,6 +340,26 @@ static inline CGImageRef hex_picker_crop_scale_image(
 }
 #endif
 
+// Single source of truth for whether a frozen display snapshot may be shown,
+// sampled by the loupe, or staged for commit in picker `mode`.
+static inline int hex_picker_frozen_active(uint64_t mode, uint64_t shot_timer) {
+    if (mode == HEX_PICKER_MODE_OCR) return 1;
+    if (mode == 0u || mode == 2u) return (shot_timer == 0u) ? 1 : 0;
+    return 0;
+}
+
+// Returns 1 when a late frozen display snapshot may attach to a picker view.
+// Rejects attachments after completion, when already frozen, during an active
+// live drag (pinning the selection source at mouse-down), when desktop-icon
+// visibility changed since the freeze started, or when frozen pixels are inactive.
+static inline int hex_picker_can_attach_frozen(
+    uint64_t mode, uint64_t shot_timer, int completed,
+    int has_frozen, int dragging, int same_hide_icons
+) {
+    if (completed || has_frozen || dragging || !same_hide_icons) return 0;
+    return hex_picker_frozen_active(mode, shot_timer);
+}
+
 // Max time a picker open may remain in phase 1 (awaiting freeze / main-thread present)
 // before the poll watchdog cancels it so keyboard interception can never stay stuck (#4867).
 #define HEX_PICKER_FREEZE_TIMEOUT_NS (3000000000ull)

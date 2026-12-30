@@ -17,7 +17,8 @@
 #define HEX_PO_DIRTY_POSITION 4ull
 
 typedef struct {
-    uint64_t shot_timer;
+    uint64_t default_timer; // configured delay offered by the opt-in toolbar toggle (0 hides it)
+    uint64_t shot_timer;    // armed delay for the current session only (always starts 0)
     uint64_t flags;
     uint64_t pos_kind;
     double pos_x;
@@ -25,7 +26,7 @@ typedef struct {
 } HexPickerOptsSnapshot;
 
 static pthread_mutex_t g_po_mu = PTHREAD_MUTEX_INITIALIZER;
-static HexPickerOptsSnapshot g_po = { 0, 0, HEX_PICKER_POS_TOP, 0.5, 0.5 };
+static HexPickerOptsSnapshot g_po = { 0, 0, 0, HEX_PICKER_POS_TOP, 0.5, 0.5 };
 static uint64_t g_po_dirty = 0;
 static uint64_t g_po_committed_timer_word = 0;
 static atomic_bool g_po_menu_open = false;
@@ -55,14 +56,25 @@ static inline void hex_po_set_shot_timer(uint64_t seconds) {
     pthread_mutex_unlock(&g_po_mu);
 }
 
-static inline void hex_po_commit_shot_timer(void) {
+static inline uint64_t hex_po_commit_shot_timer(void) {
     pthread_mutex_lock(&g_po_mu);
-    g_po_committed_timer_word = 1ull | (g_po.shot_timer << 1u);
+    uint64_t sec = g_po.shot_timer;
+    g_po_committed_timer_word = 1ull | (sec << 1u);
     pthread_mutex_unlock(&g_po_mu);
+    return sec;
 }
 
-static inline void hex_po_clear_committed_timer(void) {
+static inline uint64_t hex_po_toggle_default_timer(void) {
     pthread_mutex_lock(&g_po_mu);
+    g_po.shot_timer = (g_po.shot_timer > 0) ? 0 : g_po.default_timer;
+    uint64_t next = g_po.shot_timer;
+    pthread_mutex_unlock(&g_po_mu);
+    return next;
+}
+
+static inline void hex_po_reset_session_timer(void) {
+    pthread_mutex_lock(&g_po_mu);
+    g_po.shot_timer = 0;
     g_po_committed_timer_word = 0;
     pthread_mutex_unlock(&g_po_mu);
 }
@@ -99,7 +111,9 @@ static inline void hex_po_record_position(uint64_t kind, double nx, double ny) {
 uint64_t hex_mac_picker_set_options(uint64_t timer_seconds, uint64_t flags,
                                     uint64_t pos_kind, double pos_x, double pos_y) {
     pthread_mutex_lock(&g_po_mu);
-    g_po.shot_timer = (uint64_t)hex_picker_normalize_timer(timer_seconds);
+    // Match Hex 3: timer_seconds configures the opt-in toggle; every new session starts unarmed.
+    g_po.default_timer = (uint64_t)hex_picker_normalize_timer(timer_seconds);
+    g_po.shot_timer = 0;
     g_po.flags = flags & (HEX_PO_FLAG_CURSOR_INFO | HEX_PO_FLAG_HIDE_ICONS);
     g_po.pos_kind = pos_kind <= HEX_PICKER_POS_CUSTOM ? pos_kind : HEX_PICKER_POS_TOP;
     g_po.pos_x = isfinite(pos_x) ? hex_pg_clamp(pos_x, 0.0, 1.0) : 0.5;

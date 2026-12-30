@@ -168,6 +168,38 @@ static void test_picker_bar_options_and_drag(void) {
     [bar drop];
     [bar place];
     assert(bar->options->lone && !bar->options->on && near_d(bar->width.to, w0, 0.01));
+    assert(bar->timer.hidden);
+
+    // Opt-in timer toggle appears unarmed in still modes when defaultTimer > 0, keeps width
+    // fixed when armed, hides in Record/Text, and restores armed state back in Area.
+    [bar setTimerTarget:tgt action:@selector(noop:)];
+    [bar setDefaultTimer:2];
+    bar->width = hg_at(bar->width.to);
+    [bar drop];
+    [bar place];
+    assert(!bar->timer.hidden && !bar->timer->on && bar->timer.state == NSControlStateValueOff);
+    assert([bar->timer.title isEqualToString:@"2s"] && bar->options->lone && !bar->options->on);
+    assert(near_d(NSMinX(bar->options.frame) - NSMaxX(bar->timer.frame), 2.0, 0.01));
+    CGFloat wt = bar->width.to;
+    assert(wt > w0);
+    [bar setShotTimer:2];
+    bar->width = hg_at(bar->width.to);
+    [bar drop];
+    [bar place];
+    assert(!bar->timer.hidden && bar->timer->on && bar->timer.state == NSControlStateValueOn);
+    assert(bar->options->lone && !bar->options->on && near_d(bar->width.to, wt, 0.01));
+    for (uint64_t m = 3; m <= 4; m++) {
+        [bar showMode:m mic:YES audio:NO];
+        assert(bar->timer.hidden && bar->options->lone && !bar->options->on);
+    }
+    [bar showMode:0 mic:YES audio:NO];
+    assert(!bar->timer.hidden && bar->timer->on && [bar->timer.title isEqualToString:@"2s"]);
+    [bar setShotTimer:0];
+    [bar setDefaultTimer:0];
+    bar->width = hg_at(bar->width.to);
+    [bar drop];
+    [bar place];
+    assert(bar->timer.hidden && near_d(bar->width.to, w0, 0.01));
 
     // Dragging clamps inside visibleRect and only fires handler on commit.
     [bar dragToOrigin:NSMakePoint(-100, -100) commit:NO];
@@ -188,6 +220,53 @@ static void test_picker_options_state_and_menu(void) {
     double pos[2] = { 0.0, 0.0 };
     assert(hex_mac_picker_poll_options(words, 2, pos, 2) == 0u);
     assert(hex_po_cursor_info() && !hex_po_hide_desktop_icons());
+    // Saved timer_seconds configures default_timer, while every new session starts unarmed.
+    HexPickerOptsSnapshot init_snap = hex_po_snapshot();
+    assert(init_snap.default_timer == 2u && init_snap.shot_timer == 0u);
+    assert(hex_po_commit_shot_timer() == 0u);
+    assert(hex_po_take_shot_timer() == 1ull);
+    // Toggle arms and disarms default_timer; session reset clears armed state without dropping default_timer.
+    assert(hex_po_toggle_default_timer() == 2u);
+    assert(hex_po_toggle_default_timer() == 0u);
+    assert(hex_po_toggle_default_timer() == 2u);
+    assert(hex_po_commit_shot_timer() == 2u);
+    hex_po_reset_session_timer();
+    assert(hex_po_snapshot().default_timer == 2u && hex_po_snapshot().shot_timer == 0u);
+    assert(hex_po_take_shot_timer() == 0u);
+
+    // Shared frozen-frame predicate and late-attach guards (mid-drag pin, icon-toggle invalidation,
+    // and Area -> arm -> Text (late attach) -> Area (hidden) -> disarm (resynced visible)).
+    assert(hex_picker_frozen_active(0u, 0u) == 1 && hex_picker_frozen_active(0u, 2u) == 0);
+    assert(hex_picker_frozen_active(2u, 0u) == 1 && hex_picker_frozen_active(2u, 5u) == 0);
+    assert(hex_picker_frozen_active(HEX_PICKER_MODE_OCR, 0u) == 1 && hex_picker_frozen_active(HEX_PICKER_MODE_OCR, 2u) == 1);
+    assert(hex_picker_frozen_active(1u, 0u) == 0 && hex_picker_frozen_active(3u, 0u) == 0);
+    assert(hex_picker_can_attach_frozen(0u, 0u, 0, 0, 0, 1) == 1);
+    assert(hex_picker_can_attach_frozen(0u, 0u, 0, 0, 1, 1) == 0); // active live drag pinned
+    assert(hex_picker_can_attach_frozen(0u, 0u, 0, 0, 0, 0) == 0); // hide_desktop_icons changed
+    assert(hex_picker_can_attach_frozen(0u, 0u, 1, 0, 0, 1) == 0); // completed
+    assert(hex_picker_can_attach_frozen(0u, 0u, 0, 1, 0, 1) == 0); // already frozen
+    assert(hex_picker_can_attach_frozen(0u, 2u, 0, 0, 0, 1) == 0); // armed still mode
+    assert(hex_picker_can_attach_frozen(HEX_PICKER_MODE_OCR, 2u, 0, 0, 0, 1) == 1);
+    {
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        uint32_t px = 0xFF0000FFu;
+        CGContextRef ctx = CGBitmapContextCreate(&px, 1, 1, 8, 4, cs, kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast);
+        CGImageRef img = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        CALayer *fl = [CALayer layer];
+        fl.hidden = YES;
+        // Text accepts late frame while 2 s timer is armed -> visible.
+        hex_rt_sync_frozen_layer(fl, img, hex_picker_frozen_active(HEX_PICKER_MODE_OCR, 2u) != 0);
+        assert(!fl.hidden && fl.contents != nil);
+        // Switch back to Area while still armed -> hidden.
+        hex_rt_sync_frozen_layer(fl, img, hex_picker_frozen_active(0u, 2u) != 0);
+        assert(fl.hidden && fl.contents == nil);
+        // Disarm timer in Area -> resynced visible so preview and staged commit always match.
+        hex_rt_sync_frozen_layer(fl, img, hex_picker_frozen_active(0u, 0u) != 0);
+        assert(!fl.hidden && fl.contents != nil);
+        CGImageRelease(img);
+    }
 
     // Per-shot timer override does not mark sticky options dirty.
     hex_po_set_shot_timer(10);

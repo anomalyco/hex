@@ -65,10 +65,10 @@ static NSString *hex_screen_clean_tsv(NSString *value) {
 }
 @end
 
-static SCShareableContent *hex_screen_shareable_content(void) {
+static SCShareableContent *hex_screen_shareable_content(BOOL include_desktop_windows) {
     __block SCShareableContent *content = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+    [SCShareableContent getShareableContentExcludingDesktopWindows:!include_desktop_windows onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *sc, NSError *error) {
             (void)error;
             if (sc) content = sc;
@@ -220,15 +220,14 @@ static CGImageRef hex_screen_capture_image(uint64_t mode, uint64_t display_or_wi
         }
     }
     if (!CGPreflightScreenCaptureAccess()) return NULL;
-    SCShareableContent *content = hex_screen_shareable_content();
+    HexScreenCaptureStyle style = apply_style ? hex_screen_style_snapshot() : (HexScreenCaptureStyle){ NO, NO, 0, NO };
+    SCShareableContent *content = hex_screen_shareable_content(mode != 1 && style.hide_desktop_icons);
     if (!content) return NULL;
 
     SCContentFilter *filter = nil;
     SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
     config.scalesToFit = YES;
     config.showsCursor = NO;
-
-    HexScreenCaptureStyle style = apply_style ? hex_screen_style_snapshot() : (HexScreenCaptureStyle){ NO, NO, 0, NO };
     CGDirectDisplayID win_display_id = CGMainDisplayID();
     double win_scale = 1.0;
     BOOL has_source_rect = NO;
@@ -726,7 +725,9 @@ uint64_t hex_mac_screen_capture_png(uint64_t mode, uint64_t display_or_wid,
         CGImageRef image = hex_screen_capture_image(mode, display_or_wid, x, y, w, h, scale_1x, YES, &cap_scale, &cap_rect);
         if (!image) return 0;
         typedef void (*TsfNoteFn)(const char *, CGRect, int);
-        TsfNoteFn note_fn = (TsfNoteFn)dlsym(RTLD_DEFAULT, "tsf_note_captured_rect");
+        static TsfNoteFn note_fn = NULL;
+        static dispatch_once_t note_once;
+        dispatch_once(&note_once, ^{ note_fn = (TsfNoteFn)dlsym(RTLD_DEFAULT, "tsf_note_captured_rect"); });
         if (note_fn) note_fn(NULL, cap_rect, 1);
         NSMutableData *encoded = [NSMutableData data];
         BOOL encoded_ok = hex_screen_encode_image(image, jpeg, quality, encoded,

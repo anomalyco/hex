@@ -573,10 +573,10 @@ priv fn capture_mode_is_still(mode: CaptureMode) -> bool {
     mode is .Area || mode is .Window || mode is .Screen
 }
 
-/// Timed still shots stay live during selection so the preview matches the delayed capture.
+/// Resolves opening freeze for the current platform's picker timer capability.
 @budget(max_heap_allocs: 0)
 priv fn capture_should_freeze_picker(s: CaptureSettings, mode: CaptureMode) -> bool {
-    s.freeze_screen && !(capture_mode_is_still(mode) && s.timer_seconds > 0)
+    capture_should_freeze_picker_for(s, mode, capture_picker_has_timer_toggle(std.os.macos()))
 }
 
 /// Whole seconds remaining until `due_ms` (rounded up, overflow-safe; 0 once due).

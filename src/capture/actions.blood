@@ -195,7 +195,7 @@ priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode
         return true
     }
     if !cap_ensure_capture_ready(mut app, picker) { return false }
-    // Always present the picker immediately; `timer_seconds` counts down after a still target is picked.
+    // Always present the picker immediately with its timer unarmed; an armed per-shot timer counts down after selection.
     // Hide the toolbar while recording or annotating so the picker cannot switch into Record.
     let hide_toolbar = launch is .Direct || rec_busy || annot_busy
     if !cap_open_picker_with(mut app.capture, mode, hide_toolbar, mut picker) {
@@ -255,7 +255,8 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
     ok
 }
 
-/// Arms a live post-selection countdown when `timer_seconds > 0`, otherwise captures immediately.
+/// Arms a live post-selection countdown only when the picker explicitly armed a per-shot timer;
+/// a saved `timer_seconds` delay alone never delays a shot.
 priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
     needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
@@ -265,7 +266,7 @@ priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now
     }
     // Skip countdown during recording or Annotate so phase and the Annotate capsule stay intact.
     let busy = cap_phase_rec_active(app.capture.phase) || !(app.annot.phase is .Idle)
-    let timer_s = if busy { 0u64 } else { shot.timer_override ?? app.capture.settings.timer_seconds }
+    let timer_s = capture_effective_timer_seconds(shot.timer_override, app.capture.settings.timer_seconds, capture_picker_has_timer_toggle(std.os.macos()), busy)
     if capture_countdown_phase(timer_s, shot.mode, shot.target_id, now_ms) is .Some(cd) {
         // Discard any staged frozen snapshot (e.g. switched from Text to Area) so the timer captures live.
         if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
@@ -391,8 +392,9 @@ priv fn cap_apply_picker_result_with(
         cap_hide_countdown_pill_with(mut app.capture, mut picker)
         app.capture.pending_shot = .None
         app.capture.phase = .Idle
-        // On Windows, window re-pick from RecSetup opens the plain Window picker (mode 1).
-        if was_rec_pick && raw_picked is .Window {
+        // On non-macOS (Windows), window re-pick from RecSetup opens the plain Window picker (mode 1).
+        // macOS reports recording-window picks as mode 3 with PICKER_FLAG_WINDOW, so mode 1 is a still shot.
+        if was_rec_pick && raw_picked is .Window && !std.os.macos() {
             picked = CaptureMode.Record
             rec_flags = (if app.capture.rec_hud_mic_on { 1u64 } else { 0u64 })
                 | (if app.capture.rec_hud_sys_on { 2u64 } else { 0u64 })

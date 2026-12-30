@@ -72,7 +72,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     HgGlass glass;
     HexPickerDragView *dragView;
     NSArray<HexPickerButton *> *modes, *extras; // extras: microphone, system audio and full screen, for Record
-    HexPickerButton *options, *cancel;
+    HexPickerButton *timer, *options, *cancel;
     NSArray<CALayer *> *seams;
     CALayer *pill;
     HgTrack width;
@@ -82,11 +82,13 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     uint64_t posKind;
     double posX, posY;
     NSRect visibleRect; // host-local AppKit coords; empty falls back to superview.bounds
-    BOOL showOptions, showGrip;
-    uint64_t shotTimer;
+    BOOL showTimer, showOptions, showGrip;
+    uint64_t defaultTimer, shotTimer;
     void (^onMove)(double nx, double ny);
 }
 - (instancetype)initOn:(NSView *)host target:(id)target modeAction:(SEL)mode mic:(SEL)mic audio:(SEL)audio start:(SEL)start cancel:(SEL)cancel;
+- (void)setTimerTarget:(id)target action:(SEL)action;
+- (void)setDefaultTimer:(uint64_t)seconds;
 - (void)setOptionsTarget:(id)target action:(SEL)action;
 - (void)setShotTimer:(uint64_t)seconds;
 - (void)setVisibleRect:(NSRect)vis;
@@ -138,6 +140,8 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     HexPickerButton *go = [self button:@"Full Screen" symbol:@"record.circle.fill|record.circle" target:t action:start tag:0];
     go->kind = HG_STOP;
     extras = @[ m, a, go ];
+    timer = [self button:@"2s" symbol:@"timer" target:nil action:NULL tag:0];
+    timer.hidden = YES;
     options = [self button:@"Options" symbol:@"slider.horizontal.3" target:nil action:NULL tag:0];
     options->lone = YES;
     options.hidden = YES;
@@ -173,9 +177,11 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     seams[i].hidden = !on;
 }
 - (CGFloat)leadX { return HG_INSET + (showGrip ? HEX_PK_GRIP_W : 0.0); }
+- (BOOL)timerVisible { return showTimer && defaultTimer > 0 && shown <= 2; }
 - (CGFloat)trailWidth {
+    CGFloat tmr = [self timerVisible] ? ([timer fit] + 2.0) : 0.0;
     CGFloat opt = showOptions ? ([options fit] + 2.0) : 0.0;
-    return 13.0 + opt + HG_BTN + HG_INSET;
+    return 13.0 + tmr + opt + HG_BTN + HG_INSET;
 }
 - (NSRect)effectiveVisibleRect {
     NSRect hb = glass.view.superview.bounds;
@@ -203,6 +209,11 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
             self->options.frame = NSMakeRect(seamRight - 2.0 - ow, HG_INSET, ow, HG_BTN);
             seamRight = NSMinX(self->options.frame);
         }
+        if ([self timerVisible]) {
+            CGFloat tw = [self->timer fit];
+            self->timer.frame = NSMakeRect(seamRight - 2.0 - tw, HG_INSET, tw, HG_BTN);
+            seamRight = NSMinX(self->timer.frame);
+        }
         [self seam:1 at:seamRight - 7.0 shown:YES];
     });
 }
@@ -214,7 +225,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     [self seam:0 at:x + 6.0 shown:rec];
     pill.frame = modes[(NSUInteger)shown].frame;
     width.to = (rec ? NSMaxX(extras.lastObject.frame) : x) + [self trailWidth];
-    if (instant || hg_reduce_motion()) width = hg_at(width.to);
+    if (instant || hg_reduce_motion() || (!link && fabs(width.to - width.x) < 0.05)) width = hg_at(width.to);
     else [self run];
     [self place];
 }
@@ -225,11 +236,25 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     options.hidden = !showOptions;
     [self relayoutWidth:YES];
 }
-- (void)setShotTimer:(uint64_t)seconds {
-    uint64_t norm = (uint64_t)hex_picker_normalize_timer(seconds);
-    if (shotTimer == norm) return;
-    shotTimer = norm;
-    if (norm == 0) {
+- (void)syncTimerChrome {
+    BOOL tv = [self timerVisible];
+    timer.hidden = !tv;
+    if (tv) {
+        BOOL armed = (shotTimer > 0);
+        uint64_t disp = armed ? shotTimer : defaultTimer;
+        timer.title = [NSString stringWithFormat:@"%llus", (unsigned long long)disp];
+        timer.accessibilityLabel = [NSString stringWithFormat:@"Timer %llu seconds", (unsigned long long)disp];
+        timer.toolTip = armed
+            ? [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)disp]
+            : [NSString stringWithFormat:@"Arm %llu s timer (this shot)", (unsigned long long)disp];
+        timer.state = armed ? NSControlStateValueOn : NSControlStateValueOff;
+        timer->lone = NO;
+        timer->kind = armed ? HG_SOFT : HG_QUIET;
+        timer->on = armed;
+        timer.needsDisplay = YES;
+    }
+    BOOL badgeOpts = !tv && shotTimer > 0 && (shown == UINT64_MAX || shown <= 2);
+    if (!badgeOpts) {
         options->symbol = @"slider.horizontal.3";
         options.title = @"Options";
         options.accessibilityLabel = @"Options";
@@ -238,16 +263,36 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
         options->kind = HG_QUIET;
         options->on = NO;
     } else {
-        NSString *lbl = [NSString stringWithFormat:@"%llus", (unsigned long long)norm];
+        NSString *lbl = [NSString stringWithFormat:@"%llus", (unsigned long long)shotTimer];
         options->symbol = @"timer";
         options.title = lbl;
-        options.accessibilityLabel = [NSString stringWithFormat:@"Options, timer %llu seconds", (unsigned long long)norm];
-        options.toolTip = [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)norm];
+        options.accessibilityLabel = [NSString stringWithFormat:@"Options, timer %llu seconds", (unsigned long long)shotTimer];
+        options.toolTip = [NSString stringWithFormat:@"Timer: %llu s (this shot)", (unsigned long long)shotTimer];
         options->lone = NO;
         options->kind = HG_SOFT;
         options->on = YES;
     }
     options.needsDisplay = YES;
+}
+- (void)setTimerTarget:(id)target action:(SEL)action {
+    timer.target = target;
+    timer.action = action;
+    showTimer = (target != nil && action != NULL);
+    [self syncTimerChrome];
+    [self relayoutWidth:YES];
+}
+- (void)setDefaultTimer:(uint64_t)seconds {
+    uint64_t norm = (uint64_t)hex_picker_normalize_timer(seconds);
+    if (defaultTimer == norm) return;
+    defaultTimer = norm;
+    [self syncTimerChrome];
+    [self relayoutWidth:NO];
+}
+- (void)setShotTimer:(uint64_t)seconds {
+    uint64_t norm = (uint64_t)hex_picker_normalize_timer(seconds);
+    if (shotTimer == norm) return;
+    shotTimer = norm;
+    [self syncTimerChrome];
     [self relayoutWidth:NO];
 }
 - (void)setVisibleRect:(NSRect)vis {
@@ -292,6 +337,7 @@ static const CGFloat HEX_PK_ICON_X = HG_BTN * 0.5, HEX_PK_TEXT_X = HEX_PK_ICON_X
     for (HexPickerButton *b in extras) b.needsDisplay = YES;
     if (mode == shown || mode >= modes.count) return;
     shown = mode;
+    [self syncTimerChrome];
     CGFloat x = [self run:modes from:[self leadX]];
     [self run:extras from:x + 13.0];
     [self seam:0 at:x + 6.0 shown:rec];
