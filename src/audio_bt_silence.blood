@@ -128,3 +128,53 @@ priv fn audio_device_is_bt(devices: [AudioDevice], opened_uid: str) -> bool {
     }
     false
 }
+
+priv const AUDIO_MAX_FAILED_AUTO_UIDS: u64 = 16
+
+priv fn audio_uid_in(uids: [str], uid: str) -> bool {
+    for u in uids {
+        if u == uid { return true }
+    }
+    false
+}
+
+/// Records an auto-picked fallback UID that failed to open on the current route (deduped, capped).
+/// Returns `false` when `uid` is empty or the cap prevented storing it so callers stop looping.
+priv fn audio_record_failed_uid(mut uids: Vec<str>, uid: str) -> bool {
+    if uid.len() == 0 { return false }
+    if audio_uid_in(uids.view_of(), uid) { return true }
+    if uids.len() >= AUDIO_MAX_FAILED_AUTO_UIDS { return false }
+    uids.push(uid.clone())
+    true
+}
+
+/// Picks the next eligible automatic input UID, skipping `failed_uid`, any UID in `excluded`,
+/// virtual/aggregate/loopback devices, and iPhone Continuity Capture devices.
+/// For System Default (`failed_uid == ""`) when the default is not an avoided Bluetooth device,
+/// returns `""` so the system default itself (including Continuity) is used directly.
+priv fn audio_fallback_uid_excluding(
+    devices: [AudioDevice],
+    failed_uid: str,
+    excluded: [str],
+    avoid_bt_hfp: bool,
+) -> str {
+    let picked = pick_hfp_safe_mic_uid(devices, avoid_bt_hfp)
+    if picked.len() == 0 {
+        if failed_uid.len() == 0 { return "" }
+    } else if picked != failed_uid && !audio_uid_in(excluded, picked) {
+        return picked
+    }
+    let ext_uid = ""
+    let builtin_uid = ""
+    for d in devices {
+        if d.uid == failed_uid || audio_uid_in(excluded, d.uid) { continue }
+        if (avoid_bt_hfp && d.is_bluetooth) || audio_skip_auto_pick(d) { continue }
+        if d.is_default { return d.uid.clone() }
+        if !d.is_builtin {
+            if ext_uid.len() == 0 { ext_uid = d.uid.clone() }
+        } else if builtin_uid.len() == 0 {
+            builtin_uid = d.uid.clone()
+        }
+    }
+    if ext_uid.len() > 0 { ext_uid } else { builtin_uid }
+}

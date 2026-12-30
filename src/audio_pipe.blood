@@ -254,6 +254,9 @@ pub struct AudioPipeline {
     priv reopen_after_ns: u64 = 0
     priv backoff_ns: u64 = 0
     priv bt_silence: BtSilenceGuard = BtSilenceGuard {}
+    /// Auto-picked fallback UIDs that failed to open on the current route (cleared on route change
+    /// or explicit device selection, kept across idle close so dead mics are not retried each press).
+    priv failed_auto_uids: Vec<str> = []
 }
 
 pub fn AudioPipeline.new() -> AudioPipeline {
@@ -297,15 +300,7 @@ priv fn audio_configure_rate(mut ap: AudioPipeline, sr: u32, now_ns: u64) {
 /// After a failed pin, resolve even the default to a concrete UID. Never retry the
 /// failed input or send a missing/empty device list straight to the raw HFP default.
 priv fn audio_fallback_uid(devices: [AudioDevice], failed_uid: str, avoid_bt_hfp: bool) -> str {
-    let picked = pick_hfp_safe_mic_uid(devices, avoid_bt_hfp)
-    if failed_uid.len() == 0 || (picked.len() > 0 && picked != failed_uid) { return picked }
-    let alternate = ""
-    for d in devices {
-        if d.uid == failed_uid || (avoid_bt_hfp && d.is_bluetooth) || d.is_virtual || is_virtual_loopback_mic(d.name) { continue }
-        if d.is_default { return d.uid.clone() }
-        if alternate.len() == 0 || !d.is_builtin { alternate = d.uid.clone() }
-    }
-    alternate
+    audio_fallback_uid_excluding(devices, failed_uid, [], avoid_bt_hfp)
 }
 
 /// Narrow device-lifecycle seam so `audio_ensure_open_io` and `audio_on_avoid_bt_changed_io`
@@ -343,16 +338,26 @@ priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { Aud
     let devs = AudioDevIo.list_inputs()
     let avoid_bt = ap.avoid_bt_hfp || ap.bt_silence.fallback_active
     if avoid_bt || ap.device_uid.len() > 0 {
-        ap.opened_uid = audio_fallback_uid(devs.view_of(), ap.device_uid, avoid_bt)
-        if ap.device_uid.len() > 0 && ap.opened_uid.len() == 0 {
+        loop {
+            let cand = audio_fallback_uid_excluding(devs.view_of(), ap.device_uid, ap.failed_auto_uids.view_of(), avoid_bt)
+            if cand.len() == 0 { break }
+            let (h, sr) = AudioDevIo.open_device(cand)
+            if h != 0 {
+                ap.opened_is_bt = audio_device_is_bt(devs.view_of(), cand)
+                ap.opened_uid = move cand
+                return (h, sr)
+            }
+            if !audio_record_failed_uid(mut ap.failed_auto_uids, cand) { break }
+        }
+        if ap.device_uid.len() > 0 || ap.bt_silence.fallback_active {
+            ap.opened_uid = ""
             ap.opened_is_bt = false
             return (0, 0u32)
         }
-    } else {
-        ap.opened_uid = ""
     }
-    let (h, sr) = AudioDevIo.open_device(ap.opened_uid)
-    ap.opened_is_bt = h != 0 && audio_device_is_bt(devs.view_of(), ap.opened_uid)
+    let (h, sr) = AudioDevIo.open_device("")
+    ap.opened_uid = ""
+    ap.opened_is_bt = h != 0 && audio_device_is_bt(devs.view_of(), "")
     (h, sr)
 }
 
@@ -363,7 +368,7 @@ priv fn audio_target_changed(ap: AudioPipeline, devices: [AudioDevice]) -> bool 
     for d in devices {
         if d.uid == ap.device_uid { return ap.opened_uid != ap.device_uid }
     }
-    audio_fallback_uid(devices, ap.device_uid, ap.avoid_bt_hfp) != ap.opened_uid
+    audio_fallback_uid_excluding(devices, ap.device_uid, ap.failed_auto_uids.view_of(), ap.avoid_bt_hfp) != ap.opened_uid
 }
 
 priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64) -> MicAuth needs { AudioDevIo } {
@@ -372,10 +377,13 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
         let dirty = AudioDevIo.route_dirty(ap.handle)
         let check_bt = !dirty && !recording && ap.pending_bt_rebind
         let check_gen = !dirty && !recording && gen != ap.last_route_gen
+        if dirty || check_gen {
+            ap.failed_auto_uids.clear()
+        }
         let target_changed = if check_bt || check_gen {
             let devs = AudioDevIo.list_inputs()
             let bt_changed = check_bt && ap.device_uid.len() == 0
-                && audio_fallback_uid(devs.view_of(), "", ap.avoid_bt_hfp) != ap.opened_uid
+                && audio_fallback_uid_excluding(devs.view_of(), "", ap.failed_auto_uids.view_of(), ap.avoid_bt_hfp) != ap.opened_uid
             let gen_changed = check_gen && audio_target_changed(ap, devs.view_of())
             bt_changed || gen_changed
         } else { false }
@@ -404,7 +412,7 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
                 }
                 .Fallback => {
                     let devs = AudioDevIo.list_inputs()
-                    let fb = audio_fallback_uid(devs.view_of(), "", true)
+                    let fb = audio_fallback_uid_excluding(devs.view_of(), "", ap.failed_auto_uids.view_of(), true)
                     ap.bt_silence.zero_since_ns = 0
                     if fb.len() > 0 {
                         ap.bt_silence.fallback_active = true
@@ -452,6 +460,7 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
         }
         if gen != ap.last_route_gen {
             bt_silence_reset(mut ap.bt_silence)
+            ap.failed_auto_uids.clear()
         }
         ap.last_route_gen = gen
         ap.pending_bt_rebind = false
@@ -578,9 +587,9 @@ priv fn audio_on_avoid_bt_changed_io(mut ap: AudioPipeline, active: bool, now_ns
     }
     if ap.handle != 0 {
         let devs = AudioDevIo.list_inputs()
-        if audio_fallback_uid(devs.view_of(), "", ap.avoid_bt_hfp) == ap.opened_uid { return }
+        if audio_fallback_uid_excluding(devs.view_of(), "", ap.failed_auto_uids.view_of(), ap.avoid_bt_hfp) == ap.opened_uid { return }
     }
-    let _ = audio_select_device_io(mut ap, "", now_ns)
+    let _ = audio_rebind_device_io(mut ap, "", now_ns)
 }
 
 priv fn audio_on_avoid_bt_changed(mut ap: AudioPipeline, active: bool) needs { hex_host.AudioHost, hex_host.AsrHost } {
@@ -588,7 +597,7 @@ priv fn audio_on_avoid_bt_changed(mut ap: AudioPipeline, active: bool) needs { h
     provide { LiveAudioDevIo } { audio_on_avoid_bt_changed_io(mut ap, active, now_ns) }
 }
 
-priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> bool needs { AudioDevIo } {
+priv fn audio_rebind_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> bool needs { AudioDevIo } {
     ap.device_uid = uid.clone()
     ap.pending_bt_rebind = false
     bt_silence_reset(mut ap.bt_silence)
@@ -604,7 +613,9 @@ priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> 
         ap.opened_is_bt = false
     }
     if !(AudioDevIo.mic_auth() is .Authorized) { return false }
-    ap.last_route_gen = AudioDevIo.route_gen()
+    let gen = AudioDevIo.route_gen()
+    if gen != ap.last_route_gen { ap.failed_auto_uids.clear() }
+    ap.last_route_gen = gen
     let (h, sr) = audio_open_effective_io(mut ap)
     if h != 0 {
         ap.handle = h
@@ -613,6 +624,11 @@ priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> 
     } else {
         false
     }
+}
+
+priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> bool needs { AudioDevIo } {
+    ap.failed_auto_uids.clear()
+    audio_rebind_device_io(mut ap, uid, now_ns)
 }
 
 priv fn audio_select_device(mut ap: AudioPipeline, uid: str) -> bool needs { hex_host.AudioHost, hex_host.AsrHost } {

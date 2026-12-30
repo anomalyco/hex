@@ -10,6 +10,7 @@ priv struct FakeSilenceAudioState {
     route_gen: u64 = 1
     dirty: bool = false
     tsv: str = ""
+    fail_uids: Vec<str> = []
     opened: Vec<str> = []
     closed: Vec<u64> = []
 }
@@ -35,13 +36,18 @@ priv layer FakeSilenceAudioIo(move st: std.sync.Shared<std.sync.Mutex<FakeSilenc
     fn open_device(uid: str) -> (u64, u32) {
         let name = uid.clone()
         let h = std.sync.Shared.with_mutex(st) { mut s =>
-            let id = s.next_handle
-            s.next_handle += 1
-            s.dirty = false
+            let should_fail = audio_uid_in(s.fail_uids.view_of(), name)
             s.opened.push(move name)
-            id
+            if should_fail {
+                0u64
+            } else {
+                let id = s.next_handle
+                s.next_handle += 1
+                s.dirty = false
+                id
+            }
         }
-        (h, 48_000u32)
+        if h == 0 { (0, 0u32) } else { (h, 48_000u32) }
     }
     fn close(handle: u64) {
         std.sync.Shared.with_mutex(st) { mut s => s.closed.push(handle) }
@@ -51,17 +57,26 @@ priv layer FakeSilenceAudioIo(move st: std.sync.Shared<std.sync.Mutex<FakeSilenc
 test "parse_audio_devices handles legacy 5-column and 6-column is_virtual rows" {
     let legacy = parse_audio_devices("bt\tAirPods Max\t1\t1\t0\nbi\tBuilt-in\t0\t0\t1\n")
     assert legacy.len() == 2
-    assert legacy[0].is_bluetooth && !legacy[0].is_builtin && !legacy[0].is_virtual
-    assert !legacy[1].is_bluetooth && legacy[1].is_builtin && !legacy[1].is_virtual
+    assert legacy[0].is_bluetooth && !legacy[0].is_builtin && !legacy[0].is_virtual && !legacy[0].is_continuity
+    assert !legacy[1].is_bluetooth && legacy[1].is_builtin && !legacy[1].is_virtual && !legacy[1].is_continuity
 
     let six = parse_audio_devices(
         "bt\tAirPods Max\t1\t1\t0\t0\nMSLoopbackDriverDevice_UID\tMicrosoft Teams Audio\t0\t0\t0\t1\nusb\tUSB Mic\t0\t0\t0\t0\nbi\tMacBook Pro Microphone\t0\t0\t1\t0\n",
     )
     assert six.len() == 4
-    assert six[0].is_bluetooth && !six[0].is_virtual
-    assert six[1].uid == "MSLoopbackDriverDevice_UID" && six[1].is_virtual && !six[1].is_builtin && !six[1].is_bluetooth
-    assert !six[2].is_virtual && !six[2].is_builtin && !six[2].is_bluetooth
-    assert six[3].is_builtin && !six[3].is_virtual
+    assert six[0].is_bluetooth && !six[0].is_virtual && !six[0].is_continuity
+    assert six[1].uid == "MSLoopbackDriverDevice_UID" && six[1].is_virtual && !six[1].is_builtin && !six[1].is_bluetooth && !six[1].is_continuity
+    assert !six[2].is_virtual && !six[2].is_builtin && !six[2].is_bluetooth && !six[2].is_continuity
+    assert six[3].is_builtin && !six[3].is_virtual && !six[3].is_continuity
+
+    let seven = parse_audio_devices(
+        "bt\tAirPods Pro\t1\t1\t0\t0\t0\niphone\tiPhone Microphone\t0\t0\t0\t0\t1\nagg\tAggregate Device\t0\t0\t0\t1\t0\nbi\tMacBook Pro Microphone\t0\t0\t1\t0\t0\n",
+    )
+    assert seven.len() == 4
+    assert seven[0].is_bluetooth && !seven[0].is_continuity
+    assert seven[1].uid == "iphone" && seven[1].is_continuity && !seven[1].is_virtual && !seven[1].is_builtin && !seven[1].is_bluetooth
+    assert seven[2].is_virtual && !seven[2].is_continuity
+    assert seven[3].is_builtin && !seven[3].is_continuity
 }
 
 test "pick_hfp_safe_mic_uid and audio_fallback_uid skip virtual transport mics" {
@@ -265,4 +280,175 @@ test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback
         assert audio_ensure_open_io(mut ap, false, bt_ms(8000)) is .Authorized
         assert !ap.bt_silence.exhausted && ap.bt_silence.reopens == 0u32
     }
+}
+
+test "pick_hfp_safe_mic_uid and audio_fallback_uid skip Continuity mics unless default or pinned" {
+    // Continuity listed before USB and built-in: prefers real USB, then built-in.
+    let with_usb = parse_audio_devices(
+        "bt\tAirPods Pro\t1\t1\t0\t0\t0\niphone\tiPhone Microphone\t0\t0\t0\t0\t1\nusb\tUSB Mic\t0\t0\t0\t0\t0\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\n",
+    )
+    assert pick_hfp_safe_mic_uid(with_usb.view_of(), true) == "usb"
+    assert audio_fallback_uid(with_usb.view_of(), "", true) == "usb"
+    assert audio_fallback_uid(with_usb.view_of(), "missing", true) == "usb"
+    assert audio_fallback_uid(with_usb.view_of(), "usb", true) == "bi"
+
+    // BT default + Continuity + built-in: picks built-in, never iPhone Continuity.
+    let no_usb = parse_audio_devices(
+        "bt\tAirPods Pro\t1\t1\t0\t0\t0\niphone\tiPhone Microphone\t0\t0\t0\t0\t1\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\n",
+    )
+    assert pick_hfp_safe_mic_uid(no_usb.view_of(), true) == "bi"
+    assert audio_fallback_uid(no_usb.view_of(), "", true) == "bi"
+    assert audio_fallback_uid(no_usb.view_of(), "missing", true) == "bi"
+
+    // BT default + Continuity only: no stand-in exists.
+    let bt_and_cont = parse_audio_devices(
+        "bt\tAirPods Pro\t1\t1\t0\t0\t0\niphone\tiPhone Microphone\t0\t0\t0\t0\t1\n",
+    )
+    assert pick_hfp_safe_mic_uid(bt_and_cont.view_of(), true) == ""
+    assert audio_fallback_uid(bt_and_cont.view_of(), "missing", true) == ""
+
+    // Continuity as the actual non-BT system default stays "" for System Default,
+    // while a failed pin still skips Continuity as a stand-in (matching virtual defaults).
+    let cont_def = parse_audio_devices(
+        "iphone\tiPhone Microphone\t1\t0\t0\t0\t1\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\nusb\tUSB Mic\t0\t0\t0\t0\t0\n",
+    )
+    assert pick_hfp_safe_mic_uid(cont_def.view_of(), true) == ""
+    assert audio_fallback_uid(cont_def.view_of(), "", true) == ""
+    assert audio_fallback_uid(cont_def.view_of(), "missing", true) == "usb"
+    assert audio_fallback_uid(cont_def.view_of(), "usb", false) == "bi"
+
+    // Explicit selection of a Continuity mic by UID still opens it directly.
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: "bt\tAirPods Pro\t1\t1\t0\t0\t0\niphone\tiPhone Microphone\t0\t0\t0\t0\t1\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\n",
+    })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        assert audio_select_device_io(mut ap, "iphone", bt_ms(100))
+        assert ap.handle == 1 && ap.opened_uid == "iphone" && !ap.opened_is_bt
+    }
+}
+
+test "audio_pipe: failed auto-picked mic falls through, stays skipped per route, and clears on route or select" {
+    let tsv = "bt\tAirPods Pro\t1\t1\t0\t0\t0\nusb1\tDead USB\t0\t0\t0\t0\t0\nusb2\tSecond USB\t0\t0\t0\t0\t0\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\n"
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: tsv.clone(),
+        fail_uids: ["usb1", "usb2"],
+    })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        // usb1 and usb2 fail -> immediately opens bi and remembers both failures.
+        assert audio_ensure_open_io(mut ap, false, bt_ms(100)) is .Authorized
+        assert ap.handle == 1 && ap.opened_uid == "bi" && !ap.opened_is_bt
+        assert ap.failed_auto_uids == ["usb1", "usb2"]
+
+        // Target-changed check respects failed_auto_uids on the same route.
+        let devs = parse_audio_devices(tsv)
+        assert !audio_target_changed(ap, devs.view_of())
+
+        // Toggling avoid_bt_hfp off and back on does not retry known-failed usb1/usb2.
+        ap.avoid_bt_hfp = false
+        audio_on_avoid_bt_changed_io(mut ap, false, bt_ms(200))
+        assert ap.handle == 2 && ap.opened_uid == "" && ap.opened_is_bt
+        ap.avoid_bt_hfp = true
+        audio_on_avoid_bt_changed_io(mut ap, false, bt_ms(300))
+        assert ap.handle == 3 && ap.opened_uid == "bi" && !ap.opened_is_bt
+        assert ap.failed_auto_uids == ["usb1", "usb2"]
+
+        // Idle close preserves failed_auto_uids so the next hotkey press skips usb1/usb2.
+        ap.keep_mic_open = false
+        audio_close_idle_io(mut ap)
+        assert ap.handle == 0 && ap.failed_auto_uids == ["usb1", "usb2"]
+        assert audio_ensure_open_io(mut ap, true, bt_ms(400)) is .Authorized
+        assert ap.handle == 4 && ap.opened_uid == "bi"
+
+        // Route-gen change while closed clears failed_auto_uids; usb1 works once recovered.
+        audio_close_idle_io(mut ap)
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.route_gen = 2
+            s.fail_uids = ["usb1"]
+        }
+        assert audio_ensure_open_io(mut ap, true, bt_ms(500)) is .Authorized
+        assert ap.handle == 5 && ap.opened_uid == "usb2"
+        assert ap.failed_auto_uids == ["usb1"]
+
+        // Route-gen change while open clears failed_auto_uids and rebinds to recovered usb1.
+        ap.keep_mic_open = true
+        ap.last_audio_ns = bt_ms(600)
+        std.sync.Shared.with_mutex(st) { mut s =>
+            s.route_gen = 3
+            s.fail_uids = []
+        }
+        assert audio_ensure_open_io(mut ap, false, bt_ms(600)) is .Authorized
+        assert ap.handle == 6 && ap.opened_uid == "usb1"
+        assert ap.failed_auto_uids.len() == 0
+
+        // Explicit audio_select_device_io also clears failed_auto_uids on the same route.
+        assert audio_record_failed_uid(mut ap.failed_auto_uids, "usb1")
+        assert audio_select_device_io(mut ap, "", bt_ms(700))
+        assert ap.handle == 7 && ap.opened_uid == "usb1"
+        assert ap.failed_auto_uids.len() == 0
+    }
+    let opened = std.sync.Shared.with_mutex(st) { s => s.opened.clone() }
+    assert opened == ["usb1", "usb2", "bi", "", "bi", "bi", "usb1", "usb2", "usb1", "usb1"]
+}
+
+test "audio_pipe: all fallback candidates failing stops cleanly for System Default and pinned mic" {
+    let tsv = "bt\tAirPods Pro\t1\t1\t0\t0\t0\nusb\tUSB Mic\t0\t0\t0\t0\t0\nbi\tBuilt-in Mic\t0\t0\t1\t0\t0\n"
+
+    // System Default: non-BT candidates fail -> tries raw default "" once (succeeds if usable).
+    let st_def_ok = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: tsv.clone(),
+        fail_uids: ["usb", "bi"],
+    })
+    defer release_fake_silence_audio(move st_def_ok)
+    provide { FakeSilenceAudioIo(st_def_ok.share()) } {
+        let ap = AudioPipeline.new()
+        assert audio_ensure_open_io(mut ap, false, bt_ms(100)) is .Authorized
+        assert ap.handle == 1 && ap.opened_uid == "" && ap.opened_is_bt
+        assert ap.failed_auto_uids == ["usb", "bi"]
+    }
+    assert std.sync.Shared.with_mutex(st_def_ok) { s => s.opened.clone() } == ["usb", "bi", ""]
+
+    // System Default: every candidate including "" fails -> stops cleanly, backoff skips dead UIDs.
+    let st_def_fail = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: tsv.clone(),
+        fail_uids: ["usb", "bi", ""],
+    })
+    defer release_fake_silence_audio(move st_def_fail)
+    provide { FakeSilenceAudioIo(st_def_fail.share()) } {
+        let ap = AudioPipeline.new()
+        assert audio_ensure_open_io(mut ap, false, bt_ms(100)) is .Authorized
+        assert ap.handle == 0 && ap.opened_uid == "" && !ap.opened_is_bt
+        assert ap.reopen_after_ns > bt_ms(100)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(1000)) is .Authorized
+        assert ap.handle == 0 && ap.opened_uid == "" && !ap.opened_is_bt
+    }
+    assert std.sync.Shared.with_mutex(st_def_fail) { s => s.opened.clone() } == ["usb", "bi", "", ""]
+
+    // Pinned mic: pin and all alternates fail -> returns without opening raw HFP default "".
+    let st_pin = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: tsv.clone(),
+        fail_uids: ["pin", "usb", "bi"],
+    })
+    defer release_fake_silence_audio(move st_pin)
+    provide { FakeSilenceAudioIo(st_pin.share()) } {
+        let ap = AudioPipeline.new()
+        ap.device_uid = "pin"
+        assert audio_ensure_open_io(mut ap, false, bt_ms(100)) is .Authorized
+        assert ap.handle == 0 && ap.opened_uid == "" && !ap.opened_is_bt
+        assert ap.failed_auto_uids == ["usb", "bi"]
+    }
+    assert std.sync.Shared.with_mutex(st_pin) { s => s.opened.clone() } == ["pin", "usb", "bi"]
+
+    // Failed-UID cache deduplicates and caps at AUDIO_MAX_FAILED_AUTO_UIDS.
+    let uids: Vec<str> = []
+    assert !audio_record_failed_uid(mut uids, "")
+    for i in 0..AUDIO_MAX_FAILED_AUTO_UIDS {
+        assert audio_record_failed_uid(mut uids, "mic-${i}")
+    }
+    assert audio_record_failed_uid(mut uids, "mic-0")
+    assert !audio_record_failed_uid(mut uids, "mic-overflow")
+    assert uids.len() == AUDIO_MAX_FAILED_AUTO_UIDS
 }
