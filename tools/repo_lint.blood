@@ -1,0 +1,452 @@
+/// Repository hygiene gate: line budgets (<= 800), local home-path privacy,
+/// disallowed sparkle icons in `src/`, and the zero-new-Python ratchet.
+///
+/// Uses only `std`, so `blood run tools/repo_lint.blood` runs from the repo
+/// root with no workspace build.
+namespace tools.repo_lint
+
+priv const MAX_LINES: u64 = 800
+priv const ALLOWED_PYTHON_FILE: str = "scripts/onboarding-fonts.py"
+
+priv fn has_skip_ext(path: str) -> bool {
+    let exts = [
+        ".lock", ".png", ".jpg", ".jpeg", ".wav", ".gif", ".zip", ".a",
+        ".dylib", ".gguf", ".ico", ".icns", ".mp4", ".pdf", ".ttf", ".otf",
+        ".woff", ".woff2", ".hxt", ".bin", ".o",
+        ".dll", ".exe", ".com", ".lib", ".obj", ".res", ".pdb", ".so",
+    ]
+    for ext in exts {
+        if path.ends_with(ext) { return true }
+    }
+    false
+}
+
+priv fn is_vendor(path: str) -> bool {
+    path.starts_with("vendor/") || path.contains("/vendor/")
+}
+
+priv fn is_doc_or_test(path: str) -> bool {
+    path.starts_with("docs/") ||
+        path.starts_with("tests/") ||
+        path.contains("/tests/") ||
+        path.ends_with("_test.m") ||
+        path.ends_with("_test.c") ||
+        path.ends_with("_test.ts") ||
+        path.ends_with("_test.py") ||
+        path.ends_with("_tests.blood") ||
+        path.ends_with("_test.blood")
+}
+
+priv fn is_priv_excluded(path: str) -> bool {
+    path == ".github/workflows/ci.yml" || path == "tools/repo_lint.blood"
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_unix_seg_byte(b: u8) -> bool {
+    is_ascii_alpha(b) || std.text.is_ascii_digit(b) || b == '_' || b == '.' || b == '-'
+}
+
+priv fn is_win_seg_stop(b: u8) -> bool {
+    b == '\\' || b == '"' || b == '\'' || b == ' ' || b == '\t' || b == '\r' || b == '\n' ||
+        b == 0x0B || b == 0x0C
+}
+
+/// Matches `/Users/<name>/` where `<name>` starts with an ASCII letter,
+/// continues with `[A-Za-z0-9_.-]*`, and is not `example` or `Shared`.
+priv fn has_unix_home_path(line: str) -> bool {
+    let prefix = "/Users/"
+    let plen = prefix.len()
+    let n = line.len()
+    let pos: u64 = 0
+    while pos + plen < n {
+        let idx = line.find_from(prefix, pos) catch { NotFound => return false }
+        let start = idx + plen
+        if start < n && is_ascii_alpha(line.byte(start)) {
+            let end = start + 1
+            while end < n && is_unix_seg_byte(line.byte(end)) {
+                end += 1
+            }
+            if end < n && line.byte(end) == '/' {
+                let seg = line[start..end]
+                if seg != "example" && seg != "Shared" {
+                    return true
+                }
+            }
+        }
+        pos = idx + 1
+    }
+    false
+}
+
+/// Matches `C:\Users\<name>\` where `<name>` is non-empty, contains no `\`,
+/// whitespace, `"`, or `'`, does not start with `<`, and is not `example` or `Public`.
+priv fn has_win_home_path(line: str) -> bool {
+    let prefix = "C:\\Users\\"
+    let plen = prefix.len()
+    let n = line.len()
+    let pos: u64 = 0
+    while pos + plen < n {
+        let idx = line.find_from(prefix, pos) catch { NotFound => return false }
+        let start = idx + plen
+        if start < n && line.byte(start) != '<' {
+            let end = start
+            while end < n && !is_win_seg_stop(line.byte(end)) {
+                end += 1
+            }
+            if end > start && end < n && line.byte(end) == '\\' {
+                let seg = line[start..end]
+                if seg != "example" && seg != "Public" {
+                    return true
+                }
+            }
+        }
+        pos = idx + 1
+    }
+    false
+}
+
+priv fn has_home_path(line: str) -> bool {
+    has_unix_home_path(line) || has_win_home_path(line)
+}
+
+/// Matches U+2726 (UTF-8 E2 9C A6) or U+2728 (UTF-8 E2 9C A8).
+priv fn has_sparkle(line: str) -> bool {
+    let n = line.len()
+    if n < 3 { return false }
+    for i in 0..(n - 2) {
+        if line.byte(i) == 0xE2 && line.byte(i + 1) == 0x9C {
+            let b2 = line.byte(i + 2)
+            if b2 == 0xA6 || b2 == 0xA8 { return true }
+        }
+    }
+    false
+}
+
+priv fn has_python_ext(path: str) -> bool {
+    let lower = std.text.ascii_lower_str(path)
+    lower.ends_with(".py") || lower.ends_with(".pyw") ||
+        lower.ends_with(".pyi") || lower.ends_with(".py.inc")
+}
+
+/// Whether a first line such as `#!/usr/bin/env -S uv run` starts Python.
+priv fn starts_python(line: str) -> bool {
+    let command = line.strip_prefix("#!") catch { NotFound => return false }
+    for word in command.split_whitespace() {
+        let word = word.strip_prefix("-S") ?? word.clone()
+        let program = std.path.file_name(word) ?? ""
+        if program == "" || program == "env" || program.starts_with("-") || word.contains("=") {
+            continue
+        }
+        return program.starts_with("python") || program.starts_with("pypy") || program == "uv"
+    }
+    false
+}
+
+priv fn is_python_program(word: str) -> bool {
+    let cleaned = word.clone()
+    let eq_idx = cleaned.find("=") catch { NotFound => cleaned.len() }
+    if eq_idx < cleaned.len() {
+        let after = cleaned[(eq_idx + 1)..cleaned.len()]
+        if after.starts_with("$(") || after.starts_with("\"$(") ||
+            after.starts_with("`") || after.starts_with("\"`") {
+            cleaned = after.clone()
+        }
+    }
+    while cleaned.starts_with("\"") || cleaned.starts_with("'") || cleaned.starts_with("(") ||
+        cleaned.starts_with("$(") || cleaned.starts_with("`") {
+        if cleaned.starts_with("$(") {
+            cleaned = cleaned.strip_prefix("$(") ?? cleaned.clone()
+        } else if cleaned.starts_with("\"") {
+            cleaned = cleaned.strip_prefix("\"") ?? cleaned.clone()
+        } else if cleaned.starts_with("'") {
+            cleaned = cleaned.strip_prefix("'") ?? cleaned.clone()
+        } else if cleaned.starts_with("(") {
+            cleaned = cleaned.strip_prefix("(") ?? cleaned.clone()
+        } else {
+            cleaned = cleaned.strip_prefix("`") ?? cleaned.clone()
+        }
+    }
+    let name = std.text.ascii_lower_str(std.path.file_name(cleaned) ?? "")
+    let name = name.strip_suffix(".exe") ?? name.clone()
+    if name == "python" || name == "python3" { return true }
+    let rest = name.strip_prefix("python3.") catch { NotFound => return false }
+    if rest.len() == 0 { return false }
+    for i in 0..rest.len() {
+        if !std.text.is_ascii_digit(rest.byte(i)) { return false }
+    }
+    true
+}
+
+/// Whether a non-comment line runs inline Python via `-c` or a heredoc (`<<`),
+/// such as `python3 -c ...` or `python3 - <<'PY'`.
+priv fn has_inline_python(line: str) -> bool {
+    let trimmed = line.trim()
+    if trimmed.starts_with("#") || trimmed.starts_with("//") { return false }
+    let words: Vec<str> = []
+    for w in trimmed.split_whitespace() {
+        words.push(w.clone())
+    }
+    let i: u64 = 0
+    while i < words.len() {
+        if is_python_program(words[i]) {
+            let j = i + 1
+            while j < words.len() {
+                let tok = words[j]
+                if tok == "-c" || tok.starts_with("<<") { return true }
+                if tok == "-" {
+                    let k = j + 1
+                    while k < words.len() {
+                        let next = words[k]
+                        if next.starts_with("<<") { return true }
+                        if next == ";" || next == "|" || next == "&&" || next == "||" { break }
+                        k += 1
+                    }
+                    break
+                }
+                if tok == "-X" || tok == "-W" {
+                    j += 2
+                    continue
+                }
+                if tok == "-m" || tok == "--" || !tok.starts_with("-") { break }
+                if !tok.starts_with("--") && tok.ends_with("c") { return true }
+                j += 1
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn scans_inline_python(path: str) -> bool {
+    if path == "tools/repo_lint.blood" || path == ALLOWED_PYTHON_FILE { return false }
+    // Temporary: remove once .github/workflows/ci.yml calls tools/repo_lint.blood.
+    if path == ".github/workflows/ci.yml" { return false }
+    path.starts_with("scripts/") || path.starts_with("tools/") ||
+        path.starts_with("src/") || path.starts_with(".github/workflows/")
+}
+
+priv fn count_newlines(text: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { count += 1 }
+    }
+    count
+}
+
+priv fn strip_cr(line: str) -> str {
+    if line.ends_with("\r") {
+        line[0..(line.len() - 1)].clone()
+    } else {
+        line.clone()
+    }
+}
+
+priv fn run_lint() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["ls-files"]
+    let out = std.sys.Process.run(cmd)?
+
+    let errors: Vec<str> = []
+    let blood_count: u64 = 0
+    let native_count: u64 = 0
+
+    for raw in out.stdout.split("\n") {
+        let path = strip_cr(raw)
+        if path.is_empty() { continue }
+        if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.kind != .File { continue }
+
+        let py_ext = has_python_ext(path)
+        if py_ext && path != ALLOWED_PYTHON_FILE {
+            errors.push("python: disallowed Python file ${path}")
+        }
+
+        if has_skip_ext(path) { continue }
+
+        let text = std.sys.Fs.read_text(path) catch {
+            std.Malformed { .. } => continue
+            std.sys.IoError { kind, path: err_path } => fail std.sys.IoError { kind, path: err_path }
+        }
+
+        let lines = count_newlines(text)
+        let vendored = is_vendor(path)
+        if path.ends_with(".blood") && !vendored {
+            blood_count += 1
+            if lines > MAX_LINES {
+                errors.push("budget: ${path} is ${lines} lines (max 800)")
+            }
+        }
+        if (path.ends_with(".m") || path.ends_with(".c")) && !vendored {
+            native_count += 1
+            if lines > MAX_LINES {
+                errors.push("budget: ${path} is ${lines} lines (max 800)")
+            }
+        }
+
+        let check_priv = !is_priv_excluded(path) && !is_doc_or_test(path)
+        let check_icons = path.starts_with("src/") && path != "src/core_tests.blood"
+        let check_inline_py = scans_inline_python(path)
+        let check_shebang = !py_ext && path != ALLOWED_PYTHON_FILE
+
+        if check_priv || check_icons || check_inline_py || check_shebang {
+            let lineno: u64 = 1
+            for line in text.lines() {
+                if lineno == 1 && check_shebang && starts_python(line) {
+                    errors.push("python: disallowed Python file ${path}")
+                }
+                if check_priv && has_home_path(line) {
+                    errors.push("privacy: hardcoded local home path at ${path}:${lineno}")
+                }
+                if check_icons && has_sparkle(line) {
+                    errors.push("icon: disallowed sparkle icon at ${path}:${lineno}")
+                }
+                if check_inline_py && has_inline_python(line) {
+                    errors.push("python: inline Python invocation at ${path}:${lineno}")
+                }
+                if lineno == 1 && !check_priv && !check_icons && !check_inline_py {
+                    break
+                }
+                lineno += 1
+            }
+        }
+    }
+
+    if !errors.is_empty() {
+        for err in errors {
+            std.sys.Stdio.eprintln("FAIL: ${err}")
+        }
+        std.sys.Stdio.eprintln("lint failed: ${errors.len()} issue(s)")
+        return 1u8
+    }
+
+    let msg = "lint passed: ${blood_count} .blood files, ${native_count} native .m/.c files, privacy, icons, python-ratchet\n"
+    std.sys.Stdio.write_out(msg)?
+    0u8
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero } {
+    provide { std.sys.Host } {
+        run_lint()?
+    }
+}
+
+priv fn make_unix_home(seg: str) -> str {
+    let s = "/Users/"
+    s.push(seg)
+    s.push("/code")
+    s
+}
+
+priv fn make_win_home(seg: str) -> str {
+    let s = "C:\\Users\\"
+    s.push(seg)
+    s.push("\\code")
+    s
+}
+
+test "repo_lint: privacy home-path matcher" {
+    assert has_home_path(make_unix_home("alice"))
+    assert has_home_path(make_unix_home("a.b_c-1"))
+    assert !has_home_path(make_unix_home("example"))
+    assert !has_home_path(make_unix_home("Shared"))
+    assert !has_home_path(make_unix_home("<user>"))
+    assert !has_home_path(make_unix_home("123"))
+    assert !has_home_path("/Users/")
+
+    let no_trailing = "/Users/"
+    no_trailing.push("alice")
+    assert !has_home_path(no_trailing)
+
+    let mixed = make_unix_home("example")
+    mixed.push(" ")
+    mixed.push(make_unix_home("bob"))
+    assert has_home_path(mixed)
+
+    assert has_home_path(make_win_home("alice"))
+    assert has_home_path(make_win_home("dev.user"))
+    assert !has_home_path(make_win_home("example"))
+    assert !has_home_path(make_win_home("Public"))
+    assert !has_home_path(make_win_home("<user>"))
+    assert !has_home_path(make_win_home("two words"))
+    assert !has_home_path(make_win_home("bad\"quote"))
+    assert !has_home_path(make_win_home("bad'quote"))
+    assert !has_home_path("C:\\Users\\\\code")
+}
+
+test "repo_lint: sparkle icon matcher" {
+    let s1 = std.text.from_utf8([0xE2u8, 0x9Cu8, 0xA6u8])?
+    let s2 = std.text.from_utf8([0xE2u8, 0x9Cu8, 0xA8u8])?
+    let other = std.text.from_utf8([0xE2u8, 0x9Cu8, 0x93u8])?
+    assert has_sparkle(s1)
+    assert has_sparkle(s2)
+    assert has_sparkle("label ${s1} text")
+    assert !has_sparkle(other)
+    assert !has_sparkle("")
+    assert !has_sparkle("ab")
+    assert !has_sparkle("plain ascii")
+}
+
+test "repo_lint: python extension and shebang matcher" {
+    assert has_python_ext("a.py")
+    assert has_python_ext("scripts/LOUD.PY")
+    assert has_python_ext("a.pyw")
+    assert has_python_ext("a.pyi")
+    assert has_python_ext("src/embed.py.inc")
+    assert !has_python_ext("scripts/notes.pyx")
+    assert !has_python_ext("src/main.blood")
+
+    assert starts_python("#!/usr/bin/python3")
+    assert starts_python("#!/usr/bin/env python")
+    assert starts_python("#!/usr/bin/env -S uv run")
+    assert starts_python("#!/usr/bin/env -Spython3")
+    assert starts_python("#!/usr/bin/env FOO=1 pypy3")
+    assert !starts_python("#!/usr/bin/env bash")
+    assert !starts_python("#!/bin/sh")
+    assert !starts_python("#!/opt/python/bin/sh")
+    assert !starts_python("# python3")
+}
+
+test "repo_lint: inline python matcher" {
+    assert has_inline_python("python3 -c 'print(1)'")
+    assert has_inline_python("python -c \"pass\"")
+    assert has_inline_python("python3.12 -B -c 'pass'")
+    assert has_inline_python("python3 - <<'PY'")
+    assert has_inline_python("python -B - \"$$ROOT\" <<'PY'")
+    assert has_inline_python("python3 <<EOF")
+    assert has_inline_python("out=$(python3 -c 'print(1)')")
+    assert has_inline_python("python3.exe -Bc 'pass'")
+    assert !has_inline_python("# python3 -c 'print(1)'")
+    assert !has_inline_python("// python3 - <<'PY'")
+    assert !has_inline_python("  # python3 -c 'x'")
+    assert !has_inline_python("python3 scripts/onboarding-fonts.py")
+    assert !has_inline_python("python3 -m http.server")
+    assert !has_inline_python("echo python3 - ; cat <<'EOF'")
+    assert !has_inline_python("command -v python3")
+}
+
+test "repo_lint: is_doc_or_test, is_vendor, and strip_cr" {
+    assert is_doc_or_test("docs/MEETINGS.md")
+    assert is_doc_or_test("tests/foo.c")
+    assert is_doc_or_test("libs/hex_host/mac/tests/helper.h")
+    assert is_doc_or_test("libs/a_test.m")
+    assert is_doc_or_test("libs/a_test.c")
+    assert is_doc_or_test("evals/a_test.ts")
+    assert is_doc_or_test("evals/a_test.py")
+    assert is_doc_or_test("src/core_tests.blood")
+    assert is_doc_or_test("src/core_test.blood")
+    assert !is_doc_or_test("src/main.blood")
+    assert !is_doc_or_test("src/docs/main.blood")
+    assert !is_doc_or_test("src/my_tests/main.blood")
+
+    assert is_vendor("vendor/release/main.blood")
+    assert is_vendor("libs/hex_host/vendor/transcribe/foo.c")
+    assert !is_vendor("src/vendor_info.blood")
+    assert !is_vendor("myvendor/foo.blood")
+
+    assert strip_cr("src/main.blood\r") == "src/main.blood"
+    assert strip_cr("src/main.blood") == "src/main.blood"
+    assert count_newlines("a\nb\n") == 2
+    assert count_newlines("a") == 0
+}

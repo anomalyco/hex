@@ -93,16 +93,6 @@ else
   BLOOD="$BLOOD_LINK"
 fi
 
-# 1b. Drop stale .blood/store if the compiler's store vintage changed (e.g. 0.0.25 -> 0.0.26)
-CUR_VINTAGE="$(BLOOD_TOOLCHAIN=local "$BLOOD" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
-if [ -n "$CUR_VINTAGE" ] && [ -d "$ROOT/.blood/store" ] && [ "$(cat "$ROOT/.blood/.store-version" 2>/dev/null || true)" != "$CUR_VINTAGE" ]; then
-  echo "bootstrap.sh: compiler/store vintage changed; clearing stale .blood/store for clean reload..."
-  rm -rf "$ROOT/.blood/store"
-fi
-mkdir -p "$ROOT/.blood"
-if [ -n "$CUR_VINTAGE" ]; then
-  printf '%s\n' "$CUR_VINTAGE" > "$ROOT/.blood/.store-version"
-fi
 
 # 2. Drop legacy ./std checkout (Blood 0.0.26 reads its bundled std-store)
 rm -rf "$ROOT/std"

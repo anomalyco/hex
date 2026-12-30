@@ -310,8 +310,6 @@ if hex_is_windows; then
   export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1700000000}"
 fi
 
-DB="${BLOOD_DB:-${B2_DB:-$ROOT/.blood/store}}"
-BRANCH="${BLOOD_BRANCH:-main}"
 [ -x "$BLOOD" ] || { echo "build.sh: run ./scripts/bootstrap.sh first" >&2; exit 1; }
 
 if [ "$FAST_MODE" != "1" ]; then
@@ -325,19 +323,9 @@ if hex_is_windows; then
   STAGED_BIN="$ROOT/.build/stage/blood-hex.exe"
 fi
 
-# Blood 0.0.23 auto-syncs disk edits on check/test/build; only load when the store is absent.
-# In --fast mode, --stage-only skips eager whole-workspace checking (tests/unused pkgs) and lets
-# the subsequent build check only what hex_cmd.main / hex_dsp.c reach.
-if [ ! -d "$DB" ]; then
-  if [ "$FAST_MODE" = "1" ]; then
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" load --stage-only "$ROOT"
-  else
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" load "$ROOT"
-  fi
-fi
-
-# Blood 0.0.23 stores C/ObjC objects content-addressed in $DB/k2-objects/ (keyed by compiler,
-# target, flags, source bytes, and .o.d headers, verified via .o.rcpt), so no manual rm is needed.
+# Blood auto-syncs disk edits in its user-cache store (honoring BLOOD_DB and BLOOD_CACHE_DIR)
+# and stores C/ObjC objects content-addressed (keyed by compiler, target, flags, source bytes,
+# and .o.d headers, verified via .o.rcpt), so no manual load or rm is needed.
 
 if [ "$CDYLIB_ONLY" = "1" ]; then
   if hex_is_windows; then
@@ -350,7 +338,7 @@ if [ "$CDYLIB_ONLY" = "1" ]; then
   fi
   T0="$(hex_now_ms)"
   # Blood 0.0.23 --emit cdylib stamps @rpath/<name> and ad-hoc signs the Mach-O dylib directly.
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
+  "$BLOOD" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
   T1="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1 - T0)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
   exit 0
@@ -361,7 +349,7 @@ ACTOOL_LOG=""
 ICON_STAGE=""
 if [ "$HOST_OS" = "Darwin" ]; then
   check_macos_transcribe_arch "$ARCH"
-  # Compile the asset catalog in parallel with blood build hex_cmd.main (independent of .blood/store).
+  # Compile the asset catalog in parallel with blood build hex_cmd.main (independent of the Blood store).
   # Keep hex_dsp.c sequential after hex_cmd.main: Blood's store rejects concurrent build owners.
   if [ -d "$ROOT/resources/AppIcon.icon" ] && xcrun --find actool >/dev/null 2>&1; then
     ICON_STAGE="$ROOT/.build/app-icon"
@@ -395,10 +383,10 @@ if hex_is_windows; then
   (
     export _LINK_="/DELAYLOAD:vulkan-1.dll"
     export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}_LINK_"
-    "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
+    "$BLOOD" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
   )
 else
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
+  "$BLOOD" build hex_cmd.main ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$STAGED_BIN"
 fi
 T1="$(hex_now_ms)"
 echo "build.sh: compiled $STAGED_BIN in $((T1 - T0)) ms ($(du -h "$STAGED_BIN" | awk '{print $1}'))"
@@ -412,7 +400,7 @@ if [ "$HOST_OS" = "Linux" ]; then
     unset BLOOD_CC
   fi
   DSP_OUT="$ROOT/.build/libhex_dsp.so"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
+  "$BLOOD" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
   LIN_RES="$ROOT/.build/resources"
   rm -rf "$LIN_RES"
   mkdir -p "$LIN_RES/shaders"
@@ -452,7 +440,7 @@ if hex_is_windows; then
   unset _LINK_ || true
   DSP_OUT="$ROOT/.build/hex_dsp.dll"
   T0_DSP="$(hex_now_ms)"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
+  "$BLOOD" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 
@@ -583,7 +571,7 @@ rm -rf "$APP_DIR"
 DSP_OUT="$ROOT/.build/libhex_dsp.dylib"
 if [ "$HOST_OS" = "Darwin" ]; then
   T0_DSP="$(hex_now_ms)"
-  "$BLOOD" --db "$DB" --store-branch "$BRANCH" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
+  "$BLOOD" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 fi
