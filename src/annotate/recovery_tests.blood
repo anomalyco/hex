@@ -178,3 +178,48 @@ test "annot recovery removes empty bundle only when terminal and always discards
         assert ANNOT_FINALIZE_TIMEOUT_MS > 26_000u64
     }
 }
+
+test "Saved capsule waits for hold window while OpenCode probe or fetch is pending" {
+    assert ANNOT_SAVED_HOLD_MS == 600u64
+    assert annot_initial_saved_reveal_ms(0, 1_000) == 0
+    assert annot_initial_saved_reveal_ms(1, 0) == 600
+    assert annot_initial_saved_reveal_ms(42, 1_000) == 1_600
+    assert annot_initial_saved_reveal_ms(42, std.u64.MAX - 10) == std.u64.MAX
+
+    let rt = LiveAnnotRuntime {
+        result_open: true,
+        result_bundle_dir: "/tmp/cap.hexannotation",
+        result_probe_tok: 42,
+        result_reveal_at_ms: annot_initial_saved_reveal_ms(42, 1_000),
+    }
+    assert !annot_should_reveal_pending_saved(rt, 1_000)
+    assert !annot_should_reveal_pending_saved(rt, 1_599)
+    assert annot_should_reveal_pending_saved(rt, 1_600)
+    assert annot_should_reveal_pending_saved(rt, 2_000)
+
+    // Probe completes and hands off to session fetch: hold deadline stays armed.
+    rt.result_probe_tok = 0
+    rt.result_fetch_tok = 99
+    assert !annot_should_reveal_pending_saved(rt, 1_599)
+    assert annot_should_reveal_pending_saved(rt, 1_600)
+
+    // Once both tokens finish, no pending reveal fires even past the deadline.
+    rt.result_fetch_tok = 0
+    assert !annot_should_reveal_pending_saved(rt, 5_000)
+
+    // Disarmed deadline never triggers even with a pending token.
+    rt.result_fetch_tok = 99
+    rt.result_reveal_at_ms = 0
+    assert !annot_should_reveal_pending_saved(rt, 5_000)
+
+    // Repick and clear both disarm the pending reveal deadline.
+    rt.result_reveal_at_ms = 1_600
+    assert aact_prepare_repick(mut rt)
+    assert rt.result_reveal_at_ms == 0
+
+    rt.result_probe_tok = 7
+    rt.result_reveal_at_ms = 1_600
+    aact_clear_result(mut rt)
+    assert rt.result_reveal_at_ms == 0
+    assert !annot_should_reveal_pending_saved(rt, 5_000)
+}

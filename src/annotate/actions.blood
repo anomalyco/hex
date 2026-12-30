@@ -6,6 +6,8 @@ namespace hex
 // Fallback canvas dimensions when actual video track bounds are not probed synchronously.
 priv const ANNOT_DEFAULT_FRAME_W: u64 = 1920
 priv const ANNOT_DEFAULT_FRAME_H: u64 = 1080
+// Hold the compact processing pill briefly while probing OpenCode so fast auto-routes skip the wide Saved card.
+priv const ANNOT_SAVED_HOLD_MS: u64 = 600
 
 @derive(Copy, Eq, Show)
 priv enum AnnotPhase { Idle, Recording, Finalizing, Transcribing, Saving, Cancelling }
@@ -61,6 +63,7 @@ priv struct LiveAnnotRuntime {
     result_sessions: Vec<OpenCodeSession> = []
     result_probe_tok: u64 = 0
     result_fetch_tok: u64 = 0
+    result_reveal_at_ms: u64 = 0
     result_snippet: str = ""
     result_skip_auto: bool = false
     sent: AnnotSentState = AnnotSentState {}
@@ -115,6 +118,7 @@ priv fn aact_clear_result(mut rt: LiveAnnotRuntime) {
     rt.result_sessions = []
     rt.result_probe_tok = 0
     rt.result_fetch_tok = 0
+    rt.result_reveal_at_ms = 0
     rt.result_snippet = ""
     rt.result_skip_auto = false
     rt.sent = AnnotSentState {}
@@ -124,7 +128,18 @@ priv fn aact_clone_ctx(ctx: RouteInput) -> RouteInput {
     RouteInput { app: ctx.app.clone(), bundle_id: ctx.bundle_id.clone(), window_title: ctx.window_title.clone(), url: ctx.url.clone(), cwd: ctx.cwd.clone(), explicit_alias: ctx.explicit_alias.clone() }
 }
 
-priv fn aact_show_saved(rt: LiveAnnotRuntime, detail: str, sessions_tsv: str) needs { hex_host.StatusHost } {
+@budget(max_heap_allocs: 0)
+priv fn annot_initial_saved_reveal_ms(probe_tok: u64, now_ms: u64) -> u64 {
+    if probe_tok == 0 { 0 } else { akf_sat_add(now_ms, ANNOT_SAVED_HOLD_MS) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn annot_should_reveal_pending_saved(rt: LiveAnnotRuntime, now_ms: u64) -> bool {
+    (rt.result_probe_tok != 0 || rt.result_fetch_tok != 0) && rt.result_reveal_at_ms > 0 && now_ms >= rt.result_reveal_at_ms
+}
+
+priv fn aact_show_saved(mut rt: LiveAnnotRuntime, detail: str, sessions_tsv: str) needs { hex_host.StatusHost } {
+    rt.result_reveal_at_ms = 0
     host_annot_capsule_set_result(HostAnnotResult { kind: 2u64, title: rt.result_snippet.clone(), detail: detail.clone(), thumb_path: rt.result_sheet_path.clone(), sessions_tsv: sessions_tsv.clone() })
 }
 
@@ -331,6 +346,7 @@ priv fn aact_publish_bundle(
     move plan_in: AnnotExportBatch,
     ok_mask: [bool],
     sheet_ok: bool,
+    now_ms: u64,
 ) needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs } {
     let plan = move plan_in
     annot_retain_rendered_keyframes(mut plan, ok_mask)
@@ -365,7 +381,12 @@ priv fn aact_publish_bundle(
             let ep = router_discover_endpoint()
             let ptok = host_loopback_http_submit("GET", std.text.lower(ep.host.trim()), ep.port, "/api/info", ep.auth, "", 1500)
             app.annot.result_probe_tok = ptok
-            aact_show_saved(app.annot, if ptok != 0 { "Checking OpenCode…" } else { "OpenCode offline" }, "")
+            let reveal_at = annot_initial_saved_reveal_ms(ptok, now_ms)
+            if reveal_at == 0 {
+                aact_show_saved(mut app.annot, "OpenCode offline", "")
+            } else {
+                app.annot.result_reveal_at_ms = reveal_at
+            }
         }
         .Err(e) => {
             aact_report_error(mut app, "Manifest save failed (${e}); recording kept at ${bdir}", true)
@@ -467,7 +488,7 @@ priv fn aact_finalize_bundle(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
         }
     }
     let no_ok: Vec<bool> = []
-    aact_publish_bundle(mut app, bdir, bundle_id, transcript, move plan, no_ok.view_of(), false)
+    aact_publish_bundle(mut app, bdir, bundle_id, transcript, move plan, no_ok.view_of(), false, now_ms)
 }
 
 // Post-capture capsule routing, Always, and Undo live in src/annotate/capsule.blood.
@@ -584,7 +605,7 @@ priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_l
                             ok_mask[ki] = true
                         }
                     }
-                    aact_publish_bundle(mut app, bdir, bundle_id, transcript, plan.clone(), ok_mask.view_of(), sheet_ok)
+                    aact_publish_bundle(mut app, bdir, bundle_id, transcript, plan.clone(), ok_mask.view_of(), sheet_ok, now_ms)
                 }
                 app.menu.last_refresh_ns = 0
             }
