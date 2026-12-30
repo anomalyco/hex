@@ -43,16 +43,20 @@ pub(super) enum FirstFrame {
     #[default]
     Idle,
     /// A show is in flight, waiting up to [`FIRST_FRAME`] after its surface
-    /// exists for its first present, or up to [`FIRST_SURFACE`] for a surface
-    /// that never appears. `attempt` tags any recovery hide so a hide decided
-    /// for an older attempt never runs against a HUD a later start showed
-    /// (#1793).
+    /// exists and its painter is built for its first present, or up to
+    /// [`FIRST_SURFACE`] for a build that never finishes. `attempt` tags any
+    /// recovery hide so a hide decided for an older attempt never runs against
+    /// a HUD a later start showed (#1793).
     Waiting {
         attempt: u64,
         started: Instant,
         /// When the attempt first saw the HUD's surface: the start itself when
         /// the surface already existed, otherwise the first poll that found it.
+        /// Unset again while the painter builds.
         surfaced: Option<Instant>,
+        /// The HUD's painter is compiling its shaders on the overlay's thread
+        /// ([`FirstFrame::set_building`]).
+        building: bool,
         presents: u64,
         /// Carried from an earlier failed attempt until this one resolves.
         prior: Option<PriorFailure>,
@@ -103,11 +107,11 @@ pub(super) struct FirstFrameCheck {
 #[cfg(any(target_os = "windows", test))]
 pub(super) const FIRST_FRAME: Duration = Duration::from_millis(1500);
 
-/// How long a started HUD has to build its surface. After an idle Rune drops
-/// the HUD's GPU device, and the next show builds it and compiles the HUD's
-/// shaders again before any surface exists; with FXC that can take seconds
-/// (#1778, #3847). That build is slow, not stuck, so it is not held to
-/// [`FIRST_FRAME`]; a surface that never appears still fails here.
+/// How long a started HUD has to build its surface and painter. After an idle
+/// Rune drops the HUD's GPU device; the next show makes it and its surface
+/// again, then its first frame compiles the HUD's shaders. With FXC that can
+/// take seconds (#1778, #3847, #4875). That build is slow, not stuck, so it is
+/// not held to [`FIRST_FRAME`]; one that never finishes still fails here.
 #[cfg(any(target_os = "windows", test))]
 pub(super) const FIRST_SURFACE: Duration = Duration::from_secs(15);
 
@@ -157,10 +161,27 @@ impl FirstFrame {
             attempt,
             started: at,
             surfaced: surfaced.then_some(at),
+            building: false,
             presents,
             prior,
         };
         true
+    }
+
+    /// Whether the HUD's painter is compiling right now, told before each
+    /// [`poll`](Self::poll). The surface already exists by then, but no frame
+    /// can present until the build ends, so the first-frame clock waits for it
+    /// (#4875).
+    pub(super) fn set_building(&mut self, now_building: bool) {
+        if let Self::Waiting {
+            surfaced, building, ..
+        } = self
+        {
+            *building = now_building;
+            if now_building {
+                *surfaced = None;
+            }
+        }
     }
 
     /// Whether the HUD is backing off a failed show at `now`: no window,
@@ -215,10 +236,10 @@ impl FirstFrame {
     }
 
     /// One poll: resolves the attempt once [`FIRST_FRAME`] has passed since its
-    /// surface appeared (or since the start, once it presented or Rune
-    /// reported a failure), or once [`FIRST_SURFACE`] has passed with no
-    /// surface; then decides its one hide and, when it presented nothing, the
-    /// show backoff.
+    /// surface appeared and its painter was built (or since the start, once it
+    /// presented or Rune reported a failure), or once [`FIRST_SURFACE`] has
+    /// passed without both; then decides its one hide and, when it presented
+    /// nothing, the show backoff.
     /// Only this attempt's own frame-less resolve hides: Rune's overlay failure
     /// is a reason for Settings and the log, never a hide of its own, since a
     /// failed overlay presents nothing and the frame-less resolve covers it. A
@@ -237,10 +258,11 @@ impl FirstFrame {
             Self::Waiting {
                 started,
                 surfaced,
+                building,
                 presents: baseline,
                 ..
             } => {
-                if surfaced.is_none() && surface.is_some() {
+                if surfaced.is_none() && surface.is_some() && !*building {
                     *surfaced = Some(now);
                 }
                 let since_start = now.saturating_duration_since(*started);

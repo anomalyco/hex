@@ -237,6 +237,9 @@ impl HudSender {
             watch.described = true;
         }
         let failure = self.overlay.failure();
+        watch
+            .first_frame
+            .set_building(PAINTER_BUILDING.load(Ordering::Acquire));
         let FirstFrameCheck {
             reason,
             hide,
@@ -1145,6 +1148,11 @@ struct GpuSlot {
     releasing: Option<u64>,
 }
 
+/// Whether the HUD's painter is compiling its shaders on the overlay's thread.
+/// Windows' first-frame watch reads it from another thread, and can't take
+/// the painter's lock, which the frame holds while it compiles (#4875).
+static PAINTER_BUILDING: AtomicBool = AtomicBool::new(false);
+
 /// The painter that draws `f`, made on its device, format, and blend space
 /// when `gpu` has none for them.
 fn painter<'a>(
@@ -1161,12 +1169,20 @@ fn painter<'a>(
         // instance whose device compares equal (wgpu compares devices by a
         // number each instance counts from the start), and drawing with its
         // buffers there panics (#4322).
+        PAINTER_BUILDING.store(true, Ordering::Release);
         *gpu = Some((
             f.device_key(),
             Painter::with_color_space(f.device, f.format, linear),
         ));
+        PAINTER_BUILDING.store(false, Ordering::Release);
     }
-    &gpu.as_ref().expect("created above").1
+    let painter = &gpu.as_ref().expect("created above").1;
+    if crate::labs::classic_indicator() && !painter.classic_ready() {
+        PAINTER_BUILDING.store(true, Ordering::Release);
+        painter.classic_pipeline(f.device);
+        PAINTER_BUILDING.store(false, Ordering::Release);
+    }
+    painter
 }
 
 impl HudCompositor {
