@@ -635,6 +635,33 @@ static void test_c_abi_smoke(void) {
     assert(hex_mac_shot_editor_is_open() == 0);
 }
 
+// 10b. Window defaults & fresh NSWindow on reopen (never orders a window front).
+static void test_window_reopen_fresh(void) {
+    @autoreleasepool {
+        HexShotEditorController *ctrl = [[HexShotEditorController alloc] init];
+        NSDictionary *reg = [[NSUserDefaults standardUserDefaults] volatileDomainForName:NSRegistrationDomain];
+        id val = reg[@"NSScreenLayoutAdjustOnWindowMove"];
+        assert([val isKindOfClass:[NSNumber class]] && ![val boolValue]);
+
+        HexShotEditorWindow *first = ctrl.window;
+        HexShotEditorView *view = ctrl.editorView;
+        assert(first != nil && view != nil && !first.isVisible);
+
+        // Initial open (activeGen == 0) keeps the window created in -init.
+        [ctrl ensureFreshWindowIfHidden];
+        assert(ctrl.window == first && first.contentView == view && first.delegate == ctrl);
+
+        // Reopening after a prior close replaces the hidden NSWindow and detaches the old one.
+        ctrl.activeGen = 1;
+        [ctrl closeEditor];
+        [ctrl ensureFreshWindowIfHidden];
+        assert(ctrl.window != nil && ctrl.window != first);
+        assert(first.delegate == nil && first.contentView == nil);
+        assert(ctrl.window.delegate == ctrl && ctrl.window.contentView == view);
+        assert(ctrl.window.releasedWhenClosed == NO && !ctrl.window.isVisible);
+    }
+}
+
 // 11. Snapshot scenes rendered at 2x, with optional HEX_SHOT_SNAP_DIR PNG export.
 static void test_snapshot_scenes(void) {
     NSArray<NSString *> *scenes = @[
@@ -712,6 +739,7 @@ int main(void) {
         test_text_measure_and_clamp();
         test_image_mark();
         test_c_abi_smoke();
+        test_window_reopen_fresh();
         test_snapshot_scenes();
 
         rm_rf_dir(tmp);

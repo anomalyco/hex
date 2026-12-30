@@ -477,17 +477,37 @@ static bool se_write_atomic_file(const char *path, const uint8_t *data, size_t l
 
 static HexShotEditorController *g_se_ctrl = nil;
 
+static void se_register_window_defaults(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"NSScreenLayoutAdjustOnWindowMove": @NO}];
+    });
+}
+static HexShotEditorWindow *se_make_window(NSRect r, id<NSWindowDelegate> delegate) {
+    HexShotEditorWindow *w = [[HexShotEditorWindow alloc] initWithContentRect:r styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];
+    w.opaque = NO; w.backgroundColor = [NSColor clearColor]; w.hasShadow = YES;
+    w.minSize = NSMakeSize(SE_MIN_W, 380); w.releasedWhenClosed = NO; w.delegate = delegate;
+    w.animationBehavior = NSWindowAnimationBehaviorDocumentWindow;
+    return w;
+}
+
 @implementation HexShotEditorController
 - (instancetype)init {
     if (!(self = [super init])) return nil;
+    se_register_window_defaults();
     NSRect r = NSMakeRect(0, 0, 960, 640);
-    _window = [[HexShotEditorWindow alloc] initWithContentRect:r styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];
-    _window.opaque = NO; _window.backgroundColor = [NSColor clearColor]; _window.hasShadow = YES;
-    _window.minSize = NSMakeSize(SE_MIN_W, 380); _window.releasedWhenClosed = NO; _window.delegate = self;
-    _window.animationBehavior = NSWindowAnimationBehaviorDocumentWindow;
+    _window = se_make_window(r, self);
     _editorView = [[HexShotEditorView alloc] initWithFrame:r]; _editorView->_st.hasWindow = YES;
     _editorView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable; _editorView.delegate = self;
     _window.contentView = _editorView; return self;
+}
+- (void)ensureFreshWindowIfHidden {
+    if (self.window.isVisible || self.activeGen == 0) return;
+    // Drop the previous NSWindow so a reopened screenshot never inherits its cached per-display frames.
+    self.window.delegate = nil;
+    self.window.contentView = nil;
+    self.window = se_make_window(self.editorView.frame, self);
+    self.window.contentView = self.editorView;
 }
 - (NSData *)exportDataJPEG:(BOOL)isJPEG tiff:(NSData **)outTIFF {
     HexShotEditorView *v = self.editorView;
@@ -596,6 +616,7 @@ static NSScreen *se_screen_for_cursor(void) {
 - (void)presentImage:(CGImageRef)img dpiScale:(CGFloat)dpiScale path:(NSString *)path gen:(uint64_t)gen {
     if (se_gen_now() != gen) { CGImageRelease(img); return; }
     if (self.window.attachedSheet) [self.window endSheet:self.window.attachedSheet];
+    [self ensureFreshWindowIfHidden];
     self.activeGen = gen; self.filePath = path; self.window.title = path.lastPathComponent ?: @"Screenshot";
     NSScreen *scr = se_screen_for_cursor();
     CGFloat sc = dpiScale > 0.0 ? se_clamp_dpi_scale(dpiScale) : se_clamp_dpi_scale(scr ? scr.backingScaleFactor : 2.0);
