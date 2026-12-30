@@ -551,6 +551,8 @@ static NSString *hex_bp_script_for_bundle(NSString *bundle) {
         return @"with timeout of 2 seconds\ntell application id \"company.thebrowser.Browser\"\nif (count of windows) is 0 then return \"\"\nreturn (URL of active tab of front window) & linefeed & (title of active tab of front window)\nend tell\nend timeout";
     if ([bundle isEqualToString:@"com.microsoft.edgemac"])
         return @"with timeout of 2 seconds\ntell application id \"com.microsoft.edgemac\"\nif (count of windows) is 0 then return \"\"\nreturn (URL of active tab of front window) & linefeed & (title of active tab of front window)\nend tell\nend timeout";
+    if ([bundle isEqualToString:@"net.imput.helium"])
+        return @"with timeout of 2 seconds\ntell application id \"net.imput.helium\"\nif (count of windows) is 0 then return \"\"\nreturn (URL of active tab of front window) & linefeed & (title of active tab of front window)\nend tell\nend timeout";
     if ([bundle isEqualToString:@"com.apple.Safari"])
         return @"with timeout of 2 seconds\ntell application id \"com.apple.Safari\"\nif (count of windows) is 0 then return \"\"\nreturn (URL of current tab of front window) & linefeed & (name of current tab of front window)\nend tell\nend timeout";
     return nil;
@@ -720,7 +722,8 @@ static bool hex_bp_is_allowed_bundle(NSString *bundle) {
         || [bundle isEqualToString:@"company.thebrowser.Browser"]
         || [bundle isEqualToString:@"com.apple.Safari"]
         || [bundle isEqualToString:@"org.mozilla.firefox"]
-        || [bundle isEqualToString:@"com.microsoft.edgemac"];
+        || [bundle isEqualToString:@"com.microsoft.edgemac"]
+        || [bundle isEqualToString:@"net.imput.helium"];
 }
 
 uint64_t hex_mac_browser_call_pages(const uint8_t *bundle, uint64_t bundle_len, uint8_t *out, uint64_t out_cap) {

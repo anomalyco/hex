@@ -114,6 +114,7 @@ priv fn canonicalize_call_provider(raw_bundle: str, raw_name: str) -> Option<(st
     if b.starts_with("com.vivaldi.Vivaldi") { return .Some(("com.vivaldi.Vivaldi", "Vivaldi", true)) }
     if b.starts_with("com.operasoftware.Opera") { return .Some(("com.operasoftware.Opera", "Opera", true)) }
     if b.starts_with("app.zen-browser.zen") { return .Some(("app.zen-browser.zen", "Zen", true)) }
+    if b == "net.imput.helium" || b.starts_with("net.imput.helium.") { return .Some(("net.imput.helium", "Helium", true)) }
 
     if !std.os.linux() { return .None }
     if canonicalize_linux_bin_provider(low_b) is .Some(hit) { return .Some(hit) }
@@ -543,11 +544,11 @@ pub fn MeetingDetector.observe(
         is_browser: app.is_browser,
     }
     match settings.policy_for(app.canonical_key) {
-        MeetingPolicy.AlwaysRecord => {
+        MeetingPolicy.AlwaysRecord if meeting_offer_can_always_record(cand) => {
             d.candidate_key = ""
             .AutoRecord { candidate: cand }
         }
-        MeetingPolicy.Ask => {
+        MeetingPolicy.AlwaysRecord | MeetingPolicy.Ask => {
             let oid = d.next_offer_id
             d.next_offer_id += 1
             d.active_offer_id = oid
