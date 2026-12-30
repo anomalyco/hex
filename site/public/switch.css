@@ -218,12 +218,24 @@ html #page > .hero::before {
 }
 
 /* On phones the Dictation key sits above the headline. On Meetings, reduce the spacer by the head's
-   extra height below its old position so the headline and button stay in place on tall phones. */
+   extra height below its old position so the headline and button stay in place on tall phones. On
+   a phone the top spacer above the head shares the remaining spacer height equally with the spacer
+   under it, up to --meet-head-shift, moving only the head down; it tapers to zero when the spacer
+   has no room above its 2rem floor. */
 @media (max-width: 30rem) {
+  html main#page.page {
+    --meet-head-shift: 50px;
+  }
+  html #page > .hero::after {
+    flex: 1 0 0px;
+    max-height: var(--meet-head-shift);
+    order: -1;
+    content: "";
+  }
   html #page > .hero::before {
     flex: 1 0 2rem;
     height: auto;
-    max-height: calc(1rem + var(--hero-air) - (var(--head-room) - var(--head-base)) * 0.4);
+    max-height: calc(1rem + var(--hero-air) - (var(--head-room) - var(--head-base)) * 0.4 - var(--meet-head-shift));
   }
 }
 

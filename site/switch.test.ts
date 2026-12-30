@@ -143,3 +143,15 @@ test("the phone head size is shared by Dictation and Meetings and keeps the base
   expect(css).toMatch(/--bean:[^;]*var\(--head-room\)/)
   expect(css).toMatch(/html #page > \.hero::before\s*\{[^}]*max-height:[^;]*var\(--head-room\) - var\(--head-base\)/)
 })
+
+test("the phone Meetings head shifts down within the spacer, tapering to zero when space is tight", () => {
+  const rules = css.replace(/\/\*[\s\S]*?\*\//g, "")
+  const base = rules.indexOf("html #page > .hero::before")
+  const phone = rules.indexOf("@media (max-width: 30rem)", base)
+  expect(phone).toBeGreaterThan(base)
+  expect(rules.slice(0, phone)).not.toMatch(/--meet-head-shift|\.hero::after/)
+  const phones = rules.slice(phone)
+  expect(phones).toMatch(/html main#page\.page\s*\{[^}]*--meet-head-shift:\s*50px;/)
+  expect(phones).toMatch(/html #page > \.hero::after\s*\{(?=[^}]*max-height:\s*var\(--meet-head-shift\);)(?=[^}]*order:\s*-1;)[^}]*\}/)
+  expect(phones).toMatch(/html #page > \.hero::before\s*\{[^}]*max-height:[^;]*- var\(--meet-head-shift\)\);/)
+})
