@@ -354,13 +354,13 @@ priv fn draw_scope_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     if !pm.visible { return }
     draw_seg_row(mut fb, mut tb, group_row_rect(c, 1, DS_ROW_H), ptr, "rectangle.bottomthird.inset.filled", "Position", anchor_labels(), anim.anchor.x, clip, pal)
     if pm.live_preview {
-        draw_seg_row(mut fb, mut tb, group_row_rect(c, 2, DS_ROW_H), ptr, "sun.max", "Rim", live_words_rim_labels(), anim.rim.x, clip, pal)
+        draw_seg_row(mut fb, mut tb, group_row_rect(c, 2, DS_ROW_H), ptr, "capsule", "Rim", live_words_rim_labels(), anim.rim.x, clip, pal)
         if appearance_shows_words_note(pm) {
             draw_card_note(mut fb, mut tb, c, clip, appearance_words_note_text(pm), pal.label_tertiary)
         }
         return
     }
     draw_seg_row(mut fb, mut tb, group_row_rect(c, 2, DS_ROW_H), ptr, "arrow.up.and.down", "Pill height", scope_height_labels(), anim.pill_height.x, clip, pal)
-    draw_seg_row(mut fb, mut tb, group_row_rect(c, 3, DS_ROW_H), ptr, "waveform.path.ecg", "Motion", motion_labels(), anim.motion.x, clip, pal)
+    draw_seg_row(mut fb, mut tb, group_row_rect(c, 3, DS_ROW_H), ptr, "waveform.path", "Motion", motion_labels(), anim.motion.x, clip, pal)
     draw_scope_styles(mut fb, mut tb, st, anim, preview_scope, top, clip, pal)
 }

@@ -678,7 +678,7 @@ priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         let cy = dr.y + dr.h * 0.42
         let has_q = st.meetings.search.value.trim().len() > 0
         let msg = if has_q { "No meetings match" } else { "Select a meeting" }
-        push_symbol(mut fb, mut tb, ui.Rect.new(dr.x + dr.w * 0.5 - 12.0, cy - 30.0, 24.0, 24.0), full, if has_q { "magnifyingglass" } else { "person.2.wave.2" }, 18.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
+        push_symbol(mut fb, mut tb, ui.Rect.new(dr.x + dr.w * 0.5 - 12.0, cy - 30.0, 24.0, 24.0), full, if has_q { "magnifyingglass" } else { "person.2" }, 18.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
         push_text(mut fb, mut tb, text_line(dr.x, cy + 8.0, dr.w, DS_FONT_SUB), full, msg, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
         return
     }

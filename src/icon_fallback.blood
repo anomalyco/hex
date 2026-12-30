@@ -766,6 +766,7 @@ priv fn draw_symbol_fallback(
     if ic_emit_media(mut fb, p, name) { return true }
     if ic_emit_text(mut fb, p, name) { return true }
     if ic_emit_system(mut fb, p, name) { return true }
+    if draw_symbol_fallback_extra(mut fb, p, name) { return true }
     ic_ring(mut fb, p, 8.0, 8.0, 4.4)
     ic_disc(mut fb, p, 8.0, 8.0, 1.3)
     false

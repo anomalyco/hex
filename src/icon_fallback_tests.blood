@@ -2,32 +2,38 @@
 /// overlay promotion of fallback strokes/triangles, and `KeycapPlatform` display labels.
 namespace hex
 
-priv const KNOWN_UI_SYMBOLS: [str; 100] = [
+priv const KNOWN_UI_SYMBOLS: [str; 115] = [
     "antenna.radiowaves.left.and.right",
     "app.dashed",
     "arrow.clockwise",
     "arrow.counterclockwise",
     "arrow.down.circle",
+    "arrow.down.to.line",
     "arrow.left.and.right",
     "arrow.right",
+    "arrow.right.to.line",
     "arrow.triangle.2.circlepath",
     "arrow.up.and.down",
     "arrow.up.right.square",
     "arrow.uturn.backward",
     "arrow.uturn.backward.square",
+    "bolt",
     "book.closed",
     "camera",
     "camera.viewfinder",
     "capslock",
+    "capsule",
     "captions.bubble",
     "chart.bar",
     "checkmark",
+    "checkmark.bubble",
     "checkmark.circle.fill",
     "chevron.down",
     "chevron.left",
     "chevron.left.forwardslash.chevron.right",
     "chevron.right",
     "circle.lefthalf.filled",
+    "circle.lefthalf.striped.horizontal",
     "clipboard",
     "clock.arrow.circlepath",
     "command",
@@ -46,6 +52,8 @@ priv const KNOWN_UI_SYMBOLS: [str; 100] = [
     "globe",
     "hand.raised",
     "hand.tap",
+    "headphones",
+    "info.circle",
     "keyboard",
     "lock",
     "lock.fill",
@@ -62,12 +70,14 @@ priv const KNOWN_UI_SYMBOLS: [str; 100] = [
     "pencil.and.outline",
     "pencil.tip",
     "pencil.tip.crop.circle",
+    "person.2",
     "person.2.slash",
     "person.2.wave.2",
     "photo",
     "pin",
     "play.fill",
     "plus",
+    "power",
     "quote.bubble",
     "record.circle",
     "recordingtape",
@@ -78,6 +88,7 @@ priv const KNOWN_UI_SYMBOLS: [str; 100] = [
     "signature",
     "slider.horizontal.3",
     "speaker.slash",
+    "speaker.wave.1",
     "speaker.wave.2",
     "square.and.arrow.down",
     "square.and.arrow.up",
@@ -89,6 +100,7 @@ priv const KNOWN_UI_SYMBOLS: [str; 100] = [
     "text.append",
     "text.badge.checkmark",
     "text.badge.minus",
+    "text.bubble",
     "text.cursor",
     "text.quote",
     "text.viewfinder",
@@ -97,8 +109,11 @@ priv const KNOWN_UI_SYMBOLS: [str; 100] = [
     "tray.and.arrow.down",
     "video",
     "video.fill",
+    "viewfinder",
     "waveform",
     "waveform.badge.plus",
+    "waveform.circle",
+    "waveform.path",
     "waveform.path.ecg",
     "xmark",
     "xmark.circle",
@@ -192,6 +207,66 @@ test "icon fallback: native mode preserves IconRun, clip slots reuse, off-clip c
     assert has_native_symbols_for(.Mac) && has_native_symbols_for(.Windows)
     assert !has_native_symbols_for(.Linux)
     assert has_native_symbols() == !std.os.linux()
+}
+
+priv const WIN_FALLBACK_SYMBOLS: [str; 10] = [
+    "capsule",
+    "checkmark.bubble",
+    "circle.lefthalf.striped.horizontal",
+    "dock.rectangle",
+    "headphones",
+    "person.2",
+    "slider.horizontal.3",
+    "speaker.wave.1",
+    "text.bubble",
+    "waveform.path",
+]
+
+test "icon fallback: weights match the native IconRun scale" {
+    assert ICON_WEIGHT_REGULAR == 0u8
+    assert ICON_WEIGHT_MEDIUM == 1u8
+    assert ICON_WEIGHT_MEDIUM > ICON_WEIGHT_REGULAR
+}
+
+test "icon fallback: Windows-gated symbols each have a dedicated vector glyph" {
+    let pal = Palette.dark()
+    let rect = ui.Rect.new(10.0, 10.0, 16.0, 16.0)
+    let clip = ui.Rect.new(0.0, 0.0, 100.0, 100.0)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for name in WIN_FALLBACK_SYMBOLS {
+        assert win_uses_symbol_fallback(name)
+        fb.clear()
+        assert draw_symbol_fallback(mut fb, rect, clip, name, 13.0, ICON_WEIGHT_REGULAR, pal.label_primary)
+        assert fb.quads.len() + fb.strokes.len() + fb.tris.len() >= 1
+
+        // `push_symbol` takes the vector path on Windows and Linux, and the native one on macOS.
+        fb.clear()
+        tb.clear()
+        push_symbol(mut fb, mut tb, rect, clip, name, 13.0, ICON_WEIGHT_REGULAR, pal.label_primary)
+        let prims = fb.quads.len() + fb.strokes.len() + fb.tris.len()
+        if has_native_symbols() && !std.os.windows() {
+            assert fb.icons.len() == 1 && prims == 0
+        } else {
+            assert fb.icons.is_empty() && prims >= 1
+        }
+    }
+    for name in ["gearshape", "info.circle", "power", "bolt", "viewfinder"] {
+        assert !win_uses_symbol_fallback(name)
+    }
+    // No other known symbol is gated.
+    let gated: u64 = 0
+    for name in KNOWN_UI_SYMBOLS {
+        if win_uses_symbol_fallback(name) { gated += 1 }
+    }
+    assert gated == 10u64
+}
+
+test "macOS dark-mode symbol workaround keeps Appearance open on the right" {
+    let sym = mac_uninverted_symbol("circle.lefthalf.striped.horizontal", true)
+    assert sym == (if std.os.macos() { "circle.lefthalf.striped.horizontal.inverse" } else { "circle.lefthalf.striped.horizontal" })
+    assert mac_uninverted_symbol("circle.lefthalf.striped.horizontal", false) == "circle.lefthalf.striped.horizontal"
+    assert mac_uninverted_symbol("gearshape", true) == "gearshape"
 }
 
 test "keycap platform: Mac, Linux, and Windows labels, badges, and unchanged slugs" {

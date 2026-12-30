@@ -577,13 +577,13 @@ priv fn draw_cleanup_pref_row(
     if snap.cleanup_available || !cleanup_model_download_supported() {
         let sw = row_switch_rect(row)
         let tw = row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W
-        draw_row_icon_text(mut fb, mut tb, row, tw, clip, "text.badge.checkmark", "Clean up speech", "", pal)
+        draw_row_icon_text(mut fb, mut tb, row, tw, clip, "checkmark.bubble", "Clean up speech", "", pal)
         draw_switch(mut fb, sw, clip, sw_anim.x, sw_anim.v, ptr.on(slop(sw, 6.0)), pal)
         return
     }
     let cy = row.y + row.h * 0.5
     if snap.download.cleanup_warming && !snap.download.is_active_slot(MODEL_SLOT_CLEANUP) {
-        draw_row_icon_text(mut fb, mut tb, row, row.w * 0.65, clip, "text.badge.checkmark", "Clean up speech", "", pal)
+        draw_row_icon_text(mut fb, mut tb, row, row.w * 0.65, clip, "checkmark.bubble", "Clean up speech", "", pal)
         push_text(mut fb, mut tb, text_line(row.x + row.w * 0.6, cy, row.w * 0.4 - DS_ROW_PX, DS_FONT_CAPTION), clip, "Warming…", DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
         return
     }
@@ -603,7 +603,7 @@ priv fn draw_cleanup_pref_row(
     }
     let note_w = approx_text_w(note, DS_FONT_CAPTION) * 1.1
     let text_w = hex_dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
-    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "text.badge.checkmark", "Clean up speech", "", pal)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "checkmark.bubble", "Clean up speech", "", pal)
     push_text(mut fb, mut tb, text_line(btn.x - note_w - DS_SPACE_2, cy, note_w, DS_FONT_CAPTION), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, note_col)
     draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)
 }

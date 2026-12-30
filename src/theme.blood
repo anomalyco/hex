@@ -8,9 +8,10 @@ priv const TEXT_ALIGN_LEFT: u8 = 0u8
 priv const TEXT_ALIGN_CENTER: u8 = 1u8
 priv const TEXT_ALIGN_RIGHT: u8 = 2u8
 
-/// Named SF Symbol weights matching `ui.IconRun.weight`.
-priv const ICON_WEIGHT_REGULAR: u8 = 1u8
-priv const ICON_WEIGHT_MEDIUM: u8 = 2u8
+/// Named SF Symbol weights matching `ui.IconRun.weight` (`pkg/ui/mac/metal_mac.m`:
+/// 0 Regular, 1 Medium, 2 Semibold, 3+ Bold).
+priv const ICON_WEIGHT_REGULAR: u8 = 0u8
+priv const ICON_WEIGHT_MEDIUM: u8 = 1u8
 
 /// Companion window appearance preference (HUD pill stays smoked dark glass).
 @derive(Copy, Eq, Show)
@@ -493,6 +494,31 @@ priv fn push_symbol_for(
     ))
 }
 
+/// SF Symbols that Windows draws with `draw_symbol_fallback` until they are upstreamed to
+/// `anomalyco/blood`'s `k_win_icon_map` (`pkg/ui/win/shell_win.c`). All but the first are missing there.
+priv fn win_uses_symbol_fallback(name: str) -> bool {
+    // Interim Windows workaround: pinned pkg/ui maps slider.horizontal.3 to Segoe Fluent Filter (U+E71C).
+    match name {
+        "slider.horizontal.3" => true
+        "dock.rectangle" | "circle.lefthalf.striped.horizontal" | "person.2" => true
+        "checkmark.bubble" | "speaker.wave.1" | "headphones" => true
+        "text.bubble" | "capsule" | "waveform.path" => true
+        _ => false
+    }
+}
+
+/// Interim macOS workaround: `pkg/ui/mac/metal_mac.m` rasterizes monochrome SF Symbols under
+/// the OS `NSAppearance` instead of pinning `NSAppearanceNameAqua`, which flips
+/// `circle.lefthalf.striped.horizontal` to a solid right half in macOS Dark Mode.
+/// Remove once `anomalyco/blood` pins `Aqua` when rasterizing monochrome symbol masks.
+priv fn mac_uninverted_symbol(name: str, system_dark: bool) -> str {
+    if std.os.macos() && system_dark && name == "circle.lefthalf.striped.horizontal" {
+        "circle.lefthalf.striped.horizontal.inverse"
+    } else {
+        name.clone()
+    }
+}
+
 /// Draws an SF Symbol `name`: native `ui.IconRun` on macOS/Windows, vector fallback on Linux.
 priv fn push_symbol(
     mut fb: ui.engine.FrameBuffers,
@@ -504,8 +530,8 @@ priv fn push_symbol(
     weight: u8,
     col: ui.Color,
 ) {
-    // Interim Windows workaround: pinned pkg/ui maps slider.horizontal.3 to Segoe Fluent Filter (U+E71C).
-    let native_icons = has_native_symbols() && !(std.os.windows() && name == "slider.horizontal.3")
+    // Unmapped Windows symbols use `draw_symbol_fallback` until upstreamed to `anomalyco/blood`'s `k_win_icon_map`.
+    let native_icons = has_native_symbols() && !(std.os.windows() && win_uses_symbol_fallback(name))
     push_symbol_for(mut fb, mut tb, rect, clip, name, size_pt, weight, col, native_icons)
 }
 

@@ -47,10 +47,10 @@ pub fn WindowTab.title(t: WindowTab) -> str {
 pub fn WindowTab.symbol(t: WindowTab) -> str {
     match t {
         WindowTab.General => "gearshape"
-        WindowTab.AppIcon => "circle.lefthalf.filled"
+        WindowTab.AppIcon => "circle.lefthalf.striped.horizontal"
         WindowTab.Vocabulary => "book.closed"
         WindowTab.History => "clock.arrow.circlepath"
-        WindowTab.Meetings => "person.2.wave.2"
+        WindowTab.Meetings => "person.2"
         WindowTab.Captures => "camera.viewfinder"
         WindowTab.Modes => "slider.horizontal.3"
         WindowTab.Labs => "flask"
@@ -234,7 +234,7 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
         let glyph = ui.Rect.new(r.x + DS_NAV_TILE_X, r.y + (r.h - DS_TILE) * 0.5, DS_TILE, DS_TILE)
         let ink = if selected || hot { pal.label_primary } else { pal.label_secondary }
         let ic_col = if selected { pal.accent_ink } else if hot { pal.label_primary } else { pal.label_tertiary }
-        push_symbol(mut fb, mut tb, glyph, full, tab.symbol(), 13.0, ICON_WEIGHT_MEDIUM, ic_col)
+        push_symbol(mut fb, mut tb, glyph, full, mac_uninverted_symbol(tab.symbol(), st.system_dark), 13.0, ICON_WEIGHT_MEDIUM, ic_col)
         let tx = glyph.x + glyph.w + DS_SPACE_2
         let face = if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
         push_text(mut fb, mut tb, text_line(tx, r.y + r.h * 0.5, r.x + r.w - tx - 6.0, DS_FONT_BODY), full, tab.title(), DS_FONT_BODY, face, TEXT_ALIGN_LEFT, ink)

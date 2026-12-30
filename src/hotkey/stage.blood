@@ -349,7 +349,8 @@ priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
             Interact.Press => pal.label_secondary
         }
         let g: f32 = 15.0
-        push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + (rr.w - g) * 0.5, rr.y + (rr.h - g) * 0.5, g, g), clip, "xmark.circle.fill", DS_FONT_BODY, ICON_WEIGHT_REGULAR, ink)
+        let reset_sym = if rec { "xmark" } else { "arrow.counterclockwise" }
+        push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + (rr.w - g) * 0.5, rr.y + (rr.h - g) * 0.5, g, g), clip, reset_sym, DS_FONT_BODY, ICON_WEIGHT_REGULAR, ink)
     }
 
     let mrow = hotkey_mode_row(stage)

@@ -450,7 +450,7 @@ priv fn lv_draw_hud_gap_row(
     let clamped = clamp_hud_bottom_gap(gap)
     let gr = lv_hud_gap_rects(row)
     let tw = hex_dsp.f32_max(gr.slider.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
-    draw_row_icon_text(mut fb, mut tb, row, tw, clip, "dock.rectangle", "Height", "Gap above the Dock in points", pal)
+    draw_row_icon_text(mut fb, mut tb, row, tw, clip, "arrow.down.to.line", "Height", "Gap above the Dock in points", pal)
     let frac = ui.clamp01(clamped.to_f32() / HUD_BOTTOM_GAP_MAX.to_f32())
     let k = LV_SLIDER_KNOB
     let usable = hex_dsp.f32_max(gr.slider.w - k, 1.0)
@@ -557,7 +557,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_sig_text.to_u64(), clip, "pencil", "Signature text", "Single line, up to 200 bytes", st.labs_ui.sig_field, "e.g. Thanks!", st.labs_ui.focus_slot == 1u8, st, ptr, pal)
     }
     if lay.r_sig_same >= 0 {
-        lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig_same.to_u64(), clip, "return.left", "Keep signature on same line", "Separate with a space instead of a line break", l.signature_same_line, ptr, pal)
+        lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig_same.to_u64(), clip, "arrow.right.to.line", "Keep signature on same line", "Separate with a space instead of a line break", l.signature_same_line, ptr, pal)
     }
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_clip, clip, "clipboard", "Clipboard phrase", "Replace a spoken phrase with the clipboard text in quotes", l.clipboard_phrase_enabled, ptr, pal)
     if lay.r_clip_text >= 0 {
