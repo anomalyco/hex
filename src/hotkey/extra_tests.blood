@@ -641,3 +641,57 @@ test "unlocked bare-modifier hold hands off to a more specific dictation chord" 
     assert hk_step_bank(mut ls_lk, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 260 * ms }, true, true).0 is .None
     assert ls_lk.extra_hotkeys.owner == HK_OWNER_PRIMARY && ls_lk.matcher.locked_hands_free && !ls_lk.extra_hotkeys.matchers[0].toggled_on
 }
+
+test "drain_hotkeys suppresses bare-Option Start while Annotate is recording" {
+    let ms = NS_PER_MS
+    let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+    let opt_tap = HotkeyBinding { opt: .Any, mode: .Tap }
+    let opt_space = HotkeyBinding { opt: .Any, key_code: .Some(49u16), mode: .Tap }
+    let opt_shift_s = HotkeyBinding { opt: .Any, shift: .Any, key_code: .Some(1u16), mode: .Tap }
+    let annot_mode = HotkeyActiveModes { annotate: true }
+    let idle_mode = HotkeyActiveModes {}
+
+    // Pure predicate: only bare-Option bindings are suppressed, and only while picking or recording Annotate.
+    assert hk_suppress_option_only_start(annot_mode, opt_auto)
+    assert hk_suppress_option_only_start(annot_mode, opt_tap)
+    assert hk_suppress_option_only_start(HotkeyActiveModes { capture_picking: true }, opt_auto)
+    assert !hk_suppress_option_only_start(idle_mode, opt_auto)
+    assert !hk_suppress_option_only_start(annot_mode, opt_space)
+    assert !hk_suppress_option_only_start(annot_mode, HotkeyBinding.cmd_shift())
+
+    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+        let cap = CaptureSettings { enabled: true, annotate_hotkey: .Some(opt_shift_s) }
+        let auto_sub = AutoSubmitGate.new()
+        let pg = PasteLastGesture {}
+        let idle_m = DictationMachine.new(DictationConfig.default())
+
+        // Pressing Option -> Shift -> S to stop Annotate never emits StartRequested or CancelRequested.
+        let ls = ehk_test_ls(opt_auto, [])
+        let tr = HotkeyTriggers {}
+        let evs: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } }], mut ls, idle_m, 100 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
+        assert evs.is_empty() && ls.mod_mask == MOD_L_OPT && ls.matcher.chord_held && ls.extra_hotkeys.owner == HK_OWNER_NONE
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT | MOD_L_SHIFT, t_ns: 120 * ms } }], mut ls, idle_m, 120 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
+        assert evs.is_empty()
+        let _ = drain_hotkeys_with(0, [.Key { ev: .KeyDown { code: 1u16, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: false, t_ns: 140 * ms } }], mut ls, idle_m, 140 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
+        assert tr.annotate_down && evs.is_empty()
+        let _ = drain_hotkeys_with(0, [.Key { ev: .KeyUp { code: 1u16, mask: MOD_L_OPT | MOD_L_SHIFT, t_ns: 180 * ms } }], mut ls, idle_m, 180 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
+        assert tr.annotate_up && evs.is_empty()
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: 0, t_ns: 200 * ms } }], mut ls, idle_m, 200 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
+        assert evs.is_empty() && ls.mod_mask == 0 && !ls.matcher.chord_held
+
+        // Once Annotate is no longer recording (including when only the result capsule is open),
+        // the next bare-Option press starts normal dictation without double-tap locking.
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 260 * ms } }], mut ls, idle_m, 260 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, idle_mode)
+        assert evs.len() == 1 && (evs[0] is Event.StartRequested) && !ls.matcher.locked_hands_free
+
+        // Bare-Option Tap mode is also suppressed while Annotate is recording without sticking toggled_on.
+        let ls_tap = ehk_test_ls(opt_tap, [])
+        let evs_tap: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [
+            .Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } },
+            .Key { ev: .ModifiersChanged { mask: 0, t_ns: 160 * ms } },
+        ], mut ls_tap, idle_m, 160 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_tap, annot_mode)
+        assert evs_tap.is_empty() && !ls_tap.matcher.toggled_on && !ls_tap.matcher.chord_held
+    }
+}
