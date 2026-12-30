@@ -2,7 +2,18 @@
 /// Never writes, locks, or touches any file under `~/Library/Application Support/hex/`.
 namespace hex
 
+@derive(Eq, Show)
+priv enum HexImportedMic {
+    Absent
+    Default
+    Named(str)
+}
+
 priv struct HexImportPreview {
+    mic: HexImportedMic = HexImportedMic.Absent
+    backup_mic_present: bool = false
+    backup_mic_enabled: bool = false
+    backup_mic_device: HexImportedMic = HexImportedMic.Absent
     replacements: Vec<Replacement> = []
     vocab_terms: Vec<VocabTerm> = []
     media_policy: Option<MediaPolicy> = Option<MediaPolicy>.None
@@ -62,6 +73,9 @@ priv struct HexImportScan {
     double_tap_only: Option<bool> = Option<bool>.None
     more_dictation_shortcuts: Option<bool> = Option<bool>.None
     vocab_terms: Vec<VocabTerm> = []
+    saw_microphone: bool = false
+    saw_backup_microphone: bool = false
+    saw_backup_mic_device: bool = false
 }
 
 priv fn himp_as_str(val: std.json.Cursor) -> Option<str> {
@@ -88,6 +102,30 @@ priv fn himp_as_u32(val: std.json.Cursor) -> Option<u32> {
         if v <= MAX_TYPING_WPM { .Some(v.to_u32()) } else { .None }
     } catch {
         std.json.Bad { .. } => .None
+    }
+}
+
+/// Maps a Rust Hex microphone string (a display name) to a choice: null/empty/Sentinels are
+/// System default; invalid (overlong or control-char) names are ignored.
+priv fn himp_mic_choice_from_str(raw: str) -> HexImportedMic {
+    let t = raw.trim()
+    let low = std.text.lower(t)
+    if t.len() == 0 || low == "system-default" || low == "system_default" || low == "default" || low == "none" || low == "null" {
+        return .Default
+    }
+    if !mic_setting_text_valid(t) { return .Absent }
+    .Named(t.clone())
+}
+
+/// Parses a Rust Hex `Option<String>` microphone field: `null` is System default.
+priv fn himp_parse_mic_choice(val: std.json.Cursor) -> HexImportedMic fails { std.json.Bad } {
+    match val.kind()? {
+        .Null => .Default
+        .Str => match himp_as_str(val) {
+            .Some(raw) => himp_mic_choice_from_str(raw)
+            .None => .Absent
+        }
+        .Object | .Array | .Number | .Bool => .Absent
     }
 }
 
@@ -185,6 +223,34 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     if himp_take_bit(mut st, HIMP_BIT_SHARE_DICTATION_SHORTCUT) { p.share_dictation_shortcut = himp_as_bool(f.value) }
                 } else if is_root && f.key_eq("meetings") {
                     if himp_take_bit(mut st, HIMP_BIT_MEETINGS) { p.meetings_retention = himp_parse_meetings_retention(f.value)? }
+                } else if is_root && f.key_eq("microphone") {
+                    if !st.saw_microphone {
+                        st.saw_microphone = true
+                        p.mic = himp_parse_mic_choice(f.value)?
+                    }
+                } else if !is_root && f.key_eq("backup_microphone") {
+                    if !st.saw_backup_microphone {
+                        st.saw_backup_microphone = true
+                        if himp_as_bool(f.value) is .Some(b) {
+                            p.backup_mic_present = true
+                            p.backup_mic_enabled = b
+                        }
+                    }
+                } else if !is_root && f.key_eq("backup_microphone_device") {
+                    if !st.saw_backup_mic_device {
+                        st.saw_backup_mic_device = true
+                        match himp_parse_mic_choice(f.value)? {
+                            .Absent => ()
+                            .Default => {
+                                p.backup_mic_present = true
+                                p.backup_mic_device = .Default
+                            }
+                            .Named(name) => {
+                                p.backup_mic_present = true
+                                p.backup_mic_device = .Named(name)
+                            }
+                        }
+                    }
                 } else if !saw_mp && f.key_eq("matched_phrase") {
                     saw_mp = true
                     if himp_as_str(f.value) is .Some(s) {

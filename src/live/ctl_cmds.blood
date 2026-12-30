@@ -142,6 +142,9 @@ priv fn ctl_set_setting(
             }
         }
     }
+    if key == "backup_mic_uid" && canon.len() > 0 && canon != BACKUP_MIC_DEFAULT_UID && canon == app.audio.device_uid {
+        return "err backup_mic_uid cannot match primary mic_uid\n"
+    }
     if save_live_setting_checked(mut app, key, canon, mut db) is .Some(save_err) {
         return "err failed to save setting: ${save_err}\n"
     }
@@ -219,6 +222,14 @@ priv fn ctl_set_setting(
         reload_rules = true
     } else if key == "appearance" {
         if ThemeMode.from_slug(canon) is .Some(tm) { apply_live_theme_mode(mut app, tm, false, mut db) }
+    } else if key == "mic_uid" {
+        select_live_mic(mut app, canon, mut db)
+    } else if key == "backup_mic_uid" {
+        select_live_backup_mic(mut app, canon, mut db)
+    } else if key == "mic_name" {
+        app.audio.backup.primary_name = canon.clone()
+    } else if key == "backup_mic_name" {
+        app.audio.backup.name = canon.clone()
     } else if key.starts_with("meetings_") {
         sync_meeting_setting_from_ctl(mut app, key, mut db, app.settings.db_path)
     }

@@ -40,6 +40,7 @@ priv fn submit_padded_slice(asr: u64, gen: u64, pcm: [f32]) -> bool needs { hex_
 /// Sends exactly the newly captured samples, including the final partial interval.
 /// Parakeet pads its own right context at finalize; never feed synthetic samples here.
 priv fn feed_unsent_audio(asr: u64, gen: u64, mut audio: AudioPipeline) -> bool needs { hex_host.AsrHost } {
+    if audio_backup_is_probing(audio) { return true }
     let cur_len = audio.captured_16k.len()
     if cur_len <= audio.stream_cursor { return true }
     let ok = host_asr_submit_stream_feed(asr, gen, audio.captured_16k.view_of()[audio.stream_cursor..cur_len])
@@ -613,6 +614,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 app.settings.stop_phrase_armed_gen = .None
                 app.settings.stop_phrase_armed_text = ""
                 audio_begin_capture(mut app.audio, pre_roll_ms)
+                audio_backup_begin_capture(mut app.audio, now_ns)
                 // Speech may already be in the ring. Align subsequent frames to
                 // the actual head length, even when the mic has only just opened.
                 app.machine.total_samples = app.audio.captured_16k.len()
@@ -638,6 +640,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 app.media_gate.arm(app.machine.is_tap_mode, now_ns, app.audio.voice.idle_rms)
             }
             Command.StopCapture => {
+                audio_backup_end_capture(mut app.audio)
                 app.media_gate.disarm()
                 app.hud.tail_ms = if app.hud.release_ns > 0 { (now_ns - app.hud.release_ns) / NS_PER_MS } else { 0 }
                 media_guard_on_stop(mut app.media, app.settings.silent_gate, now_ns)
@@ -674,6 +677,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 app.chunks.reset()
                 app.pauses.reset()
                 media_guard_on_stop(mut app.media, app.settings.silent_gate, now_ns)
+                audio_backup_end_capture(mut app.audio)
                 audio_clear_capture(mut app.audio)
             }
             Command.RunOffline { gen } => {

@@ -381,7 +381,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
             app.settings.perms_checked_ns = 0
         }
         HistoryUiAction.OpenOpenCode => { let _ = host_open_opencode_site() }
-        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, app.audio, app.models)
+        HistoryUiAction.RefreshDevices => refresh_devices(mut app.history, app.settings, mut app.audio, app.models, mut db)
         HistoryUiAction.SelectModel { path } => {
             let _ = stage_model_swap(path, mut app.models, mut app.settings, mut app.history)
         }
@@ -393,6 +393,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         HistoryUiAction.ModelDownload { act: da } => apply_model_download_action(mut app, da)
         HistoryUiAction.UpdaterAction => request_updater_action(mut app)
         HistoryUiAction.SelectMic { uid } => select_live_mic(mut app, uid, mut db)
+        HistoryUiAction.SelectBackupMic { uid } => select_live_backup_mic(mut app, uid, mut db)
         HistoryUiAction.ToggleAutoSubmitApp { bit } => {
             app.settings.auto_submit_mask = app.settings.auto_submit_mask ^ bit
             save_setting_quiet(mut db, "auto_submit_apps", auto_submit_encode(app.settings.auto_submit_mask, app.settings.auto_submit_extra.view_of()))

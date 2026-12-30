@@ -38,6 +38,56 @@ test "validate_setting_kv enforces strict model_lang tags" {
     }
 }
 
+test "validate_setting_kv accepts microphone UID/name settings and rejects unsafe values" {
+    assert validate_setting_kv("mic_uid", "") == .Ok("")
+    assert validate_setting_kv("mic_uid", "  BuiltInMicrophoneDevice  ") == .Ok("BuiltInMicrophoneDevice")
+    assert validate_setting_kv("mic_uid", "AppleUSBAudioEngine:Shure:MV7:1234") == .Ok("AppleUSBAudioEngine:Shure:MV7:1234")
+    assert validate_setting_kv("mic_uid", "__default__") == .Err("expected empty or device UID")
+    assert validate_setting_kv("mic_uid", "mic\tbad") == .Err("expected empty or device UID")
+    assert validate_setting_kv("mic_uid", "mic\nbad") == .Err("expected empty or device UID")
+    let overlong = std.text.repeat("u", 257)
+    let maxlen = std.text.repeat("u", 256)
+    assert validate_setting_kv("mic_uid", overlong) == .Err("expected empty or device UID")
+    assert validate_setting_kv("mic_uid", maxlen) is .Ok
+
+    assert validate_setting_kv("backup_mic_uid", "") == .Ok("")
+    assert validate_setting_kv("backup_mic_uid", "__default__") == .Ok("__default__")
+    assert validate_setting_kv("backup_mic_uid", "  USB-Mic-1  ") == .Ok("USB-Mic-1")
+    assert validate_setting_kv("backup_mic_uid", "mic\tbad") == .Err("expected off, __default__, or device UID")
+    assert validate_setting_kv("backup_mic_uid", "mic\nbad") == .Err("expected off, __default__, or device UID")
+    assert validate_setting_kv("backup_mic_uid", overlong) == .Err("expected off, __default__, or device UID")
+    assert validate_setting_kv("backup_mic_uid", maxlen) is .Ok
+
+    assert validate_setting_kv("mic_name", "") == .Ok("")
+    assert validate_setting_kv("mic_name", "Studio Display Microphone") == .Ok("Studio Display Microphone")
+    assert validate_setting_kv("backup_mic_name", "RODE NT-USB") == .Ok("RODE NT-USB")
+    assert validate_setting_kv("mic_name", "bad\nname") == .Err("invalid microphone name")
+    let long_name = std.text.repeat("n", 257)
+    assert validate_setting_kv("backup_mic_name", long_name) == .Err("invalid microphone name")
+}
+
+test "cmd_setting persists microphone UID and backup sentinel keys" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cli-mic-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = "${tmp.path()}/history.sqlite"
+
+        assert cmd_setting(db_path, "mic_uid", .Some("UID-1")) == 0u8
+        assert cmd_setting(db_path, "mic_name", .Some("USB Mic")) == 0u8
+        assert cmd_setting(db_path, "backup_mic_uid", .Some("__default__")) == 0u8
+        assert cmd_setting(db_path, "backup_mic_name", .Some("")) == 0u8
+        assert cmd_setting(db_path, "mic_uid", .Some("bad\nuid")) == 1u8
+        assert cmd_setting(db_path, "backup_mic_uid", .Some("bad\tuid")) == 1u8
+
+        let db = history_open(db_path)?
+        defer { bsqlite.Database.close(move db) }
+        assert history_get_setting(mut db, "mic_uid")? == .Some("UID-1")
+        assert history_get_setting(mut db, "mic_name")? == .Some("USB Mic")
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("__default__")
+        assert history_get_setting(mut db, "backup_mic_name")? == .Some("")
+    }
+}
+
 test "cmd_setting rejects invalid values without touching SQLite" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cli-set-bad-")?

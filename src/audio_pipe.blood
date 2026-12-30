@@ -254,6 +254,7 @@ pub struct AudioPipeline {
     priv reopen_after_ns: u64 = 0
     priv backoff_ns: u64 = 0
     priv bt_silence: BtSilenceGuard = BtSilenceGuard {}
+    priv backup: BackupMicState
     /// Auto-picked fallback UIDs that failed to open on the current route (cleared on route change
     /// or explicit device selection, kept across idle close so dead mics are not retried each press).
     priv failed_auto_uids: Vec<str> = []
@@ -266,6 +267,7 @@ pub fn AudioPipeline.new() -> AudioPipeline {
         lpf: hex_dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32),
         resamp: hex_dsp.LinearResampler.new(48_000u32, 16_000u32),
         scratch_16k: Vec.with_capacity(2_048),
+        backup: BackupMicState.new(),
     }
 }
 
@@ -295,6 +297,7 @@ priv fn audio_configure_rate(mut ap: AudioPipeline, sr: u32, now_ns: u64) {
     ap.backoff_ns = 0
     ap.reopen_after_ns = 0
     ap.bt_silence.zero_since_ns = 0
+    audio_backup_reset_primary_streak(mut ap.backup)
 }
 
 /// After a failed pin, resolve even the default to a concrete UID. Never retry the
@@ -326,20 +329,31 @@ priv layer LiveAudioDevIo: AudioDevIo needs { hex_host.AudioHost } {
 }
 
 priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { AudioDevIo } {
+    let orig_uid = ap.device_uid.clone()
     if ap.device_uid.len() > 0 {
         let (h, sr) = AudioDevIo.open_device(ap.device_uid)
         if h != 0 {
             ap.opened_uid = ap.device_uid.clone()
             let devs = AudioDevIo.list_inputs()
+            let _ = audio_backup_reconcile_devices(mut ap, devs.view_of())
             ap.opened_is_bt = audio_device_is_bt(devs.view_of(), ap.opened_uid)
             return (h, sr)
         }
     }
     let devs = AudioDevIo.list_inputs()
+    let _ = audio_backup_reconcile_devices(mut ap, devs.view_of())
+    if ap.device_uid.len() > 0 && ap.device_uid != orig_uid {
+        let (h, sr) = AudioDevIo.open_device(ap.device_uid)
+        if h != 0 {
+            ap.opened_uid = ap.device_uid.clone()
+            ap.opened_is_bt = audio_device_is_bt(devs.view_of(), ap.opened_uid)
+            return (h, sr)
+        }
+    }
     let avoid_bt = ap.avoid_bt_hfp || ap.bt_silence.fallback_active
     if avoid_bt || ap.device_uid.len() > 0 {
         loop {
-            let cand = audio_fallback_uid_excluding(devs.view_of(), ap.device_uid, ap.failed_auto_uids.view_of(), avoid_bt)
+            let cand = audio_next_fallback_uid(devs.view_of(), ap.device_uid, ap.backup.uid, ap.failed_auto_uids.view_of(), avoid_bt)
             if cand.len() == 0 { break }
             let (h, sr) = AudioDevIo.open_device(cand)
             if h != 0 {
@@ -365,10 +379,10 @@ priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { Aud
 /// Only rebind when the pin has returned or the preferred fallback actually changed.
 priv fn audio_target_changed(ap: AudioPipeline, devices: [AudioDevice]) -> bool {
     if devices.len() == 0 { return false }
-    for d in devices {
-        if d.uid == ap.device_uid { return ap.opened_uid != ap.device_uid }
+    if resolve_mic_uid_or_name(devices, ap.device_uid) is .Some((uid, _)) {
+        return ap.opened_uid != uid
     }
-    audio_fallback_uid_excluding(devices, ap.device_uid, ap.failed_auto_uids.view_of(), ap.avoid_bt_hfp) != ap.opened_uid
+    audio_next_fallback_uid(devices, ap.device_uid, ap.backup.uid, ap.failed_auto_uids.view_of(), ap.avoid_bt_hfp) != ap.opened_uid
 }
 
 priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64) -> MicAuth needs { AudioDevIo } {
@@ -431,6 +445,7 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
             }
         }
         if do_reopen {
+            if dirty { audio_backup_end_capture_io(mut ap) }
             AudioDevIo.close(ap.handle)
             ap.handle = 0
             ap.opened_is_bt = false
@@ -501,6 +516,8 @@ priv fn audio_wants_mic(keep_mic_open: bool, is_rec: bool, mtg_rec: bool, annot_
 /// pre-roll and transient meter/backoff state while keeping `captured_16k` and any recorded
 /// full-band `take.pcm` intact for in-flight finalization and WAV archiving.
 priv fn audio_close_idle_io(mut ap: AudioPipeline) needs { AudioDevIo } {
+    audio_backup_end_capture_io(mut ap)
+    audio_backup_reset_primary_streak(mut ap.backup)
     if ap.handle != 0 {
         AudioDevIo.close(ap.handle)
         ap.handle = 0
@@ -598,6 +615,7 @@ priv fn audio_on_avoid_bt_changed(mut ap: AudioPipeline, active: bool) needs { h
 }
 
 priv fn audio_rebind_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> bool needs { AudioDevIo } {
+    audio_backup_end_capture_io(mut ap)
     ap.device_uid = uid.clone()
     ap.pending_bt_rebind = false
     bt_silence_reset(mut ap.bt_silence)
@@ -664,13 +682,20 @@ priv fn audio_drain_tick(
 ) -> f32 needs { hex_host.AudioHost, std.sys.Stdio } {
     ap.tap_16k.clear()
     bt_silence_flush_notice(mut ap.bt_silence, ap.opened_uid)
-    if ap.handle == 0 { return 0.0 }
+    if ap.handle == 0 {
+        if !(ap.backup.state is .Idle) { return audio_backup_step_tick(mut ap, recording, now_ns, mut events) }
+        return 0.0
+    }
     let dropped = host_audio_dropped(ap.handle)
     if recording && dropped > ap.last_dropped {
         ap.take.reset()
         std.sys.Stdio.eprintln("warning: microphone dropped ${dropped - ap.last_dropped} frames at ${ap.sample_rate} Hz during capture")
     }
     ap.last_dropped = dropped
+    let using_backup = ap.backup.active_take_using_backup
+    let primary_rec = recording && !using_backup
+    let primary_levels = primary_rec && !(ap.backup.state is .Checking)
+    let track_primary = !ap.opened_is_bt && ap.device_uid.len() > 0 && ap.opened_uid == ap.device_uid
     let raw_got_any = false
     let raw_all_zero = true
     let got_any = false
@@ -678,13 +703,7 @@ priv fn audio_drain_tick(
     provide { Arena } {
         let raw_in: [f32] = std.slice.new<f32>(4096, 0.0)
         let tmp: [f32] = std.slice.new<f32>(0, 0.0)
-        let tmp_cap: u64 = if ap.sample_rate == 16_000u32 {
-            0
-        } else if ap.sample_rate == 48_000u32 {
-            4096 / 3 + 8
-        } else {
-            (4096 * 16_000) / ap.sample_rate.to_u64() + 32
-        }
+        let tmp_cap = audio_resample_tmp_cap(ap.sample_rate)
         for _pass in 0..audio_drain_passes(ap.sample_rate) {
             let got = host_audio_drain(ap.handle, mut raw_in)
             if got == 0 { break }
@@ -692,50 +711,40 @@ priv fn audio_drain_tick(
             if ap.opened_is_bt && raw_all_zero && !audio_samples_all_zero(raw_in[0..got]) {
                 raw_all_zero = false
             }
-            if !(ap.take.phase is .Off) {
+            if track_primary {
+                audio_backup_observe_primary(mut ap.backup, raw_in[0..got], ap.sample_rate)
+            }
+            if !using_backup && !(ap.take.phase is .Off) {
                 if ap.sample_rate == 48_000u32 {
-                    ap.take.feed(raw_in[0..got], recording)
+                    ap.take.feed(raw_in[0..got], primary_rec)
                 } else {
                     ap.take.reset()
                 }
             }
             ap.scratch_16k.clear()
-            if ap.sample_rate == 16_000u32 {
-                for i in 0..got { ap.scratch_16k.push(raw_in[i]) }
-            } else {
-                if tmp.len() == 0 { tmp = std.slice.new<f32>(tmp_cap, 0.0) }
-                if ap.sample_rate != 48_000u32 {
-                    ap.lpf.process_in_place(mut raw_in[0..got])
-                }
-                let off: u64 = 0
-                while off < got {
-                    let (cin, nw) = if ap.sample_rate == 48_000u32 {
-                        ap.dec48.process(raw_in[off..got], mut tmp)
-                    } else {
-                        ap.resamp.process(raw_in[off..got], mut tmp)
-                    }
-                    for i in 0..nw { ap.scratch_16k.push(tmp[i]) }
-                    if cin == 0 { break }
-                    off += cin
-                }
-            }
-            let cn = ap.scratch_16k.len()
-            if cn == 0 { continue }
+            if ap.sample_rate != 16_000u32 && tmp.len() == 0 { tmp = std.slice.new<f32>(tmp_cap, 0.0) }
+            audio_resample_to_16k(ap.sample_rate, mut raw_in, got, mut ap.dec48, mut ap.lpf, mut ap.resamp, mut tmp, mut ap.scratch_16k)
+            if ap.scratch_16k.len() == 0 { continue }
             got_any = true
-            ap.publish_16k(recording)
-            let rms = live_levels(mut ap.voice, ap.scratch_16k.view_of(), recording, now_ns, mut events)
-            if rms > latest_rms { latest_rms = rms }
+            ap.publish_16k(primary_rec)
+            if !using_backup {
+                let rms = live_levels(mut ap.voice, ap.scratch_16k.view_of(), primary_levels, now_ns, mut events)
+                if rms > latest_rms { latest_rms = rms }
+            }
             if got < 4096 { break }
         }
     }
     if got_any {
-        ap.last_rms = latest_rms
+        if !using_backup { ap.last_rms = latest_rms }
         ap.last_audio_ns = now_ns
-    } else if ap.last_audio_ns > 0 && now_ns > ap.last_audio_ns + 120_000_000 {
+    } else if !using_backup && ap.last_audio_ns > 0 && now_ns > ap.last_audio_ns + 120_000_000 {
         ap.last_rms = 0.0
     }
     if raw_got_any {
         bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, raw_all_zero, now_ns)
+    }
+    if !(ap.backup.state is .Idle) {
+        return audio_backup_step_tick(mut ap, recording, now_ns, mut events)
     }
     ap.last_rms
 }

@@ -290,6 +290,129 @@ test "hex import: screenshots.* rejects invalid, out-of-range, and NUL values sa
     assert missing_new.capture.history_hotkey is .Absent
 }
 
+test "hex import: maps Rust Hex microphone and Labs backup microphone names" {
+    let name_only = parse_hex_settings_json(r#"{"microphone":"Studio Display Microphone"}"#)
+    assert name_only.mic == HexImportedMic.Named("Studio Display Microphone")
+    assert !name_only.backup_mic_present && name_only.backup_mic_device == HexImportedMic.Absent
+
+    let null_mic = parse_hex_settings_json(r#"{"microphone":null}"#)
+    assert null_mic.mic == HexImportedMic.Default
+    let empty_mic = parse_hex_settings_json(r#"{"microphone":"  "}"#)
+    assert empty_mic.mic == HexImportedMic.Default
+    let sentinel_mic = parse_hex_settings_json(r#"{"microphone":"SYSTEM-DEFAULT"}"#)
+    assert sentinel_mic.mic == HexImportedMic.Default
+    let none_mic = parse_hex_settings_json(r#"{"microphone":"none"}"#)
+    assert none_mic.mic == HexImportedMic.Default
+
+    let on_null = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true,"backup_microphone_device":null}}"#)
+    assert on_null.backup_mic_present && on_null.backup_mic_enabled
+    assert on_null.backup_mic_device == HexImportedMic.Default
+
+    let on_absent = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true}}"#)
+    assert on_absent.backup_mic_present && on_absent.backup_mic_enabled
+    assert on_absent.backup_mic_device == HexImportedMic.Absent
+
+    let on_sentinel = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true,"backup_microphone_device":"system-default"}}"#)
+    assert on_sentinel.backup_mic_device == HexImportedMic.Default
+    let on_none = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true,"backup_microphone_device":"none"}}"#)
+    assert on_none.backup_mic_device == HexImportedMic.Default
+    let on_empty = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true,"backup_microphone_device":""}}"#)
+    assert on_empty.backup_mic_device == HexImportedMic.Default
+
+    let device_first = parse_hex_settings_json(r#"{"labs":{"backup_microphone_device":"RODE NT-USB","backup_microphone":true}}"#)
+    assert device_first.backup_mic_present && device_first.backup_mic_enabled
+    assert device_first.backup_mic_device == HexImportedMic.Named("RODE NT-USB")
+    let device_last = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true,"backup_microphone_device":"RODE NT-USB"}}"#)
+    assert device_last.backup_mic_present && device_last.backup_mic_enabled
+    assert device_last.backup_mic_device == HexImportedMic.Named("RODE NT-USB")
+
+    let off_leftover = parse_hex_settings_json(r#"{"labs":{"backup_microphone_device":"RODE NT-USB","backup_microphone":false}}"#)
+    assert off_leftover.backup_mic_present && !off_leftover.backup_mic_enabled
+    assert off_leftover.backup_mic_device == HexImportedMic.Named("RODE NT-USB")
+    let device_only = parse_hex_settings_json(r#"{"labs":{"backup_microphone_device":"RODE NT-USB"}}"#)
+    assert device_only.backup_mic_present && !device_only.backup_mic_enabled
+
+    let invalid = parse_hex_settings_json("{\"microphone\":\"bad\\nmic\",\"labs\":{\"backup_microphone\":\"yes\",\"backup_microphone_device\":123}}")
+    assert invalid.mic == HexImportedMic.Absent
+    assert !invalid.backup_mic_present && invalid.backup_mic_device == HexImportedMic.Absent
+
+    let long_name = std.text.repeat("m", 257)
+    let too_long = parse_hex_settings_json("{\"microphone\":\"${long_name}\",\"labs\":{\"backup_microphone\":true,\"backup_microphone_device\":\"${long_name}\"}}")
+    assert too_long.mic == HexImportedMic.Absent
+    assert too_long.backup_mic_present && too_long.backup_mic_enabled
+    assert too_long.backup_mic_device == HexImportedMic.Absent
+}
+
+test "hex import: persists microphone and backup microphone settings with key-order and off clearing" {
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let p = parse_hex_settings_json(r#"{"microphone":"Studio Display Microphone","labs":{"backup_microphone":true,"backup_microphone_device":"RODE NT-USB"}}"#)
+        let a = apply_hex_import_preview(p, mut db)?
+        assert a.settings_applied == 4
+        assert history_get_setting(mut db, "mic_uid")? == .Some("Studio Display Microphone")
+        assert history_get_setting(mut db, "mic_name")? == .Some("Studio Display Microphone")
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("RODE NT-USB")
+        assert history_get_setting(mut db, "backup_mic_name")? == .Some("RODE NT-USB")
+
+        let p_null = parse_hex_settings_json(r#"{"microphone":null,"labs":{"backup_microphone_device":null,"backup_microphone":true}}"#)
+        let a2 = apply_hex_import_preview(p_null, mut db)?
+        assert a2.settings_applied == 4
+        assert history_get_setting(mut db, "mic_uid")? == .Some("")
+        assert history_get_setting(mut db, "mic_name")? == .Some("")
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("__default__")
+        assert history_get_setting(mut db, "backup_mic_name")? == .Some("")
+
+        let p_sys = parse_hex_settings_json(r#"{"microphone":"system-default","labs":{"backup_microphone":true,"backup_microphone_device":"system-default"}}"#)
+        let a3 = apply_hex_import_preview(p_sys, mut db)?
+        assert a3.settings_applied == 4
+        assert history_get_setting(mut db, "mic_uid")? == .Some("")
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("__default__")
+        assert history_get_setting(mut db, "backup_mic_name")? == .Some("")
+
+        let p_true_absent = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true}}"#)
+        let a4 = apply_hex_import_preview(p_true_absent, mut db)?
+        assert a4.settings_applied == 2
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("__default__")
+        assert history_get_setting(mut db, "backup_mic_name")? == .Some("")
+
+        // Seed enabled then import explicitly false with a leftover device: stays off.
+        let seed = parse_hex_settings_json(r#"{"labs":{"backup_microphone":true,"backup_microphone_device":"RODE NT-USB"}}"#)
+        let a_seed = apply_hex_import_preview(seed, mut db)?
+        assert a_seed.settings_applied == 2
+        let p_off = parse_hex_settings_json(r#"{"labs":{"backup_microphone":false,"backup_microphone_device":"RODE NT-USB"}}"#)
+        let a5 = apply_hex_import_preview(p_off, mut db)?
+        assert a5.settings_applied == 2
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("")
+        assert history_get_setting(mut db, "backup_mic_name")? == .Some("")
+
+        // Device-only (bool absent) also leaves backup off.
+        let p_dev = parse_hex_settings_json(r#"{"labs":{"backup_microphone_device":"RODE NT-USB"}}"#)
+        let a6 = apply_hex_import_preview(p_dev, mut db)?
+        assert a6.settings_applied == 2
+        assert history_get_setting(mut db, "backup_mic_uid")? == .Some("")
+
+        // Empty preview leaves microphone settings untouched.
+        let p_empty = parse_hex_settings_json("{}")
+        let a7 = apply_hex_import_preview(p_empty, mut db)?
+        assert a7.settings_applied == 0
+        assert history_get_setting(mut db, "mic_uid")? == .Some("")
+    }
+}
+
+test "hex import: resolves microphone display names against connected input UIDs" {
+    let devs: Vec<AudioDevice> = [
+        AudioDevice { uid: "uid-builtin", name: "MacBook Pro Microphone", is_default: true },
+        AudioDevice { uid: "uid-rode", name: "RODE NT-USB", is_default: false },
+    ]
+    assert himp_resolve_mic_uid("RODE NT-USB", devs.view_of()) == .Some("uid-rode")
+    assert himp_resolve_mic_uid("MacBook Pro Microphone", devs.view_of()) == .Some("uid-builtin")
+    assert himp_resolve_mic_uid("Studio Display Microphone", devs.view_of()) is .None
+    let none: Vec<AudioDevice> = []
+    assert himp_resolve_mic_uid("RODE NT-USB", none.view_of()) is .None
+}
+
 test "hex import: missing keys preserve existing capture settings, null folder resets, and first-seen wins" {
     let dup = parse_hex_settings_json("{\"screenshots\":{\"format\":\"jpeg\",\"format\":\"png\",\"jpeg_quality\":75,\"jpeg_quality\":95},\"nested\":{\"screenshots\":{\"format\":\"png\"}}}")
     assert dup.capture.format == .Some(CaptureFormat.Jpeg)

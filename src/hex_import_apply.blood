@@ -190,6 +190,43 @@ priv fn himp_apply_scalar(
     }
 }
 
+/// Persists imported Rust Hex microphone settings. Rust Hex stores display names, so the
+/// name is also written into `mic_uid`/`backup_mic_uid` as a pending lookup value until
+/// `himp_sync_live_mic_settings` resolves it against connected inputs.
+priv fn himp_apply_mic_settings(
+    preview: HexImportPreview,
+    mut db: bsqlite.Database,
+    mut res: HexImportApplied,
+) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match preview.mic {
+        .Absent => ()
+        .Default => {
+            himp_set_setting(mut db, mut res, "mic_uid", "")?
+            himp_set_setting(mut db, mut res, "mic_name", "")?
+        }
+        .Named(name) => {
+            himp_set_setting(mut db, mut res, "mic_uid", name)?
+            himp_set_setting(mut db, mut res, "mic_name", name)?
+        }
+    }
+    if !preview.backup_mic_present { return }
+    if !preview.backup_mic_enabled {
+        himp_set_setting(mut db, mut res, "backup_mic_uid", "")?
+        himp_set_setting(mut db, mut res, "backup_mic_name", "")?
+        return
+    }
+    match preview.backup_mic_device {
+        .Named(name) => {
+            himp_set_setting(mut db, mut res, "backup_mic_uid", name)?
+            himp_set_setting(mut db, mut res, "backup_mic_name", name)?
+        }
+        .Default | .Absent => {
+            himp_set_setting(mut db, mut res, "backup_mic_uid", "__default__")?
+            himp_set_setting(mut db, mut res, "backup_mic_name", "")?
+        }
+    }
+}
+
 priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> HexImportApplied
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
@@ -222,6 +259,7 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
     for field in HIMP_ALL_SCALARS {
         himp_apply_scalar(field, preview, mut db, mut res)?
     }
+    himp_apply_mic_settings(preview, mut db, mut res)?
     for s in preview.skipped { himp_push_skipped(mut res.skipped, s) }
     himp_apply_modes_and_hotkeys(preview, mut db, mut res)?
     himp_apply_capture(preview.capture, mut db, mut res)?
@@ -377,6 +415,61 @@ priv fn himp_sync_live_scalar(
     }
 }
 
+/// Resolves a Rust Hex microphone display name to the UID of a currently connected input.
+priv fn himp_resolve_mic_uid(name: str, devices: [AudioDevice]) -> Option<str> {
+    for d in devices {
+        if d.name == name { return .Some(d.uid.clone()) }
+    }
+    .None
+}
+
+/// Resolves imported microphone display names against connected inputs, persists the matched
+/// UID, and rebinds the primary microphone when idle. An unconnected device keeps its display
+/// name in the UID key (with `mic_name`/`backup_mic_name` holding the exact name to resolve later).
+priv fn himp_sync_live_mic_settings(
+    mut app: LiveRuntime,
+    preview: HexImportPreview,
+    mut db: bsqlite.Database,
+) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+    let mic_name: str = match preview.mic {
+        .Named(n) => n.clone()
+        .Default | .Absent => ""
+    }
+    let backup_name: str = if preview.backup_mic_present && preview.backup_mic_enabled {
+        match preview.backup_mic_device {
+            .Named(n) => n.clone()
+            .Default | .Absent => ""
+        }
+    } else {
+        ""
+    }
+    if mic_name.len() == 0 && backup_name.len() == 0 {
+        if preview.backup_mic_present && !app.machine.is_active() && !live_mic_active(app) {
+            reload_live_backup_mic_meta(mut app.audio, mut db)
+        }
+        return
+    }
+    let devices = host_audio_list_inputs()
+    if mic_name.len() > 0 {
+        save_setting_quiet(mut db, "mic_name", mic_name)
+        if himp_resolve_mic_uid(mic_name, devices.view_of()) is .Some(uid) {
+            if app.machine.is_active() || live_mic_active(app) {
+                save_setting_quiet(mut db, "mic_uid", uid)
+            } else {
+                select_live_mic(mut app, uid, mut db)
+            }
+        }
+    }
+    if backup_name.len() > 0 {
+        let backup_uid = himp_resolve_mic_uid(backup_name, devices.view_of()) ?? backup_name.clone()
+        save_setting_quiet(mut db, "backup_mic_uid", backup_uid)
+        save_setting_quiet(mut db, "backup_mic_name", backup_name)
+    }
+    if !app.machine.is_active() && !live_mic_active(app) {
+        reload_live_backup_mic_meta(mut app.audio, mut db)
+    }
+}
+
 /// Applies an already-persisted `HexImportPreview` to live in-memory state (and writes
 /// `preview.routing` if present). Returns `true` when a requested `compute_device` model swap
 /// could not be staged (in which case `compute_device` is reverted to its prior value).
@@ -401,6 +494,7 @@ priv fn sync_live_hex_import_preview(
     for field in HIMP_ALL_SCALARS {
         himp_sync_live_scalar(field, mut app, preview, mut db, mut fx)
     }
+    himp_sync_live_mic_settings(mut app, preview, mut db)
     if preview.routing.present && app.settings.blood_hex_home.len() > 0 {
         let rres: Result<u64, str> = try {
             import_hex_routing_for_db(mut db, app.settings.blood_hex_home, preview.routing, app.settings.home_dir)?
