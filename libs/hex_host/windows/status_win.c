@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "status_shortcut_win.h"
 
 #define HX_TRAY_CLASS      L"BloodHexStatusTrayClass"
 #define HX_HUD_TITLE       L"Blood Hex HUD"
@@ -592,9 +593,11 @@ uint64_t hex_mac_status_set_icon(uint64_t handle, const uint8_t *name, uint64_t 
     if (!ic[0] && !ic[1]) return 0;
     HICON old[2] = { st->app_icon[0], st->app_icon[1] };
     st->app_icon[0] = ic[0]; st->app_icon[1] = ic[1];
+    bool slug_changed = strlen(st->app_icon_slug) != (size_t)len || memcmp(st->app_icon_slug, name, (size_t)len) != 0;
     memcpy(st->app_icon_slug, name, (size_t)len); st->app_icon_slug[len] = '\0';
     wcscpy_s(st->app_ico_path, MAX_PATH, ico_path);
     hx_apply_companion_icon(st, comp, old);
+    if (slug_changed) hx_sync_pinned_shortcut_icons(st->app_ico_path, strcmp(st->app_icon_slug, "ruby") == 0);
     static const WPARAM wk[2] = { ICON_BIG, ICON_SMALL };
     for (int i = 0; i < 2; i++) {
         if (!old[i]) continue;

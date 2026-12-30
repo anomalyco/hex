@@ -689,12 +689,98 @@ static void write_contact_sheet(const char *out_utf8) {
     DeleteDC(dc);
 }
 
+static bool make_test_lnk(const wchar_t *lnk, const wchar_t *target, const wchar_t *ico, int idx) {
+    IShellLinkW *sl = NULL; IPersistFile *pf = NULL; bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(&kHxSc_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   &kHxSc_IID_IShellLinkW, (void **)&sl)) && sl) {
+        if (SUCCEEDED(sl->lpVtbl->SetPath(sl, target)) &&
+            (!ico || SUCCEEDED(sl->lpVtbl->SetIconLocation(sl, ico, idx))) &&
+            SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &kHxSc_IID_IPersistFile, (void **)&pf)) && pf) {
+            ok = SUCCEEDED(pf->lpVtbl->Save(pf, lnk, TRUE));
+            pf->lpVtbl->Release(pf);
+        }
+        sl->lpVtbl->Release(sl);
+    }
+    return ok;
+}
+
+static bool read_test_lnk_icon(const wchar_t *lnk, wchar_t out[MAX_PATH], int *idx) {
+    IShellLinkW *sl = NULL; IPersistFile *pf = NULL; bool ok = false;
+    out[0] = L'\0'; *idx = -1;
+    if (SUCCEEDED(CoCreateInstance(&kHxSc_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   &kHxSc_IID_IShellLinkW, (void **)&sl)) && sl) {
+        if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &kHxSc_IID_IPersistFile, (void **)&pf)) && pf) {
+            ok = SUCCEEDED(pf->lpVtbl->Load(pf, lnk, STGM_READ)) &&
+                 SUCCEEDED(sl->lpVtbl->GetIconLocation(sl, out, MAX_PATH, idx));
+            pf->lpVtbl->Release(pf);
+        }
+        sl->lpVtbl->Release(sl);
+    }
+    return ok;
+}
+
+static void test_pinned_shortcut_icon_sync(void) {
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool uninit = (co == S_OK || co == S_FALSE);
+    CHECK(SUCCEEDED(co) || co == RPC_E_CHANGED_MODE);
+    wchar_t tmp[MAX_PATH], root[MAX_PATH], sub[MAX_PATH], idir[MAX_PATH], odir[MAX_PATH];
+    wchar_t self_raw[MAX_PATH], self_exe[MAX_PATH], other_exe[MAX_PATH];
+    wchar_t ico_a[MAX_PATH], ico_b[MAX_PATH], ico_user[MAX_PATH];
+    wchar_t l_pin[MAX_PATH], l_sub[MAX_PATH], l_user[MAX_PATH], l_other[MAX_PATH], got[MAX_PATH];
+    CHECK(GetTempPathW(MAX_PATH, tmp) > 0 && GetModuleFileNameW(NULL, self_raw, MAX_PATH) > 0);
+    CHECK(hx_sc_norm_path(self_raw, self_exe));
+    _snwprintf(root, MAX_PATH - 1, L"%lshx_lnk_test_%lu", tmp, GetCurrentProcessId());
+    CHECK(hx_sc_join(root, L"sub", sub) && hx_sc_join(root, L"windows", idir) && hx_sc_join(root, L"ext", odir));
+    CHECK(hx_sc_join(idir, L"eclipse.ico", ico_a) && hx_sc_join(idir, L"garnet.ico", ico_b));
+    CHECK(hx_sc_join(odir, L"mine.ico", ico_user) && hx_sc_join(odir, L"other.exe", other_exe));
+    CHECK(hx_sc_join(root, L"pin.lnk", l_pin) && hx_sc_join(sub, L"menu.lnk", l_sub));
+    CHECK(hx_sc_join(root, L"custom.lnk", l_user) && hx_sc_join(root, L"other.lnk", l_other));
+    (void)CreateDirectoryW(root, NULL); (void)CreateDirectoryW(sub, NULL);
+    (void)CreateDirectoryW(idir, NULL); (void)CreateDirectoryW(odir, NULL);
+    FILE *fo = _wfopen(other_exe, L"wb"); CHECK(fo != NULL); fclose(fo);
+    CHECK(make_test_lnk(l_pin, self_exe, NULL, 0));
+    CHECK(make_test_lnk(l_sub, self_exe, self_exe, 0));
+    CHECK(make_test_lnk(l_user, self_exe, ico_user, 0));
+    CHECK(make_test_lnk(l_other, other_exe, NULL, 0));
+
+    wchar_t idir_full[MAX_PATH], ico_a_full[MAX_PATH], ico_b_full[MAX_PATH];
+    CHECK(hx_sc_norm_path(idir, idir_full) && hx_sc_norm_path(ico_a, ico_a_full) && hx_sc_norm_path(ico_b, ico_b_full));
+    g_test_shortcut_notifies = 0;
+    unsigned sc = 0u; int idx = -1;
+    // depth 0 updates only the top-level managed shortcut, leaving sub/custom/other alone.
+    CHECK(hx_sc_sync_dir(root, self_exe, ico_a_full, idir_full, false, 0u, &sc) == 1u);
+    CHECK(g_test_shortcut_notifies == 1);
+    CHECK(read_test_lnk_icon(l_pin, got, &idx) && _wcsicmp(got, ico_a_full) == 0 && idx == 0);
+    CHECK(read_test_lnk_icon(l_user, got, &idx) && _wcsicmp(got, ico_user) == 0 && idx == 0);
+    CHECK(read_test_lnk_icon(l_other, got, &idx) && got[0] == L'\0');
+    // Re-running with the same icon is a no-op; depth 1 picks up the nested shortcut.
+    sc = 0u; CHECK(hx_sc_sync_dir(root, self_exe, ico_a_full, idir_full, false, 0u, &sc) == 0u);
+    sc = 0u; CHECK(hx_sc_sync_dir(root, self_exe, ico_a_full, idir_full, false, 1u, &sc) == 1u);
+    CHECK(read_test_lnk_icon(l_sub, got, &idx) && _wcsicmp(got, ico_a_full) == 0 && idx == 0);
+    // Switching between bundled icons updates both; switching back to default clears them.
+    sc = 0u; CHECK(hx_sc_sync_dir(root, self_exe, ico_b_full, idir_full, false, 1u, &sc) == 2u);
+    CHECK(read_test_lnk_icon(l_pin, got, &idx) && _wcsicmp(got, ico_b_full) == 0 && idx == 0);
+    wcscpy_s(g_test_shortcut_dir, MAX_PATH, root);
+    hx_sync_pinned_shortcut_icons(ico_a_full, true);
+    CHECK(read_test_lnk_icon(l_pin, got, &idx) && got[0] == L'\0' && idx == 0);
+    CHECK(read_test_lnk_icon(l_sub, got, &idx) && got[0] == L'\0' && idx == 0);
+    int prev_n = g_test_shortcut_notifies;
+    hx_sync_pinned_shortcut_icons(ico_a_full, true);
+    CHECK(g_test_shortcut_notifies == prev_n);
+    g_test_shortcut_dir[0] = L'\0';
+    (void)DeleteFileW(l_pin); (void)DeleteFileW(l_sub); (void)DeleteFileW(l_user);
+    (void)DeleteFileW(l_other); (void)DeleteFileW(other_exe);
+    (void)RemoveDirectoryW(sub); (void)RemoveDirectoryW(idir);
+    (void)RemoveDirectoryW(odir); (void)RemoveDirectoryW(root);
+    if (uninit) CoUninitialize();
+}
 int main(int argc, char **argv) {
     test_null_and_glass_safety();
     test_icon_rgba();
     test_icon_rgba_straight_alpha_exact();
     test_tsv_menu_parser();
     test_lifecycle_ring_and_app_icon();
+    test_pinned_shortcut_icon_sync();
     test_hud_hooks_with_hidden_window();
     test_tray_rasterizer();
     if (argc == 3 && strcmp(argv[1], "--sheet") == 0) write_contact_sheet(argv[2]);
