@@ -5,7 +5,7 @@
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::mpsc::Sender;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, eyre};
@@ -26,6 +26,13 @@ const VOICE_PROCESSING_RECONFIGURE_WINDOW: Duration = Duration::from_secs(30);
 /// More than this many reopens in the window means the engine keeps
 /// reconfiguring, so voice processing is remembered as failed.
 const VOICE_PROCESSING_RECONFIGURE_LIMIT: usize = 3;
+/// How long startup waits for the initial microphone open before continuing
+/// with that open still running in the background. A stalled audio daemon
+/// (such as CoreAudio blocking in `AudioUnitSetProperty` after wake) must not
+/// wedge the listener thread; the single in-flight worker stays in
+/// `replacement` so retries never pile up stuck threads and the stream is
+/// installed if it finishes later.
+const INITIAL_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether the installed stream has delivered chunks across
 /// [`STREAM_PROVEN_UPTIME`] without stopping. A stream that fails before
@@ -184,6 +191,8 @@ struct PendingReplacement {
     /// the device's clock; its install must not remember a voice-processing
     /// failure.
     voice_isolation_skipped: bool,
+    started_at: Instant,
+    warned_slow: bool,
 }
 
 pub struct RecoveringAudioInput {
@@ -238,31 +247,54 @@ impl RecoveringAudioInput {
         selected_device: Option<&str>,
     ) -> Self {
         let mut input = Self::closed(device_override, selection_revision, selected_device);
-        let request = OpenRequest {
-            stereo_hfp: true,
-            device_override: device_override.map(str::to_owned),
-            selected_device: selected_device.map(str::to_owned),
-            fallback: SelectedFallback::Immediate,
-            keep: None,
-            avoids_bluetooth: true,
-            call_input: None,
-            renegotiate_rate: false,
-            voice_processing: input.voice_isolation.enabled(),
-            voice_processing_fallback: false,
-            allow_direct_airpods: true,
-        };
-        let opened = backup::open_checked(
-            &request,
-            backup::configured(),
-            &open_configured_input,
-            &backup::resolves_to_bluetooth,
-        )
-        .and_then(|opened| match opened {
-            Opened::Input(input) => Ok(*input),
-            Opened::Unchanged { .. } => Err(eyre!("nothing was open to keep")),
-        });
-        input.finish_initial_open(opened, Instant::now());
+        input.open_initial(INITIAL_OPEN_TIMEOUT);
         input
+    }
+
+    fn open_initial(&mut self, timeout: Duration) {
+        self.start_replacement_with(SelectedFallback::Immediate);
+        let Some(pending) = self.replacement.as_ref() else {
+            return;
+        };
+        match pending.receiver.recv_timeout(timeout) {
+            Ok((_, result)) => {
+                self.replacement = None;
+                let opened =
+                    result
+                        .map_err(|error| eyre!("{error}"))
+                        .and_then(|opened| match opened {
+                            Opened::Input(input) => Ok(*input),
+                            Opened::Unchanged { .. } => Err(eyre!("nothing was open to keep")),
+                        });
+                self.finish_initial_open(opened, Instant::now());
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.replacement = None;
+                self.finish_initial_open(
+                    Err(eyre!("microphone replacement worker stopped")),
+                    Instant::now(),
+                );
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let now = Instant::now();
+                let timeout_ms = timeout.as_millis() as u64;
+                tracing::warn!(
+                    timeout_ms,
+                    "dictation microphone open is still running at startup; continuing in the background"
+                );
+                if let Some(pending) = self.replacement.as_mut() {
+                    pending.warned_slow = true;
+                }
+                // Keep `self.replacement` so the single in-flight worker is
+                // installed if it finishes and retries never spawn more stuck
+                // threads. Leave voice isolation untouched until the open
+                // actually fails.
+                self.outage.record(format!(
+                    "microphone open timed out after {timeout_ms} ms; still waiting in the background"
+                ));
+                self.recovery.request_stream_recovery(now);
+            }
+        }
     }
 
     fn finish_initial_open(&mut self, opened: Result<AudioInput>, now: Instant) {
@@ -405,6 +437,8 @@ impl RecoveringAudioInput {
         input.replacement = Some(PendingReplacement {
             receiver,
             voice_isolation_skipped: false,
+            started_at: Instant::now(),
+            warned_slow: false,
         });
         (input, sender)
     }
@@ -805,6 +839,10 @@ impl RecoveringAudioInput {
     }
 
     fn start_replacement(&mut self) {
+        self.start_replacement_with(SelectedFallback::AfterRetries);
+    }
+
+    fn start_replacement_with(&mut self, fallback: SelectedFallback) {
         let revision = self
             .recovery
             .target_revision
@@ -835,7 +873,7 @@ impl RecoveringAudioInput {
                 .clone()
                 .or_else(|| self.device_override.clone()),
             selected_device: self.selected_device.clone(),
-            fallback: SelectedFallback::AfterRetries,
+            fallback,
             keep,
             avoids_bluetooth: true,
             call_input: None,
@@ -848,15 +886,28 @@ impl RecoveringAudioInput {
         let opener = self.opener.clone();
         let backup = backup::configured();
         let (sender, receiver) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let result =
-                backup::open_checked(&request, backup, &*opener, &backup::resolves_to_bluetooth)
-                    .map_err(|error| format!("{error:#}"));
-            let _ = sender.send((revision, result));
-        });
+        let spawned = std::thread::Builder::new()
+            .name("hex-mic-open".into())
+            .spawn(move || {
+                let result = backup::open_checked(
+                    &request,
+                    backup,
+                    &*opener,
+                    &backup::resolves_to_bluetooth,
+                )
+                .map_err(|error| format!("{error:#}"));
+                let _ = sender.send((revision, result));
+            });
+        if let Err(error) = spawned {
+            // `sender` was dropped with the closure, so `receiver` reports
+            // `Disconnected` when polled.
+            tracing::warn!(%error, "could not spawn microphone open worker");
+        }
         self.replacement = Some(PendingReplacement {
             receiver,
             voice_isolation_skipped,
+            started_at: Instant::now(),
+            warned_slow: false,
         });
     }
 
@@ -883,10 +934,19 @@ impl RecoveringAudioInput {
     }
 
     fn poll_replacement(&mut self) -> Option<(InputOpenResult, bool)> {
-        let pending = self.replacement.as_ref()?;
+        let pending = self.replacement.as_mut()?;
         let result = match pending.receiver.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Empty) => {
+                if !pending.warned_slow && pending.started_at.elapsed() >= INITIAL_OPEN_TIMEOUT {
+                    pending.warned_slow = true;
+                    tracing::warn!(
+                        elapsed_ms = pending.started_at.elapsed().as_millis() as u64,
+                        "dictation microphone open is still running in the background"
+                    );
+                }
+                return None;
+            }
             Err(TryRecvError::Disconnected) => (
                 self.active_revision,
                 Err("microphone replacement worker stopped".into()),
