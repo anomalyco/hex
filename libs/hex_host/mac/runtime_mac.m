@@ -260,3 +260,25 @@ uint64_t hex_mac_show_error_dialog(const uint8_t *title, uint64_t title_len,
     CFRelease(cf_title);
     return err == 0 ? 1u : 0u;
 }
+
+// Windows-only updater shims (macOS uses vendor/release directly).
+uint64_t hex_mac_updater_fetch(const uint8_t *url, uint64_t url_len, const uint8_t *user_agent, uint64_t ua_len, const uint8_t *dst_path, uint64_t dst_len, uint64_t max_bytes, uint64_t timeout_s) {
+    (void)url; (void)url_len; (void)user_agent; (void)ua_len; (void)dst_path; (void)dst_len; (void)max_bytes; (void)timeout_s;
+    return 0u;
+}
+int64_t hex_mac_updater_stage(const uint8_t *zip_path, uint64_t zip_len, const uint8_t *install_dir, uint64_t dir_len, const uint8_t *sha256_hex, uint64_t sha_len, uint64_t expected_size, const uint8_t *expected_ver, uint64_t ver_len, uint8_t *out, uint64_t out_cap) {
+    (void)zip_path; (void)zip_len; (void)install_dir; (void)dir_len; (void)sha256_hex; (void)sha_len; (void)expected_size; (void)expected_ver; (void)ver_len; (void)out; (void)out_cap;
+    return -1;
+}
+int64_t hex_mac_updater_apply(const uint8_t *stage_dir, uint64_t stage_len, const uint8_t *install_dir, uint64_t dir_len, uint8_t *out, uint64_t out_cap) {
+    (void)stage_dir; (void)stage_len; (void)install_dir; (void)dir_len; (void)out; (void)out_cap;
+    return -1;
+}
+uint64_t hex_mac_updater_discard(const uint8_t *stage_dir, uint64_t stage_len) {
+    (void)stage_dir; (void)stage_len;
+    return 0u;
+}
+uint64_t hex_mac_updater_cleanup(const uint8_t *install_dir, uint64_t dir_len) {
+    (void)install_dir; (void)dir_len;
+    return 0u;
+}

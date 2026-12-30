@@ -139,3 +139,60 @@ test "meeting_other_asr_busy defers on dictation, retranscribe, drop, and annota
     assert meeting_other_asr_busy(false, false, 0, 9)
     assert meeting_other_asr_busy(false, false, 7, 9)
 }
+
+test "updater_is_eligible_win strictly gates to writable packaged Windows installs" {
+    let dir = "C:\\Users\\tester\\AppData\\Local\\Programs\\blood-hex"
+    let exe = "C:\\Users\\tester\\AppData\\Local\\Programs\\blood-hex\\blood-hex.exe"
+    assert updater_is_eligible_win(dir, exe, "4.0.0-beta.10", true)
+    assert updater_is_eligible_win("D:\\Apps\\Hex", "D:\\Apps\\Hex\\BLOOD-HEX.EXE", "4.0.0", true)
+    assert !updater_is_eligible_win(dir, exe, "4.0.0-beta.10", false)
+    assert !updater_is_eligible_win("C:\\", "C:\\blood-hex.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win("\\\\server\\share\\hex", "\\\\server\\share\\hex\\blood-hex.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win("relative\\hex", "relative\\hex\\blood-hex.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win("C:\\Windows\\hex", "C:\\Windows\\hex\\blood-hex.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win("C:\\repo\\.build\\stage", "C:\\repo\\.build\\stage\\blood-hex.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win("C:\\Apps\\..\\Hex", "C:\\Apps\\..\\Hex\\blood-hex.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win(dir, "C:\\Users\\tester\\AppData\\Local\\Programs\\blood-hex\\other.exe", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_win(dir, exe, "0.0.0-dev-123", true)
+    assert !updater_is_eligible_win(dir, exe, "not-a-version", true)
+}
+
+test "updater_is_eligible_linux strictly gates to writable tarball prefix installs" {
+    assert updater_is_eligible_linux("/home/tester/.local", "/home/tester/.local/bin/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/home/tester/.local", "/home/tester/.local/bin/blood-hex", "4.0.0-beta.10", false)
+    assert !updater_is_eligible_linux("/", "/bin/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/usr", "/usr/bin/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/usr/local", "/usr/local/bin/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/home/tester/repo/.build", "/home/tester/repo/.build/bin/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/home/tester/../x", "/home/tester/../x/bin/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/home/tester/.local", "/home/tester/.local/blood-hex", "4.0.0-beta.10", true)
+    assert !updater_is_eligible_linux("/home/tester/.local", "/home/tester/.local/bin/blood-hex", "0.0.0-dev-1", true)
+    let lcfg = updater_config_for_target("4.0.0-beta.10", "linux-x64-tar", "")
+    assert lcfg.target == "linux-x64-tar" && lcfg.bundle_name == ""
+    let lurl = try { release.manifest_url(lcfg)? } catch { e => e.message() }
+    assert lurl == "https://anoma.ly/release/hex/desktop/beta.json"
+}
+
+test "updater_config_for_target targets windows-x64-zip and enforces version pinning" {
+    let cfg = updater_config_for_target("4.0.0-beta.10", UPDATER_WIN_TARGET, "")
+    assert cfg.target == "windows-x64-zip" && cfg.bundle_name == ""
+    let url = try { release.manifest_url(cfg)? } catch { e => e.message() }
+    assert url == "https://anoma.ly/release/hex/desktop/beta.json"
+    let sha = "a4668fac874ea1b5ec78ce09424899c6b4cb9353e7e07acd9481ee0aeb8008d3"
+    let manifest = "{\"schema\":1,\"app\":\"hex\",\"artifact\":\"desktop\",\"channel\":\"beta\",\"sequence\":28,\"published_at\":\"2026-12-29T23:18:58Z\",\"release\":{\"version\":\"4.0.0-beta.28\",\"rollout_percent\":100,\"targets\":{\"windows-x64-zip\":{\"url\":\"/release/hex/files/${sha}/Hex-windows-x64.zip\",\"size\":26101241,\"sha256\":\"${sha}\"}},\"distributions\":[{\"kind\":\"direct\"}],\"revoked_versions\":[]}}"
+    let dec = release.decide_with(cfg, manifest, cfg.install("direct", 0u8))
+    let got_ver = match dec {
+        release.Decision.Install { download, .. } => {
+            let durl = try { download.url(cfg)? } catch { e => e.message() }
+            assert durl == "https://anoma.ly/release/hex/files/${sha}/Hex-windows-x64.zip"
+            assert download.target().size == 26101241
+            download.version()
+        }
+        _ => ""
+    }
+    assert got_ver == "4.0.0-beta.28"
+    assert updater_version_matches_pin("4.0.0-beta.28", "4.0.0-beta.28")
+    assert !updater_version_matches_pin("4.0.0-beta.29", "4.0.0-beta.28")
+    assert !updater_version_matches_pin("4.0.0-beta.28", "")
+    assert !updater_version_matches_pin("bad", "bad")
+}

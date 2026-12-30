@@ -45,6 +45,8 @@ priv shareable extern service WinShim {
     fn replace_file(src: [u8], dst: [u8], set_aside_on_busy: u64) -> u64 = "hex_mac_win_replace_file"
     fn is_reparse(path: [u8]) -> u64 = "hex_mac_win_is_reparse"
     fn reduce_motion() -> u64 = "hex_mac_win_reduce_motion"
+    fn dir_replaceable(path: [u8]) -> u64 = "hex_mac_win_dir_replaceable"
+    fn relaunch_dir(install_dir: [u8]) -> u64 = "hex_mac_win_relaunch_dir"
 
     fn pb_is_secret() -> u64 = "hex_mac_win_pb_is_secret"
     fn pb_read_text(mut out: [u8]) -> u64 = "hex_mac_win_pb_read_text"

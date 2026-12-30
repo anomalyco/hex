@@ -151,6 +151,8 @@ uint64_t hex_mac_win_replace_file(const uint8_t *src, uint64_t src_len,
 uint64_t hex_mac_win_is_reparse(const uint8_t *path, uint64_t path_len);
 // Returns 1 if client-area animations are disabled (reduce motion), 0 otherwise.
 uint64_t hex_mac_win_reduce_motion(void);
+uint64_t hex_mac_win_dir_replaceable(const uint8_t *path, uint64_t len);
+uint64_t hex_mac_win_relaunch_dir(const uint8_t *install_dir, uint64_t dir_len);
 
 // ---- Clipboard & SendInput leaf shims (paste_win.c, called from win_paste.blood) ----
 uint64_t hex_mac_win_pb_is_secret(void);

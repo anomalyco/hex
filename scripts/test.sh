@@ -116,6 +116,12 @@ elif [ "$(uname -s)" = Linux ]; then
     libs/hex_host/linux/tests/test_portal_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_portal_linux"
   "$LIN_TEST_DIR/test_portal_linux"
+  "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
+    libs/hex_host/linux/updater_linux.c libs/hex_host/linux/util_linux.c \
+    libs/hex_host/linux/runtime_linux.c \
+    libs/hex_host/linux/tests/test_updater_linux.c \
+    -lm -ldl -o "$LIN_TEST_DIR/test_updater_linux"
+  "$LIN_TEST_DIR/test_updater_linux"
   "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
     libs/hex_host/linux/util_linux.c libs/hex_host/linux/runtime_linux.c \
     libs/hex_host/linux/hotkey_linux.c \
@@ -138,7 +144,7 @@ elif hex_is_windows; then
     -Wall -Wextra -Werror
     -Ilibs/hex_host/windows -Ilibs/hex_host/mac -Ilibs/hex_host/vendor/transcribe/include
   )
-  echo "test.sh: compiling and running 12 Windows C11 host test suites (silent, non-invasive)..."
+  echo "test.sh: compiling and running 13 Windows C11 host test suites (silent, non-invasive)..."
   WIN_FAILED=()
   run_win_suite() {
     local name="$1"
@@ -154,6 +160,14 @@ elif hex_is_windows; then
     -o "$WIN_TEST_DIR/test_runtime_win.exe"
   "$WIN_TEST_DIR/test_runtime_win.exe"
   "$WIN_TEST_DIR/test_runtime_win.exe" --vk-disabled
+
+  "$CC" "${WIN_CFLAGS[@]}" \
+    "$WIN_HOST/tests/test_updater_win.c" "$WIN_HOST/updater_win.c" \
+    "$WIN_HOST/runtime_win.c" "$WIN_HOST/runtime_shell_win.c" \
+    -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lversion -ldwmapi -lwtsapi32 -lcomctl32 \
+    -lwinhttp -lwintrust -lcrypt32 -lbcrypt \
+    -o "$WIN_TEST_DIR/test_updater_win.exe"
+  "$WIN_TEST_DIR/test_updater_win.exe"
 
   "$CC" "${WIN_CFLAGS[@]}" -DHEX_TEST_WHITEBOX \
     "$WIN_HOST/tests/test_audio_win.c" \
@@ -231,6 +245,6 @@ elif hex_is_windows; then
     echo "test.sh: Windows C11 host test suite(s) failed: ${WIN_FAILED[*]}" >&2
     exit 1
   fi
-  echo "test.sh: all 12 Windows C11 host test suites passed."
+  echo "test.sh: all 13 Windows C11 host test suites passed."
 fi
 
