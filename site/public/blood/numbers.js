@@ -3,13 +3,13 @@
 // and opening the page on localhost lists any spot where the two disagree.
 
 export const release = {
-  version: "4.0.0-beta.32",
+  version: "4.0.0-beta.33",
   baseline: "Rust Hex 3.9.1 / dev-2388",
 }
 
 // Blood Hex against Rust Hex (macOS Apple silicon, decimal MB). The smaller number wins every time.
 export const pairs = {
-  bundle: { blood: 26.6, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
+  bundle: { blood: 26.7, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
   binary: { blood: 17.1, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
   dmg: { blood: 10.7, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
   zip: { blood: 13.9, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
@@ -25,7 +25,7 @@ export const pairs = {
 
 const RELEASE_BASE = "https://anoma.ly/release/hex/desktop/beta"
 
-// Direct beta-channel downloads (decimal MB from 4.0.0-beta.32 beta.json).
+// Direct beta-channel downloads (decimal MB from 4.0.0-beta.33 beta.json).
 export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
@@ -37,7 +37,7 @@ export const downloads = {
     url: `${RELEASE_BASE}/windows-x64-zip`,
     label: "Download for Windows",
     meta: "Windows 10/11 · x64",
-    sizeMb: 26.2,
+    sizeMb: 26.3,
   },
   "linux-x64-deb": {
     url: `${RELEASE_BASE}/linux-x64-deb`,
@@ -63,7 +63,7 @@ export const downloads = {
     url: `${RELEASE_BASE}/linux-arm64-tar`,
     label: "Download for Linux",
     meta: "Linux arm64 · .tar.gz",
-    sizeMb: 13.6,
+    sizeMb: 13.7,
   },
 }
 
