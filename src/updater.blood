@@ -13,8 +13,8 @@ priv const UPDATER_BUNDLE_ID: str = "anomaly.hex"
 priv const UPDATER_TEAM_ID: str = "5NZ4Q7NXJ4"
 priv const UPDATER_WIN_TARGET: str = "windows-x64-zip"
 
-priv const UPDATER_STARTUP_DELAY_NS: u64 = 20_000_000_000
-priv const UPDATER_CHECK_INTERVAL_NS: u64 = 21_600_000_000_000
+priv const UPDATER_STARTUP_DELAY_NS: u64 = 10_000_000_000
+priv const UPDATER_CHECK_INTERVAL_NS: u64 = 3_600_000_000_000
 priv const UPDATER_APPLY_TIMEOUT_NS: u64 = 30_000_000_000
 
 @derive(Copy, Eq, Show)
