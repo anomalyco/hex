@@ -98,6 +98,7 @@ priv struct LiveSettings {
     screen_vocab_enabled: bool = true
     app_modes_enabled: bool = true
     typing_wpm: u32 = DEFAULT_TYPING_WPM
+    ui_scale_milli: u64 = UI_SCALE_DEFAULT_MILLI
     labs: LabsSettings = LabsSettings {}
     labs_texts: LabsTexts = LabsTexts {}
     last_activity_ns: u64 = 0
@@ -366,6 +367,7 @@ priv fn load_live_startup_settings(
         screen_vocab_enabled: load_bool_setting(mut db, "screen_vocab_enabled", true),
         app_modes_enabled: load_bool_setting(mut db, "app_modes_enabled", true),
         typing_wpm: load_typing_wpm(mut db),
+        ui_scale_milli: load_ui_scale_milli(mut db),
     }
     ls.hex_import_available = hex_import_source_exists(live_hex_data_dir(ls))
     let (labs, labs_texts) = load_labs_settings(mut db)

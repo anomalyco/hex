@@ -143,6 +143,9 @@ priv fn shortcuts_build_entries_for(snap: SettingsSnap, cap_cfg: CaptureSettings
         ("Keyboard shortcuts", p.primary_chord("/")),
         ("Search pane or Find", p.primary_chord("F")),
         ("Open General settings", p.primary_chord(",")),
+        ("Zoom in", p.primary_chord("+")),
+        ("Zoom out", p.primary_chord("-")),
+        ("Reset zoom", p.primary_chord("0")),
         ("Close window", p.primary_chord("W")),
     ]
     for i in 0..WINDOW_TAB_COUNT {

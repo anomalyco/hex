@@ -235,6 +235,7 @@ priv enum HistoryUiAction {
     Onboarding { act: OnboardingAction }
     /// The sidebar's `Built with OpenCode` credit: open opencode.ai.
     OpenOpenCode
+    SetUiZoom { step: UiZoomStep }
     Close
     Quit
 }
@@ -357,6 +358,9 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     // pkg/ui maps Ctrl to UI_MOD_CMD (1) on Windows/Linux; macOS routes Cmd+Q via AppKit's menu.
     if !std.os.macos() && !snap.recording_hotkey && ev.kind == ui.engine.EV_KEY && ev.mods == 1u32 && (ev.a == 113i32 || ev.a == 81i32) {
         return .Quit
+    }
+    if !snap.recording_hotkey && ui_zoom_step_for_event(ev) is .Some(step) {
+        return .SetUiZoom { step }
     }
     if ev.kind == ui.engine.EV_FOCUS || ev.kind == ui.engine.EV_BLUR {
         st.window_active = ev.kind == ui.engine.EV_FOCUS
