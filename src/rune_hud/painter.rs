@@ -1,5 +1,7 @@
 //! GPU shader pipeline and render-pass helpers for Dot scope (`rune_hud.wgsl`).
 
+use std::sync::OnceLock;
+
 use crate::dictation::indicator::DotFrame;
 use crate::rune_hud::classic::ClassicFrame;
 use crate::rune_hud::hud_placement::Layout;
@@ -19,7 +21,11 @@ pub(crate) struct Painter {
     dots: wgpu::Buffer,
     bind: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
-    classic_pipeline: Option<wgpu::RenderPipeline>,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    /// Made only once the classic indicator (Labs) draws: compiling it can take
+    /// a slow GPU's driver seconds, on the HUD's first frame (#4875).
+    classic_pipeline: OnceLock<wgpu::RenderPipeline>,
 }
 
 impl Painter {
@@ -114,45 +120,17 @@ impl Painter {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: if immediates { DOT_UNIFORM_BYTES } else { 0 },
         });
-        // Display values; a linear target decodes them.
-        let make_pipeline = |entry_point: &str, constants: &[(&str, f64)]| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry_point),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("indicator_vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry_point),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let dot_constants = [
-            ("linear_target", f64::from(linear)),
-            ("dots_only", f64::from(dots_only)),
-        ];
-        let classic_constants = [("linear_target", f64::from(linear))];
-        let pipeline = make_pipeline("dot_scope_fragment", &dot_constants);
-        let classic_pipeline =
-            (!dots_only).then(|| make_pipeline("classic_indicator_fragment", &classic_constants));
+        let pipeline = make_pipeline(
+            device,
+            &module,
+            &pipeline_layout,
+            format,
+            "dot_scope_fragment",
+            &[
+                ("linear_target", f64::from(linear)),
+                ("dots_only", f64::from(dots_only)),
+            ],
+        );
         Painter {
             format,
             linear,
@@ -160,8 +138,30 @@ impl Painter {
             dots,
             bind,
             pipeline,
-            classic_pipeline,
+            module,
+            pipeline_layout,
+            classic_pipeline: OnceLock::new(),
         }
+    }
+
+    /// Whether the classic indicator can draw without compiling anything.
+    pub(super) fn classic_ready(&self) -> bool {
+        self.classic_pipeline.get().is_some()
+    }
+
+    /// The classic indicator's pipeline, compiled on first use. `device` is the
+    /// one this painter was made on.
+    pub(super) fn classic_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
+        self.classic_pipeline.get_or_init(|| {
+            make_pipeline(
+                device,
+                &self.module,
+                &self.pipeline_layout,
+                self.format,
+                "classic_indicator_fragment",
+                &[("linear_target", f64::from(self.linear))],
+            )
+        })
     }
 
     /// Writes `frame`'s buffers through `write` and returns its uniforms,
@@ -211,11 +211,12 @@ impl Painter {
     /// Clears `view` and draws the classic indicator into it.
     pub(crate) fn draw_classic(
         &self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         uniforms: &DotUniforms,
     ) {
-        let pipeline = self.classic_pipeline.as_ref().expect("full HUD painter");
+        let pipeline = self.classic_pipeline(device);
         let mut pass = clear_pass(encoder, view);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
@@ -286,6 +287,46 @@ impl Painter {
         pass.set_scissor_rect(cx, cy, cw, ch);
         self.draw_in(pass, uniforms);
     }
+}
+
+/// A full-target pipeline of `rune_hud.wgsl` drawing with `entry_point`, in
+/// display values; a linear target decodes them.
+fn make_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    entry_point: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry_point),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("indicator_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry_point),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A pass over `view` that starts transparent.

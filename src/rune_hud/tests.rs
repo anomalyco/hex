@@ -837,9 +837,51 @@ fn a_backing_off_hud_still_reports_its_last_failure() {
     assert!(first_frame.backing_off(start + FIRST_FRAME + Duration::from_secs(1)));
 }
 
-/// After an idle the HUD's GPU device is rebuilt and its shaders compiled
-/// before any surface exists, which can take longer than [`FIRST_FRAME`] with
-/// FXC: the first-frame clock starts once the surface appears (#3847).
+/// The HUD's first frame compiles its shaders after the surface exists, which
+/// can take a slow GPU longer than [`FIRST_FRAME`]: the clock waits for the
+/// build, and a HUD that then draws nothing still fails (#4875).
+#[test]
+fn a_first_frame_that_is_still_compiling_is_not_late() {
+    let start = Instant::now();
+    let surface = Some("dx12 on Intel");
+    for surfaced in [false, true] {
+        let mut first_frame = FirstFrame::default();
+        first_frame.start(start, 0, surfaced);
+        first_frame.poll(start + Duration::from_millis(50), 0, None, surface);
+        let built = start + Duration::from_secs(4);
+        first_frame.set_building(true);
+        let building = first_frame.poll(built, 0, None, surface);
+        assert!(building.hide.is_none() && building.reason.is_none());
+        first_frame.set_building(false);
+        first_frame.poll(built, 0, None, surface);
+        let late = built + FIRST_FRAME - Duration::from_millis(1);
+        assert!(first_frame.poll(late, 0, None, surface).hide.is_none());
+        let failed = first_frame.poll(built + FIRST_FRAME, 0, None, surface);
+        assert_eq!(failed.backoff, Some(HUD_BACKOFF));
+    }
+}
+
+/// A compile that never ends is reported once [`FIRST_SURFACE`] has passed.
+#[test]
+fn a_compile_that_never_ends_still_fails() {
+    let start = Instant::now();
+    let mut first_frame = FirstFrame::default();
+    first_frame.start(start, 0, true);
+    first_frame.set_building(true);
+    let before = start + FIRST_SURFACE - Duration::from_millis(1);
+    assert!(first_frame.poll(before, 0, None, None).hide.is_none());
+    let failed = first_frame.poll(start + FIRST_SURFACE, 0, None, Some("dx12 on Intel"));
+    assert_eq!(failed.backoff, Some(HUD_BACKOFF));
+    assert!(
+        failed
+            .reason
+            .is_some_and(|reason| reason.contains("15000 ms"))
+    );
+}
+
+/// After an idle the HUD's GPU device is rebuilt before any surface exists,
+/// which can take longer than [`FIRST_FRAME`]: the first-frame clock starts
+/// once the surface appears (#3847).
 #[test]
 fn a_cold_hud_gets_its_first_frame_budget_once_its_surface_appears() {
     let start = Instant::now();
@@ -1784,7 +1826,7 @@ fn classic_indicator_renders_red_bar_white_beam_and_blue_violet_orb_on_gpu() {
                 let uniforms = painter.write_classic(&frame, layout, target, |buffer, data| {
                     queue.write_buffer(buffer, 0, data)
                 });
-                painter.draw_classic(&mut encoder, &view, &uniforms);
+                painter.draw_classic(&device, &mut encoder, &view, &uniforms);
                 encoder.copy_texture_to_buffer(
                     texture.as_image_copy(),
                     wgpu::TexelCopyBufferInfo {

@@ -695,7 +695,7 @@ pub(super) fn render(compositor: &mut HudCompositor, f: &mut Frame<'_, Hud>, tar
         let uniforms = p.write_classic(&drawn, layout, target, |buffer, data| {
             f.write_buffer(buffer, 0, data)
         });
-        p.draw_classic(f.encoder, f.target, &uniforms);
+        p.draw_classic(f.device, f.encoder, f.target, &uniforms);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -741,7 +741,7 @@ pub(super) fn render(compositor: &mut HudCompositor, f: &mut Frame<'_, Hud>, tar
         let uniforms = p.write_classic(&drawn, layout, target, |buffer, data| {
             f.write_buffer(buffer, 0, data)
         });
-        p.draw_classic(f.encoder, f.target, &uniforms);
+        p.draw_classic(f.device, f.encoder, f.target, &uniforms);
     }
 }
 
