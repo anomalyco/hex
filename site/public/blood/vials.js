@@ -28,6 +28,10 @@ uniform vec4 u_rowInfo[2];     // (centerX, baseY, halfSpanX, rPx)
 uniform vec4 u_vialPos[8];     // (cx, baseY, rPx, isBlood)
 uniform vec4 u_vialState[8];   // (fill, tiltX, tiltZ, bodyTilt)
 uniform vec4 u_vialWave[8];    // (rippleA, rippleB, phase, stir)
+uniform vec4 u_crack[8];       // growing stage, strike age, first chips age, breach age
+uniform vec4 u_impact[8];      // two (azimuth, height) pairs
+uniform vec4 u_leak[8];        // breach azimuth, height, travel, spread
+uniform bool u_chips;
 
 const float PITCH = 0.128;
 const float CP = 0.9918192;
@@ -565,8 +569,211 @@ float exitInnerCavity(vec3 ro, vec3 rd) {
   return min(t, tMax);
 }
 
+// Unroll the wall at this sample. Project distances back into screen pixels
+// before splitting each cut into a silver edge, a shadow and a buried echo.
+struct Wall {
+  vec2 uv, scale, ghost;
+  float shear;
+};
+
+vec2 projectCut(Wall w, vec2 v) {
+  return v * w.scale + vec2(0.0, w.shear * v.x);
+}
+
+void cut(Wall w, vec2 a, vec2 b, float growth, float weight, inout vec4 best) {
+  if (growth <= 0.0) return;
+  if (abs(w.uv.y - (a.y + b.y) * 0.5) > abs(a.y - b.y) * 0.5 + 0.23) return;
+  vec2 d = projectCut(w, b - a);
+  vec2 p = projectCut(w, w.uv - a);
+  float inv = inversesqrt(max(dot(d,d), 0.0001));
+  vec2 t = d * inv;
+  vec2 n = vec2(-t.y, t.x);
+  float key = dot(n, vec2(-0.80, 0.60));
+  if (key < 0.0) n = -n;
+  float along = dot(p,t);
+  float beyond = along - clamp(along, 0.0, min(1.0, growth) / max(inv, 0.00001));
+  float dist = length(vec2(beyond, dot(p,n)));
+  if (dist < abs(best.x)) {
+    float tip = smoothstep(0.0, 0.27, growth - along * inv);
+    best.xyz = vec3(dot(p,n) < 0.0 ? -dist : dist, abs(key), weight * tip);
+  }
+  vec2 q = p + w.ghost;
+  float h = clamp(dot(q,t) * inv, 0.0, min(growth, 1.0));
+  best.w = min(best.w, length(q - d * h) + 0.55 * (1.0 - weight));
+}
+
+vec4 fractures(Wall w, vec4 hit, float stage, float seed, inout vec2 outlet) {
+  vec4 best = vec4(100.0, 0.0, 0.0, 100.0);
+  vec2 prev = hit.xy;
+  vec2 origin = hit.xy;
+  float spin = seed * 2.37 + origin.x + origin.y * 0.37;
+  for (int i = 0; i < 11; i++) {
+    bool second = i >= 7;
+    if (second && stage <= 2.0) break;
+    float k = float(i);
+    float h = hash12(vec2(k + spin, seed));
+    float j = hash12(vec2(seed + 4.1, k));
+    float angle = spin + (second ? k * 1.57 : k * 0.898) + (j - 0.5) * 0.53;
+    vec2 ray = vec2(cos(angle), sin(angle));
+    vec2 side = vec2(-ray.y, ray.x);
+    vec2 a = second ? hit.zw : origin;
+    float size = second ? 0.40 + h * 0.55 : 1.06 + h * 0.86;
+    float g = second ? (stage - 2.0) * 0.55 : (stage - float(i % 2)) * 0.35;
+    if (i == 10) g = stage - 4.0;
+    float weight = second ? 0.59 : 0.82 + j * 0.18;
+    vec2 b = a + (ray * 0.21 + side * (h - 0.5) * 0.12) * size;
+    vec2 c = a + (ray * 0.43 + side * (j - 0.5) * 0.17) * size;
+    vec2 d = a + (ray * 0.69 - side * (h - 0.5) * 0.24) * size;
+    vec2 e = a + (ray + side * (j - 0.5) * 0.26) * size;
+    cut(w, a, b, g / 0.21, weight, best);
+    cut(w, b, c, (g - 0.21) / 0.22, weight * 0.91, best);
+    cut(w, c, d, (g - 0.43) / 0.26, weight * 0.80, best);
+    cut(w, d, e, min(1.0, (g - 0.69) / 0.31), weight * 0.67, best);
+    if (!second) {
+      // Broken polygonal stress fronts, tied to the actual ray joints.
+      vec2 joint = i <= 2 ? b : c;
+      if (i > 0 && i != 3 && i != 5) {
+        float arc = stage - (i <= 2 ? 1.35 : 2.4);
+        vec2 mid = mix(prev, joint, 0.56) - ray * (0.03 + h * 0.08);
+        cut(w, prev, mid, arc * 3.1, 0.52, best);
+        cut(w, mid, joint, arc * 3.1 - 1.0, 0.48, best);
+      }
+      if (i == 0 || i == 4 || i == 6)
+        cut(w, c, c + ray * 0.28 + side * (j - 0.75) * 0.51, stage - (i == 6 ? 4.0 : 1.6), 0.56, best);
+      prev = joint;
+    }
+  }
+
+  // A running split down to the wet seam, then back up to the shoulder.
+  if (stage > 2.0) {
+    vec2 tip = origin;
+    for (int i = 0; i < 2; i++) {
+      vec2 end = i == 0 ? outlet : vec2(-origin.x * 0.64, 5.49);
+      vec2 a = origin;
+      float reach = i == 0 ? min(1.0, 1.32 / max(0.1, origin.y - end.y)) : 0.0;
+      float g = min(stage - 2.0, 1.0) * reach + smoothstep(3.0, i == 0 ? 3.7 : 4.0, stage) * (1.0 - reach);
+      float count = clamp(ceil(abs(end.y - origin.y) * 2.2), 2.0, 9.0);
+      for (int k = 1; k <= 9; k++) {
+        float f = float(k);
+        if (f > count) break;
+        vec2 b = mix(origin, end, f / count);
+        if (f < count) b.x += (hash12(vec2(seed + float(i), f)) - 0.5) * 0.45;
+        float growth = g * count - f + 1.0;
+        if (growth <= 0.0) break;
+        if (i == 0) tip = mix(a, b, min(1.0, growth));
+        cut(w, a, b, growth, 0.87, best);
+        if (k == 3 && growth >= 1.0) cut(w, b, b + vec2(0.38, i == 0 ? -0.28 : 0.28), stage - 3.1, 0.58, best);
+        a = b;
+      }
+    }
+    if (stage > 3.7) {
+      float g = smoothstep(3.7, 4.0, stage);
+      vec2 heel = vec2(outlet.x - 0.14, 0.39);
+      vec2 kink = mix(outlet, heel, 0.42) - vec2(0.047, 0.0);
+      cut(w, outlet, kink, g / 0.42, 0.74, best);
+      cut(w, kink, heel, (g - 0.42) / 0.58, 0.60, best);
+    }
+    outlet = tip;
+  }
+  return best;
+}
+
+const vec3 SILVER = vec3(0.86, 0.94, 1.0);
+
+vec3 fluid(float blood) {
+  return mix(vec3(0.17, 0.19, 0.215), vec3(0.54, 0.003, 0.008), blood);
+}
+
+vec3 wetGlass(vec3 col, vec2 uv, vec4 leak, float blood, float stage, float px, float level) {
+  float start = min(leak.y, level - 0.08);
+  if (start < 0.42 || (stage < 4.0 && start < leak.y)) return col;
+  float head = mix(start, 0.085 + blood * 0.025, leak.z);
+  float trail = clamp(start - uv.y, 0.0, start - head);
+  float x = uv.x - leak.x - 0.029 * sin(trail * 6.0) - 0.012 * sin(trail * 13.0);
+  float bead = smoothstep(2.75, 3.0, stage) * (0.061 + 0.023 * blood * leak.z + 0.043 * sin(leak.z * 3.14));
+  vec2 q = vec2(x, (uv.y - head) * 0.80);
+  float r = length(q) - bead;
+  vec2 stem = vec2(x, uv.y - start + trail);
+  float width = mix(0.032, 0.048, blood) * smoothstep(0.0, 0.09, trail);
+  float s = length(stem) - width;
+  if (s < r && width > 0.001) {
+    r = s;
+    q = stem / width;
+  } else q /= max(0.001, bead);
+  if (r > px * 2.0 || bead < 0.001) return col;
+  vec3 n = vec3(q, sqrt(max(0.0, 1.0 - dot(q,q))));
+  float shine = pow(clamp(dot(n, vec3(-0.49, 0.48, 0.73)), 0.0, 1.0), 20.0);
+  vec3 body = fluid(blood) * (0.06 + (0.44 + 0.43 * blood) * n.z * n.z + 0.72 * max(0.0, -n.y));
+  float glint = strip(n.x, -0.65, -0.49, 0.16) * (0.55 + 0.45 * sin(17.0 * trail + 0.6));
+  body += SILVER * (1.52 * shine + mix(0.24, 0.14, blood) * glint);
+  col *= mix(0.45 - 0.21 * blood, 1.0, smoothstep(0.0, px * 1.7, r));
+  return mix(body, col, smoothstep(-0.32 * px, 0.32 * px, r));
+}
+
+vec3 shadeCuts(vec3 col, vec3 p, vec3 ray, vec2 uv, vec4 hit, vec4 crack, int idx, float blood, float y0, vec2 tilt, vec4 wave) {
+  float radius = max(1.0, u_vialPos[idx].z);
+  float px = 1.0 / radius;
+  vec4 leak = u_leak[idx];
+  vec3 inner = p + ray * ((1.0 - R_IN) / max(0.45, -dot(p.xz, ray.xz)));
+  Wall w = Wall(uv, radius * vec2(max(0.26, p.z), CP), vec2(0.0), radius * SP * p.x);
+  w.ghost = projectCut(w, vec2(atan(inner.x, max(0.001, inner.z)), inner.y) - uv);
+  vec4 line = fractures(w, hit, crack.x, float(idx + 1), leak.xy);
+  float level = liqHeight(R_IN * vec2(sin(leak.x), cos(leak.x)), y0, tilt, wave);
+  vec2 delta = uv - hit.xy;
+  float dist = length(delta);
+  float flash = 1.0 - smoothstep(0.0, 0.125, crack.y);
+  float width = (0.48 + 0.17 * u_dpr + 0.21 * exp(-dist * 4.0)) * sqrt(max(0.0, line.z));
+  float light = 1.0 - smoothstep(0.09, 0.71, abs(line.x - width * 0.42) / max(0.001, width));
+  float shadow = 1.0 - smoothstep(0.10, 0.95, abs(line.x + width * 0.68) / max(0.001, width));
+  float ghost = 1.0 - smoothstep(0.0, 0.72, line.w);
+  float wet = smoothstep(2.0, 3.0, crack.x) * (1.0 - smoothstep(level - 0.08, level, uv.y));
+  float edge = 1.0 - smoothstep(1.18, 1.47, abs(uv.x));
+  edge *= strip(uv.y, 0.17, 5.49, 0.05);
+  vec3 c = mix(col, fluid(blood) * 0.55, wet * (1.0 - smoothstep(0.0, 1.75, abs(line.x))) * 0.58);
+  c *= 1.0 - 0.91 * shadow;
+  c += SILVER * (light * (0.22 + 0.7 * line.y + flash) * line.z + ghost * 0.10);
+
+  // Faceted chip with a dark center and a fresh bright lip.
+  float pit = dist / (0.033 + crack.x * 0.012);
+  if (pit < 1.6) {
+    float a = dist < 0.0001 ? 0.0 : atan(delta.y, delta.x);
+    float grain = abs(sin(3.0 * a + 0.52 * sin(5.0 * a + hit.y)));
+    pit *= 0.76 + 0.39 * grain + 0.09 * sin(11.0 * a + dist * 88.0);
+    float key = max(0.0, dot(delta, vec2(-0.8, 0.6)) / max(dist, 0.0001));
+    c = mix(SILVER * (0.009 + 0.18 * grain * smoothstep(0.26, 0.64, pit)), c, smoothstep(0.78, 1.14, pit));
+    c += SILVER * (0.13 + key * 0.82) * strip(pit, 0.59, 0.94, 0.15);
+  }
+  c += SILVER * (flash * 2.4 * exp(-dist * 8.0));
+  col = mix(col, c, edge);
+  return crack.x > 2.75 ? wetGlass(col, uv, leak, blood, crack.x, px, level) : col;
+}
+
 // Shade a glass hit point (outer wall -> inner cavity -> liquid/air/plug -> back wall)
-vec3 shadeGlass(vec3 pOut, vec3 nOut, vec3 rd, vec3 bgCol, float isBlood, float fill, vec2 tilt, vec4 wave, float seed) {
+vec3 shadeGlass(vec3 pOut, vec3 nOut, vec3 rd, vec3 bgCol, float isBlood, float fill, vec2 tilt, vec4 wave, int idx) {
+  float seed = float(idx) + 1.0;
+  vec4 crack = u_crack[idx];
+  bool cracked = crack.x > 0.0 && pOut.y < 5.55 && pOut.z > 0.04;
+  vec2 uv = vec2(0.0);
+  vec4 hit = vec4(0.0);
+  if (cracked) {
+    uv = vec2(atan(pOut.x, pOut.z), pOut.y);
+    hit = u_impact[idx];
+    if (crack.x > 2.0) {
+      vec2 q = uv - hit.xy;
+      float phi = dot(q,q) < 1e-8 ? 0.0 : atan(q.y, q.x);
+      // Only the nearest spoke can jitter across this sample.
+      float spin = seed * 2.37 + hit.x + hit.y * 0.37;
+      float angle = mod(phi - spin + 0.449, 6.283185);
+      float k = floor(angle / 0.898);
+      float ray = k * 0.898 + (hash12(vec2(seed + 4.1, k)) - 0.5) * 0.53;
+      float sector = angle - 0.449 < ray ? mod(k + 6.0, 7.0) : k;
+      float jog = (hash12(vec2(sector, seed)) - 0.5) * 0.076 * smoothstep(2.0, 3.0, crack.x);
+      jog *= (1.0 - smoothstep(0.62, 1.64, length(q))) * smoothstep(0.23, 0.58, pOut.z);
+      jog *= strip(uv.y, 0.28, 5.36, 0.13);
+      vec3 facet = nOut + vec3(nOut.z, 0.59, -nOut.x) * jog;
+      nOut = facet * inversesqrt(max(dot(facet, facet), 0.0001));
+    }
+  }
   vec3 v = -rd;
   float cosI = clamp(dot(nOut, v), 0.0, 1.0);
   float fOut = fresnelSchlick(cosI, 0.042);
@@ -830,6 +1037,69 @@ vec3 shadeGlass(vec3 pOut, vec3 nOut, vec3 rd, vec3 bgCol, float isBlood, float 
     col += streakTint * (sL + sLEdge + sR + sREdge) * fade * liqAtten;
   }
 
+  if (cracked) return shadeCuts(col, pOut, rdG, uv, hit, crack, idx, isBlood, y0, tilt, wave);
+  return col;
+}
+
+// Intersect the orthographic view with y = 0, then shape the wet footprint in XZ.
+vec3 puddle(vec3 bg, vec2 d, vec4 leak, float blood, float radius) {
+  if (leak.w <= 0.0) return bg;
+  vec2 size = vec2(1.18, 1.42) * leak.w;
+  vec2 q = (vec2(d.x, -d.y / SP) - vec2(sin(leak.x) * 0.62, 1.18)) / max(size, vec2(0.001));
+  float l = length(q);
+  if (l > 1.6) return bg;
+  vec2 n = q / max(l, 0.001);
+  float edge = l - 1.0 + 0.052 * sin(6.2 * n.x + n.y) + 0.080 * n.x * n.y + 0.043 * sin(5.0 * n.y);
+  float dist = edge * radius * size.x / max(1.0, length(vec2(n.x, n.y / SP)));
+  vec3 dye = fluid(blood);
+  bg += dye * 0.07 * (1.0 - smoothstep(0.0, 0.45, edge)) * leak.w;
+  float rim = strip(dist, -1.5, -0.28, 0.72);
+  float key = strip(n.x, -0.80, -0.34, 0.16) * smoothstep(0.0, 0.54, n.y);
+  float streak = strip(q.x, -0.58, -0.08, 0.12) * strip(q.y + q.x * 0.13, 0.32, 0.43, 0.09);
+  vec3 pool = dye * (max(0.05, 0.16 + 0.12 * blood + 0.19 * q.y) + 0.64 * rim);
+  vec3 gloss = mix(SILVER, vec3(1.0, 0.81, 0.76), blood);
+  pool += gloss * rim * (key * 0.53 + 0.14 * strip(n.x, 0.54, 0.82, 0.18)) + SILVER * 0.56 * streak;
+  pool *= (0.17 + 0.83 * smoothstep(0.0, 0.92, -dist)) * smoothstep(0.64, 1.35, length(vec2(d.x, d.y / SP)));
+  return mix(bg, pool, (1.0 - smoothstep(-0.43, 0.43, dist)) * smoothstep(0.0, 0.16, leak.w));
+}
+
+// Separate clocks keep the first chips on the floor when the next split opens.
+vec3 flecks(vec3 col, vec2 fc) {
+  for (int i = 0; i < 8; i++) {
+    vec4 c = u_crack[i];
+    if (c.x <= 2.0) continue;
+    vec4 vp = u_vialPos[i];
+    vec2 d = (fc - vp.xy) / max(1.0, vp.z);
+    if (abs(d.x) > 1.85 || d.y < -0.42 || d.y > 5.8) continue;
+    if (d.y > 0.38 && c.z > 0.86 && (c.x <= 3.0 || c.w > 0.86) && c.y > 0.35) continue;
+    vec2 o = u_impact[i].xy;
+    vec2 start = vec2(sin(o.x), o.y * CP - cos(o.x) * SP);
+    for (int k = 0; k < 12; k++) {
+      bool dust = k >= 10;
+      if ((k >= 3 && c.x <= 3.0) || (dust && (c.x < 4.0 || c.y > 0.35))) break;
+      float age = dust ? c.y : (k < 3 ? c.z : c.w);
+      float h = hash12(vec2(float(k), float(i) + 1.0));
+      float j = (float((k / 2) % 5) + 0.94 * fract(h * 21.7)) * 0.2;
+      float t = age / (0.39 + 0.24 * h);
+      float bounce = clamp((t - 1.0) * 4.0, 0.0, 1.0);
+      float u = min(1.0, t);
+      float x = (k % 2 == 0 ? 1.0 : -1.0) * (0.55 + 0.98 * j);
+      float y = j < 0.55 ? -0.17 - h * 0.13 : 0.05 - h * 0.28;
+      vec2 p = vec2(mix(start.x, x, 0.94 * u + 0.06 * bounce), mix(start.y, y, u * u));
+      p.y += (1.4 + 1.25 * j) * u * (1.0 - u) + 0.52 * bounce * (1.0 - bounce);
+      vec2 q = (d - p) * vp.z;
+      float a = 1.14 * (h - 0.5) + (1.0 - u) * (7.5 + 12.0 * j);
+      vec2 axis = vec2(cos(a), sin(a));
+      q = vec2(dot(q, axis), dot(q, vec2(-axis.y, axis.x)));
+      float size = dust ? 0.53 : 0.76 + h * 0.83;
+      float sd = abs(q.x) * 0.32 + abs(q.y) - size * (0.31 + u_dpr * 0.23);
+      float glint = 0.12 + 1.32 * smoothstep(-0.42, 0.55, q.y + h - 0.36);
+      float alpha = 1.0 - smoothstep(-0.42, 0.42, sd);
+      if (dust) alpha *= 1.0 - smoothstep(0.05, 0.35, age);
+      else if (k % 4 != 1) alpha *= mix(1.0, 0.13 + 0.28 * fract(h * 9.3), bounce);
+      col = mix(col, SILVER * glint, alpha);
+    }
+  }
   return col;
 }
 
@@ -886,6 +1156,8 @@ vec3 evalStudio(vec2 fc) {
       col += vec3(0.028, 0.031, 0.035) * cCore;
       col += vec3(0.009, 0.010, 0.012) * cBloom;
     }
+    if (u_crack[i].x > 3.0 && abs(d.y) < 0.55)
+      col = puddle(col, d, u_leak[i], isBlood, rPx);
   }
 
   return col;
@@ -970,7 +1242,7 @@ vec4 renderVial(int idx, vec2 fc, vec3 bgCol) {
   vec3 n = calcNormalMat(p, mat);
   vec3 col;
   if (mat < 1.5) {
-    col = shadeGlass(p, n, rd, bgCol, vp.w, st.x, st.yz, wv, float(idx) + 1.0);
+    col = shadeGlass(p, n, rd, bgCol, vp.w, st.x, st.yz, wv, idx);
   } else if (mat < 2.5) {
     col = shadeCollar(p, n, rd);
   } else {
@@ -1017,6 +1289,7 @@ void main() {
     col = acc * 0.25;
   }
 
+  if (u_chips) col = flecks(col, fc);
   vec3 srgb = linToSrgb(tonemap(col));
 
   // Seamless edge fade to exact .rack background (zero rectangular seam on any display)
@@ -1102,6 +1375,10 @@ export function initVials() {
       vialPos: gl.getUniformLocation(prog, "u_vialPos[0]"),
       vialState: gl.getUniformLocation(prog, "u_vialState[0]"),
       vialWave: gl.getUniformLocation(prog, "u_vialWave[0]"),
+      crack: gl.getUniformLocation(prog, "u_crack[0]"),
+      impact: gl.getUniformLocation(prog, "u_impact[0]"),
+      leak: gl.getUniformLocation(prog, "u_leak[0]"),
+      chips: gl.getUniformLocation(prog, "u_chips"),
     }
   }
 
@@ -1141,6 +1418,8 @@ export function initVials() {
         // CSS-pixel layout rect (relative to stage)
         cx: 0, baseY: 0, topY: 0, rCss: 24,
         lastSign: p % 2 === 0 ? 1 : -1,
+        taps: 0, lastTap: 0, stage: 0, from: 0,
+        strike: -99, chips: -99, breach: -99, loss: 0,
       })
     }
   }
@@ -1148,6 +1427,9 @@ export function initVials() {
   const posBuf = new Float32Array(COUNT * 4)
   const stateBuf = new Float32Array(COUNT * 4)
   const waveBuf = new Float32Array(COUNT * 4)
+  const crackBuf = new Float32Array(COUNT * 4)
+  const impactBuf = new Float32Array(COUNT * 4)
+  const leakBuf = new Float32Array(COUNT * 4)
   const rowBuf = new Float32Array(8)
   let rowCount = 1
   let dpr = 1
@@ -1216,10 +1498,17 @@ export function initVials() {
     return true
   }
 
+  const settle = 3.1
+  function smooth(t) {
+    t = Math.max(0, Math.min(1, t))
+    return t * t * (3 - 2 * t)
+  }
+
   function stepPhysics(dt) {
     if (isReduced()) {
       for (const v of vials) {
-        v.fill = v.target
+        v.strike = v.chips = v.breach = -99
+        v.fill = v.target - v.loss
         v.tx = v.tz = v.vtx = v.vtz = 0
         v.ra = v.rb = v.vra = v.vrb = 0
         v.bt = v.vbt = v.stir = 0
@@ -1254,6 +1543,16 @@ export function initVials() {
         }
         if (u >= 1) v.fill = v.target
         active = true
+      }
+
+      if (v.stage) {
+        const age = simTime - v.breach
+        if (simTime - v.strike < 0.90 || age < settle) active = true
+        if (v.stage >= 4) {
+          // During the intro, take the loss from the still-descending column.
+          const level = v.drainT < v.drainDelay + v.drainDur ? v.fill : v.target
+          v.fill = level - v.loss * smooth(age / settle)
+        }
       }
 
       // Slightly heavier/more viscous on full "before" vials; lively & glossy on low "after" vials
@@ -1326,6 +1625,7 @@ export function initVials() {
 
   function draw() {
     if (contextLost || !prog) return
+    let chips = false
     for (let i = 0; i < COUNT; i++) {
       const v = vials[i]
       stateBuf[i * 4 + 0] = v.fill
@@ -1336,6 +1636,21 @@ export function initVials() {
       waveBuf[i * 4 + 1] = v.rb
       waveBuf[i * 4 + 2] = v.phase
       waveBuf[i * 4 + 3] = v.stir
+      if (!v.stage) continue
+      const j = i * 4
+      const age = simTime - v.strike
+      const breach = simTime - v.breach
+      const snap = 1 - Math.max(0, 1 - age / 0.098) ** 3
+      crackBuf[j] = v.from + (v.stage - v.from) * snap
+      crackBuf[j + 1] = age
+      crackBuf[j + 2] = simTime - v.chips
+      crackBuf[j + 3] = breach
+      if (age < 0.14) stateBuf[j + 3] += 0.005 * Math.sin(148 * age) * (1 - age / 0.14)
+      if (v.stage >= 3) chips = true
+      if (v.stage >= 4) {
+        leakBuf[j + 2] = smooth((breach - 0.10) / 1.48)
+        leakBuf[j + 3] = smooth((breach - 1.32) / (settle - 1.32)) * (1 + 0.11 * Math.max(0, crackBuf[j] - 4))
+      }
     }
     gl.viewport(0, 0, width, height)
     gl.useProgram(prog)
@@ -1348,6 +1663,10 @@ export function initVials() {
     gl.uniform4fv(loc.vialPos, posBuf)
     gl.uniform4fv(loc.vialState, stateBuf)
     gl.uniform4fv(loc.vialWave, waveBuf)
+    gl.uniform4fv(loc.crack, crackBuf)
+    gl.uniform4fv(loc.impact, impactBuf)
+    gl.uniform4fv(loc.leak, leakBuf)
+    gl.uniform1i(loc.chips, chips ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     dirty = false
   }
@@ -1399,12 +1718,81 @@ export function initVials() {
     return best
   }
 
-  // Pointer interactions (swipe, drag, click/tap)
+  // Invert the rim pivot and pitch at the front cylinder, using the displayed
+  // tilt at pointerdown (including the brief ring after a strike).
+  function impact(v, x, y) {
+    const a = stateBuf[v.idx * 4 + 3]
+    const pivot = a > 0 ? -0.76 : 0.76
+    const dx = (x - v.cx) / Math.max(1, v.rCss) - pivot
+    const py = (v.baseY - y) / Math.max(1, v.rCss)
+    let theta = 0, height = 0
+    for (let i = 0; i < 4; i++) {
+      const dy = (py + Math.sin(PITCH) * Math.cos(theta)) / Math.cos(PITCH)
+      const local = pivot + dx * Math.cos(a) + dy * Math.sin(a)
+      theta = Math.asin(Math.max(-1, Math.min(1, local)))
+      height = dy * Math.cos(a) - dx * Math.sin(a)
+    }
+    return [Math.max(-0.82, Math.min(0.82, theta)), height > 5.5 ? 4.85 : Math.max(0.65, Math.min(4.95, height))]
+  }
+
+  function tap({ v, point, at, dir }) {
+    if (!v.stage && at - v.lastTap > 3000) v.taps = 0
+    v.lastTap = at
+    if (++v.taps < 4) return
+    const j = v.idx * 4
+    v.from = v.stage
+    v.stage = Math.min(5, v.stage + 1)
+    v.strike = simTime
+    if (v.stage === 1) {
+      impactBuf.set(point, j)
+      const side = point[0] > 0 ? -1 : 1
+      leakBuf[j] = Math.max(-0.78, Math.min(0.78, point[0] * 0.68 + side * (0.22 + 0.03 * v.idx)))
+      leakBuf[j + 1] = Math.max(0.43, Math.min(point[1] - 0.10, 0.34 + 4.71 * v.target * 0.44))
+    }
+    if (v.stage === 3) {
+      v.chips = simTime
+      const x = impactBuf[j], y = impactBuf[j + 1]
+      if (Math.hypot(point[0] - x, point[1] - y) < 0.46) {
+        point = [x + (x > 0 ? -0.41 : 0.41), y + (y > 2.8 ? -0.71 : 0.71)]
+      }
+      impactBuf.set(point, j + 2)
+    }
+    if (v.stage === 4) {
+      v.breach = simTime
+      const above = v.target - (leakBuf[j + 1] - 0.34) / 4.71
+      v.loss = Math.max(0, Math.min(v.target - 0.035, above * 0.45, 0.30))
+    }
+    if (isReduced()) {
+      stepPhysics(0)
+      draw()
+    } else {
+      impulse(v, dir * 0.7, -0.18, 0.36, dir * 0.15)
+      impulse(vials[v.idx ^ 1], dir * 0.3, 0.12, 0.13, dir * 0.08, 0.1)
+    }
+  }
+
+  // Count only completed taps. Swipes still kick the fluid immediately.
+  let press = null
+  function checkDrag(e) {
+    if (press && press.id === e.pointerId && Math.hypot(press.x - e.clientX, press.y - e.clientY) > 12) press = null
+  }
+  stage.addEventListener("pointerup", (e) => {
+    checkDrag(e)
+    if (!press || press.id !== e.pointerId) return
+    tap(press)
+    press = null
+  }, { passive: true })
+  function cancelPress(e) {
+    if (press && press.id === e.pointerId) press = null
+  }
+  stage.addEventListener("pointercancel", cancelPress, { passive: true })
+
   let lastPx = null
   let lastPy = null
   let lastPt = 0
 
   stage.addEventListener("pointermove", (e) => {
+    checkDrag(e)
     const sr = stage.getBoundingClientRect()
     const x = e.clientX - sr.left
     const y = e.clientY - sr.top
@@ -1430,13 +1818,14 @@ export function initVials() {
     lastPt = now
   }, { passive: true })
 
-  stage.addEventListener("pointerleave", () => {
+  stage.addEventListener("pointerleave", (e) => {
+    cancelPress(e)
     lastPx = lastPy = null
     stage.style.cursor = ""
   }, { passive: true })
 
   stage.addEventListener("pointerdown", (e) => {
-    if (isReduced()) return
+    if (e.pointerType === "mouse" && e.button !== 0) return
     const sr = stage.getBoundingClientRect()
     const x = e.clientX - sr.left
     const y = e.clientY - sr.top
@@ -1444,9 +1833,10 @@ export function initVials() {
     lastPy = y
     lastPt = performance.now()
     const v = hitVial(x, y, 1.55)
-    if (!v) return
+    if (!v) return cancelPress(e)
     const off = (x - v.cx) / Math.max(1, v.rCss)
     const dir = Math.abs(off) > 0.18 ? -Math.sign(off) : (v.lastSign *= -1)
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY, v, point: impact(v, x, y), at: lastPt, dir }
     impulse(v, dir * 2.75, (Math.random() - 0.5) * 1.45, 1.45, dir * 0.34, 1.0)
     // Tiny sympathetic whisper in its paired neighbor
     const mate = vials[v.idx ^ 1]
