@@ -628,17 +628,7 @@ static void test_evdev_per_device_mods_and_hotplug(void) {
     assert(unlink(evp) == 0 && rmdir(dir) == 0);
 }
 
-static bool sni_dbus_call(const char *dest, const char *method, const char *a1, const char *a2,
-                          char *out, size_t cap) {
-    char dest_arg[128];
-    snprintf(dest_arg, sizeof(dest_arg), "--dest=%s", dest);
-    char *argv[10] = {
-        "dbus-send", "--session", "--print-reply", dest_arg,
-        "/StatusNotifierItem", (char *)method, (char *)a1, (char *)a2, NULL, NULL
-    };
-    ssize_t n = hx_spawn_capture(argv, out, cap, 2000);
-    return n > 0;
-}
+#include "test_sni_paths_linux.h"
 
 static void test_sni_mode_mapping_and_dbus(void) {
     assert(strcmp(hx_sni_mode_icon(0), "audio-input-microphone") == 0);
@@ -709,6 +699,7 @@ static void test_sni_mode_mapping_and_dbus(void) {
     assert(sni_dbus_call(dest, "org.freedesktop.DBus.Properties.Get",
                          "string:org.kde.StatusNotifierItem", "string:IconName", buf, sizeof(buf)));
     assert(strstr(buf, "audio-input-microphone") != NULL);
+    test_sni_object_paths(lib, obs, dest, tray);
 
     int new_icon = 0, new_title = 0;
     // 0 -> 1 (Listening): both IconName and Title change.
