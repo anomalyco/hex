@@ -490,6 +490,11 @@ uint64_t hex_mac_status_set_icon(uint64_t handle, const uint8_t *name, uint64_t 
 uint64_t hex_mac_status_open(void) {
     if (![NSThread isMainThread]) return 0;
     @autoreleasepool {
+        // Register before any window is dragged across displays; AppKit caches this default per process.
+        static dispatch_once_t winDefaultsOnce;
+        dispatch_once(&winDefaultsOnce, ^{
+            [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"NSScreenLayoutAdjustOnWindowMove": @NO}];
+        });
         HexStatusCtrl *ctrl = [[HexStatusCtrl alloc] init];
         atomic_init(&ctrl->w, 0u);
         atomic_init(&ctrl->r, 0u);
