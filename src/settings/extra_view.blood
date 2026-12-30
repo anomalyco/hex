@@ -384,7 +384,7 @@ priv fn draw_extra_settings(
     for i in 0..out_n {
         let row = group_row_rect(out, i, DS_DESC_ROW_H)
         match extra_settings_output_row_action(i) {
-            .Some(.ToggleCommands) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "command", "Spoken commands", "Say “new line”, “scratch that”, or “send”", anim.commands, ptr, pal)
+            .Some(.ToggleCommands) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "text.bubble", "Spoken commands", "Say “new line”, “scratch that”, or “send”", anim.commands, ptr, pal)
             .Some(.ToggleContinuation) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "text.append", "Smart continuation", "Match spacing and capitalization at the cursor", anim.continuation, ptr, pal)
             .Some(.ToggleScreenVocab) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "eye", "Use names on screen", "Spells names from the window you’re dictating into. Never saved", anim.screen_vocab, ptr, pal)
             .Some(.ToggleAppModes) => sex_draw_toggle_row(mut fb, mut tb, row, clip, "slider.horizontal.3", "App-specific modes", "Switch style and output rules by active app", anim.app_modes, ptr, pal)

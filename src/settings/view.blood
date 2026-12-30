@@ -647,14 +647,14 @@ priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: Gen
         match general_pref_kind_for(snap, i) {
             PrefRow.Cleanup => {
                 if !snap.cleanup_available && !cleanup_model_download_supported() {
-                    draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "text.badge.checkmark", "Clean up speech", "Only pairs spoken quotes without the cleanup model", pal)
+                    draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "checkmark.bubble", "Clean up speech", "Only pairs spoken quotes without the cleanup model", pal)
                     draw_switch(mut fb, sw, clip, anim.cleanup.x, anim.cleanup.v, sfx, pal)
                 } else {
                     draw_cleanup_pref_row(mut fb, mut tb, row, snap, anim.cleanup, ptr, clip, pal)
                 }
             }
             PrefRow.Login => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "arrow.up.right.square", "Open Hex at login", "", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "power", "Open Hex at login", "", pal)
                 draw_switch(mut fb, sw, clip, anim.login.x, anim.login.v, sfx, pal)
             }
             PrefRow.DockIcon => {
@@ -663,21 +663,21 @@ priv fn draw_pref_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, lay: Gen
             }
             PrefRow.MediaGuard => {
                 let seg = row_segmented_rect(row, media_labels())
-                draw_row_icon_text(mut fb, mut tb, row, row.w - DS_ROW_PX * 3.0 - seg.w, clip, "speaker.slash", "Other audio while dictating", "", pal)
+                draw_row_icon_text(mut fb, mut tb, row, row.w - DS_ROW_PX * 3.0 - seg.w, clip, "speaker.wave.1", "Other audio while dictating", "", pal)
                 let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, media_labels(), ptr.hover_x, ptr.hover_y) }
                 draw_segmented(mut fb, mut tb, seg, clip, media_labels(), anim.media.x, Option<u64>.None, hov, pal.control_well, pal)
             }
             PrefRow.AvoidBluetooth => {
                 let bt_title = if std.os.macos() { "Prefer the Mac’s mic over AirPods" } else { "Prefer another mic over Bluetooth" }
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "antenna.radiowaves.left.and.right", bt_title, "Bluetooth headsets sound worse while their mic is on", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "headphones", bt_title, "Bluetooth headsets sound worse while their mic is on", pal)
                 draw_switch(mut fb, sw, clip, anim.avoid_bt_hfp.x, anim.avoid_bt_hfp.v, sfx, pal)
             }
             PrefRow.KeepMicOpen => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "mic", "Keep the mic ready", "Dictation starts instantly. Your system shows the mic in use", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "bolt", "Keep the mic ready", "Dictation starts instantly. Your system shows the mic in use", pal)
                 draw_switch(mut fb, sw, clip, anim.keep_mic_open.x, anim.keep_mic_open.v, sfx, pal)
             }
             PrefRow.KeepAudio => {
-                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "recordingtape", "Keep recordings", "Saves the audio so you can transcribe a dictation again", pal)
+                draw_row_icon_text(mut fb, mut tb, row, switch_text_w, clip, "waveform.circle", "Keep recordings", "Saves the audio so you can transcribe a dictation again", pal)
                 draw_switch(mut fb, sw, clip, anim.save_audio.x, anim.save_audio.v, sfx, pal)
             }
             PrefRow.Updates => draw_updates_pref_row(mut fb, mut tb, row, snap, ptr, clip, pal)

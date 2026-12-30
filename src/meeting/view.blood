@@ -497,7 +497,7 @@ priv fn draw_meetings_empty(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
         MeetingPolicy.AlwaysRecord => "Hex starts recording when a call starts."
         MeetingPolicy.NeverOffer => "Record a call to get its transcript and notes here."
     }
-    draw_empty_state(mut fb, mut tb, clip, cy - 2.0, clip, "person.2.wave.2", "No meetings yet", hint, pal)
+    draw_empty_state(mut fb, mut tb, clip, cy - 2.0, clip, "person.2", "No meetings yet", hint, pal)
     if st.meetings.menu_state is .Idle {
         let btn = meeting_empty_record_rect(st)
         draw_push_button(mut fb, mut tb, btn, clip, "", "Start recording", ButtonTone.OnCard, st.pointer.on(btn), pal)

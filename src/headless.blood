@@ -64,6 +64,7 @@ priv fn cmd_headless_render(
         build_meeting_capsule_frame(mut sh.core.fb, mut tb, ms, w.to_f32(), h.to_f32(), true)
     } else if companion_pane is .Some(pane) {
         let st = HistoryUiState.new()
+        st.system_dark = host_system_is_dark()
         if (pane is .General || pane is .AppIcon) && sh.caps.has(ui.CAP_SHADER_RELOAD) {
             if !load_companion_shader(mut sh, host_bundle_resources_dir() ?? "") || !await_hud_shader(sh) {
                 let ext = if std.os.windows() { "hlsl" } else if std.os.linux() { "wgsl" } else { "metal" }

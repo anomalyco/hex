@@ -403,7 +403,7 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
 
     let q = st.shortcuts.field.value
     let focus = st.blink.focus(st.window_active && !snap.recording_hotkey)
-    draw_modal_header(mut fb, mut tb, card, "keyboard", st.shortcuts.field, focus, "Search shortcuts", pal.label_secondary, pal)
+    draw_modal_header(mut fb, mut tb, card, "magnifyingglass", st.shortcuts.field, focus, "Search shortcuts", pal.label_secondary, pal)
 
     let entries = shortcuts_build_entries(snap, st.captures.settings_data.cfg, q)
     let list_clip = sc_list_clip(card)

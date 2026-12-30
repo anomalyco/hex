@@ -387,7 +387,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
     app.history.app_version = host_app_version()
     app.history.window_active = true
     app.history.fields_dirty = true
-    if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
+    app.history.system_dark = host_system_is_dark()
     let theme = companion_ui_theme(app.history)
     // Switch to Regular before opening or raising so AppKit activates and focuses the window.
     set_live_dock_icon_visible(mut app, true)

@@ -148,10 +148,10 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     let out: Vec<FindEntry> = []
 
     fp_push_kw(mut out, q_low, 4u64, "gearshape", "General", "Pane · ${p.primary_chord("1")}", .SwitchTab { tab: .General }, "settings preferences")
-    fp_push_kw(mut out, q_low, 4u64, "circle.lefthalf.filled", "Appearance", "Pane · ${p.primary_chord("2")}", .SwitchTab { tab: .AppIcon }, "theme dark light waveform icon")
+    fp_push_kw(mut out, q_low, 4u64, "circle.lefthalf.striped.horizontal", "Appearance", "Pane · ${p.primary_chord("2")}", .SwitchTab { tab: .AppIcon }, "theme dark light waveform icon")
     fp_push_kw(mut out, q_low, 4u64, "book.closed", "Vocabulary", "Pane · ${p.primary_chord("3")}", .SwitchTab { tab: .Vocabulary }, "words dictionary spelling replacements")
     fp_push_kw(mut out, q_low, 4u64, "clock.arrow.circlepath", "History", "Pane · ${p.primary_chord("4")}", .SwitchTab { tab: .History }, "transcripts dictations")
-    fp_push_kw(mut out, q_low, 4u64, "person.2.wave.2", "Meetings", "Pane · ${p.primary_chord("5")}", .SwitchTab { tab: .Meetings }, "calls huddles")
+    fp_push_kw(mut out, q_low, 4u64, "person.2", "Meetings", "Pane · ${p.primary_chord("5")}", .SwitchTab { tab: .Meetings }, "calls huddles")
     fp_push_kw(mut out, q_low, 4u64, "camera.viewfinder", "Captures", "Pane · ${p.primary_chord("6")}", .SwitchTab { tab: .Captures }, "screenshots")
     fp_push(mut out, q_low, 4u64, "slider.horizontal.3", "Modes", "Pane · ${p.primary_chord("7")}", .SwitchTab { tab: .Modes })
     fp_push_kw(mut out, q_low, 4u64, "flask", "Labs", "Pane · ${p.primary_chord("8")}", .SwitchTab { tab: .Labs }, "experimental")
@@ -159,7 +159,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "hand.tap", "Shortcut behavior", "General", .SwitchTab { tab: .General }, "hold tap double-tap hotkey keybind trigger")
     fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
     fp_push_kw(mut out, q_low, 3u64, "mic", "Microphone", "General", .SwitchTab { tab: .General }, "mic input device audio bluetooth")
-    fp_push_kw(mut out, q_low, 3u64, "mic", "Keep the mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
+    fp_push_kw(mut out, q_low, 3u64, "bolt", "Keep the mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
     if p is .Mac {
         fp_push_kw(mut out, q_low, 3u64, "dock.rectangle", "Show in Dock", "General", .SwitchTab { tab: .General }, "dock menu bar hide icon")
         fp_push_kw(mut out, q_low, 3u64, "menubar.rectangle", "Hide menu bar icon", "Labs", .SwitchTab { tab: .Labs }, "menu bar status item hide icon background")
@@ -174,7 +174,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "hand.raised", "Hands-free stop phrase", "Labs", .SwitchTab { tab: .Labs }, "speech text")
     fp_push_kw(mut out, q_low, 3u64, "captions.bubble", "Live Words", "Appearance", .SwitchTab { tab: .AppIcon }, "preview caption")
     fp_push_kw(mut out, q_low, 3u64, "rectangle.bottomthird.inset.filled", "Pill position", "Appearance", .SwitchTab { tab: .AppIcon }, if p is .Mac { "auto bottom top notch" } else { "auto bottom top" })
-    fp_push_kw(mut out, q_low, 3u64, "sun.max", "Rim", "Appearance", .SwitchTab { tab: .AppIcon }, "sanguine garnet flare pearl prism split crimson blood red glow")
+    fp_push_kw(mut out, q_low, 3u64, "capsule", "Rim", "Appearance", .SwitchTab { tab: .AppIcon }, "sanguine garnet flare pearl prism split crimson blood red glow")
 
     if !(p is .Linux) {
         fp_push_kw(mut out, q_low, 3u64, "rectangle.stack.badge.minus", "Auto-close screenshot cards", "Captures", .SwitchTab { tab: .Captures }, "dismiss close thumbnail auto close 30 seconds screenshot")
@@ -222,7 +222,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
         let m = st.meetings.items[i]
         let title = meeting_display_title(m.manifest)
         let before = out.len()
-        fp_push(mut out, q_low, 2u64, "person.2.wave.2", title, "Meeting", .SelectMeeting { id: m.manifest.id.clone() })
+        fp_push(mut out, q_low, 2u64, "person.2", title, "Meeting", .SelectMeeting { id: m.manifest.id.clone() })
         if out.len() > before { m_added += 1 }
     }
 
@@ -421,7 +421,7 @@ priv fn fp_draw_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
         if is_sel { fill_rect(mut fb, rr, list_clip, 8.0, pal.list_sel) }
         else if is_hov { fill_rect(mut fb, rr, list_clip, 8.0, pal.row_hover) }
         let ic_col = if is_sel { pal.accent_ink } else { pal.label_secondary }
-        push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + 10.0, ry + 10.0, 16.0, 16.0), list_clip, e.icon, 13.0, ICON_WEIGHT_MEDIUM, ic_col)
+        push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + 10.0, ry + 10.0, 16.0, 16.0), list_clip, mac_uninverted_symbol(e.icon, st.system_dark), 13.0, ICON_WEIGHT_MEDIUM, ic_col)
         let (title_w, sub_w) = fp_row_split(rr.w, e.title, e.subtitle)
         let sub = fp_fit_subtitle(e.subtitle, sub_w)
         push_text(mut fb, mut tb, ui.Rect.new(rr.x + 34.0, ry + 10.0, title_w, 17.0), list_clip, e.title, 13.0, if is_sel { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, TEXT_ALIGN_LEFT, pal.label_primary)

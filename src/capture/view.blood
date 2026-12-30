@@ -149,7 +149,7 @@ priv fn capv_mode_seg_labels() -> Vec<str> {
 
 priv fn capv_header_btn_spec(k: u64) -> (str, str, CaptureMode) {
     if k == 0 {
-        ("crop", "Screenshot", CaptureMode.Area)
+        ("viewfinder", "Screenshot", CaptureMode.Area)
     } else if k == 1 {
         ("text.viewfinder", "Copy text", CaptureMode.OcrText)
     } else {
@@ -186,7 +186,7 @@ priv fn captures_mode_seg_rect(width: f32) -> ui.Rect {
 priv fn capv_header_labels_fit(width: f32) -> bool {
     let seg = captures_mode_seg_rect(width)
     let right = pane_content_x(width) + pane_content_w(width)
-    let total = push_button_w("crop", "Screenshot") + push_button_w("text.viewfinder", "Copy text") + push_button_w("record.circle", "Record") + DS_SPACE_2 * 2.0
+    let total = push_button_w("viewfinder", "Screenshot") + push_button_w("text.viewfinder", "Copy text") + push_button_w("record.circle", "Record") + DS_SPACE_2 * 2.0
     right - (seg.x + seg.w + DS_SPACE_3) >= total
 }
 
@@ -194,7 +194,7 @@ priv fn capv_header_labels_fit(width: f32) -> bool {
 priv fn captures_header_btn_rect(width: f32, k: u64) -> ui.Rect {
     let labeled = capv_header_labels_fit(width)
     let gap = if labeled { DS_SPACE_2 } else { DS_SPACE_1 }
-    let w0 = if labeled { push_button_w("crop", "Screenshot") } else { capv_icon_btn_w }
+    let w0 = if labeled { push_button_w("viewfinder", "Screenshot") } else { capv_icon_btn_w }
     let w1 = if labeled { push_button_w("text.viewfinder", "Copy text") } else { capv_icon_btn_w }
     let w2 = if labeled { push_button_w("record.circle", "Record") } else { capv_icon_btn_w }
     let right = pane_content_x(width) + pane_content_w(width)
@@ -348,7 +348,7 @@ priv fn captures_row_action_rect(row: ui.Rect, k: u64) -> ui.Rect {
 /// Centered empty-state CTA button `k` (0 = Take screenshot, 1 = Record screen).
 priv fn captures_empty_btn_rect(width: f32, scroll_y: f32, cs: CapturesUiState, k: u64) -> ui.Rect {
     let list_top = capv_body_top + capv_list_offset(cs) - scroll_y
-    let w0 = push_button_w("crop", "Take screenshot")
+    let w0 = push_button_w("viewfinder", "Take screenshot")
     let w1 = push_button_w("record.circle", "Record screen")
     let total = w0 + DS_SPACE_2 + w1
     let x0 = pane_content_x(width) + (pane_content_w(width) - total) * 0.5
@@ -580,7 +580,7 @@ priv fn draw_captures_pane_focused(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         if !searching && host_overlays_supported() {
             let b0 = captures_empty_btn_rect(width, scroll_y, cs, 0)
             let b1 = captures_empty_btn_rect(width, scroll_y, cs, 1)
-            draw_push_button(mut fb, mut tb, b0, clip, "crop", "Take screenshot", ButtonTone.Accent, ptr.on(b0), pal)
+            draw_push_button(mut fb, mut tb, b0, clip, "viewfinder", "Take screenshot", ButtonTone.Accent, ptr.on(b0), pal)
             draw_push_button(mut fb, mut tb, b1, clip, "record.circle", "Record screen", ButtonTone.Plain, ptr.on(b1), pal)
         }
         return
