@@ -71,7 +71,7 @@ pub(super) fn paste_last(
     paster
         .as_mut()
         .map_err(|error| eyre!("{error:#}"))?
-        .paste_dictation(last.text(), false, last.standalone())
+        .paste_dictation(last.text(), false, last.standalone(), false)
 }
 
 /// Builds and queues one remote request on the output worker. A requested
@@ -198,7 +198,7 @@ pub(super) fn process_job(
                     })
                 }
                 InsertPlan::Paste { send, standalone } => {
-                    paster.paste_dictation(text, flavour.terminal_paste(), standalone)?;
+                    paster.paste_dictation(text, flavour.terminal_paste(), standalone, send)?;
                     if send {
                         paster.press_return()?;
                     }
@@ -293,13 +293,20 @@ impl OutputAdapter for LinuxOutputAdapter<'_, '_> {
                 };
                 insert(text, plan).map_err(|error| format!("{error:#}"))
             }
-            InsertPlan::Paste { .. } => {
+            InsertPlan::Paste { standalone, .. } => {
                 // Live typing inserts the final text through the input method;
                 // a failed or absent session falls back to the clipboard paste.
-                if let Some(session) = self.typing.take()
-                    && session.finish(text)
-                {
-                    return Ok(InsertResult::default());
+                // It never presses Return, so only a signature goes without
+                // Labs › Space after dictation.
+                if let Some(session) = self.typing.take() {
+                    let typed = if !standalone && crate::labs::space_after_dictation() {
+                        crate::continuation::with_space_after(text.to_owned())
+                    } else {
+                        text.to_owned()
+                    };
+                    if session.finish(&typed) {
+                        return Ok(InsertResult::default());
+                    }
                 }
                 let Some(insert) = self.insert.as_mut() else {
                     return Ok(InsertResult::default());

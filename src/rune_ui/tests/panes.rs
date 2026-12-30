@@ -570,6 +570,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
         "lab-signature",
         "lab-copy-only",
         "lab-return-to-app",
+        "lab-space-after-dictation",
         "lab-spoken-formatting",
         "lab-filler-words",
         "lab-clean-up",
@@ -636,6 +637,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
     assert!(rt.find("lab-keep-on-clipboard").is_some(), "every OS");
     assert!(rt.find("lab-signature").is_some(), "every OS");
     assert!(rt.find("lab-copy-only").is_some(), "macOS and Windows");
+    assert!(rt.find("lab-space-after-dictation").is_some(), "every OS");
     assert!(rt.find("lab-spoken-formatting").is_some(), "every OS");
     assert!(rt.find("lab-filler-words").is_some(), "every OS");
     assert!(rt.find("lab-clean-up").is_none(), "macOS only");

@@ -733,6 +733,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: add a space before a dictation pasted right after a word (macOS)",
     ),
     key(
+        "labs.space_after_dictation",
+        Kind::Bool,
+        "Labs: add a space after each pasted dictation",
+    ),
+    key(
         "labs.picker_sort_filter",
         Kind::Bool,
         "Labs: sort the Local transcription picker by recommendation, size, or name, and show only models for the saved language",

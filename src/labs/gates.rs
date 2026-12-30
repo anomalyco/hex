@@ -342,6 +342,12 @@ pub fn smart_spacing() -> bool {
     feature_on(Feature::SmartSpacing)
 }
 
+/// Labs › Space after dictation: a pasted dictation ends with one space
+/// (read as each paste commits).
+pub fn space_after_dictation() -> bool {
+    feature_on(Feature::SpaceAfterDictation)
+}
+
 /// The shortcut recorder keeps each modifier's side in a modifier-only
 /// chord of two or more keys (macOS; read as each recording starts).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

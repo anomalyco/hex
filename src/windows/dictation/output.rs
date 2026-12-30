@@ -94,7 +94,7 @@ impl OutputAdapter for WindowsOutputAdapter<'_> {
             }
             InsertPlan::Paste { send, standalone } => {
                 let pasted = paster
-                    .paste(text, self.terminal_paste, self.return_to, standalone)
+                    .paste(text, self.terminal_paste, self.return_to, standalone, send)
                     .map_err(|error| format!("{error:#}"))?;
                 if pasted == Paste::Sent && send {
                     let sent = paster
@@ -269,7 +269,7 @@ pub(super) fn process_paste_last(
             let paste = paster
                 .as_mut()
                 .map_err(|error| format!("{error:#}"))?
-                .paste(last.text(), false, None, last.standalone())
+                .paste(last.text(), false, None, last.standalone(), false)
                 .map_err(|error| format!("{error:#}"))?;
             copied = paste == Paste::Copied;
             Ok(last.text().to_owned())

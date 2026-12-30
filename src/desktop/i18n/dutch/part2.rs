@@ -631,4 +631,6 @@ pub(super) const TRANSLATIONS: &[(&str, &str)] = &[
     ("Another shortcut that dictates like the main one, such as a key on an external keyboard", "Nog een sneltoets die dicteert zoals de hoofdsneltoets, zoals een toets op een extern toetsenbord"),
     ("Smart spacing", "Slimme spatiëring"),
     ("Add a space before a dictation pasted right after a word", "Voeg een spatie toe vóór een dictatie die direct na een woord wordt geplakt"),
+    ("Space after dictation", "Spatie na dictatie"),
+    ("Add a space after each pasted dictation, so whatever comes next starts apart from it", "Voegt een spatie toe na elke geplakte dictatie, zodat wat volgt los staat"),
 ];
