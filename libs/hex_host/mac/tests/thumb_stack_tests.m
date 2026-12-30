@@ -309,6 +309,47 @@ static void test_keyboard_focus_pauses_auto_close(void) {
     }
 }
 
+@interface TestKeyPanel : NSPanel
+@property (nonatomic, assign) BOOL fakeKey;
+@end
+@implementation TestKeyPanel
+- (BOOL)isKeyWindow { return self.fakeKey; }
+@end
+static void test_focus_only_on_key_window_and_hover_resync(void) {
+    @autoreleasepool {
+        reset_stack();
+        assert(hex_mac_thumb_set_auto_close(1) == 1);
+        ThumbCardView *c = [[ThumbCardView alloc] initWithPath:@"/tmp/captures/focus.png" kind:0 snapshot:NO];
+        NSPanel *p = makeThumbCardPanel(c);
+        assert(!p.isKeyWindow && c.idleTimer != nil);
+        assert([p makeFirstResponder:c] && c.focused == NO && c.idleTimer != nil);
+        assert([c becomeFirstResponder] && c.focused == NO && c.idleTimer != nil);
+        assert([c.btnCopy becomeFirstResponder] && c.focused == NO && c.idleTimer != nil);
+        [p close];
+        TestKeyPanel *kp = [[TestKeyPanel alloc] initWithContentRect:NSMakeRect(-10000, -10000, kCardW, kCardH)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        kp.contentView = c; kp.fakeKey = YES;
+        assert([kp makeFirstResponder:c] && c.focused == YES && c.idleTimer == nil);
+        assert([kp makeFirstResponder:c.btnCopy] && c.focused == YES && c.idleTimer == nil);
+        kp.fakeKey = NO;
+        [c updateIdleTimer];
+        assert(c.focused == NO && c.idleTimer != nil);
+        kp.fakeKey = YES;
+        assert([kp makeFirstResponder:c] && c.focused == YES && c.idleTimer == nil);
+        kp.fakeKey = NO;
+        [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification object:kp];
+        assert(c.focused == NO && c.idleTimer != nil);
+        c.hovered = YES;
+        assert(c.idleTimer == nil);
+        [c menuDidClose:[NSMenu new]];
+        assert(c.hovered == NO && c.idleTimer != nil);
+        id dummy = [NSObject new]; c.hovered = YES; c.dragStarted = YES;
+        [c draggingSession:dummy endedAtPoint:NSZeroPoint operation:NSDragOperationNone];
+        assert(c.hovered == NO && c.dragStarted == NO && c.idleTimer != nil);
+        [c stop]; [kp close];
+    }
+}
+
 static void test_temp_lease_recording_card(void) {
     @autoreleasepool {
         reset_stack();
@@ -737,6 +778,7 @@ int main(void) {
     test_editor_open_abi_guards();
     test_editor_open_pauses_auto_close();
     test_keyboard_focus_pauses_auto_close();
+    test_focus_only_on_key_window_and_hover_resync();
     test_temp_lease_recording_card();
     test_alert_copy_and_buttons();
     test_direct_delete_waits_for_resolve_and_restores_on_failure();
