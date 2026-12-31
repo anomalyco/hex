@@ -533,3 +533,44 @@ test "hex import: named recording mic and standard/max quality persist and resol
         assert cleared.record_mic && cleared.record_mic_device == "" && cleared.record_mic_name == ""
     }
 }
+
+test "hex import: skips dormant screenshots.* hotkeys when labs.screenshots or labs.capture is false" {
+    let shots = "\"screenshots\":{\"format\":\"jpeg\",\"hotkey\":{\"keys\":[{\"modifier\":\"shift\"},{\"modifier\":\"command\"},{\"code\":21,\"label\":\"4\"}]},\"area_hotkey\":{\"keys\":[{\"code\":9999,\"label\":\"Mouse\"}]},\"window_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"modifier\":\"command\"},{\"code\":21,\"label\":\"4\"}]},\"screen_hotkey\":null,\"text_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"shift\"},{\"code\":20,\"label\":\"3\"}]},\"history_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"modifier\":\"command\"},{\"code\":22,\"label\":\"6\"}]},\"record_hotkey\":{\"keys\":[{\"modifier\":\"control\"},{\"modifier\":\"option\"},{\"code\":26,\"label\":\"7\"}]}}"
+
+    // `screenshots` before `labs` and `labs` before `screenshots` both drop all 7 hotkeys.
+    let off_after = parse_hex_settings_json("{${shots},\"labs\":{\"screenshots\":false}}")
+    let off_cap = parse_hex_settings_json("{\"labs\":{\"capture\":false,\"screenshots\":false,\"screen_recording\":false},${shots}}")
+    for p in [off_after, off_cap] {
+        assert p.capture.format == .Some(.Jpeg)
+        assert p.capture.toolbar_hotkey is .Absent
+        assert p.capture.area_hotkey is .Absent
+        assert p.capture.window_hotkey is .Absent
+        assert p.capture.screen_hotkey is .Absent
+        assert p.capture.text_hotkey is .Absent
+        assert p.capture.history_hotkey is .Absent
+        assert p.capture.record_hotkey is .Absent
+        assert !p.skipped.contains("screenshots.area_hotkey")
+    }
+
+    // `labs.capture: true` (merged lab) and `labs.screenshots: true` (legacy) keep them.
+    let on_cap = parse_hex_settings_json("{\"labs\":{\"capture\":true,\"screenshots\":false},${shots}}")
+    assert on_cap.capture.toolbar_hotkey is .Bound && on_cap.capture.record_hotkey is .Bound
+    assert on_cap.skipped.contains("screenshots.area_hotkey")
+    let on_legacy = parse_hex_settings_json("{\"labs\":{\"screenshots\":true},${shots}}")
+    assert on_legacy.capture.toolbar_hotkey is .Bound && on_legacy.capture.record_hotkey is .Bound
+
+    // Legacy `screen_recording: true` with `screenshots: false` keeps only record_hotkey.
+    let rec_only = parse_hex_settings_json("{\"labs\":{\"screenshots\":false,\"screen_recording\":true},${shots}}")
+    assert rec_only.capture.toolbar_hotkey is .Absent
+    assert rec_only.capture.record_hotkey is .Bound
+
+    // Applying a disabled-lab import leaves capture_toolbar_hotkey unset in SQLite.
+    let off_db = parse_hex_settings_json("{\"labs\":{\"capture\":false},${shots}}")
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let _ = apply_hex_import_preview(off_db, mut db)?
+        assert history_get_setting(mut db, "capture_toolbar_hotkey")? is .None
+        assert history_get_setting(mut db, "capture_format")? == .Some("jpeg")
+    }
+}
