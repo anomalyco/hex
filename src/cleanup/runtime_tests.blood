@@ -1,0 +1,296 @@
+/// Tests for the Cleanup v3 runtime coordinator (deadlines, installed-bundle parity, and jobs).
+namespace hex
+
+test "cleanup deadline is per utterance and caps at one second" {
+    assert cleanup_budget_ns(1) == 350_000_000
+    assert cleanup_budget_ns(2) == 600_000_000
+    assert cleanup_budget_ns(3) == 850_000_000
+    assert cleanup_budget_ns(4) == 1_000_000_000
+    assert cleanup_budget_ns(1000) == 1_000_000_000
+}
+
+test "cleanup v3 real CoreML bundle end-to-end parity (when installed)" {
+    if !std.os.macos() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.CleanupHost, hex_host.AsrHost } {
+        let dir = default_cleanup_v3_dir()
+        if dir.len() == 0 { return }
+        let has_rt: bool = try {
+            let _ = std.sys.Fs.stat(path_join(dir, "runtime.json"))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !has_rt { return }
+        let loader = cleanup_start_default(false)
+        assert loader.handle != 0
+        defer { loader.close() }
+        let rt_opt: Option<CleanupRuntime> = .None
+        let deadline = host_now_ns() + 30_000_000_000
+        while host_now_ns() < deadline {
+            if cleanup_poll_loader(mut loader) is .Some(r) {
+                rt_opt = .Some(r)
+                break
+            }
+            if loader.handle == 0 { break }
+            host_sleep_ms(5)
+        }
+        let .Some(rt) = move rt_opt else {
+            assert false
+            return
+        }
+        defer { rt.close() }
+
+        // An expired absolute deadline must reject this window, leaving the runtime usable.
+        provide { Arena } {
+            let a: [f32] = std.slice.new<f32>(15, 0.0f32)
+            let l: [f32] = std.slice.new<f32>(64, 0.0f32)
+            let r: [f32] = std.slice.new<f32>(64, 0.0f32)
+            let c: [f32] = std.slice.new<f32>(4, 0.0f32)
+            let s: [f32] = std.slice.new<f32>(11, 0.0f32)
+            let ok = host_cleanup_run_v3(rt.handle, 1, [1i32], mut a, mut l, mut r, mut c, mut s)
+            assert !ok && host_cleanup_last_error().contains("deadline")
+        }
+
+        let r1 = match rt.clean("We can, uh, ship today.", hex.core.CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r1 == "We can ship today."
+
+        let r2 = match rt.clean("Keep useState and --no-verify unchanged.", hex.core.CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r2 == "Keep useState and --no-verify unchanged."
+
+        let r3 = match rt.clean("Send the report on Tuesday, no wait, Wednesday.", hex.core.CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r3 == "Send the report on Wednesday."
+
+        let r4 = match rt.clean("The trench is six feet below the ground at 2.30 p.m.", hex.core.CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        let r5 = match rt.clean("We need fifty megabytes of cache.", hex.core.CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        let r6 = match rt.clean("The total came to forty two dollars and fifty cents.", hex.core.CleanupAsr.Parakeet, false) {
+            .Ok(s) => s
+            .Err(e) => e
+        }
+        assert r4 == "The trench is six feet below the ground at 2:30 p.m."
+        assert r5 == "We need 50 MB of cache."
+        assert r6 == "The total came to $42.50."
+    }
+}
+
+/// Minimal byte-level tokenizer: one token per ASCII byte plus the given prefix tokens.
+priv fn test_bpe_json(prefix_tokens: [str]) -> str {
+    let added: Vec<str> = [r#"{"id":300,"content":"[CLS]"}"#, r#"{"id":301,"content":"[SEP]"}"#]
+    for i in 0..prefix_tokens.len() {
+        added.push("{\"id\":${302 + i},\"content\":\"${prefix_tokens[i]}\"}")
+    }
+    let vocab: Vec<str> = []
+    let next: u32 = 256
+    for i in 0..128u32 {
+        let cp: u32 = if i >= 33 && i <= 126 { i } else { next }
+        if cp == next { next += 1 }
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = b.push_scalar(cp)
+        let ch = b.to_str() ?? ""
+        vocab.push("${std.json.encode<str>(ch)}:${i}")
+    }
+    "{\"added_tokens\":[${std.text.join(added, ",")}],\"model\":{\"type\":\"BPE\",\"vocab\":{${std.text.join(vocab, ",")}},\"merges\":[]}}"
+}
+
+priv const TEST_PREFIXES: [str; 3] = ["<asr:parakeet>", "<style:prose>", "<style:casual>"]
+
+test "cleanup BPE .btok roundtrip matches the installed tokenizer, or a synthetic one" {
+    let tricky = [
+        "zz",
+        "zzzz",
+        "|||IP_ADDRESS|||",
+        "|||IP_ADDRESS||||||IP_ADDRESS|||",
+        "the",
+        " the",
+        "  the",
+        "<asr:parakeet>the",
+        "useState",
+        "--no-verify",
+        "don't",
+        "we're",
+        "I'll",
+        "she's",
+        "they've",
+        "I'm",
+        "he'd",
+        "So—um—the",
+        "嗯，useState很好。",
+        "café",
+        "🚀/foo/bar.ts:128",
+    ]
+    provide { std.sys.Host } {
+        let dir = default_cleanup_v3_dir()
+        let real_opt: Option<str> = if dir.len() == 0 { .None } else {
+            try { .Some(std.sys.Fs.read_text(std.text.concat(dir, "/tokenizer.json"))?) } catch {
+                std.sys.IoError => .None
+                std.Malformed => .None
+            }
+        }
+        let installed = real_opt is .Some(_)
+        let real_json = real_opt ?? test_bpe_json(TEST_PREFIXES)
+        let real_a = match hex.core.CleanupBpe.from_json(real_json) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        let real_sig = hex.core.bpe_source_sig_str(dir, real_json)
+        let real_btok = real_a.to_btok_bytes(real_json.len(), real_sig)
+        if installed {
+            // 131,072 table slots hold between 29,788 and 59,578 merges.
+            let merges = std.bytes.load_u64_le(real_btok.view_of(), 40)
+            assert merges * 11 > 65536 * 5 && merges * 11 <= 131072 * 5
+        }
+        let real_b = match hex.core.CleanupBpe.from_btok_bytes(real_btok.view_of(), real_json.len(), real_sig) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        let again = real_b.to_btok_bytes(real_json.len(), real_sig)
+        assert again.len() == real_btok.len()
+        assert std.hash.fnv1a(again.view_of()) == std.hash.fnv1a(real_btok.view_of())
+        for tok in TEST_PREFIXES {
+            assert real_a.prefix_id(tok) == real_b.prefix_id(tok)
+        }
+        for w in tricky {
+            let wa = real_a.encode_word(w)
+            let wb = real_b.encode_word(w)
+            assert wa.len() == wb.len()
+            for ti in 0..wa.len() { assert wa[ti] == wb[ti] }
+        }
+        let p0 = real_a.prefix_id("<asr:parakeet>") ?? 0i32
+        let p1 = real_a.prefix_id("<style:prose>") ?? 0i32
+        let prefix = [p0, p1]
+        let wins_a = real_a.overlapping(tricky, 16, prefix, 2)
+        let wins_b = real_b.overlapping(tricky, 16, prefix, 2)
+        assert wins_a.len() == wins_b.len()
+        for i in 0..wins_a.len() {
+            assert wins_a[i].word_start == wins_b[i].word_start
+            assert wins_a[i].word_end == wins_b[i].word_end
+            assert wins_a[i].input_ids.len() == wins_b[i].input_ids.len()
+            for j in 0..wins_a[i].input_ids.len() { assert wins_a[i].input_ids[j] == wins_b[i].input_ids[j] }
+            assert wins_a[i].first.len() == wins_b[i].first.len()
+            for j in 0..wins_a[i].first.len() { assert wins_a[i].first[j] == wins_b[i].first[j] }
+        }
+    }
+}
+
+priv fn test_cleanup_config(prefix_tokens: bool) -> hex.core.CleanupConfig {
+    let def = hex.core.CleanupDecodeConfig {}
+    hex.core.CleanupConfig {
+        max_seq_len: 512,
+        prefix_tokens,
+        crf_start: Vec.filled(15, 0.0),
+        crf_end: Vec.filled(15, 0.0),
+        crf_trans: Vec.filled(225, 0.0),
+        pair_weight: Vec.filled(9 * 131, 0.0f32),
+        pair_bias: Vec.filled(9, 0.0f32),
+        decode_parakeet: def,
+        decode_qwen3: def,
+        decode_apple: def,
+    }
+}
+
+test "cleanup_prepare handles empty input, missing prefix tokens, and valid windows" {
+    provide { hex_host.AsrHost } {
+        let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
+        assert cleanup_prepare(rt, "", .Parakeet, false) is .Ok(.None)
+        assert cleanup_prepare(rt, "   \t ", .Parakeet, false) is .Ok(.None)
+        match cleanup_prepare(rt, "hello world", .Parakeet, false) {
+            .Ok(.Some(prep)) => {
+                assert prep.n_words == 2
+                assert prep.windows.len() >= 1
+                assert prep.deadline_ns == prep.started_ns + cleanup_budget_ns(prep.windows.len())
+            }
+            _ => assert false
+        }
+        assert cleanup_prepare(rt, "hello world", .Qwen3, false) is .Err(e) && e == "missing cleanup asr prefix token"
+        rt.bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(["<asr:parakeet>"])) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        assert cleanup_prepare(rt, "hello world", .Parakeet, true) is .Err(e) && e == "missing cleanup style prefix token"
+        rt.cfg.prefix_tokens = false
+        assert cleanup_prepare(rt, "hello world", .Qwen3, true) is .Ok(.Some(p)) && p.n_words == 2
+    }
+}
+
+test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job == 0 and clean paths" {
+    provide { std.sys.Stdio.Null, hex_host.AsrHost, hex_host.CleanupHost } {
+        let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e == ""
+                return
+            }
+        }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
+        assert rt.clean("", .Parakeet, false) is .Ok(s) && s == ""
+        assert rt.clean("   ", .Parakeet, false) is .Ok(s) && s == "   "
+        assert rt.clean("hello", .Qwen3, false) is .Err(e) && e == "missing cleanup asr prefix token"
+        assert rt.clean("hello world", .Parakeet, false) is .Err
+
+        let pc = PendingCleanup {
+            gen: 0,
+            is_stream: false,
+            raw: "hello world",
+            asr: .Parakeet,
+            atoms: hex.core.CleanupAtoms.split("hello world"),
+            windows: [],
+            win_idx: 0,
+            n_words: 2,
+            started_ns: 0,
+            deadline_ns: 1,
+            act_all: Vec.filled(2 * 15, 0.0f32),
+            left_all: Vec.filled(2 * 64, 0.0f32),
+            right_all: Vec.filled(2 * 64, 0.0f32),
+            case_all: Vec.filled(2 * 4, 0.0f32),
+            span_all: Vec.filled(2 * 11, 0.0f32),
+            margins: Vec.filled(2, 0),
+            job: 0,
+        }
+        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 missing atom scores"
+        assert pc.act_all.len() == 30
+        pc.margins[0] = 1
+        pc.margins[1] = 1
+        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 deadline exceeded"
+        assert pc.act_all.len() == 30
+        pc.started_ns = host_now_ns()
+        pc.deadline_ns = pc.started_ns + 10_000_000_000
+        match pending_cleanup_decode(mut pc, rt.cfg) {
+            .Ok((cleaned, ms)) => assert cleaned == "hello world" && ms >= 0
+            .Err(e) => assert e == ""
+        }
+        assert pc.act_all.len() == 0 && pc.left_all.len() == 0 && pc.right_all.len() == 0
+        assert pc.case_all.len() == 0 && pc.span_all.len() == 0
+
+        pc.deadline_ns = 1_000
+        assert pc.poll(rt, 500) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
+        assert pc.poll(rt, 1_000) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
+    }
+}

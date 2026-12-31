@@ -246,13 +246,13 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
 /// monotonic revision so same-length edits invalidate without scanning rows on `EV_MOVE`.
 @budget(max_heap_allocs: 0)
 priv fn fp_source_key(st: HistoryUiState) -> u64 {
-    let h = fnv1a_update_u64(FNV1A_OFFSET, st.entries_rev)
-    h = fnv1a_update_u64(h, st.entries.len())
-    h = fnv1a_update_u64(h, st.captures.rows_rev)
-    h = fnv1a_update_u64(h, st.captures.rows.len())
-    h = fnv1a_update_u64(h, st.meetings.items_rev)
-    h = fnv1a_update_u64(h, st.meetings.items.len())
-    fnv1a_update_u64(h, if st.hex_import_available { 1u64 } else { 0u64 })
+    let h = hex.core.fnv1a_update_u64(std.hash.FNV_BASIS, st.entries_rev)
+    h = hex.core.fnv1a_update_u64(h, st.entries.len())
+    h = hex.core.fnv1a_update_u64(h, st.captures.rows_rev)
+    h = hex.core.fnv1a_update_u64(h, st.captures.rows.len())
+    h = hex.core.fnv1a_update_u64(h, st.meetings.items_rev)
+    h = hex.core.fnv1a_update_u64(h, st.meetings.items.len())
+    hex.core.fnv1a_update_u64(h, if st.hex_import_available { 1u64 } else { 0u64 })
 }
 
 priv fn fp_cache_fresh(st: HistoryUiState) -> bool {

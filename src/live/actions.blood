@@ -520,14 +520,14 @@ priv fn resolve_live_words_mode(base: StreamMode, stream_ready: bool, supports_s
 priv fn resolve_live_words_note(avail: bool, models: WarmModelPool, model_lang: str) -> LiveWordsNote {
     if models.active_handle == 0 || models.active_streams { return .None }
     if avail {
-        if models.draft_path.len() > 0 && model_is_english_only(models.draft_path)
-            && lang_is_auto_or_empty(model_lang) && !model_is_english_only(models.active_path)
+        if models.draft_path.len() > 0 && hex.core.model_is_english_only(models.draft_path)
+            && hex.core.lang_is_auto_or_empty(model_lang) && !hex.core.model_is_english_only(models.active_path)
         {
             return .EnglishOnlyDraft
         }
         return .None
     }
-    if !lang_allows_english_only_draft(model_lang) {
+    if !hex.core.lang_allows_english_only_draft(model_lang) {
         return .UnavailableForLanguage
     }
     .None
@@ -584,14 +584,14 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, s
         let old_draft = app.models.take_draft_handle()
         if old_draft != 0 { host_asr_free(old_draft) }
     } else {
-        if app.models.draft_handle != 0 && !draft_matches_language(app.models.draft_path, draft_lang) {
+        if app.models.draft_handle != 0 && !hex.core.draft_matches_language(app.models.draft_path, draft_lang) {
             let old_draft = app.models.take_draft_handle()
             if old_draft != 0 { host_asr_free(old_draft) }
         }
         if app.models.active_handle != 0 && app.models.draft_handle == 0 && !app.models.draft_failed {
             // A separate streaming-capable Parakeet worker leaves the final model free for offline chunks.
             if discover_streaming_draft_path_for_lang(live_hex_models_dir(app.settings), app.settings.blood_hex_home, draft_lang) is .Some(dp) {
-                if !path_eq(dp, app.models.active_path) && draft_matches_language(dp, draft_lang) {
+                if !path_eq(dp, app.models.active_path) && hex.core.draft_matches_language(dp, draft_lang) {
                     let dh = host_asr_load_async(dp, app.settings.compute_device.use_gpu(), 0)
                     if dh != 0 {
                         app.models.draft_handle = dh

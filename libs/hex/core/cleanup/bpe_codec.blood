@@ -1,23 +1,21 @@
 /// Hugging Face `tokenizer.json` parser and compact `.btok` v1 binary cache codec for `CleanupBpe`.
 /// Zero `unsafe`, zero external crates.
-namespace hex
+namespace hex.core
 
 priv const BTOK_MAGIC_STR: str = "BHEXBTOK"
 priv const BTOK_VERSION: u32 = 1u32
 priv const BTOK_HEADER_BYTES: u64 = 48
 priv const BTOK_BYTE_TABLE_BYTES: u64 = 1024
 priv const BTOK_TRAILER_BYTES: u64 = 8
-priv const BTOK_SAMPLE_BYTES: u64 = 16384
+pub const BTOK_SAMPLE_BYTES: u64 = 16384
 priv const BTOK_MAX_ADDED: u64 = 16384
 priv const BTOK_MAX_TOK_BYTES: u64 = 4096
 priv const BTOK_MAX_MERGES: u64 = 2_000_000
-priv const FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325u64
-priv const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3u64
 
 @inline
 @overflow(wrap)
 priv fn bpe_btok_checksum(data: [u8]) -> u64 {
-    let h: u64 = FNV1A_OFFSET ^ data.len()
+    let h: u64 = std.hash.FNV_BASIS ^ data.len()
     let words = data.len() >> 3
     for w in 0..words {
         let v = std.bytes.load_u64_le(data, w << 3)
@@ -26,7 +24,7 @@ priv fn bpe_btok_checksum(data: [u8]) -> u64 {
     }
     let tail = words << 3
     while tail < data.len() {
-        h = (h ^ data[tail].to_u64()) * FNV1A_PRIME
+        h = (h ^ data[tail].to_u64()) * std.hash.FNV_PRIME
         tail += 1
     }
     h
@@ -437,4 +435,64 @@ pub fn CleanupBpe.from_btok_bytes(bytes: [u8], expected_src_len: u64, expected_s
     }
     let added_first_mask = bpe_added_mask(added.view_of())
     .Ok(CleanupBpe { merge_keys, merge_vals, merge_mask: mask, merge_count, byte_ids, added, added_first_mask, cls, sep: sep_id })
+}
+
+@inline
+@overflow(wrap)
+pub fn fnv1a_update_bytes(h0: u64, data: [u8]) -> u64 {
+    let h = h0
+    for i in 0..data.len() {
+        h = (h ^ data[i].to_u64()) * std.hash.FNV_PRIME
+    }
+    h
+}
+
+@inline
+@overflow(wrap)
+pub fn fnv1a_update_str_range(h0: u64, s: str, from: u64, count: u64) -> u64 {
+    let h = h0
+    for i in 0..count {
+        h = (h ^ s.byte(from + i).to_u64()) * std.hash.FNV_PRIME
+    }
+    h
+}
+
+@inline
+@overflow(wrap)
+pub fn fnv1a_update_u64(h0: u64, v: u64) -> u64 {
+    let h = h0
+    let x = v
+    for _ in 0..8 {
+        h = (h ^ (x & 0xffu64)) * std.hash.FNV_PRIME
+        x = x >> 8
+    }
+    h
+}
+
+/// Computes 64-bit FNV-1a cache signature over `folder`, `src_len`, and 16 KiB head/mid/tail chunks.
+pub fn bpe_source_sig_chunks(folder: str, src_len: u64, head: [u8], mid: [u8], tail: [u8]) -> u64 {
+    let h = std.hash.FNV_BASIS
+    h = fnv1a_update_str_range(h, folder, 0, folder.len())
+    h = fnv1a_update_u64(h, 0xffu64)
+    h = fnv1a_update_u64(h, src_len)
+    h = fnv1a_update_bytes(h, head)
+    h = fnv1a_update_bytes(h, mid)
+    h = fnv1a_update_bytes(h, tail)
+    h
+}
+
+/// Computes `bpe_source_sig_chunks` over an already-read `tokenizer.json` string without byte-slice UTF-8 hazards.
+pub fn bpe_source_sig_str(folder: str, json_text: str) -> u64 {
+    let n = json_text.len()
+    let take = if n < BTOK_SAMPLE_BYTES { n } else { BTOK_SAMPLE_BYTES }
+    let mid_off = (n - take) / 2
+    let tail_off = n - take
+    let h = std.hash.FNV_BASIS
+    h = fnv1a_update_str_range(h, folder, 0, folder.len())
+    h = fnv1a_update_u64(h, 0xffu64)
+    h = fnv1a_update_u64(h, n)
+    h = fnv1a_update_str_range(h, json_text, 0, take)
+    h = fnv1a_update_str_range(h, json_text, mid_off, take)
+    h = fnv1a_update_str_range(h, json_text, tail_off, take)
+    h
 }

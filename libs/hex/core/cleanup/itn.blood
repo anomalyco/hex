@@ -1,7 +1,7 @@
 /// Pure-Blood Cleanup v3 Head-5 closed-grammar Inverse Text Normalization (`itn.rs`).
 /// Formats model-tagged `Number`, `Unit`, `Email`, `Url`, and `Code` BIO spans deterministically
 /// (returning `.None` for unrecognized spans so heard words stay untouched).
-namespace hex
+namespace hex.core
 
 @derive(Copy, Eq, Show)
 priv enum ItnKind { Number, Email, Url, Code, Unit }

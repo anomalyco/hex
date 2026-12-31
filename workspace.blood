@@ -20,6 +20,7 @@ Workspace {
         "pkg/image",
         "vendor/release",
         "libs/hex_asr",
+        "libs/hex/core",
         "libs/hex_dsp",
         "libs/hex_host",
         "libs/hex_net",

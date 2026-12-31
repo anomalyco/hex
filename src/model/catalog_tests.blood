@@ -464,32 +464,15 @@ test "WarmModelPool clears draft_failed on retry and idle reload, and defers mid
     }
 }
 
-test "draft_matches_language gates English-only drafts on explicit non-English languages" {
+test "live words note reflects draft and language pairing" {
     let en_draft = "/m/parakeet-unified-en-0.6b-Q8_0.gguf"
-    let en_nemo = "nemotron-speech-streaming-en-0.6b-Q8_0.gguf"
-    for lang in ["", "  ", "auto", "AUTO", "en", "EN", "en-US", "en_GB"] {
-        assert draft_matches_language(en_draft, lang)
-        assert draft_matches_language(en_nemo, lang)
-    }
-    for lang in ["de", "de-DE", "zh", "fr", "es", "ja", "eng"] {
-        assert !draft_matches_language(en_draft, lang)
-        assert !draft_matches_language(en_nemo, lang)
-    }
-
-    let multi_nemo = "/m/nemotron-unified-0.6b-Q8_0.gguf"
-    let multi_v3 = "parakeet-tdt-0.6b-v3-Q8_0.gguf"
-    for lang in ["", "auto", "AUTO", "en", "en-US", "en_GB", "de", "de-DE", "zh", "fr", "eng"] {
-        assert draft_matches_language(multi_nemo, lang)
-        assert draft_matches_language(multi_v3, lang)
-    }
-
     // Appearance note reflects draft/language pairing for non-streaming final models.
     let pool = WarmModelPool.new(10, "/m/cohere-transcribe-2.0-Q8_0.gguf", .Auto, "auto")
     pool.draft_path = en_draft.clone()
     assert resolve_live_words_note(true, pool, "auto") is .EnglishOnlyDraft
     assert resolve_live_words_note(true, pool, "") is .EnglishOnlyDraft
     assert resolve_live_words_note(true, pool, "en-US") is .None
-    pool.draft_path = multi_nemo.clone()
+    pool.draft_path = "/m/nemotron-unified-0.6b-Q8_0.gguf"
     assert resolve_live_words_note(true, pool, "auto") is .None
     pool.draft_path = ""
     assert resolve_live_words_note(false, pool, "de") is .UnavailableForLanguage

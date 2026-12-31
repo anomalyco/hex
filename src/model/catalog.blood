@@ -130,10 +130,10 @@ priv fn model_effective_chunk_samples(fam: ModelFamily, native_max_audio_ms: u64
 
 /// Selects the Cleanup v3 `<asr:*>` conditioning prefix matching the active speech model family.
 @budget(max_heap_allocs: 0)
-priv fn model_cleanup_asr(fam: ModelFamily) -> CleanupAsr {
+priv fn model_cleanup_asr(fam: ModelFamily) -> hex.core.CleanupAsr {
     match fam {
-        ModelFamily.Qwen3 => CleanupAsr.Qwen3
-        ModelFamily.Parakeet | ModelFamily.Cohere | ModelFamily.Whisper | ModelFamily.SenseVoice | ModelFamily.Unknown => CleanupAsr.Parakeet
+        ModelFamily.Qwen3 => hex.core.CleanupAsr.Qwen3
+        ModelFamily.Parakeet | ModelFamily.Cohere | ModelFamily.Whisper | ModelFamily.SenseVoice | ModelFamily.Unknown => hex.core.CleanupAsr.Parakeet
     }
 }
 

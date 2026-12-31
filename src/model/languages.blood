@@ -252,7 +252,7 @@ priv fn model_language_choices(model_path_or_name: str) -> Vec<(str, str)> {
         }
         return out
     }
-    if model_is_english_only(model_path_or_name) {
+    if hex.core.model_is_english_only(model_path_or_name) {
         out.push(("en", "English"))
         return out
     }
@@ -287,7 +287,7 @@ priv fn general_lang_open_info(models: [InstalledModel]) -> (bool, u64) {
 /// Resolves the ISO code displayed as selected in the Language picker for `model_path_or_name`
 /// (without applying runtime-only locale/code-switching rewrites).
 priv fn effective_picker_language(model_path_or_name: str, model_lang: str) -> str {
-    let is_auto = lang_is_auto_or_empty(model_lang)
+    let is_auto = hex.core.lang_is_auto_or_empty(model_lang)
     let low = if is_auto { "auto" } else { std.text.lower(model_lang.trim()) }
     if catalog_model_by_filename(model_path_or_name) is .Some(m) {
         if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
@@ -307,7 +307,7 @@ priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> 
     if catalog_model_by_filename(model_path_or_name) is .Some(m) {
         if !m.accepts_language_hint { return "auto" }
         if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
-        if lang_is_auto_or_empty(model_lang) {
+        if hex.core.lang_is_auto_or_empty(model_lang) {
             return if m.supports_language_detection { "auto" } else { "en" }
         }
         let low = std.text.lower(model_lang.trim())
@@ -329,7 +329,7 @@ priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> 
         }
         return low
     }
-    if lang_is_auto_or_empty(model_lang) { "auto" } else { std.text.lower(model_lang.trim()) }
+    if hex.core.lang_is_auto_or_empty(model_lang) { "auto" } else { std.text.lower(model_lang.trim()) }
 }
 
 /// Draws the General Settings `Dictation language` disclosure row below `Speech model`.

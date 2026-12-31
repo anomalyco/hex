@@ -134,7 +134,7 @@ priv fn live_text_has_word(s: str) -> bool {
         let d = std.text.decode_char(s, i)
         if d.len == 0 { break }
         let cp = std.text.scalar_at(s, i)
-        if bpe_is_letter(cp) || bpe_is_number(cp) { return true }
+        if hex.core.bpe_is_letter(cp) || hex.core.bpe_is_number(cp) { return true }
         i += d.len
     }
     false

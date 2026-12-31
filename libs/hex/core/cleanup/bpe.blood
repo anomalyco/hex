@@ -1,7 +1,7 @@
 /// Pure-Blood GPT-2 Byte-Level BPE encoder for Hugging Face `tokenizer.json` (Cleanup v3),
 /// backed by a flat open-addressed power-of-2 merge hash table (JSON and `.btok` v1 codec live
 /// in `bpe_codec.blood`). Zero `unsafe`, zero external crates.
-namespace hex
+namespace hex.core
 
 priv const BPE_MISSING_ID: u32 = 0xffff_ffffu32
 priv const BPE_EMPTY_KEY: u64 = 0xffff_ffff_ffff_ffffu64
@@ -11,7 +11,7 @@ priv struct BpeAddedToken {
     id: u32
 }
 
-priv struct BpeWindow {
+pub struct BpeWindow {
     word_start: u64
     word_end: u64
     input_ids: Vec<i32>
@@ -160,7 +160,7 @@ pub fn CleanupBpe.prefix_id(bpe: CleanupBpe, token: str) -> Option<i32> {
     .None
 }
 
-priv fn bpe_is_letter(cp: u32) -> bool {
+pub fn bpe_is_letter(cp: u32) -> bool {
     if (cp >= 0x41u32 && cp <= 0x5au32) || (cp >= 0x61u32 && cp <= 0x7au32) { return true }
     if cp < 0x80u32 { return false }
     (cp >= 0xc0u32 && cp <= 0x2afu32 && cp != 0xd7u32 && cp != 0xf7u32)
@@ -173,7 +173,7 @@ priv fn bpe_is_letter(cp: u32) -> bool {
         || (cp >= 0x20000u32 && cp <= 0x323afu32)
 }
 
-priv fn bpe_is_number(cp: u32) -> bool {
+pub fn bpe_is_number(cp: u32) -> bool {
     (cp >= 0x30u32 && cp <= 0x39u32) || (cp >= 0xff10u32 && cp <= 0xff19u32)
 }
 

@@ -1,6 +1,6 @@
 /// Pure-Blood Cleanup v3 schema loader, 15-state action CRF + 11-state BIO span CRF,
 /// surviving-pair 9x131 linear punctuation readout, and delta renderer (0 `unsafe`).
-namespace hex
+namespace hex.core
 
 priv const CLEANUP_NEG_INF: f64 = -1.0e300
 priv const CLEANUP_NEG_INF_F32: f32 = -1.0e30f32
@@ -25,7 +25,7 @@ priv fn CleanupAsr.punctuated(asr: CleanupAsr) -> bool {
 }
 
 @derive(Copy)
-priv struct CleanupDecodeConfig {
+pub struct CleanupDecodeConfig {
     keep_bias: f64 = 0.2
     min_span_prob: f64 = 0.5
     min_punct_edit_prob: f64 = 0.95
@@ -35,7 +35,7 @@ priv struct CleanupDecodeConfig {
     use_itn: bool = true
 }
 
-priv struct CleanupConfig {
+pub struct CleanupConfig {
     max_seq_len: u64
     prefix_tokens: bool
     crf_start: Vec<f64>
@@ -229,7 +229,7 @@ pub fn CleanupConfig.from_json(json_text: str) -> Result<CleanupConfig, str> {
 }
 
 /// Flattened per-atom 5-head logits produced by `CleanupTaggerV3`.
-priv struct CleanupLogits {
+pub struct CleanupLogits {
     n_words: u64
     action: Vec<f32>   // n_words * 15
     left: Vec<f32>     // n_words * 64
@@ -633,7 +633,7 @@ priv fn crf_span_viterbi_11(span_logits: [f32], n_words: u64) -> Vec<u64> {
 
 /// Full Schema-3 pure-Blood decode: action CRF + span BIO CRF + permanent safety + closed-grammar
 /// ITN (`span_logits`) + surviving-pair 9x131 punctuation readout + scalar-zero casing + post.
-priv fn cleanup_v3_decode(
+pub fn cleanup_v3_decode(
     atoms: CleanupAtoms,
     logits: CleanupLogits,
     cfg: CleanupConfig,

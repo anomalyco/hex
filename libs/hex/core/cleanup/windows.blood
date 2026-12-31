@@ -1,0 +1,36 @@
+/// Stitches per-window Cleanup v3 logits from overlapping `BpeWindow`s into one per-atom buffer.
+namespace hex.core
+
+pub fn cleanup_merge_window(
+    win: BpeWindow,
+    a_buf: [f32], l_buf: [f32], r_buf: [f32], c_buf: [f32], s_buf: [f32],
+    mut margins: Vec<u64>,
+    mut act_all: Vec<f32>, mut left_all: Vec<f32>, mut right_all: Vec<f32>,
+    mut case_all: Vec<f32>, mut span_all: Vec<f32>,
+) {
+    let nf = win.first.len()
+    for local in 0..nf {
+        let atom_i = win.word_start + local
+        let tok_at = win.first[local]
+        let right_m = nf - 1 - local
+        let margin = (if local < right_m { local } else { right_m }) + 1
+        if margin > margins[atom_i] {
+            margins[atom_i] = margin
+            let da = atom_i * 15
+            let sa = tok_at * 15
+            for k in 0..15 { act_all[da + k] = a_buf[sa + k] }
+            let dl = atom_i * 64
+            let sl = tok_at * 64
+            for k in 0..64 {
+                left_all[dl + k] = l_buf[sl + k]
+                right_all[dl + k] = r_buf[sl + k]
+            }
+            let dc = atom_i * 4
+            let sc = tok_at * 4
+            for k in 0..4 { case_all[dc + k] = c_buf[sc + k] }
+            let ds = atom_i * 11
+            let ss = tok_at * 11
+            for k in 0..11 { span_all[ds + k] = s_buf[ss + k] }
+        }
+    }
+}

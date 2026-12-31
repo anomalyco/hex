@@ -91,7 +91,7 @@ priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) 
 priv fn himp_mode_id(name: str) -> str {
     let low = std.text.lower(name)
     let bytes: [u8] = low
-    let h = fnv1a_update_bytes(HIMP_FNV1A_OFFSET, bytes)
+    let h = hex.core.fnv1a_update_bytes(HIMP_FNV1A_OFFSET, bytes)
     let digits = "0123456789abcdef"
     let out = "hex3-"
     for i in 0..16u64 {

@@ -1,0 +1,6 @@
+/// `hex.core`: pure, single-threaded dictation core shared by desktop and mobile Hex.
+/// `caps: []` and no `ffi`: no OS access, no threads, no C sources, and no UI.
+Package {
+    name: "hex.core"
+    caps: []
+}

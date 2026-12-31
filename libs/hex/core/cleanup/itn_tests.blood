@@ -1,7 +1,7 @@
 /// Unit tests for pure-Blood Cleanup v3 Head-5 closed-grammar ITN (`cleanup_itn.blood`) and
 /// deterministic post-processing (`cleanup_post.blood`) — 1:1 parity with Hex `itn_tests.rs`,
 /// `clock.rs`, `post.rs`, and `post/dev_itn.rs`.
-namespace hex
+namespace hex.core
 
 priv fn itn_check(kind: ItnKind, spoken: str, want: str) -> bool {
     let ws = std.text.split_whitespace(spoken)
@@ -184,4 +184,18 @@ test "cleanup_post_finish: dotted/military/range clocks, mixed-dot emails, handl
     assert cleanup_post_finish("Hi Elena Morales, email Elena.morals at example.com.") == "Hi Elena Morales, email elena.morales@example.com."
     assert cleanup_post_finish("Ship (V twenty four dot zero dot one) in main dot rs and types dot d dot ts.") == "Ship (V24.0.1) in main.rs and types.d.ts."
     assert cleanup_post_finish("put a dot on it and section two dot one") == "put a dot on it and section two dot one"
+}
+
+test "utf8: itn_is_written rejects multi-byte chars after colon without trapping" {
+    assert itn_is_written("9:30")
+    assert itn_is_written("12:05pm")
+    assert !itn_is_written("1:aé")
+    assert !itn_is_written("12:0é")
+    assert !itn_is_written("1:é")
+    assert !itn_is_written("1:日")
+    assert !itn_is_written("12:日本語")
+    assert !itn_is_written("1:🔥")
+    assert !itn_is_written("1:0🔥")
+    assert !itn_is_written("1:30é")
+    assert !itn_is_written("1:30🔥")
 }

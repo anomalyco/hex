@@ -218,16 +218,16 @@ priv fn meeting_ui_active_index(ms: MeetingUiState) -> Option<u64> {
 
 priv fn meeting_detail_fast_sig(items_rev: u64, m: LoadedMeeting) -> u64 {
     let n_lines = m.lines.len()
-    let h = fnv1a_update_u64(FNV1A_OFFSET, items_rev)
-    h = fnv1a_update_u64(h, n_lines)
-    h = fnv1a_update_u64(h, if m.lines_loaded { 1u64 } else { 0u64 })
-    h = fnv1a_update_u64(h, m.manifest.speakers.items.len())
-    h = fnv1a_update_u64(h, m.manifest.title.len())
+    let h = hex.core.fnv1a_update_u64(std.hash.FNV_BASIS, items_rev)
+    h = hex.core.fnv1a_update_u64(h, n_lines)
+    h = hex.core.fnv1a_update_u64(h, if m.lines_loaded { 1u64 } else { 0u64 })
+    h = hex.core.fnv1a_update_u64(h, m.manifest.speakers.items.len())
+    h = hex.core.fnv1a_update_u64(h, m.manifest.title.len())
     if n_lines > 0 {
         let last = m.lines[n_lines - 1]
-        h = fnv1a_update_u64(h, last.start_ms)
-        h = fnv1a_update_u64(h, last.end_ms)
-        h = fnv1a_update_u64(h, last.text.len())
+        h = hex.core.fnv1a_update_u64(h, last.start_ms)
+        h = hex.core.fnv1a_update_u64(h, last.end_ms)
+        h = hex.core.fnv1a_update_u64(h, last.text.len())
     }
     h
 }

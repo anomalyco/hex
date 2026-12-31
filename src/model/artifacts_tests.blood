@@ -77,8 +77,8 @@ test "speech catalog pins all 22 unique models plus Smart Cleanup at slot 22" {
     assert is_catalog_legacy_bin("KB-WHISPER-MEDIUM-Q5_0.BIN")
     assert !is_catalog_legacy_bin("tokenizer.bin")
     assert !is_catalog_legacy_bin("foo.gguf")
-    assert model_is_english_only("underdog-bark-3.0-pro-Q8_0.gguf")
-    assert model_is_english_only("underdog_bark_3_clean.gguf")
+    assert hex.core.model_is_english_only("underdog-bark-3.0-pro-Q8_0.gguf")
+    assert hex.core.model_is_english_only("underdog_bark_3_clean.gguf")
 }
 
 test "legacy GGML .bin validation, discovery, display names, and family classification" {

@@ -7,6 +7,7 @@ Package {
     ffi: Ffi { symbols: ["hex_companion_live_resize"] }
     deps: [
         Dep { name: "abi" }
+        Dep { name: "hex.core" }
         Dep { name: "hex_dsp", caps: [.Scheduler], allow_ffi: true }
         Dep { name: "hex_host", caps: [.Fs, .Scheduler, .Clock, .Env, .Process, .Random], allow_ffi: true }
         Dep { name: "hex_net" }
