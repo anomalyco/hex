@@ -88,6 +88,8 @@ pub fn cleanup_numbers_only(transcript: str) -> bool {
 /// Parakeet/Whisper/Cohere/Qwen model is English-only).
 pub fn model_is_english_only(name_or_path: str) -> bool {
     let low = std.text.lower(std.path.file_name_in(std.path.host_flavor(), name_or_path) ?? name_or_path.clone())
+    // TinyASR pack names list their languages (`tinyasr-en-es-it-pt.tzf.gz`), so `-en-` is not English-only.
+    if low.ends_with(".tzf") || low.ends_with(".tzf.gz") { return false }
     if low.contains("parakeet-unified-en") || low.contains("parakeet-tdt-0.6b-v2")
         || low.contains("nemotron-speech-streaming-en")
         || low.contains("underdog-bark-3") || low.contains("underdog_bark_3")

@@ -43,15 +43,16 @@ test "resolve_hf_endpoint rejects non-HTTPS, credentials, queries, fragments and
 }
 
 test "missing_core_speech_count filters already installed models case-insensitively and routes clicks" {
+    let supported = if std.os.macos() { MODEL_SPEECH_CATALOG_COUNT } else { MODEL_SLOT_TINYASR }
     let empty: Vec<InstalledModel> = []
-    assert missing_core_speech_count(empty.view_of()) == MODEL_SPEECH_CATALOG_COUNT
+    assert missing_core_speech_count(empty.view_of()) == supported
     assert missing_core_speech_slot_at(empty.view_of(), 0) == .Some(MODEL_SLOT_PARAKEET)
     assert missing_core_speech_slot_at(empty.view_of(), 1) == .Some(MODEL_SLOT_COHERE)
 
     let one: Vec<InstalledModel> = [InstalledModel { path: "/m/p.gguf", filename: "Parakeet-Unified-EN-0.6b-Q8_0.GGUF", display_name: "Parakeet 0.6B", size_mb: 697, active: true }]
-    assert missing_core_speech_count(one.view_of()) == MODEL_SPEECH_CATALOG_COUNT - 1
+    assert missing_core_speech_count(one.view_of()) == supported - 1
     assert missing_core_speech_slot_at(one.view_of(), 0) == .Some(MODEL_SLOT_COHERE)
-    assert model_picker_row_count(one.view_of()) == MODEL_SPEECH_CATALOG_COUNT
+    assert model_picker_row_count(one.view_of()) == supported
 
     let st = HistoryUiState.new()
     st.picker = .Model
@@ -342,6 +343,7 @@ test "CoreML cleanup-v3 download is gated to macOS while keeping Clean up speech
     assert cleanup_model_download_supported() == std.os.macos()
     let rt = ModelDownloadRuntime {}
     assert dl_action_allowed(rt, .Start { slot: MODEL_SLOT_CLEANUP }) == std.os.macos()
+    assert dl_action_allowed(rt, .Start { slot: MODEL_SLOT_TINYASR }) == std.os.macos()
 
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
     snap.cleanup_available = false

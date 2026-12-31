@@ -146,6 +146,7 @@ Package {
         macos: Link {
             c_sources: [
                 "asr_shim.c",
+                "asr_tiny.c",
                 "mac/runtime_mac.m",
                 "mac/transcribe_parakeet_hooks.m",
                 "mac/blood_parakeet_dec.c",
@@ -183,10 +184,10 @@ Package {
                 "mac/download_mac.m",
                 "mac/jsc_mac.m"
             ]
-            include_dirs: ["mac", "vendor/transcribe/include"]
+            include_dirs: ["mac", "vendor/transcribe/include", "vendor/tinyasr/include"]
             c_flags: ["-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
-            libs: ["transcribe", "ggml", "ggml-cpu", "ggml-metal", "ggml-base", "c++", "m"]
-            ld_flags: ["-Lvendor/transcribe/lib"]
+            libs: ["transcribe", "ggml", "ggml-cpu", "ggml-metal", "ggml-base", "tinyasr", "z", "c++", "m"]
+            ld_flags: ["-Lvendor/transcribe/lib", "-Lvendor/tinyasr/lib"]
             frameworks: [
                 "AppKit",
                 "Foundation",

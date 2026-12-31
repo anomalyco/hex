@@ -2,16 +2,17 @@
 # production objects, tracking the actual transitive headers read by clang.
 mac := libs/hex/host/mac
 vendor := libs/hex/host/vendor/transcribe
+tiny := libs/hex/host/vendor/tinyasr
 cache := .blood/host-tests
-objects := $(addprefix $(cache)/,host_mac_tests.o asr_shim.o transcribe_parakeet_hooks.o blood_parakeet_dec.o blood_parakeet_sme2.o)
+objects := $(addprefix $(cache)/,host_mac_tests.o asr_shim.o asr_tiny.o transcribe_parakeet_hooks.o blood_parakeet_dec.o blood_parakeet_sme2.o)
 dsp_dylib := .build/libhex_dsp.dylib
 parity_objects := $(addprefix $(cache)/,parity_host_tests.o runtime_mac.o shot_editor_mac.o annot_media_mac.o)
 san := -fsanitize=address,undefined -fno-sanitize-recover=all
-flags := -fobjc-arc -O1 -g $(san) -Wall -Wextra -Werror -I$(mac) -I$(vendor)/include -MMD -MP
+flags := -fobjc-arc -O1 -g $(san) -Wall -Wextra -Werror -I$(mac) -I$(vendor)/include -I$(tiny)/include -MMD -MP
 glass := $(mac)/hex_glass_kit.h $(mac)/hex_glass_panes.h $(mac)/hex_glass_tokens.h $(mac)/hex_overlay_sharing.h
 shot_headers := $(addprefix $(mac)/shot_editor_,types.h arrow.h render.h toolbar.h bottom.h sidebar.h popups.h glass.h text.h input.h)
 ch_headers := $(addprefix $(mac)/capture_history_,types.h media.h draw.h inspector.h sheets.h input.h)
-archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a)
+archives := $(addprefix $(vendor)/lib/lib,transcribe.a ggml.a ggml-cpu.a ggml-metal.a ggml-base.a) $(tiny)/lib/libtinyasr.a
 
 .PHONY: test
 test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $(cache)/glass_kit_tests $(cache)/shot_editor_tests $(cache)/capture_history_tests $(cache)/picker_options_tests $(cache)/rec_hud_tests $(cache)/rec_hud_placement_tests $(cache)/annot_overlay_tests $(cache)/meeting_capsule_tests $(cache)/slack_speakers_tests $(cache)/paste_picker_tests $(cache)/thumb_stack_tests $(cache)/thumb_display_tests $(cache)/shot_pin_tests $(cache)/rec_editor_tests $(cache)/download_host_tests $(cache)/updater_host_tests $(cache)/perf_host_tests $(cache)/jsc_host_tests $(cache)/playback_media_tests $(cache)/screen_ocr_tests $(cache)/screen_rec_tests $(cache)/rec_export_tests $(cache)/screen_capture_tests $(cache)/symbolic_hotkeys_tests
@@ -46,7 +47,7 @@ test: $(cache)/host_mac_tests $(cache)/parity_host_tests $(cache)/ax_url_tests $
 	$(cache)/symbolic_hotkeys_tests
 
 $(cache)/host_mac_tests: $(objects) $(archives)
-	clang $(san) $^ -lc++ -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o $@
+	clang $(san) $^ -lc++ -lz -framework Accelerate -framework Foundation -framework Metal -framework CoreML -o $@
 
 $(cache)/parity_host_tests: $(parity_objects)
 	clang $(san) $^ -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreText -framework CoreVideo -framework Foundation -framework ImageIO -framework QuartzCore -framework UniformTypeIdentifiers -o $@
@@ -136,6 +137,9 @@ $(cache)/host_mac_tests.o: $(mac)/tests/host_mac_tests.m
 	clang $(flags) -c $< -o $@
 
 $(cache)/asr_shim.o: libs/hex/host/asr_shim.c
+	clang $(flags) -c $< -o $@
+
+$(cache)/asr_tiny.o: libs/hex/host/asr_tiny.c
 	clang $(flags) -c $< -o $@
 
 $(cache)/%.o: $(mac)/%.c

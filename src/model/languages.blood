@@ -199,6 +199,14 @@ priv fn model_lang_set_contains(set: ModelLangSet, code: str) -> bool {
         .Arabic => code == "ar"
         .Norwegian => code == "no"
         .Swedish => code == "sv"
+        .TinyEnEsItPt => code == "en" || code == "es" || code == "it" || code == "pt"
+        .TinyEnRuUk => code == "en" || code == "ru" || code == "uk"
+        .TinyFrDe => code == "fr" || code == "de"
+        .TinyIdMs => code == "id" || code == "ms"
+        .TinyZh => code == "zh"
+        .TinyJa => code == "ja"
+        .TinyKo => code == "ko"
+        .TinyVi => code == "vi"
         .Granite5 => match code {
             "en" | "fr" | "de" | "es" | "pt" | "it" | "ja" => true
             _ => false
@@ -223,6 +231,21 @@ priv fn model_lang_set_contains(set: ModelLangSet, code: str) -> bool {
             _ => false
         }
         .Nemotron35 => nemotron_3_5_locale(code) is .Some
+    }
+}
+
+/// Language used when the saved one is unset or not covered by `m`: `"auto"` when the model detects
+/// languages, else the first language it was trained on.
+priv fn model_fallback_lang(m: DownloadableModel) -> str {
+    if m.supports_language_detection { return "auto" }
+    match m.lang_set {
+        .TinyFrDe => "fr"
+        .TinyIdMs => "id"
+        .TinyZh => "zh"
+        .TinyJa => "ja"
+        .TinyKo => "ko"
+        .TinyVi => "vi"
+        _ => "en"
     }
 }
 
@@ -292,10 +315,10 @@ priv fn effective_picker_language(model_path_or_name: str, model_lang: str) -> s
     if catalog_model_by_filename(model_path_or_name) is .Some(m) {
         if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
         if is_auto {
-            return if m.supports_language_detection { "auto" } else { "en" }
+            return model_fallback_lang(m)
         }
         if !model_lang_set_contains(m.lang_set, low) {
-            return if m.supports_language_detection { "auto" } else { "en" }
+            return model_fallback_lang(m)
         }
     }
     low
@@ -308,7 +331,7 @@ priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> 
         if !m.accepts_language_hint { return "auto" }
         if m.fixed_lang.len() > 0 { return m.fixed_lang.clone() }
         if hex.core.lang_is_auto_or_empty(model_lang) {
-            return if m.supports_language_detection { "auto" } else { "en" }
+            return model_fallback_lang(m)
         }
         let low = std.text.lower(model_lang.trim())
         // Omit forced Chinese hint on Qwen3-ASR to preserve Mandarin-English code-switching.
@@ -321,7 +344,7 @@ priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> 
             if low.contains("-") { return low }
         }
         if !model_lang_set_contains(m.lang_set, low) {
-            return if m.supports_language_detection { "auto" } else { "en" }
+            return model_fallback_lang(m)
         }
         if m.lang_set is .All && model_family_from_name(m.filename) is .Whisper {
             if low == "fil" { return "tl" }

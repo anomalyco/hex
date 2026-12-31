@@ -131,11 +131,25 @@ priv fn is_auxiliary_gguf(filename: str) -> bool {
     starts_with_ci(filename, "silero") || starts_with_ci(filename, "vad-") || starts_with_ci(filename, "smart-turn")
 }
 
+/// True for TinyASR language packs (`.tzf`, or gzipped `.tzf.gz` as published).
+priv fn is_tinyasr_file(name_or_path: str) -> bool {
+    ends_with_ci(name_or_path, ".tzf") || ends_with_ci(name_or_path, ".tzf.gz")
+}
+
+/// TinyASR is linked into the macOS build only.
+priv fn is_supported_tinyasr_file(filename: str) -> bool {
+    std.os.macos() && is_tinyasr_file(filename)
+}
+
 priv fn model_file_stem(file: str) -> str {
     let leaf = path_basename(file)
     if ends_with_ci(leaf, ".gguf") {
         leaf[0..(leaf.len() - 5)].clone()
     } else if ends_with_ci(leaf, ".bin") {
+        leaf[0..(leaf.len() - 4)].clone()
+    } else if ends_with_ci(leaf, ".tzf.gz") {
+        leaf[0..(leaf.len() - 7)].clone()
+    } else if ends_with_ci(leaf, ".tzf") {
         leaf[0..(leaf.len() - 4)].clone()
     } else {
         leaf.clone()
@@ -180,6 +194,8 @@ priv fn model_display_name(file: str) -> str {
                         ascii_upper_all(tok)
                     } else if std.text.eq_ignore_ascii_case(tok, "asr") {
                         "ASR"
+                    } else if std.text.eq_ignore_ascii_case(tok, "tinyasr") {
+                        "TinyASR"
                     } else {
                         ascii_cap_first(tok)
                     }
@@ -316,7 +332,7 @@ priv fn scan_gguf_models_in_dir(dir: str, mut out: Vec<ScannedModel>) needs { st
         std.sys.IoError { .. } => []
     }
     for e in entries {
-        if e.name.len() < 6 || (!ends_with_ci(e.name, ".gguf") && !is_catalog_legacy_bin(e.name)) || is_auxiliary_gguf(e.name) { continue }
+        if e.name.len() < 6 || (!ends_with_ci(e.name, ".gguf") && !is_catalog_legacy_bin(e.name) && !is_supported_tinyasr_file(e.name)) || is_auxiliary_gguf(e.name) { continue }
         let full = path_join(dir, e.name)
         let already = for prev in out {
             if path_eq(prev.path, full) {
@@ -439,7 +455,7 @@ priv fn model_path_has_dot_segment(path: str, flavor: std.path.PathFlavor) -> bo
 /// `.gguf` or legacy `.bin`), excluding auxiliary models and non-speech slots such as Smart Cleanup.
 priv fn is_deletable_speech_model_filename(leaf: str) -> bool {
     if leaf.len() == 0 || is_auxiliary_gguf(leaf) { return false }
-    let has_ext = (ends_with_ci(leaf, ".gguf") && leaf.len() > 5) || (ends_with_ci(leaf, ".bin") && leaf.len() > 4)
+    let has_ext = (ends_with_ci(leaf, ".gguf") && leaf.len() > 5) || (ends_with_ci(leaf, ".bin") && leaf.len() > 4) || is_tinyasr_file(leaf)
     if !has_ext { return false }
     let .Some(cm) = catalog_model_by_filename(leaf) else { return false }
     cm.slot < MODEL_SPEECH_CATALOG_COUNT && cm.kind == DL_KIND_GGUF
