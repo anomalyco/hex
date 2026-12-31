@@ -34,6 +34,7 @@ priv fn meeting_is_unknown_browser_key(key: str) -> bool {
         || key == "com.vivaldi.Vivaldi"
         || key == "com.operasoftware.Opera"
         || key == "app.zen-browser.zen"
+        || key == "net.imput.helium"
         || meeting_is_browser_exe(key)
 }
 
@@ -48,6 +49,7 @@ priv fn meeting_is_browser_bundle_prefix(bundle: str) -> bool {
         || bundle.starts_with("com.vivaldi.Vivaldi")
         || bundle.starts_with("com.operasoftware.Opera")
         || bundle.starts_with("app.zen-browser.zen")
+        || bundle == "net.imput.helium" || bundle.starts_with("net.imput.helium.")
         || meeting_is_browser_exe(bundle)
 }
 
@@ -154,6 +156,8 @@ priv fn meeting_strip_browser_suffix(title: str) -> str {
     s = meeting_strip_suffix(s, " - Brave")
     s = meeting_strip_suffix(s, " - Audio playing - Google Chrome")
     s = meeting_strip_suffix(s, " - Google Chrome")
+    s = meeting_strip_suffix(s, " - Audio playing - Helium")
+    s = meeting_strip_suffix(s, " - Helium")
     s = meeting_strip_suffix(s, " - Arc")
     s = meeting_strip_suffix(s, " - Safari")
     s = meeting_strip_suffix(s, " - Microsoft Edge")
@@ -544,4 +548,63 @@ test "meeting_offer: inferred recording title prefers fresh matching Meet tab, t
     rt.browser_page.url = ""
     assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) == .Some(("Design sync", TitleSource.Call))
     assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now + BROWSER_PAGE_MEMORY_MS + 1) is .None
+}
+test "meeting_detect & offer: macOS Helium browser detection and title cleanup" {
+    assert canonicalize_call_provider("net.imput.helium", "Helium") == .Some(("net.imput.helium", "Helium", true))
+    assert canonicalize_call_provider("net.imput.helium.helper", "Helium Helper") == .Some(("net.imput.helium", "Helium", true))
+    assert canonicalize_call_provider("net.imput.helium.helper.renderer", "Helium Helper (Renderer)") == .Some(("net.imput.helium", "Helium", true))
+    assert canonicalize_call_provider("net.imput.heliumtools", "Helium Tools") is .None
+    assert !meeting_is_unknown_browser_key("meet.google.com")
+    assert !meeting_is_unknown_browser_key("net.imput.heliumtools")
+    assert meeting_is_unknown_browser_key("net.imput.helium")
+    assert meeting_is_browser_bundle_prefix("net.imput.helium")
+    assert meeting_is_browser_bundle_prefix("net.imput.helium.helper")
+    assert meeting_is_browser_bundle_prefix("net.imput.helium.helper.renderer")
+    assert !meeting_is_browser_bundle_prefix("net.imput.heliumtools")
+
+    let tsv = "410\tnet.imput.helium.helper\tHelium Helper\n411\tnet.imput.helium\tHelium\n"
+    let apps = parse_active_mic_apps_tsv(tsv)
+    assert apps.len() == 1
+    assert apps[0].canonical_key == "net.imput.helium"
+    assert apps[0].display_name == "Helium"
+    assert apps[0].is_browser
+
+    let unknown = MeetingCandidate { provider_key: "net.imput.helium", app_label: "Helium", bundle_id: "net.imput.helium", is_browser: true }
+    let meet = MeetingCandidate { provider_key: "meet.google.com", app_label: "Google Meet", bundle_id: "net.imput.helium.helper", is_browser: false }
+    assert meeting_is_web_candidate(unknown)
+    assert !meeting_offer_can_always_record(unknown)
+    assert meeting_is_web_candidate(meet)
+    assert meeting_offer_can_always_record(meet)
+
+    assert meeting_clean_google_meet_title("Meet - Design sync - Helium") == "Design sync"
+    assert meeting_clean_google_meet_title("Meet - Design sync - Audio playing - Helium") == "Design sync"
+
+    // Unresolved Helium helper stays Offer across the stability interval under both AlwaysRecord policies.
+    let s_def = MeetingSettings { enabled: true, default_policy: .AlwaysRecord }
+    let d_def = MeetingDetector.new()
+    let t1: u64 = 1_000
+    while t1 < 1_000 + DETECT_STABLE_BROWSER_MS {
+        assert d_def.observe(apps.view_of(), s_def, false, t1) is .None
+        t1 += 5_000
+    }
+    assert d_def.observe(apps.view_of(), s_def, false, 1_000 + DETECT_STABLE_BROWSER_MS) is .Offer
+
+    let s_exp = MeetingSettings {
+        enabled: true,
+        default_policy: .Ask,
+        providers: [MeetingProviderChoice { key: "net.imput.helium", label: "Helium", policy: .AlwaysRecord }],
+    }
+    let d_exp = MeetingDetector.new()
+    let t2: u64 = 1_000
+    while t2 < 1_000 + DETECT_STABLE_BROWSER_MS {
+        assert d_exp.observe(apps.view_of(), s_exp, false, t2) is .None
+        t2 += 5_000
+    }
+    assert d_exp.observe(apps.view_of(), s_exp, false, 1_000 + DETECT_STABLE_BROWSER_MS) is .Offer
+
+    // Resolved Google Meet tab inside Helium still AutoRecords when allowed.
+    let meet_apps: Vec<ActiveMicApp> = [ActiveMicApp { pid: 412, bundle_id: "net.imput.helium.helper", canonical_key: "meet.google.com", display_name: "Google Meet", is_browser: false }]
+    let d_meet = MeetingDetector.new()
+    assert d_meet.observe(meet_apps.view_of(), s_def, false, 1_000) is .None
+    assert d_meet.observe(meet_apps.view_of(), s_def, false, 1_000 + DETECT_STABLE_CALL_MS) is .AutoRecord
 }
