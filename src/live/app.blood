@@ -252,7 +252,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 0
             }
             .Ok(_) => {
-                let ah = host_asr_load_async(model_path, ls.compute_device.use_gpu(), 0)
+                let ah = host_asr_load_async_device(model_path, ls.compute_device, 0)
                 if ah == 0 { std.sys.Stdio.eprintln("error: failed to start ASR loader for ${model_path}: ${host_asr_last_error()}") }
                 else { let _ = host_asr_set_language(ah, runtime_language_for_model(model_path, ls.model_lang)) }
                 ah

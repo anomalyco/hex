@@ -11,7 +11,7 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
         hist_st.dirty = true
         return false
     }
-    let next = host_asr_load_async(path, ls.compute_device.use_gpu(), 0)
+    let next = host_asr_load_async_device(path, ls.compute_device, 0)
     if next == 0 {
         if swap.active_handle == 0 && path_eq(path, ls.model_path) { swap.unloaded_idle = false }
         hist_st.status_note = "Model load failed"

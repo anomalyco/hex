@@ -130,7 +130,11 @@ priv layer RecEngine(
                 let h = f.next_handle
                 f.next_handle += 1
                 f.events.push("load:$h")
-                .Ok(LoadedModel { handle: h, caps: f.caps })
+                let caps = f.caps
+                if !use_gpu {
+                    caps.backend = .Cpu
+                }
+                .Ok(LoadedModel { handle: h, caps })
             }
         }
     }

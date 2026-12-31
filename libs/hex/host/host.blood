@@ -381,17 +381,37 @@ pub struct AsrResult {
     pub text: str
 }
 
-/// Synchronously loads a GGUF ASR model (`use_gpu = true` selects ggml-metal). Returns 0 on failure.
+/// Device-mode words passed in `hex_asr_load_model*`'s `use_gpu` parameter.
+/// `ASR_DEVICE_AUTO` enables the worker's one-shot CPU retry after repeated GPU
+/// backend errors; `ASR_DEVICE_GPU` disables that retry. On Windows and Linux,
+/// `asr_shim.c` may still fall back to CPU at load time when Vulkan is unavailable,
+/// and a reload that succeeds that way retains the CPU model.
+pub const ASR_DEVICE_CPU: u64 = 0
+pub const ASR_DEVICE_GPU: u64 = 1
+pub const ASR_DEVICE_AUTO: u64 = 2
+
+/// Synchronously loads a GGUF ASR model (`use_gpu = true` selects `ASR_DEVICE_GPU`,
+/// without the one-shot CPU retry on repeated backend error). Returns 0 on failure.
 pub fn asr_load(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
-    let gpu: u64 = if use_gpu { 1 } else { 0 }
+    let gpu: u64 = if use_gpu { ASR_DEVICE_GPU } else { ASR_DEVICE_CPU }
     hex.host.AsrHost.load_model(path, gpu, n_threads)
+}
+
+/// Synchronously loads a GGUF ASR model with an explicit `ASR_DEVICE_*` mode. Returns 0 on failure.
+pub fn asr_load_mode(path: str, device_mode: u64, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.load_model(path, device_mode, n_threads)
 }
 
 /// Asynchronously starts loading a GGUF ASR model on its dedicated worker thread.
 /// Emits `ASR_RES_MODEL_READY` or `ASR_RES_MODEL_ERROR` through `asr_poll`.
 pub fn asr_load_async(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
-    let gpu: u64 = if use_gpu { 1 } else { 0 }
+    let gpu: u64 = if use_gpu { ASR_DEVICE_GPU } else { ASR_DEVICE_CPU }
     hex.host.AsrHost.load_model_async(path, gpu, n_threads)
+}
+
+/// Asynchronously starts loading a GGUF ASR model with an explicit `ASR_DEVICE_*` mode.
+pub fn asr_load_async_mode(path: str, device_mode: u64, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.load_model_async(path, device_mode, n_threads)
 }
 
 pub fn asr_last_error() -> str needs { hex.host.AsrHost } {

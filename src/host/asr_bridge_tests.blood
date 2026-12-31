@@ -195,3 +195,11 @@ test "asr bridge: cancel(u64.MAX) and poll_result return while sync run is block
         assert hex.host.asr_bridge_probe_sync_cancel_poll() == .Ok(())
     }
 }
+
+test "asr bridge: ComputeDevice maps auto, metal, and cpu to distinct load modes" {
+    assert host_asr_device_mode(.Cpu) == hex.host.ASR_DEVICE_CPU
+    assert host_asr_device_mode(.Metal) == hex.host.ASR_DEVICE_GPU
+    assert host_asr_device_mode(.Auto) == hex.host.ASR_DEVICE_AUTO
+    assert hex.host.ASR_DEVICE_AUTO != hex.host.ASR_DEVICE_GPU
+    assert hex.host.ASR_DEVICE_GPU != hex.host.ASR_DEVICE_CPU
+}

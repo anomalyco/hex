@@ -19,6 +19,12 @@ priv fn can_recover_gpu(slot: SessionSlot) -> bool {
     slot.config.use_gpu && !(slot.caps.backend is .Cpu)
 }
 
+/// Returns `true` when `slot` may run a one-shot CPU fallback after GPU
+/// recovery fails (`compute_device = auto`).
+priv fn can_fallback_cpu(slot: SessionSlot) -> bool {
+    slot.config.allow_cpu_fallback && can_recover_gpu(slot)
+}
+
 /// Returns `true` for job kinds that may initiate a reload when `slot.handle == 0`
 /// after an earlier failed reload. Mid-stream feeds and finalizes never reload.
 priv fn can_start_recovery(kind: AsrJobKind) -> bool {
@@ -134,9 +140,84 @@ priv fn transcribe_once(
     AsrEngine.transcribe(slot.handle, pcm, params)
 }
 
-/// Runs one offline transcription with at most one GPU backend reload.
-/// Reloads before the first attempt if `slot` is already poisoned; otherwise
-/// reloads and retries once if the first attempt hits `TRANSCRIBE_ERR_BACKEND`.
+/// Runs a single one-shot CPU fallback for `pcm` after GPU recovery fails.
+///
+/// Caller MUST hold `session` (`sync_mu`) and MUST NOT hold `state`.
+/// Frees any resident GPU handle before loading CPU (never two models in RAM),
+/// clears `st.active_handle` before freeing both handles so concurrent cancels
+/// cannot call `set_abort` on a freed handle, and leaves `slot.handle = 0`,
+/// `slot.backend_poisoned = true`, and the GPU `slot.caps` intact so the next
+/// offline or stream-begin job retries a fresh GPU backend.
+priv fn run_cpu_fallback_once(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    mut slot: SessionSlot,
+    pcm: [f32],
+    timed: bool,
+    job_id: u64,
+) -> RecoverOfflineResult needs { AsrEngine } {
+    let proceed = std.sync.Shared.with_mutex(state) { mut st =>
+        st.active_job_id = 0
+        st.active_is_prewarm = false
+        st.active_handle = 0
+        !st.queue.is_stopped() && !job_cancelled_locked(st, false, job_id)
+    }
+    if !proceed {
+        return .Cancelled
+    }
+    let old_handle = slot.handle
+    slot.handle = 0
+    slot.backend_poisoned = true
+    if old_handle != 0 {
+        AsrEngine.free_model(old_handle)
+    }
+    let res = AsrEngine.load_model(slot.config.path, false, slot.eff_threads)
+    match move res {
+        .Ok(loaded) => {
+            if loaded.handle == 0 {
+                let msg = "cpu fallback load_model returned null handle"
+                set_last_error(state, msg)
+                AsrEngine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
+                return .Done(.Err(msg))
+            }
+            let cpu_handle = loaded.handle
+            let started = std.sync.Shared.with_mutex(state) { mut st =>
+                if st.queue.is_stopped() || job_cancelled_locked(st, false, job_id) {
+                    false
+                } else {
+                    st.active_is_stream = false
+                    st.active_job_id = job_id
+                    st.active_handle = cpu_handle
+                    AsrEngine.set_abort(cpu_handle, false)
+                    true
+                }
+            }
+            if !started {
+                AsrEngine.free_model(cpu_handle)
+                return .Cancelled
+            }
+            AsrEngine.on_log("[blood-hex] asr_recover: retrying offline job on cpu after backend error (8)\n")
+            AsrEngine.stream_reset(cpu_handle)
+            let params = snapshot_run_params(state, loaded.caps.vocab_support, false, timed)
+            let outcome = AsrEngine.transcribe(cpu_handle, pcm, params)
+            end_active_job(state)
+            AsrEngine.free_model(cpu_handle)
+            if outcome is .Ok {
+                set_last_error(state, "")
+            }
+            .Done(move outcome)
+        }
+        .Err(err) => {
+            let msg = if err.is_empty() { "cpu fallback load failed" } else { move err }
+            set_last_error(state, msg)
+            AsrEngine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
+            .Done(.Err(move msg))
+        }
+    }
+}
+
+/// Runs one offline transcription with at most one GPU backend reload, plus a
+/// single one-shot CPU fallback when `allow_cpu_fallback` is enabled and the
+/// reloaded GPU backend fails again (or fails to reload).
 priv fn transcribe_with_recovery(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     sig: std.sync.Shared<WorkerSignals>,
@@ -150,7 +231,12 @@ priv fn transcribe_with_recovery(
         match reload_slot_backend(state, sig, mut slot, false, job_id) {
             .Reloaded => { reloaded = true }
             .Cancelled => { return .Cancelled }
-            .Failed(err) => { return .Done(.Err(move err)) }
+            .Failed(err) => {
+                if can_fallback_cpu(slot) {
+                    return run_cpu_fallback_once(state, mut slot, pcm, timed, job_id)
+                }
+                return .Done(.Err(move err))
+            }
         }
     }
     if slot.handle == 0 {
@@ -171,15 +257,24 @@ priv fn transcribe_with_recovery(
                     return .Cancelled
                 }
                 outcome = transcribe_once(state, slot, pcm, timed)
-                if outcome is .Err(retry_err) {
-                    let _ = note_backend_error(mut slot, retry_err)
+                let retry_hit = match outcome {
+                    .Err(retry_err) => note_backend_error(mut slot, retry_err)
+                    .Ok(_) | .Aborted => false
+                }
+                if retry_hit && can_fallback_cpu(slot) {
+                    return run_cpu_fallback_once(state, mut slot, pcm, timed, job_id)
                 }
             }
             .Cancelled => { return .Cancelled }
             .Failed(load_err) => {
+                if can_fallback_cpu(slot) {
+                    return run_cpu_fallback_once(state, mut slot, pcm, timed, job_id)
+                }
                 outcome = .Err(move load_err)
             }
         }
+    } else if hit_backend && can_fallback_cpu(slot) {
+        return run_cpu_fallback_once(state, mut slot, pcm, timed, job_id)
     }
     end_active_job(state)
     .Done(move outcome)

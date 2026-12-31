@@ -331,24 +331,46 @@ priv fn run_offline_on(
 priv fn stream_begin_on(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     session: std.sync.Shared<std.sync.Mutex<SessionSlot>>,
+    sig: std.sync.Shared<WorkerSignals>,
 ) -> Result<(), str> needs { AsrEngine } {
     std.sync.Shared.with_mutex(session) { mut slot =>
-        if slot.handle == 0 {
-            set_last_error(state, "model not ready")
-            .Err("model not ready")
-        } else {
-            AsrEngine.stream_reset(slot.handle)
-            let params = snapshot_run_params(state, slot.caps.vocab_support, true, false)
-            match begin_stream_with_policy(slot.handle, slot.caps, slot.config.stream_geometry, params) {
-                .Ok(()) => .Ok(())
-                .Err(err) => {
-                    let _ = note_backend_error(mut slot, err)
+        if slot.backend_poisoned && can_recover_gpu(slot) {
+            match reload_slot_backend(state, sig, mut slot, true, std.u64.MAX) {
+                .Reloaded => {}
+                .Cancelled => {
+                    let msg = "transcribe_stream_begin: aborted"
+                    set_last_error(state, msg)
+                    return .Err(msg)
+                }
+                .Failed(err) => {
                     let msg = "transcribe_stream_begin: $err"
                     set_last_error(state, msg)
-                    .Err(move msg)
+                    return .Err(move msg)
                 }
             }
         }
+        if slot.handle == 0 {
+            set_last_error(state, "model not ready")
+            return .Err("model not ready")
+        }
+        if !begin_active_job(state, slot.handle, true, std.u64.MAX) {
+            let msg = "transcribe_stream_begin: aborted"
+            set_last_error(state, msg)
+            return .Err(msg)
+        }
+        AsrEngine.stream_reset(slot.handle)
+        let params = snapshot_run_params(state, slot.caps.vocab_support, true, false)
+        let out: Result<(), str> = match begin_stream_with_policy(slot.handle, slot.caps, slot.config.stream_geometry, params) {
+            .Ok(()) => .Ok(())
+            .Err(err) => {
+                let _ = note_backend_error(mut slot, err)
+                let msg = "transcribe_stream_begin: $err"
+                set_last_error(state, msg)
+                .Err(move msg)
+            }
+        }
+        end_active_job(state)
+        out
     }
 }
 
@@ -443,7 +465,7 @@ pub fn AsrSyncHandle.run_offline(h: AsrSyncHandle, pcm: [f32]) -> Result<str, st
 
 /// Synchronous streaming-session begin via a shared `AsrSyncHandle`.
 pub fn AsrSyncHandle.stream_begin(h: AsrSyncHandle) -> Result<(), str> needs { AsrEngine } {
-    stream_begin_on(h.state, h.session)
+    stream_begin_on(h.state, h.session, h.sig)
 }
 
 /// Synchronous streaming PCM feed via a shared `AsrSyncHandle`.
@@ -469,7 +491,7 @@ pub fn AsrWorker.run_offline(w: AsrWorker, pcm: [f32]) -> Result<str, str> needs
 
 /// Synchronous streaming-session begin bridge.
 pub fn AsrWorker.stream_begin(w: AsrWorker) -> Result<(), str> needs { AsrEngine } {
-    stream_begin_on(w.state, w.session)
+    stream_begin_on(w.state, w.session, w.sig)
 }
 
 /// Synchronous streaming PCM feed bridge. Borrows finite PCM in place.

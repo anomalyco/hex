@@ -286,7 +286,7 @@ priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool need
         app.history.dirty = true
         return false
     }
-    let ah = host_asr_load_async(app.settings.model_path, app.settings.compute_device.use_gpu(), 0)
+    let ah = host_asr_load_async_device(app.settings.model_path, app.settings.compute_device, 0)
     if ah == 0 {
         app.models.unloaded_idle = false
         app.menu.last_refresh_ns = 0
