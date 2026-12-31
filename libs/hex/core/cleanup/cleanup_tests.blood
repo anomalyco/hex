@@ -104,6 +104,47 @@ test "cleanup CRF posterior span gate matches exact path mass" {
     assert path[2] == 6
 }
 
+test "cleanup v3 runtime JSON controls number formatting while removing a filler and fixing punctuation" {
+    assert CleanupConfig.from_json("{") is .Err
+    let atoms = CleanupAtoms.split("um Send forty two copies?")
+    let n = atoms.items.len()
+    assert n == 5
+    let logits = CleanupLogits {
+        n_words: n,
+        action: Vec.filled(n * 15, 0.0f32),
+        left: Vec.filled(n * 64, 0.0f32),
+        right: Vec.filled(n * 64, 0.0f32),
+        casing: Vec.filled(n * 4, 0.0f32),
+        span: Vec.filled(n * 11, 0.0f32),
+    }
+    logits.action[3] = 20.0f32 // Delete the single filler "um".
+    for i in 1..n { logits.action[i * 15] = 20.0f32 }
+    logits.span[2 * 11 + 1] = 20.0f32 // B_Number
+    logits.span[3 * 11 + 2] = 20.0f32 // I_Number
+
+    // Neutral transitions and a period bias at the final question mark.
+    let crf = "[0${std.text.repeat(",0", 14)}]"
+    let trans = "[$crf${std.text.repeat(",$crf", 14)}]"
+    let row = "[0${std.text.repeat(",0", 130)}]"
+    let weight = "[$row${std.text.repeat(",$row", 8)}]"
+    for use_itn in [true, false] {
+        let json = """
+            {
+                "schema_version": 3, "max_seq_len": 128,
+                "action_crf": {"start": $crf, "end": $crf, "trans": $trans},
+                "punct_pair": {"weight": $weight, "bias": [0,0,0,20,0,0,0,0,0]},
+                "decode": {"use_itn": $use_itn}
+            }
+            """
+        let .Ok(cfg) = CleanupConfig.from_json(json) else {
+            assert false
+            return
+        }
+        let expected = if use_itn { "Send 42 copies." } else { "Send forty two copies." }
+        assert cleanup_v3_decode(atoms, logits, cfg, .Apple) == .Ok(expected)
+    }
+}
+
 test "cleanup post scans skip UTF-8 inside at/dot probes and still normalize ASCII tokens" {
     let mixed = "café, Kit’s note—你好 🚀"
     assert cleanup_post_finish(mixed) == mixed
