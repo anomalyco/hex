@@ -84,6 +84,8 @@ int32_t  hex_dsp_measure_chunk(const float *samples, uint64_t len, float *out, u
 float    hex_dsp_level_db(const float *samples, uint64_t len);
 uint64_t hex_dsp_downmix_mono(const float *interleaved, uint64_t len, uint64_t channels, float *out, uint64_t out_cap);
 
+/* Streaming 48 -> 16 kHz Kaiser-sinc decimator. Causal, with a fixed group delay of 16 output
+ * samples (1 ms). Emits ceil(total_in / 3) samples; output is chunk-invariant and unclamped. */
 uint64_t hex_dsp_decim48_open(void);
 void     hex_dsp_decim48_reset(uint64_t handle);
 int64_t  hex_dsp_decim48_process(uint64_t handle, const float *input, uint64_t len, float *out, uint64_t out_cap);

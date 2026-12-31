@@ -467,7 +467,8 @@ priv fn wav_parse(bytes: [u8]) -> Result<WavClip, WavError> {
 
 /// Resamples a decoded `WavClip` to 16 kHz mono:
 /// - `16 kHz`: zero-copy `move` of `clip.samples`.
-/// - `48 kHz`: exact 3:1 anti-aliased FIR via `Decimator48To16`.
+/// - `48 kHz` and `44.1 kHz`: Kaiser-sinc FIR via `resample_clip_to_16k`, with the filter delay
+///   removed so output sample `i` sits at `i / 16000` s.
 /// - Other rates: Butterworth low-pass anti-aliasing (when downsampling) + `LinearResampler`.
 priv fn wav_to_16k(move clip: WavClip) -> Vec<f32> {
     if clip.sample_rate == 16_000 {
@@ -475,16 +476,8 @@ priv fn wav_to_16k(move clip: WavClip) -> Vec<f32> {
     }
     let n = clip.samples.len()
     if n == 0 { return [] }
-    if clip.sample_rate == 48_000 {
-        let cap = n / 3 + 4
-        let out: Vec<f32> = Vec.with_capacity(cap)
-        let dec = hex_dsp.Decimator48To16.new()
-        provide { Arena } {
-            let dst: [f32] = std.slice.new<f32>(cap, 0.0)
-            let (_, produced) = dec.process(clip.samples.view_of(), mut dst)
-            for i in 0..produced { out.push(dst[i]) }
-        }
-        return out
+    if clip.sample_rate == 48_000 || clip.sample_rate == 44_100 {
+        return hex_dsp.resample_clip_to_16k(clip.samples.view_of(), clip.sample_rate) ?? []
     }
     let est = (n.to_f64() * 16_000.0 / clip.sample_rate.to_f64()).to_u64() + 32
     let out: Vec<f32> = Vec.with_capacity(est)

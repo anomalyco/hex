@@ -77,6 +77,7 @@ priv struct BackupMicState {
     priv sample_rate: u32 = 48_000u32
     priv last_audio_ns: u64 = 0
     priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
+    priv rs441: hex_dsp.Resampler441To16 = hex_dsp.Resampler441To16.for_rate(48_000u32)
     priv lpf: hex_dsp.BiquadLowpass
     priv resamp: hex_dsp.LinearResampler
     /// 16 kHz samples buffered from `handle` while `state is .Checking`.
@@ -333,6 +334,7 @@ priv fn audio_backup_configure_handle(mut b: BackupMicState, handle: u64, sr: u3
     b.sample_rate = valid_sr
     b.last_audio_ns = 0
     b.dec48.reset()
+    b.rs441 = hex_dsp.Resampler441To16.for_rate(valid_sr)
     b.lpf = hex_dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
     b.resamp = hex_dsp.LinearResampler.new(valid_sr, 16_000u32)
 }
@@ -507,6 +509,7 @@ priv fn audio_resample_to_16k(
     mut raw: [f32],
     got: u64,
     mut dec48: hex_dsp.Decimator48To16,
+    mut rs441: hex_dsp.Resampler441To16,
     mut lpf: hex_dsp.BiquadLowpass,
     mut resamp: hex_dsp.LinearResampler,
     mut tmp: [f32],
@@ -516,13 +519,15 @@ priv fn audio_resample_to_16k(
         for i in 0..got { out.push(raw[i]) }
         return
     }
-    if sr != 48_000u32 {
+    if sr != 48_000u32 && sr != 44_100u32 {
         lpf.process_in_place(mut raw[0..got])
     }
     let off: u64 = 0
     while off < got {
         let (cin, nw) = if sr == 48_000u32 {
             dec48.process(raw[off..got], mut tmp)
+        } else if sr == 44_100u32 {
+            rs441.process(raw[off..got], mut tmp)
         } else {
             resamp.process(raw[off..got], mut tmp)
         }
@@ -554,7 +559,7 @@ priv fn audio_backup_drain_stream(
             if sr != 16_000u32 && tmp.len() == 0 { tmp = std.slice.new<f32>(tmp_cap, 0.0) }
             if to_capture {
                 ap.scratch_16k.clear()
-                audio_resample_to_16k(sr, mut raw_in, got, mut ap.backup.dec48, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut ap.scratch_16k)
+                audio_resample_to_16k(sr, mut raw_in, got, mut ap.backup.dec48, mut ap.backup.rs441, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut ap.scratch_16k)
                 if ap.scratch_16k.len() > 0 {
                     got_any = true
                     for s in ap.scratch_16k { ap.captured_16k.push(s) }
@@ -562,7 +567,7 @@ priv fn audio_backup_drain_stream(
                     if rms > latest_rms { latest_rms = rms }
                 }
             } else {
-                audio_resample_to_16k(sr, mut raw_in, got, mut ap.backup.dec48, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut ap.backup.buf_16k)
+                audio_resample_to_16k(sr, mut raw_in, got, mut ap.backup.dec48, mut ap.backup.rs441, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut ap.backup.buf_16k)
                 got_any = true
             }
             if got < 4096 { break }

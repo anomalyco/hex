@@ -331,6 +331,29 @@ priv fn finalize_live_meeting_publication(mut rt: LiveMeetingRuntime, now_ms: u6
 
 // --- Windowed Offline WAV Track Streaming ----------------------------------------------------
 
+/// Resamples one offline WAV track window by window. 48 kHz and 44.1 kHz tracks use
+/// `ClipResampler16k`, which removes the filter delay and flushes the tail, so they stay aligned
+/// with 16 kHz tracks. Other rates have no fixed delay and use `MeetingResampler16k`.
+priv struct MeetingTrackResampler {
+    clip: hex_dsp.ClipResampler16k = hex_dsp.ClipResampler16k.for_rate(0u32)
+    other: MeetingResampler16k = MeetingResampler16k.new()
+}
+
+priv fn MeetingTrackResampler.for_rate(rate: u32) -> MeetingTrackResampler {
+    MeetingTrackResampler { clip: hex_dsp.ClipResampler16k.for_rate(rate) }
+}
+
+priv fn MeetingTrackResampler.push(mut r: MeetingTrackResampler, input: [f32], rate: u32) -> Vec<f32> {
+    if !r.clip.is_active() { return r.other.push(input, rate) }
+    let out: Vec<f32> = []
+    r.clip.push(input, mut out)
+    out
+}
+
+priv fn MeetingTrackResampler.finish(mut r: MeetingTrackResampler, mut out: Vec<f32>) {
+    r.clip.finish(mut out)
+}
+
 pub struct MeetingWavTrackStream {
     priv path: str = ""
     priv hdr: Option<WavHeader> = .None
@@ -338,7 +361,7 @@ pub struct MeetingWavTrackStream {
     priv cursor: u64 = 0
     priv done: bool = true
     priv arrival_us: u64 = 100_000
-    priv resampler: MeetingResampler16k = MeetingResampler16k.new()
+    priv resampler: MeetingTrackResampler = MeetingTrackResampler {}
     priv acc: MeetingTrackAccumulator
     priv chunker: MeetingChunker = MeetingChunker.new()
 }
@@ -354,6 +377,7 @@ pub fn MeetingWavTrackStream.open(source: MeetingSource, file_name: str, wav_pat
             hdr: .Some(hdr),
             source,
             done: false,
+            resampler: MeetingTrackResampler.for_rate(hdr.sample_rate),
             acc,
         })
     }
@@ -379,28 +403,28 @@ pub fn MeetingWavTrackStream.next_chunks(
     } else {
         max_frames
     }
-    if st.cursor < hdr.frames {
-        let raw = wav_read_mono_frames(st.path, hdr, st.cursor, win)?
-        if raw.len() == 0 {
-            st.cursor = hdr.frames
+    let raw: Vec<f32> = if st.cursor < hdr.frames {
+        wav_read_mono_frames(st.path, hdr, st.cursor, win)?
+    } else {
+        []
+    }
+    st.cursor = if raw.len() == 0 { hdr.frames } else { st.cursor + raw.len() }
+    let pcm16 = st.resampler.push(raw.view_of(), hdr.sample_rate)
+    // The flushed tail joins the last window, so the track, envelope and chunker all get it.
+    if st.cursor >= hdr.frames { st.resampler.finish(mut pcm16) }
+    if pcm16.len() > 0 {
+        let start_sample = st.acc.manifest.samples
+        let arr = if st.acc.previous_us is .Some(prev) {
+            prev + (pcm16.len() * 1_000_000) / MEETING_SAMPLE_RATE.to_u64()
         } else {
-            st.cursor += raw.len()
-            let pcm16 = st.resampler.push(raw.view_of(), hdr.sample_rate)
-            if pcm16.len() > 0 {
-                let start_sample = st.acc.manifest.samples
-                let arr = if st.acc.previous_us is .Some(prev) {
-                    prev + (pcm16.len() * 1_000_000) / MEETING_SAMPLE_RATE.to_u64()
-                } else {
-                    st.arrival_us
-                }
-                let _ = st.acc.capture(meeting_dir, arr, pcm16.view_of())
-                env.push(st.source, meeting_samples_to_ms(start_sample), pcm16.view_of(), MEETING_SAMPLE_RATE)
-                let sealed = st.chunker.push(pcm16.view_of())
-                for ch in sealed {
-                    if meeting_speech_chunk(st.source, 0, ch) is .Some(speech) {
-                        out.push(speech)
-                    }
-                }
+            st.arrival_us
+        }
+        let _ = st.acc.capture(meeting_dir, arr, pcm16.view_of())
+        env.push(st.source, meeting_samples_to_ms(start_sample), pcm16.view_of(), MEETING_SAMPLE_RATE)
+        let sealed = st.chunker.push(pcm16.view_of())
+        for ch in sealed {
+            if meeting_speech_chunk(st.source, 0, ch) is .Some(speech) {
+                out.push(speech)
             }
         }
     }

@@ -53,7 +53,8 @@ pub fn c_downmix_mono(interleaved: [f32], channels: u64, mut out: [f32]) -> u64 
     hex_dsp.downmix_to_mono(interleaved, channels, mut out)
 }
 
-/// Opens a streaming 48 kHz -> 16 kHz antialiasing FIR decimator handle.
+/// Opens a streaming 48 kHz -> 16 kHz antialiasing Kaiser-sinc FIR decimator handle.
+/// The filter is causal and delays the signal by 16 output samples (1 ms).
 @export("hex_dsp_decim48_open")
 pub fn c_decim48_open() -> u64 {
     std.hot.box_new_shared<hex_dsp.Decimator48To16>(hex_dsp.Decimator48To16.new())

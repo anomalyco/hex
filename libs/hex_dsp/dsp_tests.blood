@@ -186,10 +186,11 @@ test "dictation segmenter leaves short clips uncut" {
 }
 
 test "decimator 48->16 has exact unit DC gain and 3:1 output count" {
-    let gain = FIR3_CENTER + 2.0 * (FIR3_C1 + FIR3_C2 + FIR3_C3 + FIR3_C4 + FIR3_C5 + FIR3_C6)
+    let dec = Decimator48To16.new()
+    let gain: f32 = 0.0
+    for c in dec.s.table { gain += c }
     assert approx(gain, 1.0, 0.00001)
 
-    let dec = Decimator48To16.new()
     let dc = make_vec_f32(300, 0.75)
     let out = make_vec_f32(100, 0.0)
     let (cin, pout) = provide { Arena } {
@@ -200,8 +201,8 @@ test "decimator 48->16 has exact unit DC gain and 3:1 output count" {
     }
     assert cin == 300
     assert pout == 100
-    // After the 12-sample FIR history fills (4 output samples), steady-state equals 0.75 exactly.
-    assert approx(out[10], 0.75, 0.0001)
+    // After the 96-sample FIR history fills (32 output samples), steady-state equals 0.75 exactly.
+    assert approx(out[32], 0.75, 0.0001)
     assert approx(out[99], 0.75, 0.0001)
 }
 
