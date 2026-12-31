@@ -1,0 +1,145 @@
+/// Cleanup v3 `runtime.json` schema: CRF and punctuation weights plus per-ASR decode thresholds.
+namespace hex.core
+
+@derive(Copy, Eq, Show)
+pub enum CleanupAsr {
+    Qwen3
+    Parakeet
+    Apple
+}
+
+pub fn CleanupAsr.name(asr: CleanupAsr) -> str {
+    match asr {
+        .Qwen3 => "qwen3"
+        .Parakeet => "parakeet"
+        .Apple => "apple"
+    }
+}
+
+@derive(Copy)
+pub struct CleanupDecodeConfig {
+    keep_bias: f64 = 0.2
+    min_span_prob: f64 = 0.5
+    min_punct_edit_prob: f64 = 0.95
+    min_nonseam_punct_edit_prob: f64 = 0.85
+    min_case_edit_prob: f64 = 0.95
+    delete_openers: bool = false
+    use_itn: bool = true
+}
+
+pub struct CleanupConfig {
+    max_seq_len: u64
+    prefix_tokens: bool
+    crf_start: Vec<f64>
+    crf_end: Vec<f64>
+    crf_trans: Vec<f64>       // flattened 15 x 15
+    pair_weight: Vec<f32>     // flattened 9 x 131
+    pair_bias: Vec<f32>       // 9
+    decode_parakeet: CleanupDecodeConfig
+    decode_qwen3: CleanupDecodeConfig
+    decode_apple: CleanupDecodeConfig
+}
+
+priv fn cleanup_decode_for(cfg: CleanupConfig, asr: CleanupAsr) -> CleanupDecodeConfig {
+    match asr {
+        .Parakeet => cfg.decode_parakeet
+        .Qwen3 => cfg.decode_qwen3
+        .Apple => cfg.decode_apple
+    }
+}
+
+/// Any JSON number, including ones that overflow to infinity.
+priv fn cfg_f64_or(obj: std.json.DocNode, key: str, fallback: f64) -> f64 {
+    let .Some(x) = obj.get(key) else { return fallback }
+    if x.as_f64() is .Some(n) { return n }
+    if !x.is_number() { return fallback }
+    std.num.parse_f64_bytes(x.raw_bytes()) ?? fallback
+}
+
+priv fn cfg_bool_or(obj: std.json.DocNode, key: str, fallback: bool) -> bool {
+    let .Some(x) = obj.get(key) else { return fallback }
+    x.as_bool() ?? fallback
+}
+
+priv fn cfg_u64(obj: std.json.DocNode, key: str) -> u64 {
+    let .Some(x) = obj.get(key) else { return 0 }
+    x.as_u64() ?? 0
+}
+
+/// Appends the `want` finite numbers of array `v`.
+priv fn cfg_read_row(v: std.json.DocNode, want: u64, mut out: Vec<f64>) -> bool {
+    if !v.is_array() || v.len() != want { return false }
+    let it = v.elems()
+    while it.next(v) is .Some(x) {
+        let .Some(n) = x.as_f64() else { return false }
+        out.push(n)
+    }
+    true
+}
+
+priv fn cfg_read_mat(v: std.json.DocNode, rows: u64, cols: u64, mut out: Vec<f64>) -> bool {
+    if !v.is_array() || v.len() != rows { return false }
+    let it = v.elems()
+    while it.next(v) is .Some(row) {
+        if !cfg_read_row(row, cols, mut out) { return false }
+    }
+    true
+}
+
+/// Required weights under `group.key`: a `rows x cols` matrix, or a flat vector when `rows == 0`.
+priv fn cfg_weights(obj: std.json.DocNode, group: str, key: str, rows: u64, cols: u64) -> Result<Vec<f64>, str> {
+    let .Some(v) = obj.get(key) else { return .Err("missing ${group}.${key}") }
+    let out: Vec<f64> = Vec.with_capacity(std.num.max(rows, 1) * cols)
+    let ok = if rows == 0 { cfg_read_row(v, cols, mut out) } else { cfg_read_mat(v, rows, cols, mut out) }
+    if ok { .Ok(out) } else { .Err("bad ${group}.${key}") }
+}
+
+priv fn cfg_decode(parent: std.json.DocNode, key: str, base: CleanupDecodeConfig) -> CleanupDecodeConfig {
+    let .Some(v) = parent.get(key) else { return base }
+    CleanupDecodeConfig {
+        keep_bias: cfg_f64_or(v, "keep_bias", base.keep_bias),
+        min_span_prob: cfg_f64_or(v, "min_span_prob", base.min_span_prob),
+        min_punct_edit_prob: cfg_f64_or(v, "min_punct_edit_prob", base.min_punct_edit_prob),
+        min_nonseam_punct_edit_prob: cfg_f64_or(v, "min_nonseam_punct_edit_prob", base.min_nonseam_punct_edit_prob),
+        min_case_edit_prob: cfg_f64_or(v, "min_case_edit_prob", base.min_case_edit_prob),
+        delete_openers: cfg_bool_or(v, "delete_openers", base.delete_openers),
+        use_itn: cfg_bool_or(v, "use_itn", base.use_itn),
+    }
+}
+
+/// Parses and validates Cleanup v3 `runtime.json`.
+pub fn CleanupConfig.from_json(json_text: str) -> Result<CleanupConfig, str> {
+    let doc = std.json.Doc.parse(json_text) catch { std.json.Bad => return .Err("cleanup runtime.json parse error") }
+    let root = doc.root()
+    let max_seq = cfg_u64(root, "max_seq_len")
+    if cfg_u64(root, "schema_version") != 3 || max_seq < 5 || max_seq > 512 {
+        return .Err("cleanup v3 requires schema_version 3 and max_seq_len 5..512")
+    }
+    let .Some(crf) = root.get("action_crf") else { return .Err("missing action_crf") }
+    let crf_start = cfg_weights(crf, "action_crf", "start", 0, 15)?
+    let crf_end = cfg_weights(crf, "action_crf", "end", 0, 15)?
+    let crf_trans = cfg_weights(crf, "action_crf", "trans", 15, 15)?
+    let .Some(pair) = root.get("punct_pair") else { return .Err("missing punct_pair") }
+    let weights = cfg_weights(pair, "punct_pair", "weight", 9, 131)?
+    let bias = cfg_weights(pair, "punct_pair", "bias", 0, 9)?
+
+    let def = cfg_decode(root, "decode", CleanupDecodeConfig {})
+    let cfg = CleanupConfig {
+        max_seq_len: max_seq,
+        prefix_tokens: cfg_bool_or(root, "prefix_tokens", false),
+        crf_start,
+        crf_end,
+        crf_trans,
+        pair_weight: weights.map(|w| w.to_f32()),
+        pair_bias: bias.map(|w| w.to_f32()),
+        decode_parakeet: def,
+        decode_qwen3: def,
+        decode_apple: def,
+    }
+    if root.get("decode_by_asr") is .Some(by_asr) {
+        cfg.decode_parakeet = cfg_decode(by_asr, "parakeet", def)
+        cfg.decode_qwen3 = cfg_decode(by_asr, "qwen3", def)
+        cfg.decode_apple = cfg_decode(by_asr, "apple", def)
+    }
+    .Ok(cfg)
+}

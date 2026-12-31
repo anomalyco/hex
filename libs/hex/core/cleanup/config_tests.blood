@@ -1,0 +1,74 @@
+/// Tests for `CleanupConfig.from_json`: valid `runtime.json` input, per-ASR overrides,
+/// and malformed or out-of-range documents.
+namespace hex.core
+
+priv fn cfg_test_row(n: u64, v: str) -> str {
+    let cells: Vec<str> = Vec.filled(n, v.clone())
+    "[${std.text.join(cells, ",")}]"
+}
+
+priv fn cfg_test_doc(extra: str) -> str {
+    let row = cfg_test_row(15, "0.5")
+    let trans = cfg_test_row(15, row)
+    let weight = cfg_test_row(9, cfg_test_row(131, "-0.25"))
+    let bias = cfg_test_row(9, "2")
+    let doc = r#"{"schema_version":3,"max_seq_len":256,"prefix_tokens":true,"#
+    doc.push("\"action_crf\":{\"start\":${row},\"end\":${row},\"trans\":${trans}},")
+    doc.push("\"punct_pair\":{\"weight\":${weight},\"bias\":${bias}}${extra}}")
+    doc
+}
+
+priv fn cfg_test_err(doc: str) -> str {
+    match CleanupConfig.from_json(doc) {
+        .Ok(_) => "ok"
+        .Err(e) => e
+    }
+}
+
+test "cleanup config reads weights and layers per-ASR overrides over shared defaults" {
+    let doc = cfg_test_doc(r#","decode":{"keep_bias":0.4,"use_itn":false},"decode_by_asr":{"apple":{"keep_bias":0.1,"delete_openers":true,"min_span_prob":"x"}}"#)
+    let .Ok(cfg) = CleanupConfig.from_json(doc) else {
+        assert false
+        return
+    }
+    assert cfg.max_seq_len == 256 && cfg.prefix_tokens
+    assert cfg.crf_start.len() == 15 && cfg.crf_end[14] == 0.5 && cfg.crf_trans.len() == 225
+    assert cfg.pair_weight.len() == 9 * 131 && cfg.pair_weight[1178] == -0.25f32
+    assert cfg.pair_bias.len() == 9 && cfg.pair_bias[8] == 2.0f32
+    let qwen = cleanup_decode_for(cfg, .Qwen3)
+    assert qwen.keep_bias == 0.4 && !qwen.use_itn && !qwen.delete_openers
+    let apple = cleanup_decode_for(cfg, .Apple)
+    assert apple.keep_bias == 0.1 && !apple.use_itn && apple.delete_openers && apple.min_span_prob == 0.5
+    assert cleanup_decode_for(cfg, .Parakeet).min_punct_edit_prob == 0.95
+}
+
+test "cleanup config rejects malformed documents" {
+    let doc = cfg_test_doc("")
+    assert cfg_test_err(doc) == "ok"
+    assert cfg_test_err("  ${doc}\n") == "ok"
+    for bad in ["", "{", "nope", r#"{"a":1,}"#] {
+        assert cfg_test_err(bad) == "cleanup runtime.json parse error"
+    }
+    assert cfg_test_err("${doc}{}") == "cleanup runtime.json parse error"
+}
+
+test "cleanup config rejects out-of-range headers and missing or misshapen weights" {
+    let doc = cfg_test_doc("")
+    let header = "cleanup v3 requires schema_version 3 and max_seq_len 5..512"
+    assert cfg_test_err("[]") == header
+    assert cfg_test_err(doc.replace(":3,", ":2,")) == header
+    assert cfg_test_err(doc.replace(":256,", ":4,")) == header
+    assert cfg_test_err(doc.replace(":256,", ":513,")) == header
+    assert cfg_test_err(doc.replace(":256,", ":256.5,")) == header
+    assert cfg_test_err(doc.replace(":256,", ":5,")) == "ok"
+    assert cfg_test_err(doc.replace(":256,", ":512,")) == "ok"
+    assert cfg_test_err(doc.replace("action_crf", "crf")) == "missing action_crf"
+    assert cfg_test_err(doc.replace("punct_pair", "pair")) == "missing punct_pair"
+    assert cfg_test_err(doc.replace("\"end\"", "\"stop\"")) == "missing action_crf.end"
+    assert cfg_test_err(doc.replace("\"weight\"", "\"w\"")) == "missing punct_pair.weight"
+    assert cfg_test_err(doc.replace("[0.5,", "[")) == "bad action_crf.start"
+    assert cfg_test_err(doc.replace("[0.5,", "[1e999,")) == "bad action_crf.start"
+    assert cfg_test_err(doc.replace("-0.25", "null")) == "bad punct_pair.weight"
+    assert cfg_test_err(doc.replace("[2,", "[2,2,")) == "bad punct_pair.bias"
+    assert cfg_test_err(cfg_test_doc(r#","action_crf":{}"#)) == "missing action_crf.start"
+}

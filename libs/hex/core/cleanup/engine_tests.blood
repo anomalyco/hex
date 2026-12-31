@@ -1,0 +1,187 @@
+/// Tests for the shared Cleanup v3 lexicon, wide integers, edit distance, and CRF gating.
+namespace hex.core
+
+test "cleanup lexicon tables agree with each other" {
+    for i in 0..ONES.len() { assert cardinal_word(ONES[i]) == .Some(i) }
+    for i in 0..TENS.len() { assert cardinal_word(TENS[i]) == .Some(20 + 10 * i) }
+    assert itn_ordinal("nineteenth") == .Some(19)
+    assert itn_ordinal("twentieth") == .Some(20)
+    assert itn_ordinal("ninetieth") == .Some(90)
+    assert is_number_word("billion") && !is_number_word("oh") && !is_number_word("first")
+    assert is_web_tld("sh") && !is_email_tld("sh")
+    assert is_email_tld("info") && !is_web_tld("info")
+    assert !in_table("|com|org|", "com|org") && !in_table("|com|org|", "co") && !in_table("|com|org|", "")
+    assert cpost_is_blocked_local("rs") && cpost_is_blocked_local("pdf") && !cpost_is_blocked_local("smith")
+    assert cpost_is_prose_stem("ten") && !cpost_is_prose_stem("zero") && !cpost_is_prose_stem("eleven")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lexicon_scan_budget(s: str) -> u64 {
+    let (a, b) = next_word(s, 0)
+    let core = trim_to_alnum(s[a..b])
+    (if in_table(COMMON_TLDS, core) { 1 } else { 0 }) + (cardinal_word("seventeen") ?? 0)
+}
+
+test "cleanup lexicon scans without allocating" {
+    assert lexicon_scan_budget("  (com), next") == 18
+}
+
+test "cleanup 128-bit integers round-trip at the limits" {
+    let samples = [
+        "0", "18446744073709551615", "18446744073709551616", "10000000000000000000",
+        "99999999999999999999999999999999999999", "100000000000000000000000000000000000000",
+        "340282366920938463463374607431768211455",
+    ]
+    for s in samples {
+        let .Some(v) = itn_parse_u128(s) else {
+            assert false
+            return
+        }
+        assert u128_str(v) == s
+    }
+    assert itn_parse_u128("340282366920938463463374607431768211456").is_none()
+    assert itn_check(.Number, "100000000000000000000 dollars", "$$100,000,000,000,000,000,000")
+}
+
+test "cleanup one-edit check matches single insertions, deletions, and substitutions" {
+    assert cpost_one_edit("morals", "morales")
+    assert cpost_one_edit("morales", "morals")
+    assert cpost_one_edit("smith", "smyth")
+    assert cpost_one_edit("muller", "m\u{fc}ller")
+    assert cpost_one_edit("lope", "lop\u{e9}")
+    assert !cpost_one_edit("smith", "smith")
+    assert !cpost_one_edit("smith", "simth")
+    assert !cpost_one_edit("smith", "smi")
+}
+
+test "cleanup CRF gate agrees on both sides of the posterior" {
+    let zeros: Vec<f64> = Vec.filled(225, 0.0)
+    let ends = zeros.view_of()[..15]
+    let emit: Vec<f32> = Vec.filled(30, 0.0f32)
+    emit[3] = 4.0f32
+    emit[15] = 6.0f32
+    let open = crf_gated_15(ends, ends, zeros, 0.0, false, 0.0, emit, 2)
+    assert open[0] == 3 && open[1] == 0
+    assert crf_gated_15(ends, ends, zeros, 0.0, false, 1.5, emit, 2)[0] == 0
+    // Bracket the posterior tightly enough to need the exact sum.
+    let lo = 0.0
+    let hi = 1.0
+    for _ in 0..50 {
+        let mid = (lo + hi) / 2.0
+        if crf_gated_15(ends, ends, zeros, 0.0, false, mid, emit, 2)[0] == 3 { lo = mid } else { hi = mid }
+    }
+    assert lo > 0.5 && lo < 1.0
+    assert crf_gated_15(ends, ends, zeros, 0.0, false, lo - 0.01, emit, 2)[0] == 3
+    assert crf_gated_15(ends, ends, zeros, 0.0, false, hi + 0.01, emit, 2)[0] == 0
+    // Non-finite emissions fall back to keeping every word.
+    emit[15] = std.f32.from_bits(0x7fc0_0000)
+    emit[18] = std.f32.from_bits(0x7fc0_0000)
+    let odd = crf_gated_15(ends, ends, zeros, 0.0, false, 0.5, emit, 2)
+    assert odd[0] == 0 && odd[1] == 0
+}
+
+test "cleanup CRF gate falls back to exact fold on large transition-emission cancellation" {
+    // Large transitions (+800000) round the sequential log-sum-exp before opposite emissions
+    // (-800000) cancel alpha back near zero. Base sequential fold posterior for word 0 is
+    // 0.4036376289425..., so floor 0.403637628 must keep the deletion (state 1).
+    let n: u64 = 32
+    let start: [f64; 15] = [0.0; 15]
+    start[0] = -0.28
+    start[1] = 0.38
+    let end_w: [f64; 15] = [-100.0; 15]
+    end_w[0] = 0.0
+    let trans: [f64; 225] = [799900.0; 225]
+    for j in 1..15u64 {
+        let pred = CRF_PREV[j].trailing_zeros()
+        trans[pred * 15 + j] = 800000.0
+    }
+    for i in 0..15u64 { trans[i * 15] = 799976.4 }
+    trans[0] = 799999.57
+    trans[15] = 799998.95
+
+    let emit_f32: Vec<f32> = Vec.filled(n * 15, -800000.0f32)
+    for j in 0..15 { emit_f32[j] = 0.0f32 }
+    let emit_f64: Vec<f64> = Vec.with_capacity(n * 15)
+    for x in emit_f32 { emit_f64.push(x.to_f64()) }
+
+    let floor = 0.403637628
+    let m = crf_model(start, end_w, trans, 0.0)
+    assert m.force == 0
+    let probe = crf_viterbi(m, emit_f64, n)
+    assert probe[0] == 1
+    for t in 1..n { assert probe[t] == 0 }
+    // The approximate pass must refuse to decide and leave `probe` untouched.
+    assert !crf_gate(m, emit_f64, 0, floor, false, mut probe)
+    assert probe[0] == 1
+    assert crf_gate(m, emit_f64, 0, floor, true, mut probe)
+    assert probe[0] == 1
+
+    let kept_del = crf_gated_15(start, end_w, trans, 0.0, true, floor, emit_f32, n)
+    assert kept_del[0] == 1
+    for t in 1..n { assert kept_del[t] == 0 }
+    let restored = crf_gated_15(start, end_w, trans, 0.0, true, 0.40363763, emit_f32, n)
+    assert restored[0] == 0
+
+    // Backward-pass cancellation: large end weights offset by the final emission must also
+    // widen the fallback bound rather than trusting a small alpha/z scale.
+    let b_end: [f64; 15] = [799900.0; 15]
+    b_end[0] = 800000.0
+    let b_trans: [f64; 225] = [0.0; 225]
+    let b_emit_f32: Vec<f32> = Vec.filled(4 * 15, 0.0f32)
+    b_emit_f32[1] = 2.0f32
+    for j in 0..15 { b_emit_f32[3 * 15 + j] = -800000.0f32 }
+    let b_emit_f64: Vec<f64> = Vec.with_capacity(4 * 15)
+    for x in b_emit_f32 { b_emit_f64.push(x.to_f64()) }
+    let bm = crf_model([0.0; 15], b_end, b_trans, 0.0)
+    let lo = 0.0
+    let hi = 1.0
+    for _ in 0..50 {
+        let mid = (lo + hi) / 2.0
+        let bp = crf_viterbi(bm, b_emit_f64, 4)
+        let _ = crf_gate(bm, b_emit_f64, 0, mid, true, mut bp)
+        if bp[0] != 0 { lo = mid } else { hi = mid }
+    }
+    let bp_probe = crf_viterbi(bm, b_emit_f64, 4)
+    assert !crf_gate(bm, b_emit_f64, 0, lo + 1.0e-6, false, mut bp_probe)
+    assert crf_gated_15([0.0; 15], b_end, b_trans, 0.0, true, lo, b_emit_f32, 4)[0] != 0
+    assert crf_gated_15([0.0; 15], b_end, b_trans, 0.0, true, hi, b_emit_f32, 4)[0] == 0
+}
+
+test "cleanup v3 keeps surface lock from a single-atom ITN span" {
+    let atoms = CleanupAtoms.split("twenty-one?")
+    let logits = CleanupLogits {
+        n_words: 1,
+        action: Vec.filled(15, 0.0f32),
+        left: Vec.filled(64, 0.0f32),
+        right: Vec.filled(64, 0.0f32),
+        casing: Vec.filled(4, 0.0f32),
+        span: Vec.filled(11, 0.0f32),
+    }
+    logits.action[0] = 20.0f32
+    logits.span[1] = 20.0f32
+    let cfg = CleanupConfig {
+        max_seq_len: 128,
+        prefix_tokens: false,
+        crf_start: Vec.filled(15, 0.0),
+        crf_end: Vec.filled(15, 0.0),
+        crf_trans: Vec.filled(225, 0.0),
+        pair_weight: Vec.filled(9 * 131, 0.0f32),
+        pair_bias: [0.0f32, 0.0, 0.0, 20.0, 0.0, 0.0, 0.0, 0.0, 0.0].to_vec(),
+        decode_parakeet: CleanupDecodeConfig {},
+        decode_qwen3: CleanupDecodeConfig {},
+        decode_apple: CleanupDecodeConfig {},
+    }
+    assert cleanup_v3_decode(atoms, logits, cfg, .Apple) == .Ok("21?")
+}
+
+test "cleanup ITN grouped integer check rejects non-ASCII bytes without slicing mid-scalar" {
+    assert !itn_is_integer("1,\u{e9}\u{e9}")
+    assert !itn_is_decimal("1,\u{e9}\u{e9}.5")
+    assert itn_is_integer("1,234")
+    assert itn_is_decimal("1,234.5")
+    assert !itn_is_integer("1,23") && !itn_is_integer("1,2345")
+    assert itn_format_with_punctuation(.Number, ["1,\u{e9}\u{e9}"]) == .None
+    assert itn_format_with_punctuation(.Number, ["1,\u{e9}\u{e9}.5"]) == .None
+    assert itn_format_with_punctuation(.Number, ["1,234"]) == .Some("1,234")
+    assert itn_format_with_punctuation(.Number, ["1,234", "percent"]) == .Some("1234%")
+}

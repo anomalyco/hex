@@ -1,0 +1,197 @@
+/// Shared character classes, word tables, and scanning helpers for the Cleanup v3 text engine.
+namespace hex.core
+
+// Character classes.
+
+priv fn is_terminal(c: u32) -> bool { c is '.' | '?' | '!' }
+
+/// Clause punctuation: `, . ? ! ; :`.
+priv fn is_punct(c: u32) -> bool { c is ',' | '.' | '?' | '!' | ';' | ':' }
+
+priv fn is_dash(c: u32) -> bool { c is 0x2014 | 0x2013 }
+
+/// Opening brackets and quotes.
+priv fn is_opener(c: u32) -> bool { c is '(' | '[' | '{' | '"' | '\'' | 0x201c | 0x2018 }
+
+/// Closing brackets and quotes.
+priv fn is_closer(c: u32) -> bool { c is ')' | ']' | '}' | '"' | '\'' | 0x201d | 0x2019 }
+
+priv fn is_trail(c: u32) -> bool { is_punct(c) || is_closer(c) }
+
+@inline
+priv fn is_alnum(c: u32) -> bool { bpe_is_letter(c) || bpe_is_number(c) }
+
+/// Unicode White_Space, the same set `std.text.is_whitespace` accepts.
+priv fn is_space(c: u32) -> bool { hw_is_space(c) }
+
+/// True for CJK ideographs and full-width punctuation scalars (exact match to `atoms.rs:cjk`).
+@inline
+priv fn is_cjk(c: u32) -> bool {
+    c >= 0x3000 && ((c >= 0x3400 && c <= 0x4dbf)
+        || (c >= 0x4e00 && c <= 0x9fff)
+        || (c >= 0xf900 && c <= 0xfaff)
+        || (c >= 0x20000 && c <= 0x323af)
+        || c <= 0x303f
+        || (c >= 0xff01 && c <= 0xff60)
+        || (c >= 0xffe0 && c <= 0xffee))
+}
+
+// Scanning.
+
+/// Offset of the first scalar at or after `from` that fails `pred`.
+@inline(always)
+priv fn skip_chars(s: str, from: u64, pred: u32 -> bool) -> u64 {
+    let b: [u8] = s
+    let i = from
+    while i < b.len() {
+        let c = b[i].to_u32()
+        let len: u64 = 1
+        if c >= 0x80 {
+            let d = std.text.decode_char(s, i)
+            let wide: u32 = d.c
+            c = wide
+            len = d.len
+        }
+        if !pred(c) { break }
+        i += len
+    }
+    i
+}
+
+/// Start of the run of scalars passing `pred` that ends at `to`, not going below `floor`.
+@inline(always)
+priv fn rskip_chars(s: str, floor: u64, to: u64, pred: u32 -> bool) -> u64 {
+    let i = to
+    while i > floor {
+        let prev = std.text.char_start_before(s, i)
+        if !pred(std.text.scalar_at(s, prev)) { break }
+        i = prev
+    }
+    i
+}
+
+/// The scalar ending at `to`, or 0 when `to == 0`.
+priv fn char_before(s: str, to: u64) -> u32 {
+    if to == 0 { 0 } else { std.text.scalar_at(s, std.text.char_start_before(s, to)) }
+}
+
+/// Bounds of the first word at or after `at`, split on Unicode whitespace.
+priv fn next_word(s: str, at: u64) -> (u64, u64) {
+    let start = skip_chars(s, at, is_space)
+    (start, skip_chars(s, start, |c| !is_space(c)))
+}
+
+/// `s` without leading and trailing scalars that are neither letters nor digits.
+priv fn trim_to_alnum(s: str) -> view str {
+    let b: [u8] = s
+    let n = b.len()
+    if n > 0 && std.text.is_ascii_alnum(b[0]) && std.text.is_ascii_alnum(b[n - 1]) { return s }
+    let start = skip_chars(s, 0, |c| !is_alnum(c))
+    s[start..rskip_chars(s, start, n, |c| !is_alnum(c))]
+}
+
+/// `s` with its first scalar uppercased.
+priv fn capitalize(s: str) -> str {
+    let n = std.text.scalar_len(s.byte(0))
+    std.text.concat(std.text.upper(s[..n]), s[n..])
+}
+
+/// Offset of the first `c` in `s`, or `s.len()`.
+priv fn index_of_byte(s: str, c: u8) -> u64 { std.text.find_byte_in(s, 0, s.len(), c) }
+
+priv fn has_byte(s: str, c: u8) -> bool { index_of_byte(s, c) < s.len() }
+
+priv fn has_dash(s: str) -> bool { skip_chars(s, 0, |c| !is_dash(c)) < s.len() }
+
+// Digits.
+
+priv fn is_digits(s: str) -> bool {
+    s.len() > 0 && s.skip_bytes(0, std.text.is_ascii_digit) == s.len()
+}
+
+priv fn is_single_digit(s: str) -> bool { s.len() == 1 && std.text.is_ascii_digit(s.byte(0)) }
+
+priv fn digit_at(s: str, i: u64) -> u64 { (s.byte(i) - '0').to_u64() }
+
+/// Value of one to four ASCII digits.
+priv fn parse_small(s: str) -> Option<u64> {
+    if s.len() > 4 || !is_digits(s) { return .None }
+    let acc: u64 = 0
+    for i in 0..s.len() { acc = acc * 10 + digit_at(s, i) }
+    .Some(acc)
+}
+
+// Word tables written as `"|a|b|c|"`.
+
+/// Byte offset of `w` inside a `"|a|b|c|"` table, or `table.len()` when absent.
+priv fn table_find(table: str, w: str) -> u64 {
+    let t: [u8] = table
+    let k: [u8] = w
+    let n = t.len()
+    let m = k.len()
+    if m == 0 || m + 2 > n { return n }
+    let i: u64 = 1
+    while i + m < n {
+        if t[i] == k[0] && t[i - 1] == '|' && t[i + m] == '|' && table.matches_at(i, w) {
+            return if has_byte(w, '|') { n } else { i }
+        }
+        i += 1
+    }
+    n
+}
+
+priv fn in_table(table: str, w: str) -> bool { table_find(table, w) < table.len() }
+
+priv fn index_in(list: [str], w: str) -> Option<u64> {
+    for i in 0..list.len() {
+        if list[i] == w { return .Some(i) }
+    }
+    .None
+}
+
+// Number words.
+
+priv const ONES: [str; 20] = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+]
+priv const TENS: [str; 8] = [
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+]
+priv const SCALES: [str; 3] = ["thousand", "million", "billion"]
+priv const ORDINALS: [str; 27] = [
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+    "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
+    "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth",
+    "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth",
+]
+
+/// Cardinal 0..99 spelled by one word, excluding `oh`.
+priv fn cardinal_word(w: str) -> Option<u64> {
+    if w.len() < 3 || w.len() > 9 { return .None }
+    if index_in(ONES, w) is .Some(i) { return .Some(i) }
+    .Some(20 + 10 * index_in(TENS, w)?)
+}
+
+/// Any English cardinal word, including `hundred` and the scales.
+priv fn is_number_word(w: str) -> bool {
+    cardinal_word(w).is_some() || w == "hundred" || index_in(SCALES, w).is_some()
+}
+
+priv fn is_minus_word(w: str) -> bool { w is "minus" | "negative" }
+
+priv fn is_meridiem(w: str) -> bool { w is "am" | "pm" | "a.m" | "p.m" }
+
+priv fn is_oclock(w: str) -> bool { w is "o'clock" | "o\u{2019}clock" }
+
+priv fn is_clock_anchor(w: str) -> bool { w is "hours" | "local" | "utc" | "gmt" }
+
+// Top-level domains.
+
+priv const COMMON_TLDS: str = "|com|org|net|io|dev|ai|co|app|edu|gov|ly|gg|xyz|me|uk|ca|de|fr|jp|"
+
+priv fn is_web_tld(w: str) -> bool { in_table(COMMON_TLDS, w) || w is "sh" | "so" | "to" }
+
+priv fn is_email_tld(w: str) -> bool {
+    in_table(COMMON_TLDS, w) || in_table("|us|au|eu|nl|ch|se|nz|in|br|es|it|info|biz|", w)
+}
