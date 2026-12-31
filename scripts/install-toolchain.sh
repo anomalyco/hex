@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Download, SHA-256-verify, and unpack the Blood Hex toolchain
 # (macOS arm64, Linux x86_64, Linux arm64, Windows x86_64):
-#   - pinned Blood 0.0.26 compiler + bundled std-store from public anomalyco/blood (v0.0.26)
+#   - pinned Blood 0.0.28 compiler + bundled std-store from public anomalyco/blood (v0.0.28)
 #   - pinned upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} from public anomalyco/blood
-#     (c816a996a088017dea12f3ccbfe1c4534d9037bd), verified against pinned SHA-256 tree digests
+#     (c3b7430d145ebedb7248e0b92a86780d14c8c211), verified against pinned SHA-256 tree digests
 #     (no GH_TOKEN required)
 #   - (on macOS arm64 and Windows x86_64) pinned transcribe.cpp sidecar static libs, downloaded
 #     and SHA-256-verified from BLOOD_HEX_TOOLCHAIN_URL or BLOOD_HEX_TOOLCHAIN_REPO
@@ -12,7 +12,7 @@
 #     VULKAN_SDK and cmake are available (skip with BLOOD_HEX_SKIP_TRANSCRIBE=1)
 #   - (on Linux) pinned wgpu-native v29.0.1.1 headers + lib from gfx-rs/wgpu-native (skip with
 #     BLOOD_HEX_SKIP_WGPU=1) into .toolchain/wgpu-native-v29.0.1.1/
-# into .toolchain/live-c816a996a/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
+# into .toolchain/live-c3b7430d1/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
 # The `release` auto-updater package is vendored directly in vendor/release/.
 #
 # Usage:
@@ -20,15 +20,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BLOOD_VER="0.0.26"
-REV="c816a996a"
+BLOOD_VER="0.0.28"
+REV="c3b7430d1"
 BLOOD_REPO="anomalyco/blood"
 BLOOD_GIT_URL="${BLOOD_GIT_URL:-https://github.com/${BLOOD_REPO}.git}"
 BLOOD_TAG="v${BLOOD_VER}"
 
 # Pinned public anomalyco/blood commit + deterministic SHA-256 tree digests.
-BLOOD_PKG_COMMIT="c816a996a088017dea12f3ccbfe1c4534d9037bd"
-PKG_TREE_SHA256="256700abbfd921135880fc5234a5e5e35f2dee117c054addaaf0310c84d0ec27"
+BLOOD_PKG_COMMIT="c3b7430d145ebedb7248e0b92a86780d14c8c211"
+PKG_TREE_SHA256="1004814e753203bdeeb361ab4690c6cddc5efb3bf5113372dfdafad3b815afd7"
 IMAGE_TREE_SHA256="0d83675981d46edb7e17a044a049739e587a789d70c78e747b2deac888c7854c"
 
 # Prebuilt transcribe.cpp tarball source (defaults to the public anomalyco/transcribe.cpp release).
@@ -84,19 +84,19 @@ COMPILER_SYSROOT_REL="std-store/sysroot.k2"
 case "${HOST_OS}/${HOST_ARCH}" in
   Darwin/arm64)
     PLATFORM="macos-arm64"
-    EXPECTED_SHA256="d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
+    EXPECTED_SHA256="67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
     WGPU_ZIP_NAME=""
     WGPU_SHA256=""
     ;;
   Linux/x86_64)
     PLATFORM="linux-x86_64"
-    EXPECTED_SHA256="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+    EXPECTED_SHA256="6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
     WGPU_ZIP_NAME="wgpu-linux-x86_64-release.zip"
     WGPU_SHA256="95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
     ;;
   Linux/aarch64|Linux/arm64)
     PLATFORM="linux-arm64"
-    EXPECTED_SHA256="5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870"
+    EXPECTED_SHA256="657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce"
     WGPU_ZIP_NAME="wgpu-linux-aarch64-release.zip"
     WGPU_SHA256="015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a"
     ;;
@@ -108,7 +108,7 @@ case "${HOST_OS}/${HOST_ARCH}" in
     COMPILER_DIR="$DEST/blood"
     COMPILER_BIN_REL="bin/blood.exe"
     COMPILER_SYSROOT_REL="share/blood/std-store/sysroot.k2"
-    EXPECTED_SHA256="99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb"
+    EXPECTED_SHA256="096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
     WGPU_ZIP_NAME=""
     WGPU_SHA256=""
     ;;
@@ -543,7 +543,7 @@ if [[ ! -x "$COMPILER_DIR.new/$COMPILER_BIN_REL" || ! -s "$COMPILER_DIR.new/$COM
   exit 1
 fi
 if [[ "$PLATFORM" != "windows-x86_64" ]]; then
-  # Blood 0.0.26 rejects group/other-writable compiler dirs when opening bundled share/ (e.g. umask 0002).
+  # Blood 0.0.28 rejects group/other-writable compiler dirs when opening bundled share/ (e.g. umask 0002).
   chmod go-w "$COMPILER_DIR.new"
   chmod +x "$COMPILER_DIR.new/$COMPILER_BIN_REL"
 fi

@@ -3,7 +3,7 @@
 Package {
     name: "annotate_evals"
     entry: "annotate_evals.main"
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     caps: [.Fs, .Stdio, .Clock, .Env, .Process]
     test_caps: [.Fs, .Stdio, .Clock, .Env, .Process]
     deps: [

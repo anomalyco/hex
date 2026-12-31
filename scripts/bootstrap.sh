@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Bootstrap Blood Hex (Blood 0.0.26; macOS, Linux, Windows Git Bash):
-#   1. Links pinned Blood 0.0.26 compiler into .toolchain/blood-0.0.26 (or writes .path on Windows
+# Bootstrap Blood Hex (Blood 0.0.28; macOS, Linux, Windows Git Bash):
+#   1. Links pinned Blood 0.0.28 compiler into .toolchain/blood-0.0.28 (or writes .path on Windows
 #      so blood.exe stays beside its bundled ../share/blood/std-store/sysroot.k2)
-#   2. Removes any legacy ./std directory (0.0.26 ships bundled std-store beside the compiler binary)
-#   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (c816a996a0, post-v0.0.26; ui/* sub-packages live under pkg/ui)
+#   2. Removes any legacy ./std directory (0.0.28 ships bundled std-store beside the compiler binary)
+#   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (c3b7430d14, v0.0.28; ui/* sub-packages live under pkg/ui)
 #   4. Checks libs/hex_host/vendor/transcribe is present and stamped (owned by install-toolchain.sh / build-transcribe.sh)
 #   5. On macOS, verifies a persistent code-signing identity for TCC-safe .app rebuilds
 set -euo pipefail
@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 source "$ROOT/scripts/lib.sh"
-BLOOD_PKG_REF="${BLOOD_PKG_REF:-c816a996a0}"
+BLOOD_PKG_REF="${BLOOD_PKG_REF:-c3b7430d14}"
 LIVE_TC_DIR="$ROOT/.toolchain/live-${BLOOD_PKG_REF:0:9}"
 
 BLOOD_SRC="${BLOOD_REPO:-$ROOT/../blood}"
@@ -24,7 +24,7 @@ has_bundled_std_store() {
   [ -s "$bin_dir/../share/blood/std-store/sysroot.k2" ] || [ -s "$bin_dir/std-store/sysroot.k2" ]
 }
 
-# 1. Compiler (Blood 0.0.26; must keep sibling bundled std-store reachable)
+# 1. Compiler (Blood 0.0.28; must keep sibling bundled std-store reachable)
 BLOOD_LINK="$ROOT/.toolchain/blood-${BLOOD_VER}"
 BLOOD_PTR="$ROOT/.toolchain/blood-${BLOOD_VER}.path"
 if hex_is_windows; then
@@ -94,7 +94,7 @@ else
 fi
 
 
-# 2. Drop legacy ./std checkout (Blood 0.0.26 reads its bundled std-store)
+# 2. Drop legacy ./std checkout (Blood 0.0.28 reads its bundled std-store)
 rm -rf "$ROOT/std"
 
 # 3. Upstream pkg/* (never forked or committed in this repo)
