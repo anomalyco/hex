@@ -481,7 +481,7 @@ test "local API batch stops after immediate quit and rejects start during deferr
 }
 
 priv fn lapi_new_live_app(mut db: bsqlite.Database, home: str) -> LiveRuntime
-    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
     let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
@@ -510,9 +510,9 @@ priv fn lapi_read_auth(discovery_path: str) -> str needs { std.sys.Fs } fails { 
 
 /// Non-destructively waits until the host local API has queued one pending request (keeps
 /// request ordering deterministic on both macOS's serial queue and Linux's per-request threads).
-priv fn lapi_wait_queued() -> bool needs { hex_net.LocalApi, hex_host.AsrHost } {
+priv fn lapi_wait_queued() -> bool needs { hex.net.LocalApi, hex.host.AsrHost } {
     for _ in 0..1000u64 {
-        if hex_net.LocalApi.peek() is .Some { return true }
+        if hex.net.LocalApi.peek() is .Some { return true }
         host_sleep_ms(2)
     }
     false
@@ -525,7 +525,7 @@ priv fn lapi_pump_until_done(
     mut events: Vec<Event>,
     tok: u64,
 ) -> (u64, str)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex.host.StatusHost }
 {
     for _ in 0..1000u64 {
         // Call unconditionally so tests verify step_live_local_api itself stops once !app.running.
@@ -540,7 +540,7 @@ priv fn lapi_pump_until_done(
 }
 
 test "step_live_local_api defers Stop + Quit through actual paste and clipboard restore" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-lapi-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -634,7 +634,7 @@ test "step_live_local_api defers Stop + Quit through actual paste and clipboard 
 }
 
 test "drain_asr_events_with drops stale OfflineFinal and holds Stop + Quit until restore" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-lapi-asr-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -692,7 +692,7 @@ test "drain_asr_events_with drops stale OfflineFinal and holds Stop + Quit until
 }
 
 test "step_live_local_api stops after idle Quit and never acknowledges queued Start" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-lapi-idle-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -746,7 +746,7 @@ test "step_live_local_api stops after idle Quit and never acknowledges queued St
 }
 
 test "eval_live_ctl_raw frames free-form get, diff, and shader-status separately from errors" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ctl-frame-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

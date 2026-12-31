@@ -135,7 +135,7 @@ priv fn key_targets(snap: SettingsSnap) -> [Spring; 10] {
 pub fn CompanionAnim.key_travel(a: CompanionAnim, mask: u32) -> f32 {
     let p: f32 = 0.0
     for i in 0..10u64 {
-        if (mask & (1u32 << i.to_u32())) != 0 { p = hex_dsp.f32_max(p, a.keys[i].x) }
+        if (mask & (1u32 << i.to_u32())) != 0 { p = hex.dsp.f32_max(p, a.keys[i].x) }
     }
     p
 }
@@ -216,7 +216,7 @@ pub fn HistoryUiState.step_anim(mut st: HistoryUiState, dt_s: f32, snap: Setting
         let _ = step_gallery(mut st, pm, 1.0)
         return guide
     }
-    let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let dt = hex.dsp.f32_clamp(dt_s, 0.0, 0.05)
     let live = step_gallery(mut st, pm, dt) || guide
     let a = st.anim
     if a.cleanup.step(goal.cleanup.x, DS_ANIM_SWITCH_OMEGA, dt) { live = true }

@@ -352,7 +352,7 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
     assert cs.confirm_trash_path.is_empty()
 
     // Runtime request helper: confirm-off stages 9 s Undo immediately; confirm-on requires 2 steps.
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-capv-confirm-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -427,7 +427,7 @@ priv fn capvt_settings() -> HistoryUiState {
 }
 
 priv fn capvt_scroll_to(mut st: HistoryUiState, y: f32) {
-    st.page_scroll = hex_dsp.f32_max(y - (capv_settings_base_y + 20.0), 0.0)
+    st.page_scroll = hex.dsp.f32_max(y - (capv_settings_base_y + 20.0), 0.0)
 }
 
 priv fn capvt_open(mut st: HistoryUiState, kind: CsvPopupKind) {

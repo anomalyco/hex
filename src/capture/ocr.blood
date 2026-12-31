@@ -1,6 +1,6 @@
 /// Async screenshot OCR coordinator, concise floating toast copy, pasteboard `changeCount`
 /// conflict guard with 30 s retry recovery, and lock-aware prewarm (Hex #4315, #4781).
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv const OCR_WARM_TIMEOUT_MS: u64 = 10_000
@@ -147,11 +147,11 @@ priv struct OcrIo {
     toasts: Vec<(u64, str)> = []
 }
 
-priv fn ocr_io_change_count(io: OcrIo) -> i64 needs { hex_host.PasteHost } {
+priv fn ocr_io_change_count(io: OcrIo) -> i64 needs { hex.host.PasteHost } {
     if io.in_memory { io.change_count } else { host_paste_change_count() }
 }
 
-priv fn ocr_io_copy_user(mut io: OcrIo, text: str) -> bool needs { hex_host.PasteHost } {
+priv fn ocr_io_copy_user(mut io: OcrIo, text: str) -> bool needs { hex.host.PasteHost } {
     if !io.in_memory { return host_paste_copy_user(text) }
     if !io.copy_ok { return false }
     io.clipboard_text = text.clone()
@@ -159,7 +159,7 @@ priv fn ocr_io_copy_user(mut io: OcrIo, text: str) -> bool needs { hex_host.Past
     true
 }
 
-priv fn ocr_io_set_capsule(mut io: OcrIo, kind: u64, title: str) needs { hex_host.StatusHost } {
+priv fn ocr_io_set_capsule(mut io: OcrIo, kind: u64, title: str) needs { hex.host.StatusHost } {
     if io.in_memory {
         io.toasts.push((kind, title.clone()))
     } else {
@@ -167,7 +167,7 @@ priv fn ocr_io_set_capsule(mut io: OcrIo, kind: u64, title: str) needs { hex_hos
     }
 }
 
-priv fn ocr_io_cancel(mut io: OcrIo, job_id: u64) needs { hex_host.PasteHost } {
+priv fn ocr_io_cancel(mut io: OcrIo, job_id: u64) needs { hex.host.PasteHost } {
     if io.in_memory {
         io.cancels.push(job_id)
     } else {
@@ -176,7 +176,7 @@ priv fn ocr_io_cancel(mut io: OcrIo, job_id: u64) needs { hex_host.PasteHost } {
 }
 
 priv fn cap_ocr_show_notice_with(mut app: LiveRuntime, notice: OcrNotice, now_ms: u64, mut io: OcrIo)
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     if app.quit_requested || !(app.annot.phase is .Idle) { return }
     if app.annot.result_open {
@@ -191,7 +191,7 @@ priv fn cap_ocr_show_notice_with(mut app: LiveRuntime, notice: OcrNotice, now_ms
     ocr_io_set_capsule(mut io, ocr_notice_capsule_kind(notice), title)
 }
 
-priv fn cap_ocr_hide_toast_with(mut app: LiveRuntime, mut io: OcrIo) needs { hex_host.StatusHost } {
+priv fn cap_ocr_hide_toast_with(mut app: LiveRuntime, mut io: OcrIo) needs { hex.host.StatusHost } {
     if !app.capture.ocr.toast_shown {
         app.capture.ocr.toast_until_ms = 0
         return
@@ -210,7 +210,7 @@ priv fn cap_ocr_finish_with(
     baseline_cc: i64,
     now_ms: u64,
     mut io: OcrIo,
-) needs { hex_host.PasteHost, hex_host.StatusHost } {
+) needs { hex.host.PasteHost, hex.host.StatusHost } {
     if ocr_st == OCR_STATUS_CANCELLED {
         cap_ocr_hide_toast_with(mut app, mut io)
         return
@@ -279,7 +279,7 @@ priv fn cap_ocr_finish_with(
 
 /// Starts an OCR request for a confirmed picker selection (async on macOS, synchronous fallback elsewhere).
 priv fn cap_ocr_begin(mut app: LiveRuntime, tid: u64, x: f64, y: f64, w: f64, h: f64, now_ms: u64) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     let io = OcrIo {}
     cap_ocr_begin_with(mut app, tid, x, y, w, h, now_ms, mut io)
@@ -294,7 +294,7 @@ priv fn cap_ocr_begin_with(
     h: f64,
     now_ms: u64,
     mut io: OcrIo,
-) -> bool needs { hex_host.PasteHost, hex_host.StatusHost } {
+) -> bool needs { hex.host.PasteHost, hex.host.StatusHost } {
     app.capture.ocr.clear_recovery()
     if !app.capture.settings.enabled || app.quit_requested { return false }
     // Live `Copy Text (OCR)` always preempts the history window's OCR job.
@@ -346,14 +346,14 @@ priv fn cap_ocr_begin_with(
 /// Retries copying OCR text preserved after a clipboard conflict or write failure (30 s TTL).
 /// Returns `true` when a pending recovery entry handled the trigger (so the picker stays closed).
 priv fn cap_ocr_try_recover(mut app: LiveRuntime, now_ms: u64) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     let io = OcrIo {}
     cap_ocr_try_recover_with(mut app, now_ms, mut io)
 }
 
 priv fn cap_ocr_try_recover_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     if app.capture.ocr.recovery_text.len() == 0 { return false }
     if now_ms >= app.capture.ocr.recovery_until_ms {
@@ -381,14 +381,14 @@ priv fn cap_ocr_try_recover_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrI
 
 /// Polls an in-flight async OCR job, emits progress notices, and expires OCR floating toasts.
 priv fn step_live_ocr(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     let io = OcrIo {}
     step_live_ocr_with(mut app, now_ms, mut io)
 }
 
 priv fn step_live_ocr_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo)
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     if app.capture.ocr.recovery_text.len() > 0 && (now_ms >= app.capture.ocr.recovery_until_ms || !app.capture.settings.enabled) {
         app.capture.ocr.clear_recovery()
@@ -438,12 +438,12 @@ priv fn step_live_ocr_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo)
 }
 
 /// Triggers lock-aware one-shot Vision OCR prewarm in the live GUI app only (never in headless tests).
-priv fn cap_ocr_maybe_prewarm(mut app: LiveRuntime, now_ms: u64) needs { hex_host.PasteHost } {
+priv fn cap_ocr_maybe_prewarm(mut app: LiveRuntime, now_ms: u64) needs { hex.host.PasteHost } {
     let io = OcrIo {}
     cap_ocr_maybe_prewarm_with(mut app, now_ms, mut io)
 }
 
-priv fn cap_ocr_maybe_prewarm_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo) needs { hex_host.PasteHost } {
+priv fn cap_ocr_maybe_prewarm_with(mut app: LiveRuntime, now_ms: u64, mut io: OcrIo) needs { hex.host.PasteHost } {
     if app.capture.ocr.prewarm_started || app.quit_requested || !app.capture.settings.enabled { return }
     if !io.in_memory && !std.os.macos() {
         app.capture.ocr.prewarm_started = true
@@ -465,7 +465,7 @@ priv fn cap_ocr_maybe_prewarm_with(mut app: LiveRuntime, now_ms: u64, mut io: Oc
 }
 
 /// Cancels any active OCR job and clears transient OCR state on app shutdown.
-priv fn cap_ocr_close(mut rt: LiveCaptureRuntime) needs { hex_host.PasteHost, hex_host.StatusHost } {
+priv fn cap_ocr_close(mut rt: LiveCaptureRuntime) needs { hex.host.PasteHost, hex.host.StatusHost } {
     if rt.ocr.active_job_id != 0 {
         host_screen_ocr_cancel(rt.ocr.active_job_id)
         rt.ocr.clear_active()

@@ -38,7 +38,7 @@ priv layer FakeOfflineAsrIo(move st: std.sync.Shared<std.sync.Mutex<FakeOfflineA
         let ov = ch.overlapped
         let view = ch.samples.view_of()
         let has_speech = speech_sample_span(view) is .Some
-        let peak = hex_dsp.measure_chunk(view).peak
+        let peak = hex.dsp.measure_chunk(view).peak
         let nz: u64 = 0
         for i in 0..n {
             if view[i] != 0.0 { nz += 1 }
@@ -98,14 +98,14 @@ test "offline transcribe: empty audio returns clear error for offline, stream, a
     let (sc, cc) = std.sync.Shared.with_mutex(st) { s => (s.single_lens.len(), s.chunk_lens.len()) }
     assert sc == 0 && cc == 0
 
-    provide { hex_host.AsrHost } {
+    provide { hex.host.AsrHost } {
         let off_res = transcribe_offline_pcm(0, empty.view_of())
         assert off_res is .Err(e) && e == "the file contains no audio"
         let str_res = transcribe_stream_pcm(0, empty.view_of())
         assert str_res is .Err(e2) && e2 == "the file contains no audio"
     }
 
-    provide { std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Null, hex_host.AsrHost } {
+    provide { std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Null, hex.host.AsrHost } {
         let wav_bytes = wav_encode_pcm16(empty.view_of(), 16_000u32)
         std.sys.Fs.write("/empty.wav", wav_bytes)?
         let rc_off = cmd_transcribe_wav("/empty.wav", "/missing.gguf", TranscribeFlags { use_stream: false, use_gpu: false }, "", .None, .None)

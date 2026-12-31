@@ -34,8 +34,8 @@ while IFS= read -r f; do
 done < <(
   {
     printf '%s\n' pkg/ui/field/field_tests.blood
-    git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex_dsp/**/*_tests.blood' ':(glob)libs/hex_asr/**/*_tests.blood' ':(glob)libs/hex/core/**/*_tests.blood' ':(glob)libs/hex_net/**/*_tests.blood' ':(glob)libs/hex_host/**/*_tests.blood'
-    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex/core/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
+    git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex/dsp/**/*_tests.blood' ':(glob)libs/hex/asr/**/*_tests.blood' ':(glob)libs/hex/core/**/*_tests.blood' ':(glob)libs/hex/net/**/*_tests.blood' ':(glob)libs/hex/host/**/*_tests.blood'
+    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/net/ libs/hex/host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
     # vendor/release is the POSIX bundle updater (uses mkdir/lstat, unsupported on Windows MSVC).
     if ! hex_is_windows; then
       grep -rl --include='*.blood' '^test "' vendor/release/ 2>/dev/null || true
@@ -45,7 +45,7 @@ done < <(
 if hex_is_windows; then
   (
     # Include delayimp.lib because lld-link requires __delayLoadHelper2 whenever /DELAYLOAD is
-    # set, including for pure-Blood test binaries (hex_dsp, hex_asr, hex_net) that omit hex_host.
+    # set, including for pure-Blood test binaries (hex.dsp, hex.asr, hex.net) that omit hex.host.
     export _LINK_="/DELAYLOAD:vulkan-1.dll delayimp.lib"
     export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}_LINK_"
     "$BLOOD" test "${TEST_FILES[@]}"
@@ -62,7 +62,7 @@ else
 fi
 
 LINT_RC=0
-LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex/core/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
+LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/net/ libs/hex/host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
 printf '%s\n' "$LINT_OUT"
 if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   echo "test.sh: expected 0 lint findings in src/, libs/, and tools/ (rc=$LINT_RC)" >&2
@@ -72,8 +72,8 @@ fi
 # 4. Exercise production host code with sanitizers, without opening any devices.
 if [ "$(uname -s)" = Darwin ]; then
   mkdir -p "$ROOT/.build"
-  "$BLOOD" build hex_dsp.c --emit cdylib -o "$ROOT/.build/libhex_dsp.dylib"
-  make -s -j4 -f libs/hex_host/mac/tests/Makefile test
+  "$BLOOD" build hex.dsp.c --emit cdylib -o "$ROOT/.build/libhex_dsp.dylib"
+  make -s -j4 -f libs/hex/host/mac/tests/Makefile test
 elif [ "$(uname -s)" = Linux ]; then
   CC="${BLOOD_CC:-}"
   if [ -z "$CC" ]; then
@@ -101,31 +101,31 @@ elif [ "$(uname -s)" = Linux ]; then
   LIN_CFLAGS=(
     -std=c11 -D_GNU_SOURCE -O1 -g
     -Wall -Wextra -Werror -pthread
-    -Ilibs/hex_host/linux -Ilibs/hex_host/mac -Ilibs/hex_host/vendor/transcribe/include
+    -Ilibs/hex/host/linux -Ilibs/hex/host/mac -Ilibs/hex/host/vendor/transcribe/include
   )
   echo "test.sh: compiling and running Linux C11 host tests (silent, non-invasive)..."
   "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
-    libs/hex_host/linux/*.c libs/hex_host/asr_shim.c \
-    libs/hex_host/linux/tests/test_linux_host.c \
+    libs/hex/host/linux/*.c libs/hex/host/asr_shim.c \
+    libs/hex/host/linux/tests/test_linux_host.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_linux_host"
   "$LIN_TEST_DIR/test_linux_host"
   "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
-    libs/hex_host/linux/portal_util_linux.c libs/hex_host/linux/portal_linux.c \
-    libs/hex_host/linux/kde_linux.c \
-    libs/hex_host/linux/util_linux.c libs/hex_host/linux/runtime_linux.c \
-    libs/hex_host/linux/tests/test_portal_linux.c \
+    libs/hex/host/linux/portal_util_linux.c libs/hex/host/linux/portal_linux.c \
+    libs/hex/host/linux/kde_linux.c \
+    libs/hex/host/linux/util_linux.c libs/hex/host/linux/runtime_linux.c \
+    libs/hex/host/linux/tests/test_portal_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_portal_linux"
   "$LIN_TEST_DIR/test_portal_linux"
   "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
-    libs/hex_host/linux/updater_linux.c libs/hex_host/linux/util_linux.c \
-    libs/hex_host/linux/runtime_linux.c \
-    libs/hex_host/linux/tests/test_updater_linux.c \
+    libs/hex/host/linux/updater_linux.c libs/hex/host/linux/util_linux.c \
+    libs/hex/host/linux/runtime_linux.c \
+    libs/hex/host/linux/tests/test_updater_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_updater_linux"
   "$LIN_TEST_DIR/test_updater_linux"
   "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
-    libs/hex_host/linux/util_linux.c libs/hex_host/linux/runtime_linux.c \
-    libs/hex_host/linux/hotkey_linux.c \
-    libs/hex_host/linux/tests/test_wake_linux.c \
+    libs/hex/host/linux/util_linux.c libs/hex/host/linux/runtime_linux.c \
+    libs/hex/host/linux/hotkey_linux.c \
+    libs/hex/host/linux/tests/test_wake_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_wake_linux"
   "$LIN_TEST_DIR/test_wake_linux"
   echo "test.sh: Linux C11 host tests passed."
@@ -136,13 +136,13 @@ elif hex_is_windows; then
   WIN_TEST_DIR="$ROOT/.build/win-host-tests"
   rm -rf "$WIN_TEST_DIR"
   mkdir -p "$WIN_TEST_DIR/cap-scratch" "$WIN_TEST_DIR/uia-scratch"
-  WIN_HOST="libs/hex_host/windows"
+  WIN_HOST="libs/hex/host/windows"
   WIN_CFLAGS=(
     -std=c11 -O1 -g -fuse-ld=lld
     -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS
     -D_CRT_SECURE_NO_WARNINGS -DTRANSCRIBE_STATIC
     -Wall -Wextra -Werror
-    -Ilibs/hex_host/windows -Ilibs/hex_host/mac -Ilibs/hex_host/vendor/transcribe/include
+    -Ilibs/hex/host/windows -Ilibs/hex/host/mac -Ilibs/hex/host/vendor/transcribe/include
   )
   echo "test.sh: compiling and running 13 Windows C11 host test suites (silent, non-invasive)..."
   WIN_FAILED=()
@@ -154,7 +154,7 @@ elif hex_is_windows; then
     fi
   }
   "$CC" "${WIN_CFLAGS[@]}" \
-    "$WIN_HOST/tests/test_runtime_win.c" libs/hex_host/asr_shim.c \
+    "$WIN_HOST/tests/test_runtime_win.c" libs/hex/host/asr_shim.c \
     "$WIN_HOST/runtime_win.c" "$WIN_HOST/runtime_shell_win.c" \
     -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lversion -ldwmapi -lwtsapi32 -lcomctl32 \
     -o "$WIN_TEST_DIR/test_runtime_win.exe"

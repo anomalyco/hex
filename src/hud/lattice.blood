@@ -126,8 +126,8 @@ priv fn fill_dot_lattice(style: ScopeStyle, u: HudUniforms, fill_glass: bool, mu
     let is_ghost = style is .GhostMatrix
     let is_ember = style is .HexEmber
     let mask_hi: f32 = if is_ghost { 5.4 } else if is_ember { 4.6 } else { 3.8 }
-    let inv_hx = 1.0 / hex_dsp.f32_max(hx, 1.0)
-    let inv_hy = 1.0 / hex_dsp.f32_max(hy, 1.0)
+    let inv_hx = 1.0 / hex.dsp.f32_max(hx, 1.0)
+    let inv_hy = 1.0 / hex.dsp.f32_max(hy, 1.0)
     let n: u64 = 0
 
     for j in 0..rows {

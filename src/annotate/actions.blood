@@ -138,12 +138,12 @@ priv fn annot_should_reveal_pending_saved(rt: LiveAnnotRuntime, now_ms: u64) -> 
     (rt.result_probe_tok != 0 || rt.result_fetch_tok != 0) && rt.result_reveal_at_ms > 0 && now_ms >= rt.result_reveal_at_ms
 }
 
-priv fn aact_show_saved(mut rt: LiveAnnotRuntime, detail: str, sessions_tsv: str) needs { hex_host.StatusHost } {
+priv fn aact_show_saved(mut rt: LiveAnnotRuntime, detail: str, sessions_tsv: str) needs { hex.host.StatusHost } {
     rt.result_reveal_at_ms = 0
     host_annot_capsule_set_result(HostAnnotResult { kind: 2u64, title: rt.result_snippet.clone(), detail: detail.clone(), thumb_path: rt.result_sheet_path.clone(), sessions_tsv: sessions_tsv.clone() })
 }
 
-priv fn aact_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex_host.StatusHost } {
+priv fn aact_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex.host.StatusHost } {
     app.annot.last_error = msg.clone()
     app.history.status_note = msg.clone()
     app.history.dirty = true
@@ -154,7 +154,7 @@ priv fn aact_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) need
 }
 
 priv fn aact_fail_or_recover(mut app: LiveRuntime, reason: str, now_ms: u64, rec_status: u64, close_overlay: bool)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     aact_drain_strokes(mut app.annot)
     if close_overlay { host_annot_overlay_close() }
@@ -188,7 +188,7 @@ priv fn aact_write_text_atomic(path: str, content: str) -> bool needs { std.sys.
     true
 }
 
-priv fn aact_drain_strokes(mut rt: LiveAnnotRuntime) needs { hex_host.StatusHost } {
+priv fn aact_drain_strokes(mut rt: LiveAnnotRuntime) needs { hex.host.StatusHost } {
     let iters: u64 = 0
     while iters < 64 {
         iters += 1
@@ -202,7 +202,7 @@ priv fn aact_drain_strokes(mut rt: LiveAnnotRuntime) needs { hex_host.StatusHost
     }
 }
 
-priv fn close_live_annotate(mut rt: LiveAnnotRuntime) needs { hex_host.StatusHost } {
+priv fn close_live_annotate(mut rt: LiveAnnotRuntime) needs { hex.host.StatusHost } {
     host_annot_capsule_set_result(HostAnnotResult { kind: 0u64 })
     host_annot_overlay_close()
     if rt.media_tok != 0 {
@@ -219,7 +219,7 @@ priv fn close_live_annotate(mut rt: LiveAnnotRuntime) needs { hex_host.StatusHos
 }
 
 priv fn trigger_live_annotate(mut app: LiveRuntime, now_ms: u64) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !app.capture.settings.enabled { return false }
     if app.annot.phase is .Recording {
@@ -231,7 +231,7 @@ priv fn trigger_live_annotate(mut app: LiveRuntime, now_ms: u64) -> bool
 }
 
 priv fn finish_live_annotate(mut app: LiveRuntime, cancel: bool, now_ms: u64) -> bool
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.annot.phase is .Saving {
         if !cancel { return false }
@@ -307,7 +307,7 @@ priv fn finish_live_annotate(mut app: LiveRuntime, cancel: bool, now_ms: u64) ->
     true
 }
 
-priv fn on_annotate_asr_result(mut app: LiveRuntime, job_id: u64, ok: bool, text: str) needs { hex_host.AsrHost } {
+priv fn on_annotate_asr_result(mut app: LiveRuntime, job_id: u64, ok: bool, text: str) needs { hex.host.AsrHost } {
     if !(app.annot.phase is .Transcribing) || app.annot.asr_job_id != job_id { return }
     app.annot.asr_job_id = 0
     let timings_tsv = host_asr_take_timings(app.models.active_handle, job_id)
@@ -347,7 +347,7 @@ priv fn aact_publish_bundle(
     ok_mask: [bool],
     sheet_ok: bool,
     now_ms: u64,
-) needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs } {
+) needs { hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs } {
     let plan = move plan_in
     annot_retain_rendered_keyframes(mut plan, ok_mask)
     let sheet_abs = "${bdir}/contact-sheet.png"
@@ -395,7 +395,7 @@ priv fn aact_publish_bundle(
 }
 
 priv fn aact_finalize_bundle(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if app.annot.title_tok != 0 {
         if host_ax_title_poll(app.annot.title_tok) is .Some(t) {
@@ -494,7 +494,7 @@ priv fn aact_finalize_bundle(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
 // Post-capture capsule routing, Always, and Undo live in src/annotate/capsule.blood.
 
 priv fn aact_finish_transcribing(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     app.annot.transcript = drop_join_chunks(app.annot.asr_parts.view_of())
     aact_finalize_bundle(mut app, now_ms, now_ns)
@@ -502,7 +502,7 @@ priv fn aact_finish_transcribing(mut app: LiveRuntime, now_ms: u64, now_ns: u64)
 }
 
 priv fn step_live_annotate(mut app: LiveRuntime, now_ms: u64, now_ns: u64, mic_level: f32)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if app.annot.pending_cancel_asr_job != 0 {
         let cid = app.annot.pending_cancel_asr_job

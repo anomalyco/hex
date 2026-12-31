@@ -39,7 +39,7 @@ priv fn updater_load_bucket(mut db: bsqlite.Database) -> u8 needs { std.sys.Fs, 
 }
 
 priv fn init_updater(mut app: LiveRuntime, mut db: bsqlite.Database, db_path: str, now_ns: u64)
-    needs { hex_host.PasteHost, std.sys.Fs, std.sys.Random }
+    needs { hex.host.PasteHost, std.sys.Fs, std.sys.Random }
 {
     let bid = host_bundle_id()
     let bpath = host_bundle_path()
@@ -415,7 +415,7 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
 /// Discards any unapplied staged update on normal quit and consumes the linear child handle.
 /// Installing an update always requires an explicit user click on Restart to Update.
 priv fn finish_updater_on_exit(mut app: LiveRuntime, move child: Option<std.sys.IoChild>)
-    needs { hex_host.PasteHost, std.sys.Process }
+    needs { hex.host.PasteHost, std.sys.Process }
 {
     if move child is .Some(ch) {
         ch.close_stdin()

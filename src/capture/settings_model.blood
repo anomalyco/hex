@@ -1,6 +1,6 @@
 /// Shared types, ephemeral UI state, layout struct, constants, and pure label/predicate
 /// helpers for the Captures › Settings pane (Variant A: Rune flow with folds and matrix).
-/// Semantic Palette tokens only; zero `hex_host` imports.
+/// Semantic Palette tokens only; zero `hex.host` imports.
 namespace hex
 
 priv const CSV_MATRIX_COL_W: f32 = 88.0

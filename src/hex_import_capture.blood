@@ -483,7 +483,7 @@ priv fn himp_sync_opt_hotkey(hk: HexImportedOptionalHotkey, mut slot: Option<Hot
     }
 }
 
-priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) needs { hex_host.StatusHost } {
+priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) needs { hex.host.StatusHost } {
     if c.format is .Some(v) { app.capture.settings.format = v }
     if c.jpeg_quality is .Some(v) { app.capture.settings.jpeg_quality = v }
     if c.freeze_screen is .Some(v) { app.capture.settings.freeze_screen = v }

@@ -6,7 +6,7 @@ priv fn zero_host_event() -> ui.engine.HostEvent {
 }
 
 priv fn position_hud_on_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u64)
-    needs { ui.WindowHost, hex_host.StatusHost }
+    needs { ui.WindowHost, hex.host.StatusHost }
 {
     let mv = sync_hud_to_pointer(mut hud, mut hs, now_ns, true, 1.0)
     if hs.visible && !(mv is .None) {
@@ -15,7 +15,7 @@ priv fn position_hud_on_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns
 }
 
 priv fn apply_hud_update(mut hs: LiveHudState, status: u64, hud: ui.Window, mode: HudMode, live_text: str)
-    needs { hex_host.StatusHost, ui.WindowHost }
+    needs { hex.host.StatusHost, ui.WindowHost }
 {
     hs.mode = mode
     hs.text = live_text.clone()
@@ -25,7 +25,7 @@ priv fn apply_hud_update(mut hs: LiveHudState, status: u64, hud: ui.Window, mode
     }
 }
 
-priv fn submit_padded_slice(asr: u64, gen: u64, pcm: [f32]) -> bool needs { hex_host.AsrHost } {
+priv fn submit_padded_slice(asr: u64, gen: u64, pcm: [f32]) -> bool needs { hex.host.AsrHost } {
     if pcm.len() == 0 { return false }
     provide { Arena } {
         // Meet Parakeet's 1.5 s minimum window AND append 400 ms trailing silence (Hex #657)
@@ -39,7 +39,7 @@ priv fn submit_padded_slice(asr: u64, gen: u64, pcm: [f32]) -> bool needs { hex_
 
 /// Sends exactly the newly captured samples, including the final partial interval.
 /// Parakeet pads its own right context at finalize; never feed synthetic samples here.
-priv fn feed_unsent_audio(asr: u64, gen: u64, mut audio: AudioPipeline) -> bool needs { hex_host.AsrHost } {
+priv fn feed_unsent_audio(asr: u64, gen: u64, mut audio: AudioPipeline) -> bool needs { hex.host.AsrHost } {
     if audio_backup_is_probing(audio) { return true }
     let cur_len = audio.captured_16k.len()
     if cur_len <= audio.stream_cursor { return true }
@@ -102,12 +102,12 @@ pub fn ResultHandoff.accept(mut h: ResultHandoff, waited_us: u64, poll_end: u64,
     h.poll_us = after_ready_us(h.poll_ns, poll_end, ready)
 }
 
-priv fn drain_asr_events(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database) needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, hex_net.Ctl, std.sys.Fs, std.sys.Stdio } {
+priv fn drain_asr_events(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database) needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
     let poller = asr_poller_host()
     drain_asr_events_with(mut app, now_ns, mut events, mut db, mut poller)
 }
 
-priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database, mut poller: AsrPoller) needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, hex_net.Ctl, std.sys.Fs, std.sys.Stdio } {
+priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database, mut poller: AsrPoller) needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
     let asr = app.models.active_handle
     if app.retranscribe is .Some(job) && (app.machine.gen != job.job_id || now_ns >= job.deadline_ns) {
         host_asr_cancel_all(asr, job.job_id)
@@ -237,7 +237,7 @@ priv fn classify_auto_submit(inp: AutoSubmitInputs) -> AutoSubmitKind {
     .Bundle
 }
 
-priv fn refresh_dictation_target_url(mut app: LiveRuntime) needs { hex_host.PasteHost } {
+priv fn refresh_dictation_target_url(mut app: LiveRuntime) needs { hex.host.PasteHost } {
     app.hud.target_url = ""
     app.hud.target_url_tok = if app.settings.app_modes_enabled && app.modes.custom_modes {
         host_ax_url_prefetch()
@@ -247,7 +247,7 @@ priv fn refresh_dictation_target_url(mut app: LiveRuntime) needs { hex_host.Past
 }
 
 /// Freezes the dictation's start-time URL snapshot once so cleanup, transform, and auto-submit agree.
-priv fn latch_dictation_target_url(mut app: LiveRuntime) -> str needs { hex_host.PasteHost } {
+priv fn latch_dictation_target_url(mut app: LiveRuntime) -> str needs { hex.host.PasteHost } {
     if !app.settings.app_modes_enabled || !app.modes.custom_modes {
         app.hud.target_url_tok = 0
         app.hud.target_url = ""
@@ -262,7 +262,7 @@ priv fn latch_dictation_target_url(mut app: LiveRuntime) -> str needs { hex_host
 }
 
 /// Polls the async Cleanup v3 startup loader and publishes the runtime once warmed.
-priv fn poll_cleanup_startup(mut app: LiveRuntime) needs { std.sys.Fs, std.sys.Env, hex_host.CleanupHost, hex_host.AsrHost, std.sys.Stdio } {
+priv fn poll_cleanup_startup(mut app: LiveRuntime) needs { std.sys.Fs, std.sys.Env, hex.host.CleanupHost, hex.host.AsrHost, std.sys.Stdio } {
     if !app.cleanup_loader.is_active() { return }
     if cleanup_poll_loader(mut app.cleanup_loader) is .Some(rt) {
         if app.cleanup is .Some(prev) { prev.close() }
@@ -280,7 +280,7 @@ priv fn emit_cleanup_finished(is_stream: bool, gen: u64, text: str, now_ns: u64,
     }
 }
 
-priv fn cancel_pending_cleanup(mut app: LiveRuntime) needs { hex_host.CleanupHost } {
+priv fn cancel_pending_cleanup(mut app: LiveRuntime) needs { hex.host.CleanupHost } {
     if app.pending_cleanup is .Some(pc) {
         host_cleanup_cancel_v3(pc.job)
         app.pending_cleanup = .None
@@ -290,7 +290,7 @@ priv fn cancel_pending_cleanup(mut app: LiveRuntime) needs { hex_host.CleanupHos
 /// Shared Cleanup v3 stage gate for stream final, joined chunks, and single offline final.
 /// Dispatches CoreML windows asynchronously off the main thread and emits the finish event on completion.
 priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is_stream: bool, now_ns: u64, mut events: Vec<Event>)
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Stdio }
 {
     let cancelled = events_has_cancel(events.view_of())
     let page_url = latch_dictation_target_url(mut app)
@@ -333,7 +333,7 @@ priv fn live_finish_with_cleanup(mut app: LiveRuntime, raw: str, job_id: u64, is
 
 /// Polls an in-flight async Cleanup v3 job and emits the deferred finish event when done.
 priv fn poll_pending_cleanup(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>)
-    needs { hex_host.AsrHost, hex_host.CleanupHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.CleanupHost, std.sys.Stdio }
 {
     let .Some(pc_in) = Option.take(mut app.pending_cleanup) else { return }
     let pc = pc_in
@@ -415,7 +415,7 @@ priv fn execute_paste_now(
     escape_seq: u64,
     mut events: Vec<Event>,
     mut pb: PasteBoard,
-) needs { hex_host.PasteHost, hex_host.AsrHost, hex_host.StatusHost, std.sys.Stdio } {
+) needs { hex.host.PasteHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Stdio } {
     app.auto_submit.cancel()
     app.hud.auto_submit_url = ""
     let paste_start = pb_clock_ns(pb, now_ns)
@@ -500,13 +500,13 @@ priv fn execute_paste_now(
 }
 
 /// Drain shortcuts and cancellation first, even when a cue is due on this tick.
-priv fn flush_start_feedback(mut app: LiveRuntime, voice: bool, now_ns: u64) needs { ui.WindowHost, hex_host.AudioHost } {
+priv fn flush_start_feedback(mut app: LiveRuntime, voice: bool, now_ns: u64) needs { ui.WindowHost, hex.host.AudioHost } {
     if !app.cues.take_start(app.machine.phase, voice, now_ns) { return }
     let _ = app.settings.sfx.play(.Start)
     if app.hud.haptics_enabled { let _ = app.panel.haptic(ui.HAPTIC_ALIGNMENT) }
 }
 
-priv fn live_voice_action(text: str, app_bundle: str, settings: LiveSettings) -> VoiceAction needs { hex_host.PasteHost } {
+priv fn live_voice_action(text: str, app_bundle: str, settings: LiveSettings) -> VoiceAction needs { hex.host.PasteHost } {
     let action = apply_voice_commands_and_snippets(text, settings.snippets.view_of(), settings.commands_enabled)
     let VoiceAction.Dictate { text: expanded } = action else { return .ScratchLast }
     let shaped = if !settings.commands_enabled && settings.cleanup_enabled && expanded.len() > 0 { apply_spoken_paired_quotes(expanded) } else { expanded.clone() }
@@ -533,7 +533,7 @@ priv fn live_voice_action(text: str, app_bundle: str, settings: LiveSettings) ->
     .Dictate { text: shaped }
 }
 
-priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut db: bsqlite.Database, mut followups: Vec<Event>, mut pb: PasteBoard) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio } {
+priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut db: bsqlite.Database, mut followups: Vec<Event>, mut pb: PasteBoard) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio } {
     if event is Event.AudioLevel { rms, speech, sample_count, t_ns, .. } {
         if app.machine.phase is .Recording {
             let _ = app.media_gate.on_audio(rms, speech, sample_count, t_ns)

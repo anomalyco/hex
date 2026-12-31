@@ -305,7 +305,7 @@ priv fn refresh_menu_recent_captures(mut app: LiveRuntime, now_ns: u64) needs { 
 }
 
 priv fn status_open_capture_path(mut app: LiveRuntime, path: str, kind: CaptureKind)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, std.sys.Fs }
 {
     if kind is .Screenshot || kind is .Recording {
         open_live_capture_or_editor(mut app, path)
@@ -314,7 +314,7 @@ priv fn status_open_capture_path(mut app: LiveRuntime, path: str, kind: CaptureK
     }
 }
 
-priv fn status_open_capture_folder(cap: LiveCaptureRuntime, kind: CaptureKind) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn status_open_capture_folder(cap: LiveCaptureRuntime, kind: CaptureKind) needs { std.sys.Fs, hex.host.PasteHost } {
     let dir = capture_default_dir(capture_root_dir(cap), kind)
     let _ = try {
         std.sys.Fs.make_dir_all(dir)?
@@ -327,7 +327,7 @@ priv fn status_open_capture_folder(cap: LiveCaptureRuntime, kind: CaptureKind) n
 
 /// Initializes Launch at Login at startup, reconciles async toggles once the worker finishes
 /// (even while the companion window is closed), and checks external System Settings changes every 30 s.
-priv fn reconcile_login_item(mut ls: LiveSettings, mut menu: LiveStatusState, mut hist: HistoryUiState, now_ns: u64) needs { hex_host.PasteHost } {
+priv fn reconcile_login_item(mut ls: LiveSettings, mut menu: LiveStatusState, mut hist: HistoryUiState, now_ns: u64) needs { hex.host.PasteHost } {
     if !ls.login_init_done {
         ls.login_init_done = true
         ls.login_checked_ns = now_ns
@@ -375,7 +375,7 @@ priv fn live_recording_screen(app: LiveRuntime) -> bool {
 
 /// Applies `NSStatusItem.visible` on macOS only when it differs from the last applied value,
 /// keeping the status item installed so `app.status != 0` remains true for `dock_icon_visible`.
-priv fn set_status_visibility(status: u64, want: bool, mut st: LiveStatusState) needs { hex_host.StatusHost } {
+priv fn set_status_visibility(status: u64, want: bool, mut st: LiveStatusState) needs { hex.host.StatusHost } {
     if status == 0 || !hide_menu_bar_icon_supported() { return }
     if st.visible_applied == .Some(want) { return }
     if host_status_set_visible(status, want) {
@@ -384,7 +384,7 @@ priv fn set_status_visibility(status: u64, want: bool, mut st: LiveStatusState) 
 }
 
 /// Reconciles `NSStatusItem.visible` with `hide_menu_bar_icon` and active meeting/screen recording.
-priv fn sync_live_status_visibility(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn sync_live_status_visibility(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     let active = status_icon_activity_active(app.meetings.menu_state, live_recording_screen(app))
     let want = status_icon_shown(app.settings.labs.hide_menu_bar_icon, active)
     set_status_visibility(app.status, want, mut app.menu)
@@ -406,7 +406,7 @@ priv fn sync_live_status_menu(
     recording_screen_can_pause: bool,
     mut st: LiveStatusState,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs } {
+) needs { hex.host.AsrHost, hex.host.StatusHost, hex.host.PasteHost, std.sys.Fs } {
     if status == 0 { return }
     let recording = meetings.menu_state is .Recording
     let offer = meetings.active_offer is .Some && meetings.menu_state is .Idle
@@ -637,7 +637,7 @@ priv fn sync_live_status_menu(
 }
 
 /// Drains all queued `NSStatusItem` menu clicks cleanly.
-priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     loop {
         if !app.running { break }
         let tag = host_status_poll_raw(app.status)

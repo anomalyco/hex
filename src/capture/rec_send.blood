@@ -1,6 +1,6 @@
 /// Recording Editor "Send to OpenCode" coordinator (#4177, #4241).
 /// Reuses the existing loopback router discovery, session parser/ranker, TSV formatter,
-/// and async `hex_net.LoopbackHttp` service; keeps `src/` strictly `.Net`-free.
+/// and async `hex.net.LoopbackHttp` service; keeps `src/` strictly `.Net`-free.
 namespace hex
 
 priv const REC_SEND_STATE_LOADING: u64 = 1
@@ -272,7 +272,7 @@ priv fn rec_send_prepare_delivery(
     video_path: str,
     sheet_path: str,
     queue: bool,
-) -> Result<RecSendPrepared, str> needs { hex_host.StatusHost, std.sys.Fs } {
+) -> Result<RecSendPrepared, str> needs { hex.host.StatusHost, std.sys.Fs } {
     defer { rec_send_remove_temp_sheet(sheet_path) }
     if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) {
         return .Err("Couldn't reach OpenCode")
@@ -330,7 +330,7 @@ priv fn rec_send_outcome_note(res: AsyncHttpPoll, title: str) -> (u64, str) {
 }
 
 priv fn rec_send_start_refresh(mut rt: RecEditorSendRuntime)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery }
 {
     rt.probe_tok = 0
     rt.fetch_tok = 0
@@ -355,7 +355,7 @@ priv fn rec_send_start_delivery(
     duration_ms: u64,
     video_path: str,
     sheet_path: str,
-) needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs } {
+) needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs } {
     if app.rec_send.send_tok != 0 {
         rec_send_remove_temp_sheet(sheet_path)
         if app.rec_send.send_video_path.len() == 0 || !path_eq(app.rec_send.send_video_path, video_path) {
@@ -391,7 +391,7 @@ priv fn rec_send_start_delivery(
 }
 
 priv fn rec_send_poll_http(mut app: LiveRuntime, open: bool)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if app.rec_send.probe_tok != 0 {
         let res = host_loopback_http_poll(app.rec_send.probe_tok)
@@ -461,7 +461,7 @@ priv fn rec_send_poll_http(mut app: LiveRuntime, open: bool)
 
 /// Applies a remembered `pref\t<size_cap>\t<folder>` export event to capture settings.
 priv fn rec_send_apply_export_pref(mut app: LiveRuntime, size_cap: u64, folder: str) -> bool
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     let .Some(size) = ExportSize.from_size_cap(size_cap) else { return false }
     let raw = folder.trim()
@@ -484,7 +484,7 @@ priv fn rec_send_apply_export_pref(mut app: LiveRuntime, size_cap: u64, folder: 
 /// Applies `renamed\t<old>\t<new>`: refreshes history and moves any open Quick Access
 /// recording hold from the old path to the renamed file.
 priv fn rec_send_apply_renamed(mut app: LiveRuntime, old_path: str, new_path: str)
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     app.history.captures.needs_refresh = true
     let open_rec = app.capture.thumb_open_rec_path.clone()
@@ -498,7 +498,7 @@ priv fn rec_send_apply_renamed(mut app: LiveRuntime, old_path: str, new_path: st
 /// Applies `trash\t<path>`: moves a recording, its posters, sidecars, and local hold
 /// to the OS Trash when the path is inside Hex's capture folder.
 priv fn rec_send_apply_trash(mut app: LiveRuntime, path: str)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let send_path = app.rec_send.send_video_path.clone()
     if app.rec_send.send_tok != 0 && send_path.len() > 0 && path_eq(send_path, path) {
@@ -534,7 +534,7 @@ priv fn rec_send_apply_trash(mut app: LiveRuntime, path: str)
 
 /// Polls native Recording Editor Send-to events and advances in-flight OpenCode HTTP jobs.
 priv fn step_live_rec_editor(mut app: LiveRuntime)
-    needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let open = host_rec_editor_is_open()
     if !open {

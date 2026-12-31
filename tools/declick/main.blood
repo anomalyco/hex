@@ -21,7 +21,7 @@ pub fn main() -> u8 {
             return 2
         }
         let mode = args[2]
-        let strength: hex_dsp.DeclickStrength = match mode {
+        let strength: hex.dsp.DeclickStrength = match mode {
             "gentle" => .Gentle
             "balanced" => .Balanced
             "strong" => .Strong
@@ -60,7 +60,7 @@ pub fn main() -> u8 {
             pcm[i] = s.to_f32() / 32768.0
         }
         let start = std.perf.now_ns()
-        let .Some(count) = hex_dsp.declick(mut pcm, rate, strength) else {
+        let .Some(count) = hex.dsp.declick(mut pcm, rate, strength) else {
             std.sys.Stdio.eprintln("expected 16 or 48 kHz")
             return 1
         }
@@ -68,7 +68,7 @@ pub fn main() -> u8 {
         let changed: u64 = 0
         for i in 0..n {
             let j = 44 + 2 * i
-            let q = std.f32.round(hex_dsp.f32_clamp(pcm[i] * 32768.0, -32768.0, 32767.0)).to_i32()
+            let q = std.f32.round(hex.dsp.f32_clamp(pcm[i] * 32768.0, -32768.0, 32767.0)).to_i32()
             let u = if q < 0 { q + 65536 } else { q }
             let lo = (u & 255).to_u8()
             let hi = (u >> 8).to_u8()

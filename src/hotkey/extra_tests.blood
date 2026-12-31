@@ -300,7 +300,7 @@ test "extra dictation shortcuts UI, Shortcuts sheet, recorder, ctl, and drain_ho
     assert sc_rows[1].slot == .Some(.Extra { index: 0u8 })
 
     // Live actions, recorder, ctl get/set, reload, and drain_hotkeys_with (is_tap_mode + custom cancel).
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-extra-hk-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -362,7 +362,7 @@ test "extra dictation shortcuts UI, Shortcuts sheet, recorder, ctl, and drain_ho
 }
 
 test "hex import carries extra_dictation_hotkeys with modes, dedup, cap at 4, and idempotency" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-ehk-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let sbody = r#"{
@@ -488,7 +488,7 @@ test "primary hotkey conflicting with an extra never blocks stop and prunes on r
     assert ls_opt.extra_hotkeys.owner == HK_OWNER_NONE
 
     // 3. set_binding and ctl set hotkey prune conflicting extras, persist, invalidate filters, and dirty UI.
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ehk-prune-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -534,7 +534,7 @@ test "unlocked bare-modifier hold hands off to a more specific dictation chord" 
     let opt_space_2x = HotkeyBinding { opt: .Any, key_code: .Some(49u16), mode: .DoubleTap }
 
     // 1. Any Option (HoldOrDoubleTap) + Option+Space (Tap): seamless handoff to toggle + machine.is_tap_mode.
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let ls = ehk_test_ls(any_opt, [opt_space_tap])
         let m = DictationMachine.new(DictationConfig.default())
         let auto_sub = AutoSubmitGate.new()
@@ -659,7 +659,7 @@ test "drain_hotkeys suppresses bare-Option Start while Annotate is recording" {
     assert !hk_suppress_option_only_start(annot_mode, opt_space)
     assert !hk_suppress_option_only_start(annot_mode, HotkeyBinding.cmd_shift())
 
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let cap = CaptureSettings { enabled: true, annotate_hotkey: .Some(opt_shift_s) }
         let auto_sub = AutoSubmitGate.new()
         let pg = PasteLastGesture {}

@@ -3,7 +3,7 @@
 /// `Screenshots` and `Screen recording` cards. `Shortcuts`, `After capture`, and `Annotations`
 /// are delegated to `settings_shortcuts_view.blood` and `settings_after_view.blood`.
 /// Shared types live in `src/capture/settings_model.blood`.
-/// Semantic Palette tokens only; zero hex_host imports.
+/// Semantic Palette tokens only; zero hex.host imports.
 namespace hex
 
 priv const CSV_MAIN_POPUP_MAX_W: f32 = 220.0
@@ -295,7 +295,7 @@ priv fn csv_main_popup_rect(row: ui.Rect, r: CsvMainRow, data: CaptureSettingsPa
     let title_w = approx_text_w(csv_main_row_title(r), DS_FONT_BODY) * 1.07
     let extra: f32 = if r is CsvMainRow.Mic && csv_mic_needs_allow(data) { push_button_w("", "Allow") + DS_SPACE_2 } else { 0.0 }
     let room = row.w - DS_ROW_PX * 3.0 - title_w - extra
-    let max_w = hex_dsp.f32_clamp(room, CSV_MAIN_POPUP_MIN_W, CSV_MAIN_POPUP_MAX_W)
+    let max_w = hex.dsp.f32_clamp(room, CSV_MAIN_POPUP_MIN_W, CSV_MAIN_POPUP_MAX_W)
     row_popup_button_rect(row, csv_main_popup_label(r, data), max_w)
 }
 
@@ -356,7 +356,7 @@ priv fn csv_slider_value_at(kind: CsvSliderKind, row: ui.Rect, x: f32) -> u64 {
     let (track, _) = csv_slider_rects(row)
     let lo = csv_slider_min(kind)
     let span = csv_slider_max(kind) - lo
-    let f = hex_dsp.f32_clamp(slider_frac_at_x(track, x), 0.0, 1.0)
+    let f = hex.dsp.f32_clamp(slider_frac_at_x(track, x), 0.0, 1.0)
     csv_slider_clamp(kind, lo + std.f32.round(f * span.to_f32()).to_u64())
 }
 
@@ -383,7 +383,7 @@ priv fn csv_perm_button_rect(b: ui.Rect) -> ui.Rect {
 
 /// Row title and description, stopping `DS_ROW_PX` short of the leading control edge `ctrl_x`.
 priv fn csv_main_draw_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, r: CsvMainRow, format: CaptureFormat, ctrl_x: f32, clip: ui.Rect, pal: Palette) {
-    let tw = hex_dsp.f32_max(ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
+    let tw = hex.dsp.f32_max(ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
     draw_row_text(mut fb, mut tb, row, tw, clip, csv_main_row_title(r), csv_main_row_desc(r, format), pal)
 }
 

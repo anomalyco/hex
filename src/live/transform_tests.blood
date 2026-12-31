@@ -3,7 +3,7 @@
 namespace hex
 
 priv fn tx_new_finalizing_app(mut db: bsqlite.Database, home: str, raw_asr: str) -> LiveRuntime
-    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let app = lapi_new_live_app(mut db, home)
     let _ = app.machine.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: 200 * NS_PER_MS })
@@ -18,7 +18,7 @@ priv fn tx_new_finalizing_app(mut db: bsqlite.Database, home: str, raw_asr: str)
 }
 
 test "mode and script transforms run before commit_transcript for history, paste-last, and paste" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-tx-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -59,7 +59,7 @@ test "mode and script transforms run before commit_transcript for history, paste
 }
 
 test "ReturnToAppCheck.Defer does not re-apply mode or script transforms on retry" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-tx-defer-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -105,7 +105,7 @@ test "ReturnToAppCheck.Defer does not re-apply mode or script transforms on retr
 }
 
 test "empty mode or script transform result skips paste and history save" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-tx-empty-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -142,7 +142,7 @@ test "empty mode or script transform result skips paste and history save" {
 }
 
 test "last_pasted_entry_id clears stale id when history retention is off" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-tx-ret-off-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

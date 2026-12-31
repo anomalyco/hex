@@ -133,7 +133,7 @@ test "capture picker options: delta apply and sqlite defaults, round-trip, and c
 }
 
 test "capture picker options: per-shot timer override does not overwrite sticky setting" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-po-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

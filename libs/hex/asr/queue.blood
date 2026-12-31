@@ -1,0 +1,645 @@
+/// Pure ASR job/result queue, PCM sanitization, `StreamFeed` and `StreamPartial`
+/// coalescing, cancellation pruning, and tagged timings TSV serialization.
+/// Replaces `libs/hex/host/mac/asr_queue.{c,h}` in pure Blood.
+namespace hex.asr
+
+/// Byte width of one `f32` PCM sample.
+pub const PCM_SAMPLE_BYTES: u64 = 4
+
+/// Default cap on total queued PCM bytes across pending jobs (64 MiB).
+pub const MAX_QUEUED_PCM_BYTES: u64 = 64 * 1024 * 1024
+
+/// Default cap on total queued `f32` PCM samples (16,777,216).
+pub const MAX_QUEUED_PCM_SAMPLES: u64 = MAX_QUEUED_PCM_BYTES / PCM_SAMPLE_BYTES
+
+/// Maximum sample count accepted by `transcribe.cpp`'s `int n_samples` (`INT32_MAX`).
+pub const MAX_SYNC_PCM_SAMPLES: u64 = 2_147_483_647
+
+/// Default cap on serialized timings TSV bytes (4 MiB).
+pub const MAX_TIMINGS_BYTES: u64 = 4 * 1024 * 1024
+
+/// Queued ASR job kind (matches `AsrJobKind` in `asr_queue.h`).
+@derive(Copy, Eq, Show)
+pub enum AsrJobKind {
+    LoadModel
+    Offline
+    StreamBegin
+    StreamFeed
+    StreamFinalize
+    OfflineTimed
+}
+
+/// Returns `true` for streaming jobs (`StreamBegin`, `StreamFeed`, `StreamFinalize`).
+pub fn AsrJobKind.is_stream(k: AsrJobKind) -> bool {
+    match k {
+        .StreamBegin => true
+        .StreamFeed => true
+        .StreamFinalize => true
+        .LoadModel => false
+        .Offline => false
+        .OfflineTimed => false
+    }
+}
+
+/// Short diagnostic label matching `transcribe_mac.m`'s `asr_slow` log.
+pub fn AsrJobKind.label(k: AsrJobKind) -> str {
+    match k {
+        .LoadModel => "load_model"
+        .Offline => "offline"
+        .OfflineTimed => "offline_timed"
+        .StreamBegin => "begin"
+        .StreamFeed => "feed"
+        .StreamFinalize => "finalize"
+    }
+}
+
+/// Published ASR result kind (matches `HEX_ASR_RES_*` in `hex_host.h`).
+@derive(Copy, Eq, Show)
+pub enum AsrResultKind {
+    StreamPartial
+    StreamFinal
+    OfflineFinal
+    StreamError
+    OfflineError
+    ModelReady
+    ModelError
+}
+
+/// Returns the legacy `HEX_ASR_RES_*` numeric code (`1..=7`).
+pub fn AsrResultKind.to_u64(k: AsrResultKind) -> u64 {
+    match k {
+        .StreamPartial => 1
+        .StreamFinal => 2
+        .OfflineFinal => 3
+        .StreamError => 4
+        .OfflineError => 5
+        .ModelReady => 6
+        .ModelError => 7
+    }
+}
+
+/// Timestamp granularity matching `transcribe_timestamp_kind` in `transcribe.h`.
+@derive(Copy, Eq, Show)
+pub enum TimestampKind {
+    None
+    Auto
+    Segment
+    Word
+    Token
+}
+
+/// Returns the `transcribe_timestamp_kind` integer discriminant (`0..=4`).
+pub fn TimestampKind.to_i32(k: TimestampKind) -> i32 {
+    match k {
+        .None => 0
+        .Auto => 1
+        .Segment => 2
+        .Word => 3
+        .Token => 4
+    }
+}
+
+/// Decodes a `transcribe_timestamp_kind` integer; unknown values map to `.None`.
+pub fn TimestampKind.from_i32(raw: i32) -> TimestampKind {
+    if raw == 1 {
+        .Auto
+    } else if raw == 2 {
+        .Segment
+    } else if raw == 3 {
+        .Word
+    } else if raw == 4 {
+        .Token
+    } else {
+        .None
+    }
+}
+
+/// One returned transcript segment with millisecond bounds.
+@derive(Eq, Show)
+pub struct Segment {
+    pub t0_ms: i64
+    pub t1_ms: i64
+    pub text: str
+}
+
+/// One returned transcript word with millisecond bounds (e.g. 80 ms Parakeet frames).
+@derive(Eq, Show)
+pub struct Word {
+    pub t0_ms: i64
+    pub t1_ms: i64
+    pub text: str
+}
+
+/// Structured timestamp payload returned by a timed offline transcription.
+@derive(Eq, Show)
+pub struct Timings {
+    pub kind: TimestampKind
+    pub segments: Vec<Segment> = []
+    pub words: Vec<Word> = []
+}
+
+/// Serializes `Timings` to tagged TSV (`K`, `S`, `W`), returning `.None` if it
+/// exceeds `MAX_TIMINGS_BYTES`.
+pub fn Timings.to_tsv(t: Timings) -> Option<str> {
+    format_timings_tsv(t.kind, t.segments.view_of(), t.words.view_of())
+}
+
+/// One owned job stored in or popped from `AsrQueue`.
+@derive(Eq, Show)
+pub struct AsrJob {
+    pub kind: AsrJobKind
+    pub job_id: u64
+    pub enqueued_ns: u64
+    pub pcm: Vec<f32>
+}
+
+/// Byte size of `j.pcm`.
+pub fn AsrJob.pcm_bytes(j: AsrJob) -> u64 {
+    j.pcm.len() * PCM_SAMPLE_BYTES
+}
+
+/// Sample count of `j.pcm`.
+pub fn AsrJob.n_samples(j: AsrJob) -> u64 {
+    j.pcm.len()
+}
+
+/// Lossless owned result returned by `AsrQueue.poll` (no `-2` retry needed).
+@derive(Eq, Show)
+pub struct AsrResult {
+    pub job_id: u64
+    pub kind: AsrResultKind
+    pub elapsed_us: u64
+    pub published_ns: u64
+    pub ready_to_poll_us: u64
+    pub text: str
+    /// `true` when a timings TSV sidecar was staged for `take_timings(job_id)`.
+    pub has_timings: bool
+}
+
+priv struct QueuedResult {
+    job_id: u64
+    kind: AsrResultKind
+    elapsed_us: u64
+    published_ns: u64
+    text: str
+    timings: Option<str>
+}
+
+/// Returns `true` if any sample in `pcm` is `NaN`, `+Inf`, or `-Inf`.
+pub fn has_nonfinite_pcm(pcm: [f32]) -> bool {
+    for i in 0..pcm.len() {
+        if !std.f32.is_finite(pcm[i]) {
+            return true
+        }
+    }
+    false
+}
+
+/// Copies `pcm`, replacing `NaN` and `±Inf` with `0.0` while preserving finite
+/// samples verbatim (exact parity with `dup_sanitized_pcm` in `asr_queue.h`).
+pub fn sanitize_pcm(pcm: [f32]) -> Vec<f32> {
+    let n = pcm.len()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let v = pcm[i]
+        out.push(if std.f32.is_finite(v) { v } else { 0.0 })
+    }
+    out
+}
+
+/// Saturating `a - b` in nanoseconds converted to whole microseconds.
+pub fn elapsed_us_between(start_ns: u64, end_ns: u64) -> u64 {
+    if end_ns > start_ns {
+        (end_ns - start_ns) / 1000
+    } else {
+        0
+    }
+}
+
+/// Returns `true` if `job_id` is cancelled under a monotonic `cutoff` watermark.
+/// `job_id == 0` (used for `LoadModel`) is never cancelled.
+pub fn is_job_cancelled(job_id: u64, cutoff: u64) -> bool {
+    job_id != 0 && job_id <= cutoff
+}
+
+/// Validates sample count and builds a sanitized `AsrJob` outside any queue lock.
+/// Returns `.None` when `pcm.len()` exceeds `MAX_SYNC_PCM_SAMPLES` or `max_pcm_bytes / 4`.
+pub fn prepare_job(
+    kind: AsrJobKind,
+    job_id: u64,
+    pcm: [f32],
+    enqueued_ns: u64,
+    max_pcm_bytes: u64,
+) -> Option<AsrJob> {
+    let n = pcm.len()
+    if n > 0 {
+        if n > MAX_SYNC_PCM_SAMPLES || n > max_pcm_bytes / PCM_SAMPLE_BYTES {
+            return .None
+        }
+    }
+    let clean = if n > 0 { sanitize_pcm(pcm) } else { [] }
+    .Some(AsrJob {
+        kind,
+        job_id,
+        enqueued_ns,
+        pcm: move clean,
+    })
+}
+
+/// Pure, deterministic FIFO job and result queue with bounded PCM/timings bytes,
+/// contiguous `StreamFeed` merging, tail `StreamPartial` coalescing, and a
+/// single-slot `last_timings` sidecar matching `asr_queue.c`.
+pub struct AsrQueue {
+    priv stopped: bool
+    priv jobs: std.VecDeque<AsrJob>
+    priv bytes: u64
+    priv max_pcm_bytes: u64
+    priv max_timings_bytes: u64
+    priv results: std.VecDeque<QueuedResult>
+    priv last_timings_job_id: u64
+    priv last_timings: Option<str>
+}
+
+/// Creates an `AsrQueue` with the standard 64 MiB PCM and 4 MiB timings caps.
+pub fn AsrQueue.new() -> AsrQueue {
+    AsrQueue.with_limits(MAX_QUEUED_PCM_BYTES, MAX_TIMINGS_BYTES)
+}
+
+/// Creates an `AsrQueue` with custom byte caps (useful for compact boundary tests).
+pub fn AsrQueue.with_limits(max_pcm_bytes: u64, max_timings_bytes: u64) -> AsrQueue {
+    AsrQueue {
+        stopped: false,
+        jobs: std.VecDeque.new(),
+        bytes: 0,
+        max_pcm_bytes,
+        max_timings_bytes,
+        results: std.VecDeque.new(),
+        last_timings_job_id: 0,
+        last_timings: .None,
+    }
+}
+
+/// Marks the queue stopped; subsequent `enqueue` returns `false` and `try_take` returns `.None`.
+pub fn AsrQueue.stop(mut q: AsrQueue) {
+    q.stopped = true
+}
+
+pub fn AsrQueue.is_stopped(q: AsrQueue) -> bool {
+    q.stopped
+}
+
+pub fn AsrQueue.has_result(q: AsrQueue) -> bool {
+    !q.results.is_empty()
+}
+
+pub fn AsrQueue.pending_jobs(q: AsrQueue) -> u64 {
+    q.jobs.len()
+}
+
+pub fn AsrQueue.pending_results(q: AsrQueue) -> u64 {
+    q.results.len()
+}
+
+pub fn AsrQueue.queued_pcm_bytes(q: AsrQueue) -> u64 {
+    q.bytes
+}
+
+pub fn AsrQueue.max_pcm_bytes(q: AsrQueue) -> u64 {
+    q.max_pcm_bytes
+}
+
+pub fn AsrQueue.max_timings_bytes(q: AsrQueue) -> u64 {
+    q.max_timings_bytes
+}
+
+/// Drops pending jobs with `job_id != 0 && job_id <= upto` (restricted to stream
+/// jobs when `stream_only` is `true`). When `!stream_only`, also clears a staged
+/// `last_timings` slot with `job_id != 0 && job_id <= upto`. Returns dropped count.
+pub fn AsrQueue.prune(mut q: AsrQueue, stream_only: bool, upto: u64) -> u64 {
+    let count = q.jobs.len()
+    let dropped: u64 = 0
+    let any_match = for i in 0..count {
+        if q.jobs.get(i) is .Some(peek) {
+            if is_job_cancelled(peek.job_id, upto) && (!stream_only || peek.kind.is_stream()) {
+                break true
+            }
+        }
+    } else {
+        false
+    }
+    if any_match {
+        let kept: std.VecDeque<AsrJob> = std.VecDeque.with_capacity(count)
+        while q.jobs.pop_front() is .Some(job) {
+            let drop = is_job_cancelled(job.job_id, upto) && (!stream_only || job.kind.is_stream())
+            if drop {
+                q.bytes -= job.pcm_bytes()
+                dropped += 1
+            } else {
+                kept.push_back(move job)
+            }
+        }
+        q.jobs = move kept
+    }
+    if !stream_only && is_job_cancelled(q.last_timings_job_id, upto) {
+        q.last_timings = .None
+        q.last_timings_job_id = 0
+    }
+    dropped
+}
+
+/// Enqueues a pre-sanitized job, enforcing `stopped` and `max_pcm_bytes`.
+/// Zero-sample jobs (e.g. `StreamBegin`, `StreamFinalize`, `LoadModel`) remain
+/// accepted even when `queued_pcm_bytes == max_pcm_bytes`, matching `asr_queue.c`.
+pub fn AsrQueue.enqueue_owned(mut q: AsrQueue, move job: AsrJob) -> bool {
+    let n = job.pcm.len()
+    if n > MAX_SYNC_PCM_SAMPLES || n > q.max_pcm_bytes / PCM_SAMPLE_BYTES {
+        return false
+    }
+    let bytes = n * PCM_SAMPLE_BYTES
+    if q.stopped || (bytes > 0 && bytes > q.max_pcm_bytes - q.bytes) {
+        return false
+    }
+    q.bytes += bytes
+    q.jobs.push_back(move job)
+    true
+}
+
+/// Sanitizes `pcm` and enqueues a job at `now_ns`. Rejects without allocating
+/// when stopped or over the PCM budget.
+pub fn AsrQueue.enqueue(
+    mut q: AsrQueue,
+    kind: AsrJobKind,
+    job_id: u64,
+    pcm: [f32],
+    now_ns: u64,
+) -> bool {
+    if q.stopped {
+        return false
+    }
+    let n = pcm.len()
+    if n > 0 {
+        if n > MAX_SYNC_PCM_SAMPLES || n > q.max_pcm_bytes / PCM_SAMPLE_BYTES {
+            return false
+        }
+        let bytes = n * PCM_SAMPLE_BYTES
+        if bytes > q.max_pcm_bytes - q.bytes {
+            return false
+        }
+    }
+    let .Some(job) = prepare_job(kind, job_id, pcm, now_ns, q.max_pcm_bytes) else {
+        return false
+    }
+    q.enqueue_owned(move job)
+}
+
+/// Pops the next job, returning `.None` when stopped or empty. Contiguous
+/// `StreamFeed` jobs sharing the same `job_id` are merged in a single reserve
+/// while preserving the first feed's `enqueued_ns`.
+pub fn AsrQueue.try_take(mut q: AsrQueue) -> Option<AsrJob> {
+    if q.stopped {
+        return .None
+    }
+    let .Some(job) = q.jobs.pop_front() else {
+        return .None
+    }
+    q.bytes -= job.pcm_bytes()
+    if job.kind is .StreamFeed {
+        let extra_samples: u64 = 0
+        let run_len: u64 = 0
+        let total = q.jobs.len()
+        while run_len < total {
+            let .Some(peek) = q.jobs.get(run_len) else {
+                break
+            }
+            if peek.kind is .StreamFeed && peek.job_id == job.job_id {
+                extra_samples += peek.pcm.len()
+                run_len += 1
+            } else {
+                break
+            }
+        }
+        if extra_samples > 0 {
+            job.pcm.reserve(extra_samples)
+            for _ in 0..run_len {
+                if q.jobs.pop_front() is .Some(next) {
+                    q.bytes -= next.pcm_bytes()
+                    if !next.pcm.is_empty() {
+                        job.pcm.append_copy(next.pcm)
+                    }
+                }
+            }
+        }
+    }
+    .Some(move job)
+}
+
+/// Publishes a result without a timings sidecar. Returns `true` if coalesced
+/// into an unpolled trailing `StreamPartial` for the same `job_id`.
+pub fn AsrQueue.publish(
+    mut q: AsrQueue,
+    job_id: u64,
+    kind: AsrResultKind,
+    elapsed_us: u64,
+    move text: str,
+    now_ns: u64,
+) -> bool {
+    q.publish_timed(job_id, kind, elapsed_us, move text, .None, now_ns)
+}
+
+/// Publishes a result with an optional timings TSV sidecar. Empty or oversized
+/// (`> max_timings_bytes`) timings are dropped while the result itself is kept.
+/// Returns `true` when coalesced into a trailing `StreamPartial` for `job_id`.
+pub fn AsrQueue.publish_timed(
+    mut q: AsrQueue,
+    job_id: u64,
+    kind: AsrResultKind,
+    elapsed_us: u64,
+    move text: str,
+    move timings: Option<str>,
+    now_ns: u64,
+) -> bool {
+    let kept_timings: Option<str> = match move timings {
+        .Some(t) => {
+            if !t.is_empty() && t.len() <= q.max_timings_bytes {
+                .Some(move t)
+            } else {
+                .None
+            }
+        }
+        .None => .None
+    }
+    let can_coalesce = if kind is .StreamPartial && kept_timings is .None {
+        if q.results.back() is .Some(tail) {
+            tail.kind is .StreamPartial && tail.job_id == job_id
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+    if can_coalesce {
+        if q.results.pop_back() is .Some(prev) {
+            let QueuedResult { job_id: _jid, kind: _k, elapsed_us: _eu, published_ns: _pn, text: _tx, timings: prev_timings } = move prev
+            q.results.push_back(QueuedResult {
+                job_id,
+                kind,
+                elapsed_us,
+                published_ns: now_ns,
+                text: move text,
+                timings: move prev_timings,
+            })
+            return true
+        }
+    }
+    q.results.push_back(QueuedResult {
+        job_id,
+        kind,
+        elapsed_us,
+        published_ns: now_ns,
+        text: move text,
+        timings: move kept_timings,
+    })
+    false
+}
+
+/// Dequeues the oldest published result, staging any attached timings sidecar
+/// for `take_timings(job_id)`. Results without timings leave any prior staged
+/// sidecar untouched (matching `asr_queue.c`).
+pub fn AsrQueue.poll(mut q: AsrQueue, now_ns: u64) -> Option<AsrResult> {
+    let .Some(r) = q.results.pop_front() else {
+        return .None
+    }
+    let QueuedResult { job_id, kind, elapsed_us, published_ns, text, timings } = move r
+    let has_timings = match move timings {
+        .Some(t) => {
+            q.last_timings = .Some(move t)
+            q.last_timings_job_id = job_id
+            true
+        }
+        .None => false
+    }
+    .Some(AsrResult {
+        job_id,
+        kind,
+        elapsed_us,
+        published_ns,
+        ready_to_poll_us: elapsed_us_between(published_ns, now_ns),
+        text: move text,
+        has_timings,
+    })
+}
+
+/// Consumes and returns the staged timings TSV for `job_id`, or `.None` if
+/// absent, `job_id == 0`, or staged for a different job.
+pub fn AsrQueue.take_timings(mut q: AsrQueue, job_id: u64) -> Option<str> {
+    if job_id == 0 || q.last_timings_job_id != job_id {
+        return .None
+    }
+    let taken = std.mem.replace(mut q.last_timings, .None)
+    q.last_timings_job_id = 0
+    match move taken {
+        .Some(t) => if t.is_empty() { .None } else { .Some(move t) }
+        .None => .None
+    }
+}
+
+priv fn u64_dec_len(v: u64) -> u64 {
+    let n: u64 = 1
+    let x = v
+    while x >= 10 {
+        x /= 10
+        n += 1
+    }
+    n
+}
+
+priv fn push_tsv_row(
+    mut out: Vec<u8>,
+    tag: u8,
+    t0_ms: i64,
+    t1_ms: i64,
+    text: str,
+    max_bytes: u64,
+) -> bool {
+    let t0 = if t0_ms > 0 { t0_ms.to_u64() } else { 0 }
+    let raw_t1 = if t1_ms > 0 { t1_ms.to_u64() } else { 0 }
+    let t1 = if raw_t1 < t0 { t0 } else { raw_t1 }
+    // `<tag>\t<t0>\t<t1>\t<text>\n`
+    let hdr_len = 4 + u64_dec_len(t0) + u64_dec_len(t1)
+    let rem = max_bytes - out.len()
+    if hdr_len + 1 > rem || text.len() > rem - (hdr_len + 1) {
+        return false
+    }
+    let extra = hdr_len + text.len() + 1
+    out.reserve_u8(extra)
+    out.push_byte(tag)
+    out.push_byte('\t')
+    out.push_u64(t0)
+    out.push_byte('\t')
+    out.push_u64(t1)
+    out.push_byte('\t')
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '\t' || c == '\r' || c == '\n' {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('\n')
+    true
+}
+
+/// Serializes `kind`, `segments`, and `words` as tagged TSV (`K`, `S`, `W`),
+/// matching `asr_format_timings_tsv` in `asr_queue.c`. Returns `.None` if the
+/// output would exceed `max_bytes` (never returns a truncated TSV).
+pub fn format_timings_tsv_capped(
+    kind: TimestampKind,
+    segments: [Segment],
+    words: [Word],
+    max_bytes: u64,
+) -> Option<str> {
+    let code = kind.to_i32()
+    // `K\t<code>\n` where code is 0..=4 (always 4 bytes).
+    let khdr_len: u64 = 4
+    if max_bytes < khdr_len {
+        return .None
+    }
+    let init_cap = if max_bytes < 256 { max_bytes } else { 256 }
+    let out = Vec.with_capacity_u8(init_cap)
+    out.push_byte('K')
+    out.push_byte('\t')
+    out.push_u64(code.to_u64())
+    out.push_byte('\n')
+
+    if code >= TimestampKind.Segment.to_i32() {
+        for i in 0..segments.len() {
+            let s = segments[i]
+            if !push_tsv_row(mut out, 'S', s.t0_ms, s.t1_ms, s.text, max_bytes) {
+                return .None
+            }
+        }
+    }
+    if kind is .Word || kind is .Token {
+        for i in 0..words.len() {
+            let w = words[i]
+            if !push_tsv_row(mut out, 'W', w.t0_ms, w.t1_ms, w.text, max_bytes) {
+                return .None
+            }
+        }
+    }
+    let .Ok(s) = try std.Vec.into_str(move out) else {
+        return .None
+    }
+    .Some(move s)
+}
+
+/// Serializes `kind`, `segments`, and `words` as tagged TSV (`K`, `S`, `W`)
+/// capped at `MAX_TIMINGS_BYTES` (4 MiB).
+pub fn format_timings_tsv(
+    kind: TimestampKind,
+    segments: [Segment],
+    words: [Word],
+) -> Option<str> {
+    format_timings_tsv_capped(kind, segments, words, MAX_TIMINGS_BYTES)
+}

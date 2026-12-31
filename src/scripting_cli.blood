@@ -151,7 +151,7 @@ priv fn scli_format_action(a: ScriptNativeAction) -> str {
 }
 
 priv fn cmd_commands_cli(args: [str], db_path: str, home_dir: str, env_dir: str) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+    needs { std.sys.Fs, std.sys.Stdio, hex.host.StatusHost }
 {
     let sub = ""
     let dir_override = env_dir.clone()

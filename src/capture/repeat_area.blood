@@ -1,5 +1,5 @@
 /// Last completed `Area` still-capture memory and direct `Capture previous area` dispatch.
-/// In-memory only: resets when the app quits. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// In-memory only: resets when the app quits. Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 /// Remembered area from the most recent completed `Area` still shot, plus the display bounds
@@ -65,7 +65,7 @@ priv fn cap_make_last_area(shot: CaptureShotTarget, ok: bool, dx: f64, dy: f64, 
 }
 
 /// Records the remembered area after a completed `Area` still shot; ignores other modes and display 0.
-priv fn cap_record_last_area(mut app: LiveRuntime, shot: CaptureShotTarget) needs { hex_host.StatusHost } {
+priv fn cap_record_last_area(mut app: LiveRuntime, shot: CaptureShotTarget) needs { hex.host.StatusHost } {
     if !(shot.mode is .Area) { return }
     let did = capture_shot_display_id(shot)
     if did == 0 { return }
@@ -79,7 +79,7 @@ priv fn cap_record_last_area(mut app: LiveRuntime, shot: CaptureShotTarget) need
 
 /// Captures the remembered area directly, falling back to the barless `Area` picker when stale or absent.
 priv fn trigger_live_capture_repeat_area(mut app: LiveRuntime, now_ms: u64) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let picker = CapturePicker {}
     trigger_live_capture_repeat_area_with(mut app, now_ms, mut picker)
@@ -89,7 +89,7 @@ priv fn trigger_live_capture_repeat_area_with(
     mut app: LiveRuntime,
     now_ms: u64,
     mut picker: CapturePicker,
-) -> bool needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+) -> bool needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     if !app.capture.settings.enabled { return false }
     if app.capture.still_picking {
         cap_close_still_picker_with(mut app.capture, mut picker)

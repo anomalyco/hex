@@ -168,7 +168,7 @@ test "screenshot registry validates keys, canonicalizes values, and maps SQLite 
 }
 
 test "ctl get/set screenshots.* validates, persists, live-applies, and lists in JSON" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-reg-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -402,7 +402,7 @@ test "screenshot registry: recording mic device and quality validate and export 
 }
 
 test "ctl get/set screenshots.record_microphone_device persists and syncs the recording HUD" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-mic-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

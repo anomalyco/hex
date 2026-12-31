@@ -1,7 +1,7 @@
 /// Pure-Blood vector icons (16x16 `pkg/ui` SDF strokes/quads/tris) for the Shot Editor toolbar
 /// and popups, plus a crisp geometric vector-stroke sans-serif ASCII font (32..126) for
 /// deterministic, anti-aliased, GPU-free text and step-badge PNG/JPEG export.
-/// Zero `hex_host` references; all colors come from caller-supplied semantic tokens or swatches.
+/// Zero `hex.host` references; all colors come from caller-supplied semantic tokens or swatches.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -100,7 +100,7 @@ priv fn se_draw_icon(mut fb: ui.engine.FrameBuffers, rect: ui.Rect, clip: ui.Rec
         ox: rect.x + (rect.w - size_pt) * 0.5,
         oy: rect.y + (rect.h - size_pt) * 0.5,
         u,
-        sw: hex_dsp.f32_max(1.25, size_pt * 0.105),
+        sw: hex.dsp.f32_max(1.25, size_pt * 0.105),
         clip,
         clip_ix: cix,
         ink,
@@ -320,8 +320,8 @@ priv fn se_options_inner_w(st: ShotEditorState) -> f32 {
 }
 
 priv fn se_compute_layout(st: ShotEditorState) -> ShotLayout {
-    let sw = hex_dsp.f32_max(st.win_w, 320.0)
-    let sh = hex_dsp.f32_max(st.win_h, 240.0)
+    let sw = hex.dsp.f32_max(st.win_w, 320.0)
+    let sh = hex.dsp.f32_max(st.win_h, 240.0)
     let top_in = se_top_inset()
     let bar_y = top_in + SE_PAD
     let tools_w = SE_TOOL_COUNT.to_f32() * SE_BTN + SE_PLATE_IN * 2.0
@@ -366,13 +366,13 @@ priv fn se_compute_layout(st: ShotEditorState) -> ShotLayout {
     let cpad = if st.tool is .Crop { SE_CROP_PAD } else { 4.0 }
     let stage_top = bar_y + SE_TOOLS_H + SE_GAP + cpad
     let stage_bot = sh - SE_PAD - SE_BOTTOM_H - SE_GAP - cpad
-    let stage = ui.Rect.new(SE_PAD + cpad, stage_top, hex_dsp.f32_max(sw - (SE_PAD + cpad) * 2.0, 40.0), hex_dsp.f32_max(stage_bot - stage_top, 40.0))
+    let stage = ui.Rect.new(SE_PAD + cpad, stage_top, hex.dsp.f32_max(sw - (SE_PAD + cpad) * 2.0, 40.0), hex.dsp.f32_max(stage_bot - stage_top, 40.0))
     let vp = se_active_viewport(st)
     let fpad = if st.frame_on && !(st.tool is .Crop) && vp.w >= 1.0 && vp.h >= 1.0 { se_frame_pad_px(vp.w, vp.h) } else { 0.0 }
-    let tot_w = hex_dsp.f32_max(vp.w + fpad * 2.0, 1.0)
-    let tot_h = hex_dsp.f32_max(vp.h + fpad * 2.0, 1.0)
+    let tot_w = hex.dsp.f32_max(vp.w + fpad * 2.0, 1.0)
+    let tot_h = hex.dsp.f32_max(vp.h + fpad * 2.0, 1.0)
     let base_fit = min_f32(stage.w / tot_w, stage.h / tot_h)
-    let fit = if st.zoom_is_100 { 1.0 / hex_dsp.f32_max(st.shot_scale, 1.0) } else { base_fit * hex_dsp.f32_clamp(st.zoom, SE_ZOOM_MIN, SE_ZOOM_MAX) }
+    let fit = if st.zoom_is_100 { 1.0 / hex.dsp.f32_max(st.shot_scale, 1.0) } else { base_fit * hex.dsp.f32_clamp(st.zoom, SE_ZOOM_MIN, SE_ZOOM_MAX) }
     let iw = vp.w * fit
     let ih = vp.h * fit
     let ix = std.f32.round(stage.x + (stage.w - iw) * 0.5 + st.pan_x)
@@ -386,7 +386,7 @@ priv fn se_compute_layout(st: ShotEditorState) -> ShotLayout {
         image: ui.Rect.new(ix, iy, iw, ih), viewport: vp,
         tools_r, options_r, history_r, actions_r, done_r, copy_r,
         zoom_r: ui.Rect.new(sw - SE_PAD - zoom_w, bot_y, zoom_w, SE_BOTTOM_H),
-        status_r: ui.Rect.new(SE_PAD, bot_y, hex_dsp.f32_max(sw - SE_PAD * 3.0 - zoom_w, 120.0), SE_BOTTOM_H),
+        status_r: ui.Rect.new(SE_PAD, bot_y, hex.dsp.f32_max(sw - SE_PAD * 3.0 - zoom_w, 120.0), SE_BOTTOM_H),
         fit, base_fit, frame_pad: fp,
         show_options, show_history, show_save_as, show_frame_btn, show_done, compact_copy,
     }
@@ -399,10 +399,10 @@ priv fn se_shot_to_view(lay: ShotLayout, p: ShotPt) -> ShotPt {
 
 @budget(max_heap_allocs: 0)
 priv fn se_view_to_shot(lay: ShotLayout, x: f32, y: f32, iw: f32, ih: f32) -> ShotPt {
-    let f = hex_dsp.f32_max(lay.fit, 0.0001)
+    let f = hex.dsp.f32_max(lay.fit, 0.0001)
     ShotPt {
-        x: hex_dsp.f32_clamp(lay.viewport.x + (x - lay.image.x) / f, 0.0, iw),
-        y: hex_dsp.f32_clamp(lay.viewport.y + (y - lay.image.y) / f, 0.0, ih),
+        x: hex.dsp.f32_clamp(lay.viewport.x + (x - lay.image.x) / f, 0.0, iw),
+        y: hex.dsp.f32_clamp(lay.viewport.y + (y - lay.image.y) / f, 0.0, ih),
     }
 }
 
@@ -419,12 +419,12 @@ priv fn se_hit_test(hits: [ShotHitItem], x: f32, y: f32) -> (ShotHit, bool) {
 
 priv fn se_inline_field_rect(st: ShotEditorState, lay: ShotLayout) -> ui.Rect {
     let vp = se_shot_to_view(lay, st.typing_at)
-    let fsz = hex_dsp.f32_clamp(st.typing_style.size.to_f32() * st.shot_scale * lay.fit, 12.0, 40.0)
+    let fsz = hex.dsp.f32_clamp(st.typing_style.size.to_f32() * st.shot_scale * lay.fit, 12.0, 40.0)
     let est = se_text_est_w(st.text_field.value, fsz, st.typing_style.text)
-    let w = hex_dsp.f32_clamp(est + 44.0, 140.0, hex_dsp.f32_max(st.win_w - 40.0, 140.0))
+    let w = hex.dsp.f32_clamp(est + 44.0, 140.0, hex.dsp.f32_max(st.win_w - 40.0, 140.0))
     let h = std.f32.round(fsz * 1.45 + 10.0)
-    let x = hex_dsp.f32_clamp(vp.x - 8.0, SE_PAD, hex_dsp.f32_max(st.win_w - w - SE_PAD, SE_PAD))
-    let y = hex_dsp.f32_clamp(vp.y - 5.0, lay.stage.y, hex_dsp.f32_max(st.win_h - h - SE_PAD - SE_BOTTOM_H, lay.stage.y))
+    let x = hex.dsp.f32_clamp(vp.x - 8.0, SE_PAD, hex.dsp.f32_max(st.win_w - w - SE_PAD, SE_PAD))
+    let y = hex.dsp.f32_clamp(vp.y - 5.0, lay.stage.y, hex.dsp.f32_max(st.win_h - h - SE_PAD - SE_BOTTOM_H, lay.stage.y))
     ui.Rect.new(x, y, w, h)
 }
 
@@ -434,15 +434,15 @@ priv fn se_drag_box_rect(start: ShotRect, p: ShotPt, handle: i64, iw: f32, ih: f
     let y0 = start.y
     let x1 = start.x + start.w
     let y1 = start.y + start.h
-    let px = hex_dsp.f32_clamp(p.x, 0.0, iw)
-    let py = hex_dsp.f32_clamp(p.y, 0.0, ih)
+    let px = hex.dsp.f32_clamp(p.x, 0.0, iw)
+    let py = hex.dsp.f32_clamp(p.y, 0.0, ih)
     if handle == 0 || handle == 6 || handle == 7 { x0 = px }
     if handle == 2 || handle == 3 || handle == 4 { x1 = px }
     if handle == 0 || handle == 1 || handle == 2 { y0 = py }
     if handle == 4 || handle == 5 || handle == 6 { y1 = py }
-    let cw = min_f32(hex_dsp.f32_max(std.f32.abs(x1 - x0), min_sz), iw)
-    let ch = min_f32(hex_dsp.f32_max(std.f32.abs(y1 - y0), min_sz), ih)
-    ShotRect { x: hex_dsp.f32_clamp(min_f32(x0, x1), 0.0, iw - cw), y: hex_dsp.f32_clamp(min_f32(y0, y1), 0.0, ih - ch), w: cw, h: ch }
+    let cw = min_f32(hex.dsp.f32_max(std.f32.abs(x1 - x0), min_sz), iw)
+    let ch = min_f32(hex.dsp.f32_max(std.f32.abs(y1 - y0), min_sz), ih)
+    ShotRect { x: hex.dsp.f32_clamp(min_f32(x0, x1), 0.0, iw - cw), y: hex.dsp.f32_clamp(min_f32(y0, y1), 0.0, ih - ch), w: cw, h: ch }
 }
 
 @budget(max_heap_allocs: 0)
@@ -451,8 +451,8 @@ priv fn se_drag_crop_rect(start: ShotRect, start_pt: ShotPt, p: ShotPt, handle: 
         let cw = min_f32(start.w, iw)
         let ch = min_f32(start.h, ih)
         return ShotRect {
-            x: hex_dsp.f32_clamp(start.x + (p.x - start_pt.x), 0.0, hex_dsp.f32_max(iw - cw, 0.0)),
-            y: hex_dsp.f32_clamp(start.y + (p.y - start_pt.y), 0.0, hex_dsp.f32_max(ih - ch, 0.0)),
+            x: hex.dsp.f32_clamp(start.x + (p.x - start_pt.x), 0.0, hex.dsp.f32_max(iw - cw, 0.0)),
+            y: hex.dsp.f32_clamp(start.y + (p.y - start_pt.y), 0.0, hex.dsp.f32_max(ih - ch, 0.0)),
             w: cw, h: ch,
         }
     }
@@ -466,11 +466,11 @@ priv fn se_fit_aspect(base: ShotRect, ratio: f32, iw: f32, ih: f32) -> ShotRect 
     let bh = if base.h >= 4.0 { base.h } else { ih }
     let nw = if bw / ratio > bh { bh * ratio } else { bw }
     let nh = if bw / ratio > bh { bh } else { bw / ratio }
-    let cw = hex_dsp.f32_clamp(nw, 4.0, iw)
-    let ch = hex_dsp.f32_clamp(nh, 4.0, ih)
+    let cw = hex.dsp.f32_clamp(nw, 4.0, iw)
+    let ch = hex.dsp.f32_clamp(nh, 4.0, ih)
     ShotRect {
-        x: hex_dsp.f32_clamp(base.x + bw * 0.5 - cw * 0.5, 0.0, iw - cw),
-        y: hex_dsp.f32_clamp(base.y + bh * 0.5 - ch * 0.5, 0.0, ih - ch),
+        x: hex.dsp.f32_clamp(base.x + bw * 0.5 - cw * 0.5, 0.0, iw - cw),
+        y: hex.dsp.f32_clamp(base.y + bh * 0.5 - ch * 0.5, 0.0, ih - ch),
         w: cw, h: ch,
     }
 }
@@ -480,7 +480,7 @@ priv fn se_constrain_pt(tool: ShotTool, a: ShotPt, b: ShotPt) -> ShotPt {
     let dx = b.x - a.x
     let dy = b.y - a.y
     if tool is .Rect || tool is .Ellipse {
-        let side = hex_dsp.f32_max(std.f32.abs(dx), std.f32.abs(dy))
+        let side = hex.dsp.f32_max(std.f32.abs(dx), std.f32.abs(dy))
         return ShotPt { x: a.x + (if dx < 0.0 { -side } else { side }), y: a.y + (if dy < 0.0 { -side } else { side }) }
     }
     if tool is .Line || tool is .Arrow {
@@ -498,10 +498,10 @@ priv fn se_active_viewport(st: ShotEditorState) -> ShotRect {
     let iw = st.img.w.to_f32()
     let ih = st.img.h.to_f32()
     if !(st.tool is .Crop) && st.has_crop && st.crop.w >= 1.0 && st.crop.h >= 1.0 {
-        let x0 = hex_dsp.f32_clamp(st.crop.x, 0.0, iw)
-        let y0 = hex_dsp.f32_clamp(st.crop.y, 0.0, ih)
-        let x1 = hex_dsp.f32_clamp(st.crop.x + st.crop.w, x0, iw)
-        let y1 = hex_dsp.f32_clamp(st.crop.y + st.crop.h, y0, ih)
+        let x0 = hex.dsp.f32_clamp(st.crop.x, 0.0, iw)
+        let y0 = hex.dsp.f32_clamp(st.crop.y, 0.0, ih)
+        let x1 = hex.dsp.f32_clamp(st.crop.x + st.crop.w, x0, iw)
+        let y1 = hex.dsp.f32_clamp(st.crop.y + st.crop.h, y0, ih)
         if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 { return ShotRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } }
     }
     ShotRect { x: 0.0, y: 0.0, w: iw, h: ih }
@@ -515,17 +515,17 @@ priv fn se_crop_or_full(st: ShotEditorState) -> ShotRect {
 
 priv fn se_clamp_pan(mut st: ShotEditorState) {
     let lay = se_compute_layout(st)
-    let mx = hex_dsp.f32_max((lay.frame_r.w - lay.stage.w) * 0.5 + 48.0, 0.0)
-    let my = hex_dsp.f32_max((lay.frame_r.h - lay.stage.h) * 0.5 + 48.0, 0.0)
-    st.pan_x = if lay.frame_r.w <= lay.stage.w { 0.0 } else { hex_dsp.f32_clamp(st.pan_x, -mx, mx) }
-    st.pan_y = if lay.frame_r.h <= lay.stage.h { 0.0 } else { hex_dsp.f32_clamp(st.pan_y, -my, my) }
+    let mx = hex.dsp.f32_max((lay.frame_r.w - lay.stage.w) * 0.5 + 48.0, 0.0)
+    let my = hex.dsp.f32_max((lay.frame_r.h - lay.stage.h) * 0.5 + 48.0, 0.0)
+    st.pan_x = if lay.frame_r.w <= lay.stage.w { 0.0 } else { hex.dsp.f32_clamp(st.pan_x, -mx, mx) }
+    st.pan_y = if lay.frame_r.h <= lay.stage.h { 0.0 } else { hex.dsp.f32_clamp(st.pan_y, -my, my) }
 }
 
 priv fn se_zoom_by(mut st: ShotEditorState, factor: f32) {
     let lay = se_compute_layout(st)
-    let cur = if st.zoom_is_100 { lay.fit / hex_dsp.f32_max(lay.base_fit, 0.0001) } else { st.zoom }
+    let cur = if st.zoom_is_100 { lay.fit / hex.dsp.f32_max(lay.base_fit, 0.0001) } else { st.zoom }
     st.zoom_is_100 = false
-    st.zoom = hex_dsp.f32_clamp(cur * factor, SE_ZOOM_MIN, SE_ZOOM_MAX)
+    st.zoom = hex.dsp.f32_clamp(cur * factor, SE_ZOOM_MIN, SE_ZOOM_MAX)
     se_clamp_pan(mut st)
     st.ui_dirty = true
 }
@@ -565,7 +565,7 @@ priv fn se_line(mut fb: ui.engine.FrameBuffers, cix: u32, x0: f32, y0: f32, x1: 
     let len = std.f32.hypot(x1 - x0, y1 - y0)
     fb.strokes.push(ui.engine.stroke_inst(
         x0, y0, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x1, y1,
-        hex_dsp.f32_max(w * 0.5, 0.4), len, 0.0, 1.0, 0.0, 0.0,
+        hex.dsp.f32_max(w * 0.5, 0.4), len, 0.0, 1.0, 0.0, 0.0,
         0u32, ui.engine.STROKE_LINE, ui.CAP_ROUND, ink, 1.0, cix,
     ))
 }
@@ -587,7 +587,7 @@ priv fn se_draw_plate(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r
 priv fn se_draw_checker(mut fb: ui.engine.FrameBuffers, img_r: ui.Rect, clip: ui.Rect, pal: Palette) {
     let vis = rect_intersect(img_r, clip)
     if vis.w <= 1.0 || vis.h <= 1.0 { return }
-    let tile = hex_dsp.f32_max(12.0, std.f32.ceil(std.f32.sqrt(vis.w * vis.h / 360.0)))
+    let tile = hex.dsp.f32_max(12.0, std.f32.ceil(std.f32.sqrt(vis.w * vis.h / 360.0)))
     let c_alt = ui.Color.mix_srgb(pal.control_well, pal.label_tertiary, 0.18)
     let cols = std.f32.ceil(vis.w / tile).to_u64()
     let rows = std.f32.ceil(vis.h / tile).to_u64()
@@ -601,10 +601,10 @@ priv fn se_draw_checker(mut fb: ui.engine.FrameBuffers, img_r: ui.Rect, clip: ui
 }
 
 priv fn se_draw_dim_outside(mut fb: ui.engine.FrameBuffers, outer: ui.Rect, hole: ui.Rect, clip: ui.Rect, col: ui.Color) {
-    let hx0 = hex_dsp.f32_clamp(hole.x, outer.x, outer.x + outer.w)
-    let hy0 = hex_dsp.f32_clamp(hole.y, outer.y, outer.y + outer.h)
-    let hx1 = hex_dsp.f32_clamp(hole.x + hole.w, hx0, outer.x + outer.w)
-    let hy1 = hex_dsp.f32_clamp(hole.y + hole.h, hy0, outer.y + outer.h)
+    let hx0 = hex.dsp.f32_clamp(hole.x, outer.x, outer.x + outer.w)
+    let hy0 = hex.dsp.f32_clamp(hole.y, outer.y, outer.y + outer.h)
+    let hx1 = hex.dsp.f32_clamp(hole.x + hole.w, hx0, outer.x + outer.w)
+    let hy1 = hex.dsp.f32_clamp(hole.y + hole.h, hy0, outer.y + outer.h)
     let ox1 = outer.x + outer.w
     let oy1 = outer.y + outer.h
     se_quad(mut fb, ui.Rect.new(outer.x, outer.y, outer.w, hy0 - outer.y), clip, 0.0, 0.0, col, ui.Color.clear())

@@ -79,9 +79,9 @@ priv fn se_sync_text_field(mut win: ShotEditorWin) needs { ui.WindowHost } {
     }
     let lay = se_compute_layout(win.st)
     let fr = se_inline_field_rect(win.st, lay)
-    let fsz = hex_dsp.f32_clamp(win.st.typing_style.size.to_f32() * win.st.shot_scale * lay.fit, 12.0, 40.0)
+    let fsz = hex.dsp.f32_clamp(win.st.typing_style.size.to_f32() * win.st.shot_scale * lay.fit, 12.0, 40.0)
     let face = if win.st.typing_style.text is .Mono { ui.FACE_MONO } else { ui.FACE_MEDIUM }
-    let vp = ui.Rect.new(fr.x + 8.0, fr.y + 4.0, hex_dsp.f32_max(fr.w - 16.0, 12.0), hex_dsp.f32_max(fr.h - 8.0, 12.0))
+    let vp = ui.Rect.new(fr.x + 8.0, fr.y + 4.0, hex.dsp.f32_max(fr.w - 16.0, 12.0), hex.dsp.f32_max(fr.h - 8.0, 12.0))
     let host = if win.headless { 0u64 } else { win.sh.host_handle() }
     win.st.text_field.layout(host, ui.FieldFont { size: fsz, face }, vp.w)
     if !win.headless && win.sh.is_open() {
@@ -384,7 +384,7 @@ priv fn se_handle_move(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32) {
                     }
                 } else if d.pts.len() >= 2 {
                     let ep = if shift { se_constrain_pt(d.tool, d.pts[0], sp) } else { sp }
-                    d.pts[1] = ShotPt { x: hex_dsp.f32_clamp(ep.x, 0.0, iw), y: hex_dsp.f32_clamp(ep.y, 0.0, ih) }
+                    d.pts[1] = ShotPt { x: hex.dsp.f32_clamp(ep.x, 0.0, iw), y: hex.dsp.f32_clamp(ep.y, 0.0, ih) }
                 }
                 if d.tool is .Redact { st.raster_rev += 1 }
                 st.draft = .Some(move d)
@@ -404,8 +404,8 @@ priv fn se_handle_move(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32) {
                 for k in 0..st.drag_pts.len() {
                     if k < st.marks[i].pts.len() {
                         st.marks[i].pts[k] = ShotPt {
-                            x: hex_dsp.f32_clamp(st.drag_pts[k].x + dx, 0.0, iw),
-                            y: hex_dsp.f32_clamp(st.drag_pts[k].y + dy, 0.0, ih),
+                            x: hex.dsp.f32_clamp(st.drag_pts[k].x + dx, 0.0, iw),
+                            y: hex.dsp.f32_clamp(st.drag_pts[k].y + dy, 0.0, ih),
                         }
                     }
                 }
@@ -574,7 +574,7 @@ priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEv
         let dx = ev.a.to_f32() / 16.0
         let dy = ev.b.to_f32() / 16.0
         if !(st.popup is .None) && st.popup_max_scroll > 0.0 && rect_contains(st.popup_scroll_r, st.pointer.hover_x, st.pointer.hover_y) {
-            st.popup_scroll = hex_dsp.f32_clamp(st.popup_scroll - dy, 0.0, st.popup_max_scroll)
+            st.popup_scroll = hex.dsp.f32_clamp(st.popup_scroll - dy, 0.0, st.popup_max_scroll)
             st.ui_dirty = true
             return .None
         }
@@ -605,7 +605,7 @@ priv fn se_cursor_for(st: ShotEditorState) -> ui.PointerCursor {
     .Default
 }
 
-priv fn se_do_save_to(mut win: ShotEditorWin, path: str, now_ms: u64) -> bool needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+priv fn se_do_save_to(mut win: ShotEditorWin, path: str, now_ms: u64) -> bool needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs } {
     if win.st.is_typing { se_commit_text(mut win.st, true) }
     let .Ok(flat) = se_render_flattened(win.st) else {
         se_set_toast(mut win.st, "Could not render image", now_ms)
@@ -624,7 +624,7 @@ priv fn se_do_save_to(mut win: ShotEditorWin, path: str, now_ms: u64) -> bool ne
     false
 }
 
-priv fn se_do_save_as(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+priv fn se_do_save_as(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs } {
     let def = if win.st.file_path.is_empty() { "screenshot.png" } else { path_basename(win.st.file_path) }
     let .Some(picked) = host_pick_save_file("Save Screenshot", def, "png,jpg,jpeg") else { return false }
     let low = std.text.lower(picked.trim())
@@ -632,7 +632,7 @@ priv fn se_do_save_as(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.Wi
     se_do_save_to(mut win, dst, now_ms)
 }
 
-priv fn se_do_save(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+priv fn se_do_save(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs } {
     let low = std.text.lower(win.st.file_path.trim())
     if !low.is_empty() && (low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")) {
         let p = win.st.file_path.clone()
@@ -643,7 +643,7 @@ priv fn se_do_save(mut win: ShotEditorWin, now_ms: u64) -> bool needs { ui.Windo
 
 /// Polls, dispatches, and paints the open Blood Shot Editor window (and drains any queued
 /// Quick Access thumbnail open request from `step_live_capture`).
-priv fn step_blood_shot_editor(mut app: LiveRuntime, now_ms: u64) needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs } {
+priv fn step_blood_shot_editor(mut app: LiveRuntime, now_ms: u64) needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, std.sys.Fs } {
     if !app.capture.pending_editor_path.is_empty() {
         let p = std.mem.replace<str>(mut app.capture.pending_editor_path, "")
         open_live_capture_or_editor(mut app, p)

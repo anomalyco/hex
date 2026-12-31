@@ -2,7 +2,7 @@
 /// Unifies missing-primary fallback and per-dictation silent-primary failover (300 ms of exact
 /// IEEE-754 zero raw frames, 1.5 s wall-clock cap, deferred open for Bluetooth backups, and
 /// t = 0 replay of buffered 16 kHz backup audio). Never mutates the saved primary `device_uid`
-/// and never calls `hex_host.*` directly.
+/// and never calls `hex.host.*` directly.
 namespace hex
 
 /// Sentinel persisted in `backup_mic_uid` meaning "use System default (respecting Avoid BT HFP)".
@@ -76,10 +76,10 @@ priv struct BackupMicState {
     priv handle: u64 = 0
     priv sample_rate: u32 = 48_000u32
     priv last_audio_ns: u64 = 0
-    priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
-    priv rs441: hex_dsp.Resampler441To16 = hex_dsp.Resampler441To16.for_rate(48_000u32)
-    priv lpf: hex_dsp.BiquadLowpass
-    priv resamp: hex_dsp.LinearResampler
+    priv dec48: hex.dsp.Decimator48To16 = hex.dsp.Decimator48To16.new()
+    priv rs441: hex.dsp.Resampler441To16 = hex.dsp.Resampler441To16.for_rate(48_000u32)
+    priv lpf: hex.dsp.BiquadLowpass
+    priv resamp: hex.dsp.LinearResampler
     /// 16 kHz samples buffered from `handle` while `state is .Checking`.
     priv buf_16k: Vec<f32> = []
     /// One-shot flag signaling that `captured_16k` was replaced by `buf_16k` so `machine.total_samples` resets.
@@ -90,8 +90,8 @@ priv struct BackupMicState {
 
 pub fn BackupMicState.new() -> BackupMicState {
     BackupMicState {
-        lpf: hex_dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32),
-        resamp: hex_dsp.LinearResampler.new(48_000u32, 16_000u32),
+        lpf: hex.dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32),
+        resamp: hex.dsp.LinearResampler.new(48_000u32, 16_000u32),
     }
 }
 
@@ -334,9 +334,9 @@ priv fn audio_backup_configure_handle(mut b: BackupMicState, handle: u64, sr: u3
     b.sample_rate = valid_sr
     b.last_audio_ns = 0
     b.dec48.reset()
-    b.rs441 = hex_dsp.Resampler441To16.for_rate(valid_sr)
-    b.lpf = hex_dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
-    b.resamp = hex_dsp.LinearResampler.new(valid_sr, 16_000u32)
+    b.rs441 = hex.dsp.Resampler441To16.for_rate(valid_sr)
+    b.lpf = hex.dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
+    b.resamp = hex.dsp.LinearResampler.new(valid_sr, 16_000u32)
 }
 
 priv fn audio_backup_clear_take_fields(mut b: BackupMicState) {
@@ -368,7 +368,7 @@ priv fn audio_backup_end_capture_io(mut ap: AudioPipeline) needs { AudioDevIo } 
     }
 }
 
-priv fn audio_backup_end_capture(mut ap: AudioPipeline) needs { hex_host.AudioHost } {
+priv fn audio_backup_end_capture(mut ap: AudioPipeline) needs { hex.host.AudioHost } {
     provide { LiveAudioDevIo } { audio_backup_end_capture_io(mut ap) }
 }
 
@@ -429,7 +429,7 @@ priv fn audio_backup_begin_capture_io(mut ap: AudioPipeline, now_ns: u64) needs 
     audio_backup_configure_handle(mut ap.backup, h, sr)
 }
 
-priv fn audio_backup_begin_capture(mut ap: AudioPipeline, now_ns: u64) needs { hex_host.AudioHost } {
+priv fn audio_backup_begin_capture(mut ap: AudioPipeline, now_ns: u64) needs { hex.host.AudioHost } {
     provide { LiveAudioDevIo } { audio_backup_begin_capture_io(mut ap, now_ns) }
 }
 
@@ -508,10 +508,10 @@ priv fn audio_resample_to_16k(
     sr: u32,
     mut raw: [f32],
     got: u64,
-    mut dec48: hex_dsp.Decimator48To16,
-    mut rs441: hex_dsp.Resampler441To16,
-    mut lpf: hex_dsp.BiquadLowpass,
-    mut resamp: hex_dsp.LinearResampler,
+    mut dec48: hex.dsp.Decimator48To16,
+    mut rs441: hex.dsp.Resampler441To16,
+    mut lpf: hex.dsp.BiquadLowpass,
+    mut resamp: hex.dsp.LinearResampler,
     mut tmp: [f32],
     mut out: Vec<f32>,
 ) {
@@ -544,7 +544,7 @@ priv fn audio_backup_drain_stream(
     to_capture: bool,
     now_ns: u64,
     mut events: Vec<Event>,
-) -> (bool, f32) needs { hex_host.AudioHost } {
+) -> (bool, f32) needs { hex.host.AudioHost } {
     if ap.backup.handle == 0 { return (false, 0.0) }
     let sr = ap.backup.sample_rate
     let got_any = false
@@ -583,7 +583,7 @@ priv fn audio_backup_step_tick(
     recording: bool,
     now_ns: u64,
     mut events: Vec<Event>,
-) -> f32 needs { hex_host.AudioHost } {
+) -> f32 needs { hex.host.AudioHost } {
     if !recording {
         audio_backup_end_capture(mut ap)
         return ap.last_rms

@@ -38,7 +38,7 @@ test "OCR notices match concise copy, durations, capsule kinds, and shortcut for
 }
 
 test "OCR async cold and warm progress notices, timeouts, and fast completion" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ocr-async-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -108,7 +108,7 @@ test "OCR async cold and warm progress notices, timeouts, and fast completion" {
 }
 
 test "OCR clipboard changeCount conflict guard, recovery TTL, and write failure retry" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ocr-clip-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -165,7 +165,7 @@ test "OCR clipboard changeCount conflict guard, recovery TTL, and write failure 
 }
 
 test "OCR drops busy and cancelled toasts, handles denied/empty, and throttles deferred prewarm" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ocr-busy-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

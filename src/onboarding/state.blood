@@ -1,5 +1,5 @@
 /// What the first-run guide knows: its steps, the speech model picked for it, how far each permission
-/// has come, and what has been practised. Zero `hex_host` imports; `onboarding_flow` moves it on and
+/// has come, and what has been practised. Zero `hex.host` imports; `onboarding_flow` moves it on and
 /// `onboarding_store` keeps it between launches.
 namespace hex
 

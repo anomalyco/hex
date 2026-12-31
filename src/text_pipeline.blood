@@ -1,4 +1,4 @@
-/// Pure transcript post-processing backed by shared zero-alloc `hex_dsp.text_*` primitives
+/// Pure transcript post-processing backed by shared zero-alloc `hex.dsp.text_*` primitives
 /// (single source of truth across Blood Hex, `libhex_dsp.dylib`, and Rust `hex-dsp`).
 namespace hex
 
@@ -45,7 +45,7 @@ priv fn normalize_whitespace(input: str) -> str {
     let src = std.bytes.of_str(input)
     provide { Arena } {
         let out: [u8] = std.slice.new<u8>(src.len(), 0u8)
-        let n = hex_dsp.text_normalize_ws(src.view_of(), mut out)
+        let n = hex.dsp.text_normalize_ws(src.view_of(), mut out)
         if n == 0 { "" } else { slice_to_str_or(out, n, input) }
     }
 }
@@ -231,7 +231,7 @@ priv fn apply_continuation(st: ContinuationState, text: str, activity_rev: u64, 
     let next = std.bytes.of_str(text)
     provide { Arena } {
         let out: [u8] = std.slice.new<u8>(next.len() + 1, 0u8)
-        let n = hex_dsp.text_continuation_join(prev.view_of(), next.view_of(), mut out)
+        let n = hex.dsp.text_continuation_join(prev.view_of(), next.view_of(), mut out)
         if n < 0 { text.clone() } else { slice_to_str_or(out, n.to_u64(), text) }
     }
 }
@@ -369,7 +369,7 @@ priv fn flatten_single_line(input: str) -> str {
     let src = std.bytes.of_str(input)
     provide { Arena } {
         let out: [u8] = std.slice.new<u8>(src.len(), 0u8)
-        let n = hex_dsp.text_flatten_line(src.view_of(), mut out)
+        let n = hex.dsp.text_flatten_line(src.view_of(), mut out)
         if n == 0 { "" } else { slice_to_str_or(out, n, input) }
     }
 }
@@ -382,7 +382,7 @@ priv fn truncate_utf8_ellipsis(flat: str, cut_bytes: u64) -> str {
     let lim = cut_bytes + 3
     provide { Arena } {
         let out: [u8] = std.slice.new<u8>(lim, 0u8)
-        let n = hex_dsp.text_truncate_ellipsis(src.view_of(), lim, mut out)
+        let n = hex.dsp.text_truncate_ellipsis(src.view_of(), lim, mut out)
         slice_to_str_or(out, n, flat)
     }
 }

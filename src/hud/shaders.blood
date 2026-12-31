@@ -159,7 +159,7 @@ priv fn load_hud_shader(mut sh: ui.Window, resources: str) -> bool needs { std.s
 
 /// Headless proof waits for Metal's shader-ready event. Interactive windows
 /// keep pumping audio and paint with the last good library during a reload.
-priv fn await_hud_shader(sh: ui.Window) -> bool needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio } {
+priv fn await_hud_shader(sh: ui.Window) -> bool needs { ui.WindowHost, hex.host.AsrHost, std.sys.Stdio } {
     let deadline = host_now_ns() + 10_000_000_000
     provide { Arena } {
         let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(4, zero_host_event())

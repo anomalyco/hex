@@ -38,14 +38,14 @@ pub fn LiveLoopState.new(mut panel: ui.Window) -> LiveLoopState {
 
 /// Runs queued dictation events and up to 2 rounds of synchronous fallback events through `step_live_commands`.
 priv fn live_step_events(mut app: LiveRuntime, move events: Vec<Event>, mic_auth: MicAuth, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     let pb = pb_host()
     live_step_events_with(mut app, move events, mic_auth, now_ns, mut db, mut pb)
 }
 
 priv fn live_step_events_with(mut app: LiveRuntime, move events: Vec<Event>, mic_auth: MicAuth, now_ns: u64, mut db: bsqlite.Database, mut pb: PasteBoard)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     let followups: Vec<Event> = []
     for ev in events {
@@ -126,7 +126,7 @@ priv fn asr_poller_memory(move queue: Vec<HostAsrEvent>) -> AsrPoller {
     AsrPoller { in_memory: true, queue: move queue }
 }
 
-priv fn asr_poller_next(mut p: AsrPoller, handle: u64) -> Option<HostAsrEvent> needs { hex_host.AsrHost } {
+priv fn asr_poller_next(mut p: AsrPoller, handle: u64) -> Option<HostAsrEvent> needs { hex.host.AsrHost } {
     if !p.in_memory { return host_asr_poll(handle) }
     let ev = p.queue.remove(0) ?? return .None
     .Some(ev)
@@ -158,15 +158,15 @@ priv fn pb_memory(initial: str) -> PasteBoard {
     PasteBoard { in_memory: true, mem: MemClipboard { content: initial.clone() } }
 }
 
-priv fn pb_clock_ns(pb: PasteBoard, fallback_ns: u64) -> u64 needs { hex_host.AsrHost } {
+priv fn pb_clock_ns(pb: PasteBoard, fallback_ns: u64) -> u64 needs { hex.host.AsrHost } {
     if pb.in_memory { fallback_ns } else { host_now_ns() }
 }
 
-priv fn pb_change_count(pb: PasteBoard) -> i64 needs { hex_host.PasteHost } {
+priv fn pb_change_count(pb: PasteBoard) -> i64 needs { hex.host.PasteHost } {
     if pb.in_memory { pb.mem.change_count } else { host_paste_change_count() }
 }
 
-priv fn pb_snapshot(mut pb: PasteBoard) -> u64 needs { hex_host.PasteHost } {
+priv fn pb_snapshot(mut pb: PasteBoard) -> u64 needs { hex.host.PasteHost } {
     if !pb.in_memory { return host_paste_snapshot() }
     let id = pb.mem.next_snap
     pb.mem.next_snap += 1
@@ -185,7 +185,7 @@ priv fn pb_take_mem_snap(mut pb: PasteBoard, snap: u64) -> Option<str> {
     .None
 }
 
-priv fn pb_restore(mut pb: PasteBoard, snap: u64) needs { hex_host.PasteHost } {
+priv fn pb_restore(mut pb: PasteBoard, snap: u64) needs { hex.host.PasteHost } {
     if !pb.in_memory {
         host_paste_restore(snap)
         return
@@ -197,7 +197,7 @@ priv fn pb_restore(mut pb: PasteBoard, snap: u64) needs { hex_host.PasteHost } {
     }
 }
 
-priv fn pb_drop_snap(mut pb: PasteBoard, snap: u64) needs { hex_host.PasteHost } {
+priv fn pb_drop_snap(mut pb: PasteBoard, snap: u64) needs { hex.host.PasteHost } {
     if !pb.in_memory {
         host_paste_drop(snap)
         return
@@ -207,7 +207,7 @@ priv fn pb_drop_snap(mut pb: PasteBoard, snap: u64) needs { hex_host.PasteHost }
     }
 }
 
-priv fn pb_perform(mut pb: PasteBoard, text: str) -> (bool, i64) needs { hex_host.PasteHost } {
+priv fn pb_perform(mut pb: PasteBoard, text: str) -> (bool, i64) needs { hex.host.PasteHost } {
     if !pb.in_memory { return host_paste_perform(text) }
     if !pb.mem.ax_trusted { return (false, pb.mem.change_count) }
     pb.mem.content = text.clone()
@@ -216,7 +216,7 @@ priv fn pb_perform(mut pb: PasteBoard, text: str) -> (bool, i64) needs { hex_hos
     (true, pb.mem.change_count)
 }
 
-priv fn pb_copy_user(mut pb: PasteBoard, text: str) -> bool needs { hex_host.PasteHost } {
+priv fn pb_copy_user(mut pb: PasteBoard, text: str) -> bool needs { hex.host.PasteHost } {
     if !pb.in_memory { return host_paste_copy_user(text) }
     pb.mem.content = text.clone()
     pb.mem.change_count += 1
@@ -225,14 +225,14 @@ priv fn pb_copy_user(mut pb: PasteBoard, text: str) -> bool needs { hex_host.Pas
 
 /// Dispatches deferred paste, auto-submit return, clipboard restore, and off-thread correction polling.
 priv fn live_step_post_paste(mut app: LiveRuntime, mut corr_watch: CorrectionWatch, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     let pb = pb_host()
     live_step_post_paste_with(mut app, mut corr_watch, now_ns, mut db, mut pb)
 }
 
 priv fn live_step_post_paste_with(mut app: LiveRuntime, mut corr_watch: CorrectionWatch, now_ns: u64, mut db: bsqlite.Database, mut pb: PasteBoard)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
 {
     // Dispatch deferred paste after settle window without blocking the UI thread.
     if app.pending_paste is .Some(pp) && now_ns >= pp.due_ns && app.paste_gate.wait_ns(now_ns) == 0 {
@@ -349,7 +349,7 @@ priv fn live_step_post_paste_with(mut app: LiveRuntime, mut corr_watch: Correcti
 /// and reveal); otherwise `HudScreenFollow` enforces the 120 ms cross-display dwell and skips
 /// `set_panel_origin` when unchanged.
 priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u64, immediate: bool, restore_alpha: f32) -> HudMove
-    needs { ui.WindowHost, hex_host.StatusHost }
+    needs { ui.WindowHost, hex.host.StatusHost }
 {
     let .Some(dm) = hud.display_at_pointer() else {
         hs.screen_follow.defer_poll(now_ns)
@@ -390,7 +390,7 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
 
 /// Steps HUD animations, live caption ribbon, hover controls, and paints/reveals/hides the overlay pill.
 priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_action: HudPillAction, hud_vsync: bool, hud_tick_ns: u64, live_peak: f32, now_ns: u64)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.StatusHost, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Stdio }
 {
     if app.hud.preview_until_ns != 0 && now_ns >= app.hud.preview_until_ns {
         app.hud.preview_until_ns = 0
@@ -441,7 +441,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     } else if frame_ns <= st.last_hud_frame_ns {
         0.0
     } else {
-        hex_dsp.f32_clamp((frame_ns - st.last_hud_frame_ns).to_f32() / 1_000_000_000.0, 0.0, 0.05)
+        hex.dsp.f32_clamp((frame_ns - st.last_hud_frame_ns).to_f32() / 1_000_000_000.0, 0.0, 0.05)
     }
     let demo_scope = preview_now && app.audio.handle == 0
     if demo_scope && !(app.history_open && appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview)) { st.preview_clock_s = st.preview_clock_s + hud_dt_s }
@@ -595,13 +595,13 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
 
 /// Refreshes companion-window animations, live meters/grants/theme, and flushes when dirty or due.
 priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: bool, live_peak: f32, dt_s: f32, now_ns: u64)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Stdio }
 {
     poll_companion_shader(mut app.history, app.companion)
     let live_scope = appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview)
     if live_scope {
         // The always-warm mic drives the stage and every style preview from the user's real voice (demo without a mic).
-        st.preview_clock_s = st.preview_clock_s + hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+        st.preview_clock_s = st.preview_clock_s + hex.dsp.f32_clamp(dt_s, 0.0, 0.05)
         st.preview_scope.tuning.height_pt = app.hud.pill_height_pt
         st.preview_scope.motion_preset = app.hud.motion_preset
         let pmode = appearance_stage_scope_mode(mut app.history, dt_s, app.settings.live_preview)
@@ -778,7 +778,7 @@ priv fn meeting_capsule_level(mute: MeetingMute, mic_level: f32, sys_level: f32)
         return 0.0f32
     }
     let mic = if mute.mic_muted { 0.0f32 } else { mic_level }
-    hex_dsp.f32_max(mic, sys_level)
+    hex.dsp.f32_max(mic, sys_level)
 }
 
 priv fn meeting_extend_saved_toast(mut rt: LiveMeetingRuntime, now_ns: u64) {

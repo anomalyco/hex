@@ -1,5 +1,5 @@
 /// Pure cross-platform helpers for Wave 4 parity (meeting pause/mute silencing, capsule flags,
-/// OCR status guidance, and stranded dictation HUD hide guard). Zero hex_host imports.
+/// OCR status guidance, and stranded dictation HUD hide guard). Zero hex.host imports.
 namespace hex
 
 /// Maximum grace window (ns) a visible HUD may remain in `HudMode.Hidden` while an exit animation

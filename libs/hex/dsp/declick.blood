@@ -1,0 +1,197 @@
+/// Offline mouth de-clicker. Analyze in half-millisecond bins; only synthesize
+/// at isolated transients. No gate, resampling, latency or clip-wide gain.
+namespace hex.dsp
+
+@derive(Copy)
+pub enum DeclickStrength { Gentle, Balanced, Strong }
+
+@derive(Copy)
+priv struct ClickBand {
+    high: f32
+    slope: f32
+    full: f32
+}
+
+@derive(Copy)
+priv struct ClickSettings {
+    floor_ratio: f32
+    peak_ratio: f32
+    mix: f32
+}
+
+priv fn click_settings(strength: DeclickStrength) -> ClickSettings {
+    match strength {
+        .Gentle => ClickSettings { floor_ratio: 100.0, peak_ratio: 20.0, mix: 0.65 }
+        .Balanced => ClickSettings { floor_ratio: 36.0, peak_ratio: 8.0, mix: 0.90 }
+        .Strong => ClickSettings { floor_ratio: 16.0, peak_ratio: 4.0, mix: 0.99 }
+    }
+}
+
+/// A 62.5 us second difference whitens the vowel tilt. At 48 kHz
+/// retain an extra native-rate difference for detail above 8 kHz.
+priv fn click_bands(x: [f32], stride: u64) -> Vec<ClickBand> {
+    let hop = 8 * stride
+    let n = (x.len() - 2 * stride) / hop
+    let bands: Vec<ClickBand> = Vec.with_capacity(n)
+    for j in 0..n {
+        let high: f32 = 0.0
+        let slope: f32 = 0.0
+        let full: f32 = 0.0
+        for k in 0..hop {
+            let i = j * hop + k + stride
+            let a = x[i] - x[i - stride]
+            let d = a + (x[i] - x[i + stride])
+            high += d * d
+            slope += a * a
+            full += x[i] * x[i]
+            if stride == 3 {
+                let hf = 2.0 * x[i] - x[i - 1] - x[i + 1]
+                high += hf * hf
+            }
+        }
+        bands.push(ClickBand { high, slope, full: full / stride.to_f32() })
+    }
+    bands
+}
+
+@derive(Copy)
+priv struct ClickGap {
+    first: u64
+    end: u64
+    cutoff: f32
+}
+
+/// Both flanks must be quieter, including their loudest pitch pulse.
+/// A large step in the noise bed, or energy persisting after the burst,
+/// is more likely a consonant release than a lip or tongue tick.
+priv fn click_gap(b: [ClickBand], i: u64, cfg: ClickSettings) -> Option<ClickGap> {
+    let peak = b[i].high
+    for j in 1..9 {
+        if b[i - j].high >= peak || b[i + j].high > peak { return .None }
+    }
+    let l: f32 = 0.0
+    let r: f32 = 0.0
+    let before: f32 = 0.0
+    let after: f32 = 0.0
+    let neighbor: f32 = 0.0
+    for j in 9..31 {
+        let a = b[i - j]
+        let z = b[i + j]
+        l += a.high
+        r += z.high
+        before += a.full
+        after += z.full
+        neighbor = f32_max(neighbor, f32_max(a.high, z.high))
+    }
+    let floor = f32_max(l, r) / 22.0
+    if peak < cfg.floor_ratio * floor || peak < cfg.peak_ratio * neighbor {
+        return .None
+    }
+    let high = b[i - 1].high + peak + b[i + 1].high
+    let slope = b[i - 1].slope + b[i].slope + b[i + 1].slope
+    let brightness = high / f32_max(slope, 1.0e-12)
+    // Lower, hollow pops are less distinct from voiced attacks. Only
+    // accept those if they stand well above a quiet, stationary bed.
+    if brightness < 1.7 && (brightness < 0.40 || peak < 100.0 * floor || before + after > 0.08) {
+        return .None
+    }
+    if after > 100.0 * before && brightness < 2.5 { return .None }
+    if l > 8.0 * r + peak * 0.01 || r > 8.0 * l + peak * 0.01 { return .None }
+    let shoulders: f32 = 0.0
+    for j in 4..8 {
+        shoulders += b[i - j].high + b[i + j].high
+    }
+    let limit: f32 = if brightness > 2.5 && peak > 64.0 * floor { 0.60 } else { 0.45 }
+    if shoulders > limit * peak { return .None }
+
+    // Trace the burst down to its local floor. Do not span a second
+    // transient across two quiet bins. Reject long or unresolved runs.
+    let gate = f32_max(floor * 4.0, peak * 0.006)
+    let left: u64 = 0
+    let right: u64 = 0
+    for j in 1..10 {
+        if j <= left + 2 && b[i - j].high > gate { left = j }
+        if j <= right + 2 && b[i + j].high > gate { right = j }
+    }
+    if left + right > 10 || left >= 9 || right >= 9 { return .None }
+    let cutoff: f32 = if brightness < 1.0 { 850.0 } else if brightness < 1.9 { 1550.0 } else { 2500.0 }
+    .Some(ClickGap { first: i - left - 2, end: i + right + 3, cutoff })
+}
+
+priv fn click_smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// Symmetric Hann-windowed sinc, one millisecond each side of center.
+/// Store one wing and normalize at DC, including at 48 kHz.
+priv fn click_kernel(cutoff: f32, rate: u32) -> Vec<f32> {
+    let radius = rate.to_u64() / 1000
+    let w = 6.283185307 * cutoff / rate.to_f32()
+    let k: Vec<f32> = Vec.with_capacity(radius + 1)
+    k.push(w)
+    let sum = w
+    for j in 1..(radius + 1) {
+        let t = j.to_f32()
+        let v = std.f32.sin(w * t) / t * (0.5 + 0.5 * std.f32.cos(3.141592654 * t / radius.to_f32()))
+        k.push(v)
+        sum += 2.0 * v
+    }
+    for elem in mut k { elem = elem / sum }
+    k
+}
+
+priv fn click_low(x: [f32], i: u64, k: [f32]) -> f32 {
+    let y = k[0] * x[i]
+    for j in 1..k.len() { y += k[j] * (x[i - j] + x[i + j]) }
+    y
+}
+
+/// Preserve the original low-frequency carrier. Crossfade the high-band
+/// residual from flanking audio in its original time direction. Stage the
+/// whole patch before writing, so the symmetric filter sees pristine data.
+priv fn click_repair(mut x: [f32], gap: ClickGap, rate: u32, mix: f32) -> bool {
+    let stride = rate.to_u64() / 16000
+    let hop = stride * 8
+    let start = gap.first * hop + stride
+    let n = (gap.end - gap.first) * hop
+    let offset = n + 2 * hop
+    // Each donor needs a full filter wing beyond it. Keep this bound
+    // local to the repair even if the detector's search margin changes.
+    let guard = offset + rate.to_u64() / 1000
+    if start < guard || start + n + guard > x.len() { return false }
+    let kernel = click_kernel(gap.cutoff, rate)
+    let patch: Vec<f32> = Vec.with_capacity(n)
+    for j in 0..n {
+        let i = start + j
+        let a = x[i - offset] - click_low(x, i - offset, kernel)
+        let z = x[i + offset] - click_low(x, i + offset, kernel)
+        let u = click_smooth(j.to_f32() / (n - 1).to_f32())
+        let clean = click_low(x, i, kernel) + (1.0 - u) * a + u * z
+        let edge = if j < n / 2 { j } else { n - 1 - j }
+        let wet = if edge < 2 * hop { mix * click_smooth(edge.to_f32() / (2 * hop).to_f32()) } else { mix }
+        patch.push(f32_clamp(x[i] + wet * (clean - x[i]), -1.0, 1.0))
+    }
+    for j in 0..n { x[start + j] = patch[j] }
+    true
+}
+
+/// Repair normalized mono PCM in place. Returns the number of patches,
+/// or None without mutation for unsupported rates. First and last 15 ms
+/// are not searched for peaks: both flanks are required for a decision.
+pub fn declick(mut pcm: [f32], sample_rate: u32, strength: DeclickStrength) -> Option<u64> {
+    if sample_rate != 16_000 && sample_rate != 48_000 { return .None }
+    let stride = sample_rate.to_u64() / 16_000
+    if pcm.len() < 61 * 8 * stride + 2 * stride { return .Some(0) }
+    let bands = click_bands(pcm, stride)
+    let cfg = click_settings(strength)
+    let count: u64 = 0
+    let next: u64 = 0
+    for i in 30..(bands.len() - 30) {
+        if bands[i].high < 8.0e-6 * stride.to_f32() { continue }
+        if click_gap(bands, i, cfg) is .Some(gap) {
+            if gap.first < next { continue }
+            if !click_repair(mut pcm, gap, sample_rate, cfg.mix) { continue }
+            count += 1
+            next = gap.end
+        }
+    }
+    .Some(count)
+}

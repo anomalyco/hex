@@ -1,6 +1,6 @@
 /// Shared preview-tile rendering (including recording poster play badges) and the collapsible
 /// inline selected-item inspector card for the companion `Captures` tab.
-/// Semantic `Palette` tokens and `DS_*` geometry only; zero `hex_host` imports.
+/// Semantic `Palette` tokens and `DS_*` geometry only; zero `hex.host` imports.
 namespace hex
 
 priv const CAP_INSP_H: f32 = 212.0
@@ -136,7 +136,7 @@ priv fn captures_inspector_confirm_rects(card: ui.Rect) -> (ui.Rect, ui.Rect) {
 /// for that row's path; the confirming request stages the 9 s Undo removal. When off, removal is
 /// staged immediately with the existing 9 s Undo banner.
 priv fn captures_request_trash_row(mut app: LiveRuntime, index: u64, now_ms: u64)
-    needs { std.sys.Fs, hex_host.PasteHost }
+    needs { std.sys.Fs, hex.host.PasteHost }
 {
     if index >= app.history.captures.rows.len() {
         app.history.captures.confirm_trash_path = ""
@@ -194,7 +194,7 @@ priv fn captures_inspector_rect(width: f32, scroll_y: f32, cs: CapturesUiState) 
 }
 
 priv fn captures_inspector_preview_rect(card: ui.Rect) -> ui.Rect {
-    let pw = hex_dsp.f32_clamp(card.w * 0.44, 120.0, CAP_INSP_PREVIEW_MAX_W)
+    let pw = hex.dsp.f32_clamp(card.w * 0.44, 120.0, CAP_INSP_PREVIEW_MAX_W)
     ui.Rect.new(card.x + CAP_INSP_PAD, card.y + CAP_INSP_PAD, pw, card.h - CAP_INSP_PAD * 2.0)
 }
 
@@ -354,8 +354,8 @@ priv fn draw_captures_inspector(
     draw_icon_action(mut fb, mut tb, close_r, clip, "xmark", ptr.on(close_r), pal.label_tertiary, pal)
 
     let rx = prev.x + prev.w + CAP_INSP_PAD
-    let rw = hex_dsp.f32_max(card.x + card.w - CAP_INSP_PAD - rx, 80.0)
-    let eye_w = hex_dsp.f32_max(close_r.x - DS_SPACE_2 - rx, 40.0)
+    let rw = hex.dsp.f32_max(card.x + card.w - CAP_INSP_PAD - rx, 80.0)
+    let eye_w = hex.dsp.f32_max(close_r.x - DS_SPACE_2 - rx, 40.0)
     let kind_s = capv_kind_label(item.kind)
     let eyebrow = if item.is_private { "${kind_s} · Private copy" } else { kind_s }
     push_text(mut fb, mut tb, ui.Rect.new(rx, prev.y, eye_w, 15.0), clip, meeting_truncate_w(eyebrow, eye_w, DS_FONT_CAPTION, 1.0), DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_secondary)
@@ -373,7 +373,7 @@ priv fn draw_captures_inspector(
 
     let meta = capv_inspector_meta(item, thumb, cs)
     let val_x = rx + CAP_INSP_META_LABEL_W
-    let val_w = hex_dsp.f32_max(rw - CAP_INSP_META_LABEL_W, 40.0)
+    let val_w = hex.dsp.f32_max(rw - CAP_INSP_META_LABEL_W, 40.0)
     for i in 0..meta.len() {
         let (mk, mv) = meta[i]
         let my = meta_y + i.to_f32() * CAP_INSP_META_ROW_H

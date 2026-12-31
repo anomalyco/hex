@@ -467,7 +467,7 @@ test "status_icon_shown matrix matches Hex 3.9.1 and keeps active meetings/clips
     assert dock_icon_visible(false, false, false)
 
     // Without a live status handle (or off macOS), visible_applied is never faked.
-    provide { hex_host.StatusHost } {
+    provide { hex.host.StatusHost } {
         let st = LiveStatusState.new()
         set_status_visibility(0, false, mut st)
         assert st.visible_applied is .None

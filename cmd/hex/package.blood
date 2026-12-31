@@ -1,5 +1,5 @@
 /// `hex_cmd`: thin binary root for Blood Hex.
-/// Holds `.Net` solely to wire `hex_net.Live` (loopback-only IPC and HTTP);
+/// Holds `.Net` solely to wire `hex.net.Live` (loopback-only IPC and HTTP);
 /// the `hex` app core (`src/`) stays strictly `.Net`-free.
 Package {
     name: "hex_cmd"
@@ -12,8 +12,8 @@ Package {
     }
     deps: [
         Dep { name: "hex", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler, .Process, .Random], allow_ffi: true }
-        Dep { name: "hex_net" }
-        Dep { name: "hex_host", caps: [.Fs, .Scheduler, .Clock, .Env, .Process, .Random], allow_ffi: true }
+        Dep { name: "hex.net" }
+        Dep { name: "hex.host", caps: [.Fs, .Scheduler, .Clock, .Env, .Process, .Random], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "release", caps: [.Clock, .Fs, .Process, .Random], allow_ffi: true }
     ]

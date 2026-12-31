@@ -1,4 +1,4 @@
-/// Pre-load GGUF model header validation using pure-Blood `hex_dsp.gguf_inspect`
+/// Pre-load GGUF model header validation using pure-Blood `hex.dsp.gguf_inspect`
 /// (`caps: []`, 0 `unsafe`, 0 parser heap allocs).
 ///
 /// Reads only a tiny leading header prefix (`256 KiB`, growing up to `8 MiB` only when
@@ -23,19 +23,19 @@ priv struct GgufModelMeta {
 }
 
 priv fn gguf_status_message(status: i32, version: u32) -> str {
-    if status == hex_dsp.GGUF_ERR_BAD_MAGIC {
+    if status == hex.dsp.GGUF_ERR_BAD_MAGIC {
         "not a GGUF model (invalid magic bytes)"
-    } else if status == hex_dsp.GGUF_ERR_BAD_VERSION {
+    } else if status == hex.dsp.GGUF_ERR_BAD_VERSION {
         "unsupported GGUF version v${version} (expected v2 or v3)"
-    } else if status == hex_dsp.GGUF_ERR_LIMIT {
+    } else if status == hex.dsp.GGUF_ERR_LIMIT {
         "GGUF header exceeds safety limits (possible corruption)"
-    } else if status == hex_dsp.GGUF_ERR_BAD_TYPE {
+    } else if status == hex.dsp.GGUF_ERR_BAD_TYPE {
         "GGUF metadata contains invalid value type tag"
-    } else if status == hex_dsp.GGUF_ERR_BAD_ALIGN {
+    } else if status == hex.dsp.GGUF_ERR_BAD_ALIGN {
         "GGUF alignment is not a valid power of two"
-    } else if status == hex_dsp.GGUF_ERR_BAD_TENSOR {
+    } else if status == hex.dsp.GGUF_ERR_BAD_TENSOR {
         "GGUF tensor descriptor is invalid or misaligned"
-    } else if status == hex_dsp.GGUF_ERR_TRUNCATED_FILE {
+    } else if status == hex.dsp.GGUF_ERR_TRUNCATED_FILE {
         "GGUF model file is truncated (re-download required)"
     } else {
         "GGUF header validation failed (code ${status})"
@@ -53,7 +53,7 @@ priv fn gguf_span_utf8(buf: [u8], off: u64, len: u64) -> Option<str> {
     }
 }
 
-priv fn gguf_arch_text(buf: [u8], info: hex_dsp.GgufInfo) -> str {
+priv fn gguf_arch_text(buf: [u8], info: hex.dsp.GgufInfo) -> str {
     gguf_span_utf8(buf, info.arch_off, info.arch_len) ?? "unknown"
 }
 
@@ -86,8 +86,8 @@ priv fn sanitize_gguf_model_name(raw: str) -> str {
     out
 }
 
-priv fn parse_gguf_model_meta_with(buf: [u8], info: hex_dsp.GgufInfo) -> GgufModelMeta {
-    if info.status != hex_dsp.GGUF_OK && info.status != hex_dsp.GGUF_NEED_MORE_BYTES {
+priv fn parse_gguf_model_meta_with(buf: [u8], info: hex.dsp.GgufInfo) -> GgufModelMeta {
+    if info.status != hex.dsp.GGUF_OK && info.status != hex.dsp.GGUF_NEED_MORE_BYTES {
         return GgufModelMeta {}
     }
     let arch = match gguf_span_utf8(buf, info.arch_off, info.arch_len) {
@@ -98,14 +98,14 @@ priv fn parse_gguf_model_meta_with(buf: [u8], info: hex_dsp.GgufInfo) -> GgufMod
         .Some(s) => sanitize_gguf_model_name(s)
         .None => ""
     }
-    let streaming = hex_dsp.gguf_get_bool(buf, "stt.capability.streaming")
+    let streaming = hex.dsp.gguf_get_bool(buf, "stt.capability.streaming")
     GgufModelMeta { arch, name, streaming }
 }
 
 /// Parses `general.architecture`, `general.name`, and `stt.capability.streaming` from a GGUF
 /// v2/v3 header buffer or leading prefix. Returns empty metadata on malformed input.
 priv fn parse_gguf_model_meta(buf: [u8]) -> GgufModelMeta {
-    let info = hex_dsp.gguf_inspect(buf, 0)
+    let info = hex.dsp.gguf_inspect(buf, 0)
     parse_gguf_model_meta_with(buf, info)
 }
 
@@ -123,8 +123,8 @@ priv fn read_gguf_model_meta(path: str) -> GgufModelMeta needs { std.sys.Fs } {
         let got = std.sys.Fs.read_at(fd, 0, cap, mut buf)?
         if got < 24 { return GgufModelMeta {} }
         let slice = buf.view_of()[0..got]
-        let info = hex_dsp.gguf_inspect(slice, 0)
-        if info.status == hex_dsp.GGUF_NEED_MORE_BYTES && got >= fsz {
+        let info = hex.dsp.gguf_inspect(slice, 0)
+        if info.status == hex.dsp.GGUF_NEED_MORE_BYTES && got >= fsz {
             return GgufModelMeta {}
         }
         parse_gguf_model_meta_with(slice, info)
@@ -157,21 +157,21 @@ priv fn validate_gguf_model_file(path: str) -> Result<str, str> needs { std.sys.
             let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
             let got = std.sys.Fs.read_at(fd, 0, cap, mut buf)?
             let slice = buf.view_of()[0..got]
-            let info = hex_dsp.gguf_inspect(slice, fsz)
-            if info.status == hex_dsp.GGUF_OK {
+            let info = hex.dsp.gguf_inspect(slice, fsz)
+            if info.status == hex.dsp.GGUF_OK {
                 let arch = gguf_arch_text(slice, info)
                 return .Ok("v${info.version} ${arch} (${info.tensor_count} tensors)")
             }
-            if info.status == hex_dsp.GGUF_NEED_MORE_BYTES && cap < fsz && cap < GGUF_PROBE_MAX {
+            if info.status == hex.dsp.GGUF_NEED_MORE_BYTES && cap < fsz && cap < GGUF_PROBE_MAX {
                 let next_cap = cap * 4
                 cap = if next_cap > GGUF_PROBE_MAX { GGUF_PROBE_MAX } else { next_cap }
                 if cap > fsz { cap = fsz }
                 continue
             }
-            if info.status == hex_dsp.GGUF_NEED_MORE_BYTES && cap >= fsz {
+            if info.status == hex.dsp.GGUF_NEED_MORE_BYTES && cap >= fsz {
                 return .Err("GGUF model file is truncated inside header (${fsz} bytes)")
             }
-            if info.status == hex_dsp.GGUF_NEED_MORE_BYTES {
+            if info.status == hex.dsp.GGUF_NEED_MORE_BYTES {
                 // Header > 8 MiB (valid prefix so far); let ggml proceed.
                 let arch = gguf_arch_text(slice, info)
                 return .Ok("v${info.version} ${arch} (prefix ok, ${info.tensor_count} tensors)")

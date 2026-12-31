@@ -26,14 +26,14 @@ On Linux, also run `./scripts/build-transcribe.sh linux-x86_64 --install` (or `l
 
 ## Architecture Boundaries
 
-- **`libs/hex_dsp/` (pure Blood, `caps: [.Scheduler]`, cross-platform):** zero OS dependencies (only `.Scheduler` for `PoolTasks`; no FS/Net/Env/Process), `@budget(max_heap_allocs: 0)` on hot paths, `std.simd.f32x4`, `@repr(C, nopad) @derive(abi.C)` C-ABI exports (`hex_dsp.h`, `--emit cdylib`). Owns SPSC ring framing, DC-removed level/peak meters, adaptive noise-floor pause segmentation, resampling to 16 kHz mono, and pure-Blood NeMo log-Mel spectrogram.
-- **`libs/hex_asr/` (pure Blood, `caps: []`):** ASR worker, job queue, cancellation, coalescing, and vocabulary; callers supply `AsrEngine`. `libs/hex_host/asr_bridge.blood` adapts it to `transcribe.cpp`.
+- **`libs/hex/dsp/` (pure Blood, `caps: [.Scheduler]`, cross-platform):** zero OS dependencies (only `.Scheduler` for `PoolTasks`; no FS/Net/Env/Process), `@budget(max_heap_allocs: 0)` on hot paths, `std.simd.f32x4`, `@repr(C, nopad) @derive(abi.C)` C-ABI exports (`hex_dsp.h`, `--emit cdylib`). Owns SPSC ring framing, DC-removed level/peak meters, adaptive noise-floor pause segmentation, resampling to 16 kHz mono, and pure-Blood NeMo log-Mel spectrogram.
+- **`libs/hex/asr/` (pure Blood, `caps: []`):** ASR worker, job queue, cancellation, coalescing, and vocabulary; callers supply `AsrEngine`. `libs/hex/host/asr_bridge.blood` adapts it to `transcribe.cpp`.
 - **`libs/hex/core/` (pure Blood, `caps: []`):** single-threaded dictation core shared with mobile, starting with the Cleanup v3 tokenizer, decoder, ITN, safety, and post-processing. No OS access, threads, FFI, or UI.
-- **`libs/hex_net/` (pure Blood, `caps: []`):** loopback-only control socket, local API, and HTTP client/server services. Only `cmd/hex` provides `hex_net.Live`.
-- **`libs/hex_host/` (thin OS shims):** per-OS host bridges (`mac/` via `pkg/objc` + ObjC, `linux/`, `windows/`) compiled with `-Wall -Wextra -Werror`. Zero business logic.
+- **`libs/hex/net/` (pure Blood, `caps: []`):** loopback-only control socket, local API, and HTTP client/server services. Only `cmd/hex` provides `hex.net.Live`.
+- **`libs/hex/host/` (thin OS shims):** per-OS host bridges (`mac/` via `pkg/objc` + ObjC, `linux/`, `windows/`) compiled with `-Wall -Wextra -Werror`. Zero business logic.
 - **`vendor/release/` (vendored Blood package):** standalone Release v1 desktop auto-updater (`namespace release`).
-- **`cmd/hex/` (binary root):** the only package holding `.Net`; wires `hex_net.Live` and host layers into the `hex` core so `src/` stays `.Net`-free.
-- **`src/` (pure cross-platform Blood, single `hex` namespace, `.Net`-free):** grouped into `src/<area>/` subfolders (`live/`, `meeting/`, `host/`, `onboarding/`, ...). The `src/*.blood` glob in `src/package.blood` already crosses `/`; never write `src/**/*.blood`. Owns the dictation state machine, shortcut chord decoder, streaming deadline policy, text pipeline, paste settle gate, `pkg/bsqlite` history/settings, and `Capabilities`-gated views (never call OS APIs directly; missing capabilities omit UI rather than faking it). Only `src/host/*.blood` touches `hex_host` (enforced by `src/core_purity_tests.blood`).
+- **`cmd/hex/` (binary root):** the only package holding `.Net`; wires `hex.net.Live` and host layers into the `hex` core so `src/` stays `.Net`-free.
+- **`src/` (pure cross-platform Blood, single `hex` namespace, `.Net`-free):** grouped into `src/<area>/` subfolders (`live/`, `meeting/`, `host/`, `onboarding/`, ...). The `src/*.blood` glob in `src/package.blood` already crosses `/`; never write `src/**/*.blood`. Owns the dictation state machine, shortcut chord decoder, streaming deadline policy, text pipeline, paste settle gate, `pkg/bsqlite` history/settings, and `Capabilities`-gated views (never call OS APIs directly; missing capabilities omit UI rather than faking it). Only `src/host/*.blood` touches `hex.host` (enforced by `src/core_purity_tests.blood`).
 - **Never fork `pkg/ui`:** `pkg/` is gitignored and synced from pinned upstream `anomalyco/blood` commits; send cross-platform UI fixes upstream to `anomalyco/blood`.
 - **Strict `caps:`:** `src/package.blood` omits `.Net` (only tests may use it), so the compiler refuses ambient network access in the core.
 
@@ -45,5 +45,5 @@ On Linux, also run `./scripts/build-transcribe.sh linux-x86_64 --install` (or `l
 - **Isolated Dev build:** `Blood Hex Dev.app` (`com.kitlangton.blood-hex.dev`, `~/.blood-hex-dev`, separate control socket and hotkey) leaves installed `Hex` (`anomaly.hex`) untouched.
 - **Headless debugging & silent audio:** never wake displays, steal focus, or play real audio in tests. Use `--headless-daemon --socket ...` with `scripts/ctl.sh` and `--audio-fixture clip.wav`.
 - **Visual craft & file hygiene:** `<= 800` lines per `.blood`, `.m`, and `.c` file (outside `vendor/`); semantic color tokens only (`color-lint audit src --allow 0`); tie the 120 Hz display link to every active animation/meter flag; keep discrete list selection instant; no sparkle icons anywhere in UI.
-- **Benchmarks & parity:** prove `libs/hex_dsp` changes against `transcribe.cpp` numerically (tolerance tests) and with `scripts/verify-dsp.sh` before wiring replacements.
+- **Benchmarks & parity:** prove `libs/hex/dsp` changes against `transcribe.cpp` numerically (tolerance tests) and with `scripts/verify-dsp.sh` before wiring replacements.
 - **Privacy:** no personal recordings, transcripts, local home paths, or private data in commits, fixtures, screenshots, or issues.

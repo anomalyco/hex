@@ -23,7 +23,7 @@ priv fn make_signal(n: u64) -> Vec<f32> {
         let noise = ((seed >> 8).to_f32() / 16_777_216.0 * 2.0 - 1.0) * 0.05
         let t = i.to_f64() / 16_000.0
         let f = 220.0 + 1_800.0 * t / dur
-        let tone = (0.4 * std.f64.sin(hex_dsp.MEL_TWO_PI * f * t) + 0.25 * std.f64.sin(hex_dsp.MEL_TWO_PI * 440.0 * t)).to_f32()
+        let tone = (0.4 * std.f64.sin(hex.dsp.MEL_TWO_PI * f * t) + 0.25 * std.f64.sin(hex.dsp.MEL_TWO_PI * 440.0 * t)).to_f32()
         pcm.push(tone + noise)
     }
     pcm
@@ -39,8 +39,8 @@ priv fn push_u32_le(mut b: Vec<u8>, v: u32) {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Argv, Arena } {
         let args = std.os.args()
-        let cfg = hex_dsp.MelConfig.parakeet()
-        let .Some(fe) = hex_dsp.MelFrontend.new(cfg) else {
+        let cfg = hex.dsp.MelConfig.parakeet()
+        let .Some(fe) = hex.dsp.MelFrontend.new(cfg) else {
             out_line("failed to build MelFrontend")
             return 1
         }
@@ -48,7 +48,7 @@ pub fn main() -> u8 {
         if args.len() >= base + 3 && args[base] == "dump" {
             let n: u64 = if args[base + 1] == "80000" { 80_000 } else { 16_000 }
             let pcm = make_signal(n)
-            let sc = hex_dsp.MelScratch.new(n, 512)
+            let sc = hex.dsp.MelScratch.new(n, 512)
             let nf = fe.out_frames_for(n)
             let total = 128 * nf
             let out: [f32] = std.slice.new<f32>(total, 0.0)
@@ -80,7 +80,7 @@ pub fn main() -> u8 {
         for s in secs {
             let n = s * 16_000
             let pcm = make_signal(n)
-            let sc = hex_dsp.MelScratch.new(n, 512)
+            let sc = hex.dsp.MelScratch.new(n, 512)
             let nf = fe.out_frames_for(n)
             let total = 128 * nf
             let out: [f32] = std.slice.new<f32>(total, 0.0)
@@ -98,7 +98,7 @@ pub fn main() -> u8 {
             let us_x10 = (t1 - t0) / (iters * 100)
             let whole = us_x10 / 10
             let frac = us_x10 % 10
-            out_line("blood hex_dsp (1T) ${s}s (128x${nf}): ${whole}.${frac} us  chk_i=${chk.to_i64()}")
+            out_line("blood hex.dsp (1T) ${s}s (128x${nf}): ${whole}.${frac} us  chk_i=${chk.to_i64()}")
             let (p0, p1, pchk) = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
                 for _ in 0..5 {
                     let _ = fe.compute_into_parallel(pcm.view_of(), mut sc, mut out)
@@ -113,7 +113,7 @@ pub fn main() -> u8 {
                 (t_a, t_b, acc)
             }
             let pus_x10 = (p1 - p0) / (iters * 100)
-            out_line("blood hex_dsp (MT) ${s}s (128x${nf}): ${pus_x10 / 10}.${pus_x10 % 10} us  chk_i=${pchk.to_i64()}")
+            out_line("blood hex.dsp (MT) ${s}s (128x${nf}): ${pus_x10 / 10}.${pus_x10 % 10} us  chk_i=${pchk.to_i64()}")
         }
         // Benchmark argmax_f32 on Qwen3 V=151,936 logits
         let vlen: u64 = 151_936
@@ -123,17 +123,17 @@ pub fn main() -> u8 {
             logits.push(x)
         }
         logits[123_456] = 42.5
-        for _ in 0..50 { let _ = std.f32.black_box(hex_dsp.argmax_f32(logits.view_of()).value) }
+        for _ in 0..50 { let _ = std.f32.black_box(hex.dsp.argmax_f32(logits.view_of()).value) }
         let a_iters: u64 = 2000
         let a0 = std.perf.now_ns()
         let a_chk: u64 = 0
         for _ in 0..a_iters {
-            let r = hex_dsp.argmax_f32(logits.view_of())
+            let r = hex.dsp.argmax_f32(logits.view_of())
             a_chk = a_chk + std.u64.black_box(r.index.to_u64())
         }
         let a1 = std.perf.now_ns()
         let aus_x100 = (a1 - a0) / (a_iters * 10)
-        out_line("blood hex_dsp argmax_f32 V=151,936: ${aus_x100 / 100}.${aus_x100 % 100} us  chk=${a_chk}")
+        out_line("blood hex.dsp argmax_f32 V=151,936: ${aus_x100 / 100}.${aus_x100 % 100} us  chk=${a_chk}")
 
         // Whisper n_fft=400 30s (80x3000) 1T + MT
         let n30: u64 = 480_000
@@ -142,8 +142,8 @@ pub fn main() -> u8 {
             let t = i.to_f64() / 16_000.0
             pcm30.push((0.35 * std.f64.sin(6.283185307179586 * 440.0 * t)).to_f32())
         }
-        let .Some(wfe) = hex_dsp.MelFrontend.new(hex_dsp.MelConfig.whisper(80u32)) else { return 1 }
-        let wsc = hex_dsp.MelScratch.new(n30, 400)
+        let .Some(wfe) = hex.dsp.MelFrontend.new(hex.dsp.MelConfig.whisper(80u32)) else { return 1 }
+        let wsc = hex.dsp.MelScratch.new(n30, 400)
         let wnf = wfe.out_frames_for(n30)
         let wout: [f32] = std.slice.new<f32>(80 * wnf, 0.0f32)
         for _ in 0..3 { let _ = wfe.compute_into(pcm30.view_of(), mut wsc, mut wout) }
@@ -155,7 +155,7 @@ pub fn main() -> u8 {
         }
         let wt1 = std.perf.now_ns()
         let w1_x10 = (wt1 - wt0) / (20 * 100)
-        out_line("blood hex_dsp Whisper n_fft=400 (1T) 30s (80x${wnf}): ${w1_x10 / 10}.${w1_x10 % 10} us  chk_i=${wchk.to_i64()}")
+        out_line("blood hex.dsp Whisper n_fft=400 (1T) 30s (80x${wnf}): ${w1_x10 / 10}.${w1_x10 % 10} us  chk_i=${wchk.to_i64()}")
         let (wp0, wp1, wpchk) = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             for _ in 0..5 { let _ = wfe.compute_into_parallel(pcm30.view_of(), mut wsc, mut wout) }
             let a = std.perf.now_ns()
@@ -168,11 +168,11 @@ pub fn main() -> u8 {
             (a, b, c)
         }
         let wm_x10 = (wp1 - wp0) / (20 * 100)
-        out_line("blood hex_dsp Whisper n_fft=400 (MT) 30s (80x${wnf}): ${wm_x10 / 10}.${wm_x10 % 10} us  chk_i=${wpchk.to_i64()}")
+        out_line("blood hex.dsp Whisper n_fft=400 (MT) 30s (80x${wnf}): ${wm_x10 / 10}.${wm_x10 % 10} us  chk_i=${wpchk.to_i64()}")
 
         // Kaldi Fbank SenseVoice 30s (500x560) MT
         let empty: Vec<f32> = []
-        let .Some(kf) = hex_dsp.KaldiFbank.new(hex_dsp.KaldiConfig.sensevoice(), empty.view_of(), empty.view_of()) else { return 1 }
+        let .Some(kf) = hex.dsp.KaldiFbank.new(hex.dsp.KaldiConfig.sensevoice(), empty.view_of(), empty.view_of()) else { return 1 }
         let knf = kf.out_frames_for(n30)
         let kout: [f32] = std.slice.new<f32>(knf * kf.d_input, 0.0f32)
         let (kp0, kp1, kpchk) = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -187,7 +187,7 @@ pub fn main() -> u8 {
             (a, b, c)
         }
         let km_x10 = (kp1 - kp0) / (20 * 100)
-        out_line("blood hex_dsp Kaldi Fbank SenseVoice (MT) 30s (${knf}x${kf.d_input}): ${km_x10 / 10}.${km_x10 % 10} us  chk_i=${kpchk.to_i64()}")
+        out_line("blood hex.dsp Kaldi Fbank SenseVoice (MT) 30s (${knf}x${kf.d_input}): ${km_x10 / 10}.${km_x10 % 10} us  chk_i=${kpchk.to_i64()}")
         0
     }
 }

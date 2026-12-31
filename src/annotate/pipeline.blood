@@ -491,7 +491,7 @@ priv fn annot_resolve_audio_stopped_ms(clk: AnnotAudioClock, pcm_len: u64, durat
 }
 
 /// Picks the end sample for the next 16 kHz ASR chunk at the midpoint of the quietest 100 ms
-/// (DC-removed RMS via `hex_dsp.measure_chunk`) inside the trailing 5 s (or trailing half).
+/// (DC-removed RMS via `hex.dsp.measure_chunk`) inside the trailing 5 s (or trailing half).
 /// Ties pick the latest window.
 priv fn annot_quiet_chunk_end(pcm: [f32], offset: u64, max_chunk_samples: u64) -> u64 {
     if offset >= pcm.len() { return pcm.len() }
@@ -504,10 +504,10 @@ priv fn annot_quiet_chunk_end(pcm: [f32], offset: u64, max_chunk_samples: u64) -
     let max_pos = search - span
     let hop = std.num.max(1u64, std.num.min(ANNOT_QUIET_HOP_SAMPLES, span))
     let best_pos: u64 = 0
-    let best_rms: f32 = hex_dsp.measure_chunk(pcm[win_start..(win_start + span)]).rms
+    let best_rms: f32 = hex.dsp.measure_chunk(pcm[win_start..(win_start + span)]).rms
     let pos = hop
     while pos <= max_pos {
-        let rms = hex_dsp.measure_chunk(pcm[(win_start + pos)..(win_start + pos + span)]).rms
+        let rms = hex.dsp.measure_chunk(pcm[(win_start + pos)..(win_start + pos + span)]).rms
         if rms <= best_rms {
             best_rms = rms
             best_pos = pos
@@ -515,7 +515,7 @@ priv fn annot_quiet_chunk_end(pcm: [f32], offset: u64, max_chunk_samples: u64) -
         pos += hop
     }
     if max_pos > 0 && (max_pos % hop) != 0 {
-        let rms = hex_dsp.measure_chunk(pcm[(win_start + max_pos)..(win_start + max_pos + span)]).rms
+        let rms = hex.dsp.measure_chunk(pcm[(win_start + max_pos)..(win_start + max_pos + span)]).rms
         if rms <= best_rms { best_pos = max_pos }
     }
     let cut = win_start + best_pos + span / 2

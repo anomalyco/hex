@@ -7,7 +7,7 @@
 ///   glyphs dissolve smoothly to `0%` well before touching the curved glass border.
 /// - Luminous pearl-white incoming words (`1.00` alpha) calming gracefully to `0.50` settled ink.
 /// - Cooperates directly with native macOS 26 `NSGlassEffectView` (`GlassBackdrop.NativeLiquidGlass`).
-/// Pure Blood — zero hex_host imports.
+/// Pure Blood — zero hex.host imports.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -232,7 +232,7 @@ priv fn live_merge_apply(mut st: LiveCaptionState, tokens: Vec<str>, from: u64, 
         }
     }
     for i in prev_len..tokens.len() {
-        let stagger = hex_dsp.f32_clamp((i - prev_len).to_f32() * LIVE_CAP_BURST_STAGGER_S, 0.0, 0.096)
+        let stagger = hex.dsp.f32_clamp((i - prev_len).to_f32() * LIVE_CAP_BURST_STAGGER_S, 0.0, 0.096)
         kept.push(LiveWord { text: tokens[i].clone(), w: widths[i - from], ingress_delay_s: stagger, ingress_t: 0.0 })
     }
     st.space_w = space_w
@@ -285,24 +285,24 @@ pub fn LiveCaptionState.set_text_measured(mut st: LiveCaptionState, panel_handle
 /// Returns `true` while any animation is still in motion.
 pub fn LiveCaptionState.step(mut st: LiveCaptionState, dt_s: f32, max_capsule_w: f32) -> bool {
     if st.words.len() == 0 { return false }
-    let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
-    let inner_max = hex_dsp.f32_max(16.0, max_capsule_w - LIVE_CAP_PAD_X * 2.0)
+    let dt = hex.dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let inner_max = hex.dsp.f32_max(16.0, max_capsule_w - LIVE_CAP_PAD_X * 2.0)
     let active = false
     if !st.seeded {
         st.seeded = true
         st.conveyor_w = Spring { x: 0.0, v: 0.0 }
     }
     if st.conveyor_w.step(st.total_w, LIVE_CAP_OMEGA_CONVEYOR, dt) { active = true }
-    st.capsule_w = hex_dsp.f32_clamp(st.conveyor_w.x + LIVE_CAP_PAD_X * 2.0, LIVE_CAP_MIN_W, max_capsule_w)
-    st.scroll_x = hex_dsp.f32_max(0.0, st.conveyor_w.x - inner_max)
+    st.capsule_w = hex.dsp.f32_clamp(st.conveyor_w.x + LIVE_CAP_PAD_X * 2.0, LIVE_CAP_MIN_W, max_capsule_w)
+    st.scroll_x = hex.dsp.f32_max(0.0, st.conveyor_w.x - inner_max)
 
     for word in mut st.words {
         if word.pos_x.step(word.x, LIVE_CAP_OMEGA_POS, dt) { active = true }
         if word.ingress_delay_s > 0.0 {
-            word.ingress_delay_s = hex_dsp.f32_max(0.0, word.ingress_delay_s - dt)
+            word.ingress_delay_s = hex.dsp.f32_max(0.0, word.ingress_delay_s - dt)
             active = true
         } else if word.ingress_t < 1.0 {
-            word.ingress_t = hex_dsp.f32_clamp(word.ingress_t + dt / LIVE_CAP_INGRESS_DUR_S, 0.0, 1.0)
+            word.ingress_t = hex.dsp.f32_clamp(word.ingress_t + dt / LIVE_CAP_INGRESS_DUR_S, 0.0, 1.0)
             active = true
         }
         // Pure recency phosphor flash-decay: every word flashes bright on generation then
@@ -314,7 +314,7 @@ pub fn LiveCaptionState.step(mut st: LiveCaptionState, dt_s: f32, max_capsule_w:
 
 @budget(max_heap_allocs: 0)
 priv fn live_caption_max_w(w_pt: f32) -> f32 {
-    hex_dsp.f32_max(LIVE_CAP_MIN_W, w_pt - 28.0)
+    hex.dsp.f32_max(LIVE_CAP_MIN_W, w_pt - 28.0)
 }
 
 priv fn parse_live_words_width(s: str) -> Option<u32> {
@@ -327,7 +327,7 @@ priv fn parse_live_words_width(s: str) -> Option<u32> {
 @budget(max_heap_allocs: 0)
 pub fn LiveHudState.caption_limit(hud: LiveHudState) -> f32 {
     let cell_w = hud.w.to_f32()
-    hex_dsp.f32_clamp(hud.live_words_max_width.to_f32(), LIVE_CAP_MIN_W, live_caption_max_w(cell_w))
+    hex.dsp.f32_clamp(hud.live_words_max_width.to_f32(), LIVE_CAP_MIN_W, live_caption_max_w(cell_w))
 }
 
 /// Single source of truth for the live-words glass capsule rectangle so native macOS 26
@@ -351,7 +351,7 @@ priv fn live_caption_capsule_rect(
     phase: CaptionPhase,
 ) -> ui.Rect {
     let max_w = live_caption_max_w(w_pt)
-    let a = hex_dsp.f32_clamp(cap_a, 0.0, 1.0)
+    let a = hex.dsp.f32_clamp(cap_a, 0.0, 1.0)
     let inv = 1.0 - a
     let ease = inv * inv * (3.0 - 2.0 * inv)
     let slide_pt: f32 = match phase {
@@ -368,7 +368,7 @@ priv fn live_caption_capsule_rect(
     } else {
         cy + pill_half_h + LIVE_CAP_GAP - slide_pt
     }
-    let toast_w = hex_dsp.f32_clamp(cap.capsule_w - shrink_w, LIVE_CAP_MIN_W, max_w)
+    let toast_w = hex.dsp.f32_clamp(cap.capsule_w - shrink_w, LIVE_CAP_MIN_W, max_w)
     ui.Rect.new((w_pt - toast_w) * 0.5, toast_y, toast_w, LIVE_CAP_H)
 }
 
@@ -420,7 +420,7 @@ priv fn draw_live_caption_styled_lens(
         }
     }
 
-    let scroll_ratio = hex_dsp.f32_clamp(cap.scroll_x / 18.0, 0.0, 1.0)
+    let scroll_ratio = hex.dsp.f32_clamp(cap.scroll_x / 18.0, 0.0, 1.0)
     draw_live_word_loop(mut fb, mut tb, cap, toast_r, LIVE_CAP_PAD_X, tag, scroll_ratio, cap_a, phase, pal)
 
     if style is .FrostedLens {
@@ -477,7 +477,7 @@ priv fn live_word_render_x(cap: LiveCaptionState, i: u64, toast_r: ui.Rect, pad_
     let wd = cap.words[i]
     let right_rest = toast_r.x + toast_r.w - pad_right
     let ribbon_origin = right_rest - cap.conveyor_w.x
-    let rem = 1.0 - hex_dsp.f32_clamp(wd.ingress_t, 0.0, 1.0)
+    let rem = 1.0 - hex.dsp.f32_clamp(wd.ingress_t, 0.0, 1.0)
     let rem2 = rem * rem
     let slide_dist = pad_right + LIVE_CAP_INGRESS_EXTRA_PT
     ribbon_origin + wd.pos_x.x + rem2 * rem2 * slide_dist
@@ -518,8 +518,8 @@ priv fn draw_live_words_in_lane(
     if cap.words.len() == 0 || cap_a <= 0.01 { return }
     let tag = live_caption_lens_tag(lens_mode, 2u32, wing)
     // An aimed control can temporarily narrow the viewport before the ordinary scroll limit.
-    let overflow = hex_dsp.f32_max(cap.scroll_x, cap.conveyor_w.x + 2.0 * pad_right - toast_r.w)
-    let scroll_ratio = hex_dsp.f32_clamp(overflow / 18.0, 0.0, 1.0)
+    let overflow = hex.dsp.f32_max(cap.scroll_x, cap.conveyor_w.x + 2.0 * pad_right - toast_r.w)
+    let scroll_ratio = hex.dsp.f32_clamp(overflow / 18.0, 0.0, 1.0)
     draw_live_word_loop(mut fb, mut tb, cap, toast_r, pad_right, tag, scroll_ratio, cap_a, phase, pal)
 }
 
@@ -547,10 +547,10 @@ priv fn draw_live_word_loop(
     let right_zone = toast_r.x + toast_r.w - 50.0
     for i in 0..cap.words.len() {
         let wd = cap.words[i]
-        let rem = 1.0 - hex_dsp.f32_clamp(wd.ingress_t, 0.0, 1.0)
+        let rem = 1.0 - hex.dsp.f32_clamp(wd.ingress_t, 0.0, 1.0)
         let wx = live_word_render_x(cap, i, toast_r, pad_right)
         if wx + wd.w < vis_left || wx > vis_right { continue }
-        let fr = hex_dsp.f32_clamp(hex_dsp.f32_max(wd.fresh.x, rem), 0.0, 1.0)
+        let fr = hex.dsp.f32_clamp(hex.dsp.f32_max(wd.fresh.x, rem), 0.0, 1.0)
         let ink = color_lerp(settled_ink, active_ink, fr)
         let base_a = text_alpha_scale * ink.a
         let base_rgb = ui.Color { r: ink.r, g: ink.g, b: ink.b, a: 1.0 }

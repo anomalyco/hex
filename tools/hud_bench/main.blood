@@ -225,7 +225,7 @@ priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs
     let root = paths.root
     let tmp = paths.tmp
     let bundle = paths.bundle
-    let here = std.path.join(root, "libs/hex_host/mac/tests")
+    let here = std.path.join(root, "libs/hex/host/mac/tests")
     let work = std.path.join(tmp, name)
     let work_blood = std.path.join(work, ".blood")
     make_dir_all(work_blood)?
@@ -235,7 +235,7 @@ priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs
         let tar_path = std.path.join(tmp, "${name}.tar")
         let _ = run_checked(root, "git", ["archive", "-o", tar_path.clone(), rev.clone(), "cmd", "src", "libs", "shaders"], true)?
         let _ = run_checked(work, "tar", ["xf", tar_path], true)?
-        let _ = run_checked(root, "cp", ["-cR", "libs/hex_host/vendor", std.path.join(work, "libs/hex_host")], true)?
+        let _ = run_checked(root, "cp", ["-cR", "libs/hex/host/vendor", std.path.join(work, "libs/hex/host")], true)?
     } else {
         let _ = run_checked(root, "cp", ["-cR", "cmd", "src", "libs", "shaders", work.clone()], true)?
     }
@@ -253,14 +253,14 @@ priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs
     main_head.push(main_inc)
     write_text(main_path, main_head)?
 
-    let host_path = std.path.join(work, "libs/hex_host/host.blood")
+    let host_path = std.path.join(work, "libs/hex/host/host.blood")
     let host_src = read_text(host_path)?
     let bench_decl = "    fn bench(op: u64, i: u64, a: u64, b: u64, c: u64) -> u64 = \"hex_mac_bench\"\n    fn now_ns()"
     write_text(host_path, host_src.replace("    fn now_ns()", bench_decl))?
 
-    let hud_path = std.path.join(work, "libs/hex_host/mac/hud_glass_mac.m")
+    let hud_path = std.path.join(work, "libs/hex/host/mac/hud_glass_mac.m")
     let has_hud = std.sys.Fs.exists(hud_path) ?? false
-    let target_path = if has_hud { hud_path } else { std.path.join(work, "libs/hex_host/mac/paste_mac.m") }
+    let target_path = if has_hud { hud_path } else { std.path.join(work, "libs/hex/host/mac/paste_mac.m") }
     let anchor = if has_hud { "static void hud_on_main(" } else { "@interface HexPbSnapshot" }
     let source = read_text(target_path)?
     source = inject_probe(source, "set_glass_slot", "glass")

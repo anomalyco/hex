@@ -15,7 +15,7 @@ priv fn synth_speech_wave(samples: u64, amp: f32, freq_hz: f32, mod_hz: f32) -> 
     let two_pi = 6.2831853f32
     for i in 0..samples {
         let t = i.to_f32() / sr
-        let env = 0.35f32 + 0.65f32 * hex_dsp.f32_max(0.0f32, std.f32.sin(two_pi * mod_hz * t))
+        let env = 0.35f32 + 0.65f32 * hex.dsp.f32_max(0.0f32, std.f32.sin(two_pi * mod_hz * t))
         out.push(amp * env * std.f32.sin(two_pi * freq_hz * t))
     }
     out
@@ -429,7 +429,7 @@ test "meetings: call detector stability/snooze/auto-stop, control planner, preem
     lrt.pending_chunks.push(PendingMeetingChunk { source: .System, start_ms: 0, end_ms: 1000, overlapped: false, samples: [0.1] })
     lrt.pending_chunks.push(PendingMeetingChunk { source: .Microphone, start_ms: 1000, end_ms: 2000, overlapped: false, samples: [0.2] })
     let generation = 8u64
-    provide { std.sys.Fs = std.sys.MemFs, hex_host.AsrHost } {
+    provide { std.sys.Fs = std.sys.MemFs, hex.host.AsrHost } {
         drive_meeting_asr(mut lrt, 0, true, mut generation, 1, 1)
         assert generation == 8 && lrt.in_flight is .None
         lrt.in_flight = .Some(9)
@@ -520,7 +520,7 @@ test "meetings: the microphone is live with the dictation hotkey up; hotkeys nev
 }
 
 test "meetings: a live WAV opens before Stop, survives a dropout and flushes the last fraction on quit" {
-    provide { std.sys.Fs = std.sys.MemFs, hex_host.AudioHost } {
+    provide { std.sys.Fs = std.sys.MemFs, hex.host.AudioHost } {
         std.sys.Fs.make_dir_all("/m/42")?
         let m = MeetingManifest { id: "42", title: "Call", created_at_ms: 42, status: .Recording }
         assert write_meeting_manifest("/m/42", m) is .Ok

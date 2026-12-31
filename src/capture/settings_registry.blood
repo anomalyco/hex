@@ -1,6 +1,6 @@
 /// Rust Hex `screenshots.*` settings registry (#4051): recording/HUD enums, camera and
 /// frame canonicalization, CLI/registry validation, live getter/setter, and JSON listing
-/// fragment. Zero `hex_host` imports; sync helpers call `host_*` wrappers only.
+/// fragment. Zero `hex.host` imports; sync helpers call `host_*` wrappers only.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -528,7 +528,7 @@ priv fn cap_apply_opt_hotkey(canon: str, mut slot: Option<HotkeyBinding>) {
 
 /// Applies a validated capture setting value to live runtime state and syncs host/UI mirrors.
 /// Returns `false` when `key` is not a capture setting.
-priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost } {
+priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex.host.StatusHost } {
     let .Some(db) = capture_setting_db_key(key) else { return false }
     let b = canon == "1"
     if db == "capture_enabled" {

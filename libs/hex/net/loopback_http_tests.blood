@@ -1,0 +1,504 @@
+/// Live loopback HTTP/1.1 sync and 4-slot async ring tests (ported from `parity_host_tests.m`
+/// plus chunked encoding, 1xx, IPv6, `localhost`, header/body limits, timeout, and shutdown).
+namespace hex.net
+
+priv linear struct MockHttpArg {
+    priv listen_fd: std.os.Fd
+    priv part1: Vec<u8>
+    priv part2: Vec<u8>
+    priv delay_ms: i64
+}
+
+priv fn mock_http_once(move arg: MockHttpArg) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+{
+    let MockHttpArg { listen_fd, part1, part2, delay_ms } = move arg
+    defer std.sys.Net.close_quiet(move listen_fd)
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return ""
+    }
+    defer close_poller_quiet(mut p)
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
+    let no_stop = std.sync.Shared.new_atomic<bool>(false)
+    defer std.sync.Shared.release_atomic(move no_stop)
+    let dl = deadline_after_ns(3_000_000_000)
+    if !(wait_fd_once(mut p, mut evs, listen_fd, IO_TOKEN_RAW, false, false, dl, 500_000_000, false, no_stop) is .Ready) {
+        return ""
+    }
+    let acc = try std.sys.Net.accept_nonblocking(listen_fd)
+    let cfd = match move acc {
+        .Ok(f) => f
+        .Err(_) => return ""
+    }
+    defer std.sys.Net.close_quiet(move cfd)
+    let rx = std.bytes.Bytes.new()
+    let _ = recv_some_until(mut p, mut evs, cfd, IO_TOKEN_RAW, mut rx, 16_384, dl, 500_000_000, false, no_stop)
+    if part1.len() > 0 {
+        let _ = send_all_until(mut p, mut evs, cfd, IO_TOKEN_RAW, part1.view_of(), dl, 500_000_000, false, no_stop)
+    }
+    if delay_ms > 0 {
+        sleep_ms(delay_ms)
+    }
+    if part2.len() > 0 {
+        let _ = send_all_until(mut p, mut evs, cfd, IO_TOKEN_RAW, part2.view_of(), dl, 500_000_000, false, no_stop)
+    }
+    std.bytes.Bytes.into_str_lossy(move rx)
+}
+
+priv fn serve_raw_and_get(
+    host: str,
+    is_v6: bool,
+    part1: Vec<u8>,
+    part2: Vec<u8>,
+    delay_ms: i64,
+    timeout_ms: u64,
+    resp_cap: u64,
+) -> (Result<HttpResponse, HttpError>, str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, LoopbackHttp }
+    fails { std.sys.IoError }
+{
+    let addr = if is_v6 { std.sys.SocketAddr.localhost_v6(0) } else { std.sys.SocketAddr.localhost(0) }
+    let lfd = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 4 })?
+    let nb = try std.sys.Net.set_nonblocking(lfd, true)
+    if nb is .Err(e) {
+        std.sys.Net.close_quiet(move lfd)
+        fail e
+    }
+    let port_r = try std.sys.Net.local_port(lfd)
+    let port = match port_r {
+        .Ok(p) => p
+        .Err(e) => {
+            std.sys.Net.close_quiet(move lfd)
+            fail e
+        }
+    }
+    let arg = MockHttpArg { listen_fd: move lfd, part1: part1.clone(), part2: part2.clone(), delay_ms }
+    let th = match std.sys.Thread.spawn(move arg, std.sys.Thread.Options {}, { move a => mock_http_once(move a) }) {
+        .Ok(t) => t
+        .Err(e) => {
+            let MockHttpArg { listen_fd, .. } = move e.arg
+            std.sys.Net.close_quiet(move listen_fd)
+            fail e.error
+        }
+    }
+    let empty: [u8; 0] = []
+    let res = LoopbackHttp.request("GET", host, port.to_u64(), "/t", empty, empty, timeout_ms, resp_cap)
+    let seen = std.sys.Thread.join(move th)
+    (res, seen)
+}
+
+priv fn serve_str_and_get(wire: str, resp_cap: u64) -> Result<HttpResponse, HttpError>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, LoopbackHttp }
+    fails { std.sys.IoError }
+{
+    let (res, _seen) = serve_raw_and_get("127.0.0.1", false, std.bytes.of_str(wire), [], 0, 1500, resp_cap)?
+    res
+}
+
+test "loopback_http sync and async share strict validation and reject non-loopback/CRLF" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LoopbackHttpLive } {
+        let empty: [u8; 0] = []
+        assert HttpError.Invalid.code() == -1
+        assert HttpError.Connect.code() == -2
+        assert HttpError.Io.code() == -3
+        assert HttpError.Protocol.code() == -4
+
+        let bad_hosts: Vec<str> = ["", "example.com", "0.0.0.0", "127.0.0.2", "127.0.0.1.evil.com", "[::1]", "LOCALHOST", "127.0.0.1\r\n"]
+        for h in bad_hosts {
+            assert LoopbackHttp.request("GET", h, 80, "/", empty, empty, 500, 64) is .Err(.Invalid)
+            assert LoopbackHttp.submit("GET", h, 80, "/", empty, empty, 500) == 0
+        }
+        assert LoopbackHttp.request("GET", "127.0.0.1", 0, "/", empty, empty, 500, 64) is .Err(.Invalid)
+        assert LoopbackHttp.request("GET", "127.0.0.1", 65_536, "/", empty, empty, 500, 64) is .Err(.Invalid)
+        assert LoopbackHttp.submit("GET", "127.0.0.1", 0, "/", empty, empty, 500) == 0
+        assert LoopbackHttp.request("GET", "127.0.0.1", 80, "/", empty, empty, 500, 0) is .Err(.Invalid)
+
+        let bad_methods: Vec<str> = ["", "TRACE", "HEAD", "CONNECT", "OPTIONS", "get"]
+        for m in bad_methods {
+            assert LoopbackHttp.request(m, "127.0.0.1", 80, "/", empty, empty, 500, 64) is .Err(.Invalid)
+            assert LoopbackHttp.submit(m, "127.0.0.1", 80, "/", empty, empty, 500) == 0
+        }
+        let ok_methods: Vec<str> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+        for m in ok_methods {
+            assert validate_loopback_req(m, "127.0.0.1", 80, "/", empty, 0) == .Some(false)
+        }
+        assert validate_loopback_req("GET", "localhost", 80, "/", empty, 0) == .Some(false)
+        assert validate_loopback_req("GET", "::1", 80, "/", empty, 0) == .Some(true)
+
+        let long_path = "/${repeat_byte_str('a', LOOPBACK_MAX_PATH)}"
+        let bad_paths: Vec<str> = ["", "no-slash", "/a b", "/a\r\nX: 1", "/a\nb", "/a\0b", "/a\tb", long_path]
+        for p in bad_paths {
+            assert LoopbackHttp.request("GET", "127.0.0.1", 80, p, empty, empty, 500, 64) is .Err(.Invalid)
+            assert LoopbackHttp.submit("GET", "127.0.0.1", 80, p, empty, empty, 500) == 0
+        }
+
+        let bad_auths: Vec<str> = ["Bearer x\r\nX: 1", "Bearer x\n", "Bearer \0x", "Bearer \x7f"]
+        for a in bad_auths {
+            let ab = std.bytes.of_str(a)
+            assert LoopbackHttp.request("GET", "127.0.0.1", 80, "/", ab.view_of(), empty, 500, 64) is .Err(.Invalid)
+            assert LoopbackHttp.submit("GET", "127.0.0.1", 80, "/", ab.view_of(), empty, 500) == 0
+        }
+        let auth_max = Vec.filled<u8>(LOOPBACK_MAX_AUTH, 'x')
+        assert validate_loopback_req("GET", "127.0.0.1", 80, "/", auth_max.view_of(), 0) == .Some(false)
+        let auth_over = Vec.filled<u8>(LOOPBACK_MAX_AUTH + 1, 'x')
+        assert LoopbackHttp.request("GET", "127.0.0.1", 80, "/", auth_over.view_of(), empty, 500, 64) is .Err(.Invalid)
+        assert LoopbackHttp.submit("GET", "127.0.0.1", 80, "/", auth_over.view_of(), empty, 500) == 0
+
+        let body_over = Vec.filled<u8>(LOOPBACK_MAX_BODY + 1, 'x')
+        assert LoopbackHttp.request("POST", "127.0.0.1", 80, "/", empty, body_over.view_of(), 500, 64) is .Err(.Invalid)
+        assert LoopbackHttp.submit("POST", "127.0.0.1", 80, "/", empty, body_over.view_of(), 500) == 0
+
+        // Closed port -> Connect (-2).
+        let dead_port = {
+            let lfd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+            defer std.sys.Net.close_quiet(move lfd)
+            std.sys.Net.local_port(lfd)?
+        }
+        assert LoopbackHttp.request("GET", "127.0.0.1", dead_port.to_u64(), "/", empty, empty, 500, 64) is .Err(.Connect)
+
+        // Unknown async tokens.
+        assert LoopbackHttp.peek(0) is .Failed { error: .Invalid }
+        assert LoopbackHttp.peek(999_999) is .Failed { error: .Invalid }
+        assert LoopbackHttp.poll(0, 64) is .Failed { error: .Invalid }
+        assert LoopbackHttp.poll(999_999, 64) is .Failed { error: .Invalid }
+    }
+}
+
+test "loopback_http chunked, 1xx, CL, close-delimited, localhost, IPv6, limits, and timeout" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LoopbackHttpLive } {
+        // Split chunked response with uppercase hex, chunk extension, and trailer.
+        let p1 = std.bytes.of_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: CHUNKED\r\n\r\n5;ext=1\r\nhel")
+        let p2 = std.bytes.of_str("lo\r\nA\r\n0123456789\r\n0\r\nX-Trail: ok\r\n\r\n")
+        let (cr, seen_lh) = serve_raw_and_get("localhost", false, p1, p2, 20, 1500, 15)?
+        assert seen_lh.contains("Host: localhost:")
+        assert seen_lh.contains("Connection: close\r\n")
+        match cr {
+            .Ok(r) => assert r.status == 200 && std.text.from_utf8(r.body)? == "hello0123456789"
+            .Err(_) => assert false
+        }
+
+        // Empty chunked, oversized chunked, malformed chunk size, missing CRLF, truncated chunk, gzip TE.
+        match serve_str_and_get("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 16)? {
+            .Ok(r) => assert r.status == 200 && r.body.is_empty()
+            .Err(_) => assert false
+        }
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", 4)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n", 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhiXX0\r\n\r\n", 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhi", 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n", 16)? is .Err(.Protocol)
+
+        // Duplicate matching CL ok; conflicting CL and truncated CL fail with Protocol.
+        match serve_str_and_get("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc", 3)? {
+            .Ok(r) => assert std.text.from_utf8(r.body)? == "abc"
+            .Err(_) => assert false
+        }
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd", 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc", 16)? is .Err(.Protocol)
+
+        // Close-delimited body (exact and oversized).
+        match serve_str_and_get("HTTP/1.0 200 OK\r\n\r\nhello", 5)? {
+            .Ok(r) => assert std.text.from_utf8(r.body)? == "hello"
+            .Err(_) => assert false
+        }
+        assert serve_str_and_get("HTTP/1.0 200 OK\r\n\r\nhello", 4)? is .Err(.Protocol)
+
+        // 1xx skipping: 8 allowed, 9 rejected; 101/204/304 have empty body.
+        let eight = std.bytes.Bytes.new()
+        for _i in 0..8u64 {
+            eight.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+        }
+        eight.push_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        match serve_str_and_get(std.bytes.Bytes.into_str_lossy(move eight), 16)? {
+            .Ok(r) => assert r.status == 200 && std.text.from_utf8(r.body)? == "ok"
+            .Err(_) => assert false
+        }
+        let nine = std.bytes.Bytes.new()
+        for _i in 0..9u64 {
+            nine.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+        }
+        nine.push_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        assert serve_str_and_get(std.bytes.Bytes.into_str_lossy(move nine), 16)? is .Err(.Protocol)
+
+        for code in [101u64, 204u64, 304u64] {
+            match serve_str_and_get("HTTP/1.1 ${code} X\r\n\r\n", 16)? {
+                .Ok(r) => assert r.status == code && r.body.is_empty()
+                .Err(_) => assert false
+            }
+        }
+
+        // Oversized headers, NUL in header, malformed status line.
+        let big_h = "HTTP/1.1 200 OK\r\nX-Pad: ${repeat_byte_str('p', LOOPBACK_HDR_HEADROOM)}\r\n\r\n"
+        assert serve_str_and_get(big_h, 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 200 OK\r\nX-N: a\0b\r\n\r\n", 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/2.0 200 OK\r\n\r\n", 16)? is .Err(.Protocol)
+        assert serve_str_and_get("HTTP/1.1 2000 OK\r\n\r\n", 16)? is .Err(.Protocol)
+
+        // Slow server timeout -> Io (-3).
+        let (tr, _s) = serve_raw_and_get("127.0.0.1", false, [], std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n"), 220, 80, 16)?
+        assert tr is .Err(.Io)
+
+        // IPv6 loopback (when host kernel enables ::1).
+        let probe_v6 = try std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0), std.sys.ListenOptions { backlog: 1 })
+        match move probe_v6 {
+            .Ok(pfd) => {
+                std.sys.Net.close_quiet(move pfd)
+                let (v6r, v6seen) = serve_raw_and_get("::1", true, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nv6"), [], 0, 1500, 16)?
+                assert v6seen.contains("Host: [::1]:")
+                match v6r {
+                    .Ok(r) => assert std.text.from_utf8(r.body)? == "v6"
+                    .Err(_) => assert false
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+}
+
+test "loopback_http tight resp_cap, async peek/drain/204/eviction, and stalled-worker owned_bytes" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, Live } {
+        let td = std.r#test.TempDir.with_prefix("bh-lb-a-")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let disc = td.join("local-api.json")?
+        let port = LocalApi.start(disc)
+        assert port > 0
+        defer { let _ = LocalApi.stop() }
+        let (_p16, tok) = read_discovery(disc)?
+        let auth = "Bearer ${tok}"
+        let auth_b = std.bytes.of_str(auth)
+
+        // Tight resp_cap: exact 16 succeeds despite headers; 15 fails with Protocol (-4).
+        let tb = "0123456789abcdef"
+        for pass in 0..2u64 {
+            let cap: u64 = if pass == 0 { 16 } else { 15 }
+            let ab = auth_b.clone()
+            let th = match std.sys.Thread.spawn((port, cap, ab), std.sys.Thread.Options {}, { move a =>
+                let empty: [u8; 0] = []
+                loopback_http_once("GET", "127.0.0.1", a.0, "/tight", a.2.view_of(), empty, 1500, a.1)
+            }) {
+                .Ok(t) => t
+                .Err(e) => fail e.error
+            }
+            let .Some(req) = poll_la_next() else {
+            assert false
+            return
+        }
+            assert local_api_respond_str(req.id, 200, "text/plain", tb)
+            let got = std.sys.Thread.join(move th)
+            if pass == 0 {
+                match got {
+                    .Ok(r) => assert r.status == 200 && std.text.from_utf8(r.body)? == tb
+                    .Err(_) => assert false
+                }
+            } else {
+                assert got is .Err(.Protocol)
+            }
+        }
+
+        // Async submit -> Pending -> peek (non-consuming) -> poll (consuming) -> wake_count.
+        let wakes_before = LoopbackHttp.wake_count()
+        let atok = loopback_http_submit_str("GET", "127.0.0.1", port, "/health", auth, "", 2000)
+        assert atok != 0
+        assert LoopbackHttp.poll(atok, 128) is .Pending
+        let .Some(areq) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert areq.method_path == "GET /health"
+        let abody = "{\"async\":true}"
+        assert local_api_respond_str(areq.id, 200, "application/json", abody)
+        let peek = AsyncHttpPeek.Pending
+        for _i in 0..400u64 {
+            peek = LoopbackHttp.peek(atok)
+            if !(peek is .Pending) {
+                break
+            }
+            sleep_ms(3)
+        }
+        assert peek == .Ready { status: 200, body_len: abody.len() }
+        for _i in 0..100u64 {
+            if LoopbackHttp.wake_count() > wakes_before {
+                break
+            }
+            sleep_ms(1)
+        }
+        assert LoopbackHttp.wake_count() > wakes_before
+        match loopback_http_poll_all(atok) {
+            .Done { status, body } => assert status == 200 && std.text.from_utf8(body)? == abody
+            .Pending | .Failed { .. } => assert false
+        }
+        assert LoopbackHttp.poll(atok, 128) is .Failed { error: .Invalid }
+
+        // POST with JSON body and 204 empty response (peek consumes 0-byte slot).
+        let pbody = "{\"hello\":\"world\"}"
+        let ptok = loopback_http_submit_str("POST", "127.0.0.1", port, "/control", auth, pbody, 2000)
+        assert ptok > atok
+        let .Some(preq) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert std.text.from_utf8(preq.body)? == pbody
+        assert local_api_respond_str(preq.id, 204, "", "")
+        let ppeek = AsyncHttpPeek.Pending
+        for _i in 0..400u64 {
+            ppeek = LoopbackHttp.peek(ptok)
+            if !(ppeek is .Pending) {
+                break
+            }
+            sleep_ms(3)
+        }
+        assert ppeek == .Ready { status: 204, body_len: 0 }
+        assert LoopbackHttp.peek(ptok) is .Failed { error: .Invalid }
+
+        // Tight max_bytes returns Protocol and consumes the slot.
+        let ttok = loopback_http_submit_str("GET", "127.0.0.1", port, "/health", auth, "", 2000)
+        let .Some(treq) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert local_api_respond_str(treq.id, 200, "application/json", "0123456789")
+        let tres = AsyncHttpResult.Pending
+        for _i in 0..400u64 {
+            tres = LoopbackHttp.poll(ttok, 4)
+            if !(tres is .Pending) {
+                break
+            }
+            sleep_ms(3)
+        }
+        assert tres is .Failed { error: .Protocol }
+        assert LoopbackHttp.poll(ttok, 128) is .Failed { error: .Invalid }
+
+        // 4-slot ring eviction: 5 submits evicts toks[0]; toks[1..5] all complete.
+        let toks: Vec<u64> = []
+        for _i in 0..5u64 {
+            let t = loopback_http_submit_str("GET", "127.0.0.1", port, "/health", auth, "", 2000)
+            assert t != 0
+            toks.push(t)
+        }
+        assert LoopbackHttp.poll(toks[0], 128) is .Failed { error: .Invalid }
+        let last_pk = AsyncHttpPeek.Pending
+        for _step in 0..400u64 {
+            if LocalApi.poll() is .Some(rq) {
+                assert local_api_respond_str(rq.id, 204, "", "")
+            }
+            last_pk = LoopbackHttp.peek(toks[4])
+            if !(last_pk is .Pending) {
+                break
+            }
+            sleep_ms(3)
+        }
+        assert last_pk == .Ready { status: 204, body_len: 0 }
+        for i in 1..4u64 {
+            assert LoopbackHttp.peek(toks[i]) == .Ready { status: 204, body_len: 0 }
+        }
+        assert LoopbackHttp.poll(toks[0], 128) is .Failed { error: .Invalid }
+
+        // Rapid eviction while the serial worker is stalled drops queued 16 KiB payloads immediately.
+        assert LoopbackHttp.async_owned_bytes() == 0
+        let stall_tok = loopback_http_submit_str("GET", "127.0.0.1", port, "/stall", auth, "", 2000)
+        assert stall_tok != 0
+        let .Some(stall_req) = poll_la_next() else {
+            assert false
+            return
+        }
+        assert stall_req.method_path == "GET /stall"
+        let stall_owned = LoopbackHttp.async_owned_bytes()
+        assert stall_owned > 0 && stall_owned < 1024
+
+        let big_body = Vec.filled<u8>(16_384, 'x')
+        let ok_body = std.bytes.of_str("ok")
+        let burst: Vec<u64> = []
+        for i in 0..8u64 {
+            let pl = if i < 4 { big_body.view_of() } else { ok_body.view_of() }
+            let bt = LoopbackHttp.submit("POST", "127.0.0.1", port, "/evict", auth_b.view_of(), pl, 2000)
+            assert bt != 0
+            burst.push(bt)
+            if i == 3 {
+                assert LoopbackHttp.async_owned_bytes() >= stall_owned + 4 * 16_384
+            }
+        }
+        assert LoopbackHttp.poll(stall_tok, 128) is .Failed { error: .Invalid }
+        for i in 0..4u64 {
+            assert LoopbackHttp.poll(burst[i], 128) is .Failed { error: .Invalid }
+        }
+        let survived = LoopbackHttp.async_owned_bytes()
+        assert survived == 5 * stall_owned + 12
+        assert survived < 4096
+
+        assert local_api_respond_str(stall_req.id, 204, "", "")
+        let served: u64 = 0
+        let tail_pk = AsyncHttpPeek.Pending
+        for _step in 0..400u64 {
+            if LocalApi.poll() is .Some(rq) {
+                served += 1
+                assert local_api_respond_str(rq.id, 204, "", "")
+            }
+            tail_pk = LoopbackHttp.peek(burst[7])
+            if !(tail_pk is .Pending) {
+                break
+            }
+            sleep_ms(3)
+        }
+        assert served == 4
+        assert tail_pk == .Ready { status: 204, body_len: 0 }
+        for i in 4..7u64 {
+            assert LoopbackHttp.peek(burst[i]) == .Ready { status: 204, body_len: 0 }
+        }
+        assert LoopbackHttp.async_owned_bytes() == 0
+    }
+}
+
+test "loopback_http_str helper, clean shutdown on in-flight request, and Threads.Denied" {
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop, LoopbackHttpLive } {
+        let lfd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        if (try std.sys.Net.set_nonblocking(lfd, true)) is .Err(e) {
+            std.sys.Net.close_quiet(move lfd)
+            fail e
+        }
+        let port = match try std.sys.Net.local_port(lfd) {
+            .Ok(p) => p
+            .Err(e) => {
+                std.sys.Net.close_quiet(move lfd)
+                fail e
+            }
+        }
+        let arg = MockHttpArg {
+            listen_fd: move lfd,
+            part1: std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+            part2: [],
+            delay_ms: 0,
+        }
+        let th = match std.sys.Thread.spawn(move arg, std.sys.Thread.Options {}, { move a => mock_http_once(move a) }) {
+            .Ok(t) => t
+            .Err(e) => {
+                let MockHttpArg { listen_fd, .. } = move e.arg
+                std.sys.Net.close_quiet(move listen_fd)
+                fail e.error
+            }
+        }
+        let got = loopback_http_str("GET", "127.0.0.1", port.to_u64(), "/hi", "Bearer abc", "", 1500)
+        assert got == .Some((200u64, "hi"))
+        let seen = std.sys.Thread.join(move th)
+        assert seen.contains("Authorization: Bearer abc\r\n")
+    }
+    // Shutdown interrupts an in-flight 30 s async request promptly without waiting 30 s.
+    provide { std.sys.Host, std.sys.Threads.Live, WakeNoop } {
+        let lfd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move lfd)
+        let port = std.sys.Net.local_port(lfd)?
+        let t0 = std.sys.Clock.now()
+        provide { LoopbackHttpLive } {
+            let tok = loopback_http_submit_str("GET", "127.0.0.1", port.to_u64(), "/hang", "Bearer secret", "", 30_000)
+            assert tok != 0
+            sleep_ms(30)
+        }
+        let elapsed_ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert elapsed_ms < 2000
+    }
+    provide { std.sys.Host, std.sys.Threads.Denied, WakeNoop, LoopbackHttpLive } {
+        assert loopback_http_submit_str("GET", "127.0.0.1", 80, "/", "", "", 500) == 0
+        assert LoopbackHttp.async_owned_bytes() == 0
+    }
+}

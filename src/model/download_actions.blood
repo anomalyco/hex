@@ -2,7 +2,7 @@
 namespace hex
 
 /// Stages a background model swap without interrupting the active resident model.
-priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if swap.active_handle != 0 && path_eq(path, swap.active_path) && swap.active_device == ls.compute_device && !swap.is_warming() { return true }
     if validate_gguf_model_file(path) is .Err(reason) {
         if swap.active_handle == 0 && path_eq(path, ls.model_path) { swap.unloaded_idle = false }
@@ -43,7 +43,7 @@ priv fn live_asr_idle_for_swap(app: LiveRuntime) -> bool {
 }
 
 /// Polls any background model swap, promoting when idle or auto-retrying on CPU if Metal fails.
-priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.models.is_warming() { return }
     let st = host_asr_ready_state(app.models.staging_handle)
     let err = if st is .Failed { host_asr_last_error() } else { "" }
@@ -241,7 +241,7 @@ priv fn installed_model_label_for(models: [InstalledModel], path: str) -> str {
 /// Re-verifies eligibility and moves an unused catalog speech model in `blood_hex_home/models` or
 /// `hex_models_dir` to Trash / Recycle Bin.
 priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
-    needs { hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     app.history.confirm_delete_model_path = ""
     let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
@@ -277,7 +277,7 @@ priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
 }
 
 priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadAction)
-    needs { hex_host.StatusHost, hex_host.PasteHost, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.StatusHost, hex.host.PasteHost, std.sys.Env, std.sys.Stdio }
 {
     match act {
         ModelDownloadAction.Cancel => {
@@ -313,7 +313,7 @@ priv fn apply_model_download_action(mut app: LiveRuntime, act: ModelDownloadActi
 }
 
 priv fn step_model_downloads(mut app: LiveRuntime)
-    needs { hex_host.StatusHost, hex_host.AsrHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.StatusHost, hex.host.AsrHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let warming = app.cleanup_loader.is_active()
     if warming != app.settings.download.cleanup_warming {

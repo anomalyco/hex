@@ -133,7 +133,7 @@ priv fn rec_ease(t: f32, t0: f32, t1: f32) -> f32 {
 @budget(max_heap_allocs: 0)
 priv fn rec_speech(t: f32) -> f32 {
     if t < 0.0 { return 0.03 }
-    hex_dsp.f32_clamp(demo_voice_level(t) * 1.06, 0.0, 1.0)
+    hex.dsp.f32_clamp(demo_voice_level(t) * 1.06, 0.0, 1.0)
 }
 
 priv fn rec_words_prefix(phrase: str, t: f32, start_s: f32, word_s: f32) -> str {
@@ -450,7 +450,7 @@ priv fn rec_run_hud_words(
         orb.step_words(dt, sc.input_level, cap.words.len() > 0 && !tucking)
         if tucking {
             let moving = tuck_w.step(LIVE_CAP_H, APPEARANCE_TUCK_OMEGA, dt)
-            cap.capsule_w = hex_dsp.f32_clamp(tuck_w.x, LIVE_CAP_H, max_cap_w)
+            cap.capsule_w = hex.dsp.f32_clamp(tuck_w.x, LIVE_CAP_H, max_cap_w)
             if !moving || cap.capsule_w <= LIVE_CAP_H + 0.25 {
                 tucking = false
                 cap.clear()
@@ -507,7 +507,7 @@ priv fn rec_run_hud_words(
                 let body = if mode is .Processing {
                     let ramp = smoothstep_f32(0.0, 0.14, sc.elapsed_s)
                     let breath = (0.22 + 0.18 * (0.5 + 0.5 * std.f32.sin(sc.elapsed_s * 5.0))) * ramp
-                    hex_dsp.f32_max(raw_body, breath)
+                    hex.dsp.f32_max(raw_body, breath)
                 } else {
                     raw_body
                 }
@@ -519,7 +519,7 @@ priv fn rec_run_hud_words(
             }
             if cap.words.len() > 0 {
                 let (cap_a, cphase) = if tucking {
-                    let span = hex_dsp.f32_max(tuck_from_w - LIVE_CAP_H, 1.0)
+                    let span = hex.dsp.f32_max(tuck_from_w - LIVE_CAP_H, 1.0)
                     let k = ui.clamp01((uni.w - LIVE_CAP_H) / span)
                     (k * k * pill_a, CaptionPhase.Finishing)
                 } else if mode is .Processing || mode is .Hidden {
@@ -551,7 +551,7 @@ priv fn cmd_headless_record(
     model_path: str,
     hotkey: HotkeyBinding,
     demo: CompanionDemo,
-) -> u8 needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio, std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+) -> u8 needs { ui.WindowHost, hex.host.AsrHost, std.sys.Stdio, std.sys.Fs, hex.host.PasteHost, hex.host.StatusHost } {
     if scene == "list" {
         for s in rec_scene_list() { println(s) }
         return 0u8

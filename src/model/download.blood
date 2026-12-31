@@ -2,7 +2,7 @@
 /// SHA-256-verified in-app downloads of core models (Parakeet, Cohere Transcribe 2.0,
 /// and Smart Cleanup v3.1). Saves into regular Hex's shared models directory using the
 /// exact lock files, `.partial` naming, `.verified.json` receipts, and `.pin` marker.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 priv const DL_STATE_IDLE: u64 = 0
@@ -302,7 +302,7 @@ priv fn model_picker_row_cols(name_x: f32, trail_x: f32, trail_w: f32, badge: st
     } else {
         trail_x
     }
-    let name_w = hex_dsp.f32_max(name_end - name_x, 0.0)
+    let name_w = hex.dsp.f32_max(name_end - name_x, 0.0)
     (name_x, name_w, badge_x, badge_w, trail_x, trail_w)
 }
 
@@ -338,8 +338,8 @@ priv fn model_picker_trash_rect(r: ui.Rect) -> ui.Rect {
 priv fn model_picker_confirm_rect(r: ui.Rect, label: str) -> ui.Rect {
     let right = r.x + r.w - DS_ROW_PX
     let want = std.f32.ceil(approx_text_w(label, DS_FONT_CAPTION) * 1.2) + DS_SPACE_3
-    let max_w = hex_dsp.f32_max(r.w * 0.5, 64.0)
-    let w = hex_dsp.f32_clamp(want, 56.0, max_w)
+    let max_w = hex.dsp.f32_max(r.w * 0.5, 64.0)
+    let w = hex.dsp.f32_clamp(want, 56.0, max_w)
     ui.Rect.new(right - w, r.y + (r.h - DS_SEG_COMPACT_H) * 0.5, w, DS_SEG_COMPACT_H)
 }
 
@@ -367,8 +367,8 @@ priv fn model_picker_installed_cols_for(
         return model_picker_row_cols(name_x, right, 0.0, badge)
     }
     let want = std.f32.ceil(approx_text_w(size_label, DS_FONT_CAPTION) * 1.2) + 4.0
-    let max_sz = hex_dsp.f32_max(r.w * 0.35, 44.0)
-    let size_w = hex_dsp.f32_clamp(want, 44.0, max_sz)
+    let max_sz = hex.dsp.f32_max(r.w * 0.35, 44.0)
+    let size_w = hex.dsp.f32_clamp(want, 44.0, max_sz)
     let size_x = right - size_w
     model_picker_row_cols(name_x, size_x, size_w, badge)
 }
@@ -387,8 +387,8 @@ priv fn model_picker_download_cols(r: ui.Rect, badge: str, detail: str) -> (f32,
     let name_x = r.x + DS_ROW_PX + DS_ROW_ICON_W
     let right = r.x + r.w - DS_ROW_PX
     let det_want = std.f32.ceil(approx_text_w(detail, DS_FONT_CAPTION) * 1.18) + 4.0
-    let det_max = hex_dsp.f32_max(r.w * 0.44, 80.0)
-    let det_w = hex_dsp.f32_clamp(det_want, 60.0, det_max)
+    let det_max = hex.dsp.f32_max(r.w * 0.44, 80.0)
+    let det_w = hex.dsp.f32_clamp(det_want, 60.0, det_max)
     let det_x = right - det_w
     model_picker_row_cols(name_x, det_x, det_w, badge)
 }
@@ -608,7 +608,7 @@ priv fn draw_cleanup_pref_row(
         pal.label_tertiary
     }
     let note_w = approx_text_w(note, DS_FONT_CAPTION) * 1.1
-    let text_w = hex_dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
+    let text_w = hex.dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
     draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "checkmark.bubble", "Clean up speech", "", pal)
     push_text(mut fb, mut tb, text_line(btn.x - note_w - DS_SPACE_2, cy, note_w, DS_FONT_CAPTION), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, note_col)
     draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)

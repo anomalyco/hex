@@ -1,0 +1,541 @@
+/// Loopback authenticated Local HTTP API v6 server (`local_api_mac.m` / `local_api_linux.c`
+/// replacement).
+///
+/// Binds `127.0.0.1:0`, generates a 256-bit random hex bearer token stored in
+/// `std.crypto.Secret<Vec<u8>>`, atomically writes the `0o600` discovery JSON file, enforces
+/// loopback `Host` headers and constant-time `std.crypto.ct_eq` bearer authentication, and
+/// delivers one validated request at a time to the caller thread.
+namespace hex.net
+
+/// A validated, authenticated Local API request dequeued by `LocalApi.poll`.
+/// `body` preserves raw bytes verbatim (including invalid UTF-8).
+pub struct LocalApiRequest {
+    pub id: u64
+    pub method_path: str
+    pub body: Vec<u8>
+}
+
+/// Metadata returned by `LocalApi.peek` without claiming the queued request.
+@derive(Copy, Eq, Show)
+pub struct LocalApiPeek {
+    pub id: u64
+    pub method_path_len: u64
+    pub body_len: u64
+}
+
+/// Authenticated loopback HTTP/1.1 Local API v6 service.
+pub shareable service LocalApi {
+    /// Binds `127.0.0.1:0`, publishes `{"version":6,"port":P,"pid":PID,"token":"..."}` at
+    /// `discovery_path` with mode `0o600`, and starts accepting requests.
+    /// Returns the bound port, or `0` on failure or when already running/starting/stopping.
+    fn start(discovery_path: str) -> u64
+    /// Peeks at the currently queued request without marking it active.
+    fn peek() -> Option<LocalApiPeek>
+    /// Dequeues the currently queued request and marks it active.
+    fn poll() -> Option<LocalApiRequest>
+    /// Completes the currently active request `req_id`. Returns `false` if `req_id == 0`,
+    /// stale, already answered, stopping, `content_type.len() > 1024`, or `body.len() > 16 MiB`.
+    fn respond(req_id: u64, status_code: u64, content_type: [u8], body: [u8]) -> bool
+    /// Stops the running server, waits for the active session to finish, wipes the bearer token,
+    /// and unlinks the discovery file if it is still the regular file this session published.
+    /// Safe to call concurrently: exactly one caller returns `true`; concurrent callers wait
+    /// until teardown completes and return `false`.
+    fn stop() -> bool
+    /// Total UI wakes emitted when requests were queued.
+    fn wake_count() -> u64
+}
+
+/// Convenience wrapper matching `src/host/parity_mac.blood`'s `host_local_api_poll`:
+/// returns `(req_id, method_path, body_utf8, utf8_ok)`.
+pub fn local_api_poll_utf8() -> Option<(u64, str, str, bool)> needs { LocalApi } {
+    let .Some(req) = LocalApi.poll() else {
+        return .None
+    }
+    let decoded = try std.text.from_utf8(req.body)
+    match decoded {
+        .Ok(text) => .Some((req.id, req.method_path, text, true))
+        .Err(_) => .Some((req.id, req.method_path, "", false))
+    }
+}
+
+/// Convenience wrapper for `LocalApi.respond` taking `str` content type and body.
+pub fn local_api_respond_str(req_id: u64, status: u64, content_type: str, body: str) -> bool
+    needs { LocalApi }
+{
+    let ct = std.bytes.of_str(content_type)
+    let bd = std.bytes.of_str(body)
+    LocalApi.respond(req_id, status, ct.view_of(), bd.view_of())
+}
+
+priv fn la_new_shared() -> std.sync.Shared<std.sync.Mutex<LaShared>> {
+    std.sync.Shared.new_mutex(LaShared {
+        shutdown: false,
+        worker_alive: false,
+        starting: false,
+        running: false,
+        stop: false,
+        stopping: false,
+        next_req_id: 0,
+        discovery_path: "",
+        disc_parent_id: .None,
+        disc_file_id: .None,
+        slot: la_empty_slot(),
+        pending_start: .None,
+        session_done: .None,
+        stop_done: .None,
+        waker: .None,
+    })
+}
+
+priv fn la_spawn_worker(
+    shared: std.sync.Shared<std.sync.Mutex<LaShared>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    wakes: std.sync.Shared<std.sync.Atomic<u64>>,
+    io_timeout_ns: u64,
+    response_timeout_ns: u64,
+) -> std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, Wake }
+{
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return std.sync.Shared.new_mutex(.None)
+    }
+    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
+    let waker = match move w_res {
+        .Ok(w) => w
+        .Err(_) => {
+            close_poller_quiet(mut p)
+            return std.sync.Shared.new_mutex(.None)
+        }
+    }
+    let prev_w = std.sync.Shared.with_mutex(shared, { mut s =>
+        s.worker_alive = true
+        std.mem.replace(mut s.waker, .Some(waker.share()))
+    })
+    release_opt_waker(move prev_w)
+    let arg = LaWorkerArg {
+        poller: move p,
+        shared: shared.share(),
+        stop_flag: stop_flag.share(),
+        wakes: wakes.share(),
+        io_timeout_ns,
+        response_timeout_ns,
+    }
+    let opts = std.sys.Thread.Options { name: .Some("hex-local-api") }
+    let th: Option<std.sys.Thread<u64>> = match std.sys.Thread.spawn(move arg, opts, { move a => la_worker_main(move a) }) {
+        .Ok(t) => {
+            std.sys.Waker.release(move waker)
+            .Some(move t)
+        }
+        .Err(err) => {
+            let LaWorkerArg { poller: p2, shared: sh2, stop_flag: sf2, wakes: wk2, .. } = move err.arg
+            let pm = move p2
+            close_poller_quiet(mut pm)
+            la_release_shared(move sh2)
+            std.sync.Shared.release_atomic(move sf2)
+            std.sync.Shared.release_atomic(move wk2)
+            std.sys.Waker.release(move waker)
+            let cleared = std.sync.Shared.with_mutex(shared, { mut s =>
+                s.worker_alive = false
+                std.mem.replace(mut s.waker, .None)
+            })
+            release_opt_waker(move cleared)
+            .None
+        }
+    }
+    std.sync.Shared.new_mutex(move th)
+}
+
+priv fn la_shutdown_worker(
+    shared: std.sync.Shared<std.sync.Mutex<LaShared>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    move th_box: std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>>,
+) needs { std.sys.Fs, std.sys.Net } {
+    store_bool(stop_flag, true)
+    let (wopt, rflag, dpath, dp_id, df_id) = std.sync.Shared.with_mutex(shared, { mut s =>
+        s.shutdown = true
+        s.stop = true
+        let w = std.mem.replace(mut s.waker, .None)
+        let rf: Option<std.sync.Shared<std.sync.WaitFlag>> = match s.slot.resp_flag {
+            .Some(f) => .Some(f.share())
+            .None => .None
+        }
+        let dp = std.mem.replace(mut s.discovery_path, "")
+        let dpi = std.mem.replace(mut s.disc_parent_id, .None)
+        let dfi = std.mem.replace(mut s.disc_file_id, .None)
+        (move w, move rf, dp, dpi, dfi)
+    })
+    notify_and_release_opt_flag(move rflag)
+    wake_and_release(move wopt)
+    let topt = std.sync.Shared.with_mutex(th_box, { mut slot => std.mem.replace(mut slot, .None) })
+    join_opt_thread(move topt)
+    std.sync.Shared.release_mutex_with(move th_box, { move slot => join_opt_thread(move slot) })
+    if !dpath.is_empty() {
+        unlink_regular_if_matches(dpath, dp_id, df_id)
+    }
+    let (left_sess, left_rf, left_sd, left_stop) = std.sync.Shared.with_mutex(shared, { mut s =>
+        s.running = false
+        s.stopping = false
+        let ps = std.mem.replace(mut s.pending_start, .None)
+        let rf = la_clear_slot(mut s.slot)
+        let sd = std.mem.replace(mut s.session_done, .None)
+        let st = std.mem.replace(mut s.stop_done, .None)
+        (move ps, move rf, move sd, move st)
+    })
+    la_close_opt_session(move left_sess)
+    release_opt_wait_flag(move left_rf)
+    notify_and_release_opt_flag(move left_sd)
+    notify_and_release_opt_flag(move left_stop)
+}
+
+/// Generates a 256-bit random token, builds the `Secret` `"Bearer <64hex>"` header value,
+/// and atomically publishes the `0o600` discovery JSON file (wiping all raw/JSON intermediates).
+priv fn la_mint_and_publish(
+    discovery_path: str,
+    port: u16,
+) -> Option<(std.crypto.Secret<Vec<u8>>, Option<std.sys.FileId>, Option<std.sys.FileId>)>
+    needs { std.sys.Fs, std.sys.Random, std.sys.Process }
+{
+    let raw_res = try std.sys.Random.bytes(32)
+    let raw = match raw_res {
+        .Ok(v) => v
+        .Err(_) => return .None
+    }
+    if raw.len() != 32 {
+        wipe_vec(mut raw)
+        return .None
+    }
+    let tok_hex = hex_encode_lower(raw.view_of())
+    wipe_vec(mut raw)
+
+    let bearer_buf = std.bytes.Bytes.with_capacity(BEARER_HEADER_LEN)
+    bearer_buf.push_str("Bearer ")
+    bearer_buf.push_bytes(tok_hex.view_of())
+    let bearer_vec = std.bytes.Bytes.into_vec(move bearer_buf)
+    let bearer = std.crypto.Secret.new(move bearer_vec)
+
+    let json = std.bytes.Bytes.with_capacity(192)
+    json.push_str("{\"version\":")
+    json.push_u64(LOCAL_API_VERSION)
+    json.push_str(",\"port\":")
+    json.push_u64(port.to_u64())
+    json.push_str(",\"pid\":")
+    json.push_u64(std.sys.Process.pid().to_u64())
+    json.push_str(",\"token\":\"")
+    json.push_bytes(tok_hex.view_of())
+    json.push_str("\"}")
+    wipe_vec(mut tok_hex)
+
+    let pub_res = write_file_private_with_id(discovery_path, json.view_of(), LOCAL_API_PATH_MAX)
+    json.zeroize()
+    match pub_res {
+        .Some((parent_id, file_id)) => .Some((move bearer, parent_id, file_id))
+        .None => {
+            std.crypto.Secret.wipe(move bearer)
+            .None
+        }
+    }
+}
+
+priv fn la_clear_starting(shared: std.sync.Shared<std.sync.Mutex<LaShared>>) {
+    std.sync.Shared.with_mutex(shared, { mut s => s.starting = false })
+}
+
+priv fn la_do_start(
+    shared: std.sync.Shared<std.sync.Mutex<LaShared>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    discovery_path: str,
+) -> u64 needs { std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Process } {
+    if split_parent_leaf(discovery_path, LOCAL_API_PATH_MAX) is .None {
+        return 0
+    }
+    let claimed = std.sync.Shared.with_mutex(shared, { mut s =>
+        if s.shutdown || !s.worker_alive || s.running || s.stopping || s.starting {
+            false
+        } else {
+            s.starting = true
+            true
+        }
+    })
+    if !claimed {
+        return 0
+    }
+    let addr = std.sys.SocketAddr.localhost(0)
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: LOCAL_API_BACKLOG }
+    let l_res = try std.sys.Net.listen(addr, opts)
+    let fd = match move l_res {
+        .Ok(f) => f
+        .Err(_) => {
+            la_clear_starting(shared)
+            return 0
+        }
+    }
+    if (try std.sys.Net.set_nonblocking(fd, true)) is .Err {
+        std.sys.Net.close_quiet(move fd)
+        la_clear_starting(shared)
+        return 0
+    }
+    let port_res = try std.sys.Net.local_port(fd)
+    let port = match port_res {
+        .Ok(p) => {
+            if p == 0 {
+                std.sys.Net.close_quiet(move fd)
+                la_clear_starting(shared)
+                return 0
+            }
+            p
+        }
+        .Err(_) => {
+            std.sys.Net.close_quiet(move fd)
+            la_clear_starting(shared)
+            return 0
+        }
+    }
+    let minted = la_mint_and_publish(discovery_path, port)
+    let (bearer, parent_id, file_id) = match move minted {
+        .Some((b, pi, fi)) => (move b, pi, fi)
+        .None => {
+            std.sys.Net.close_quiet(move fd)
+            la_clear_starting(shared)
+            return 0
+        }
+    }
+    let done = std.sync.Shared.new(std.sync.WaitFlag.new())
+    let sess = LaSession { listen_fd: move fd, port, bearer: move bearer, done: done.share() }
+    let (installed, rejected_sess, old_done, wopt) = std.sync.Shared.with_mutex(shared, { mut s =>
+        s.starting = false
+        if s.shutdown || !s.worker_alive {
+            let rs: Option<LaSession> = .Some(move sess)
+            let rd: Option<std.sync.Shared<std.sync.WaitFlag>> = .Some(move done)
+            let rw: Option<std.sys.Waker> = .None
+            (false, move rs, move rd, move rw)
+        } else {
+            store_bool(stop_flag, false)
+            s.stop = false
+            s.running = true
+            s.discovery_path = discovery_path.clone()
+            s.disc_parent_id = parent_id
+            s.disc_file_id = file_id
+            let prev_sess = std.mem.replace(mut s.pending_start, .Some(move sess))
+            let prev_done = std.mem.replace(mut s.session_done, .Some(move done))
+            let w = la_share_waker(s)
+            (true, move prev_sess, move prev_done, move w)
+        }
+    })
+    la_close_opt_session(move rejected_sess)
+    release_opt_wait_flag(move old_done)
+    if !installed {
+        release_opt_waker(move wopt)
+        unlink_regular_if_matches(discovery_path, parent_id, file_id)
+        return 0
+    }
+    wake_and_release(move wopt)
+    port.to_u64()
+}
+
+priv fn la_do_peek(shared: std.sync.Shared<std.sync.Mutex<LaShared>>) -> Option<LocalApiPeek> {
+    std.sync.Shared.with_mutex(shared, { mut s =>
+        if s.stop || !s.running || !(s.slot.state is .Queued) {
+            .None
+        } else {
+            .Some(LocalApiPeek {
+                id: s.slot.id,
+                method_path_len: s.slot.method_path.len(),
+                body_len: s.slot.body.len(),
+            })
+        }
+    })
+}
+
+priv fn la_do_poll(shared: std.sync.Shared<std.sync.Mutex<LaShared>>) -> Option<LocalApiRequest> {
+    let (req_opt, notify_flag): (Option<LocalApiRequest>, Option<std.sync.Shared<std.sync.WaitFlag>>) = std.sync.Shared.with_mutex(shared, { mut s =>
+        let no_req: Option<LocalApiRequest> = .None
+        let no_flag: Option<std.sync.Shared<std.sync.WaitFlag>> = .None
+        if s.stop || !s.running || !(s.slot.state is .Queued) {
+            (no_req, move no_flag)
+        } else if s.slot.method_path.len() >= LOCAL_API_MAX_METHOD_PATH || s.slot.body.len() > LOCAL_API_MAX_REQUEST {
+            release_opt_wait_flag(move no_flag)
+            s.slot.status = 413
+            s.slot.resp_ct = []
+            s.slot.resp_body = []
+            s.slot.state = .Responded
+            let rf: Option<std.sync.Shared<std.sync.WaitFlag>> = match s.slot.resp_flag {
+                .Some(f) => .Some(f.share())
+                .None => .None
+            }
+            (no_req, move rf)
+        } else {
+            let id = s.slot.id
+            let mp = std.mem.replace(mut s.slot.method_path, "")
+            let body = std.mem.replace(mut s.slot.body, [])
+            s.slot.state = .Active
+            let got: Option<LocalApiRequest> = .Some(LocalApiRequest { id, method_path: mp, body })
+            (got, move no_flag)
+        }
+    })
+    notify_and_release_opt_flag(move notify_flag)
+    req_opt
+}
+
+priv fn la_do_respond(
+    shared: std.sync.Shared<std.sync.Mutex<LaShared>>,
+    req_id: u64,
+    status_code: u64,
+    content_type: [u8],
+    body: [u8],
+) -> bool {
+    if req_id == 0 || content_type.len() > LOCAL_API_MAX_RESPONSE_CT || body.len() > LOCAL_API_MAX_RESPONSE_BODY {
+        return false
+    }
+    let ct_copy = slice_to_vec(content_type, 0, content_type.len())
+    let body_copy = slice_to_vec(body, 0, body.len())
+    let (ok, rflag) = std.sync.Shared.with_mutex(shared, { mut s =>
+        if s.stop || !(s.slot.state is .Active) || s.slot.id != req_id {
+            let no_flag: Option<std.sync.Shared<std.sync.WaitFlag>> = .None
+            (false, move no_flag)
+        } else {
+            s.slot.status = status_code
+            s.slot.resp_ct = ct_copy
+            s.slot.resp_body = body_copy
+            s.slot.state = .Responded
+            let rf: Option<std.sync.Shared<std.sync.WaitFlag>> = match s.slot.resp_flag {
+                .Some(f) => .Some(f.share())
+                .None => .None
+            }
+            (true, move rf)
+        }
+    })
+    notify_and_release_opt_flag(move rflag)
+    ok
+}
+
+priv linear enum LaStopPlan {
+    Idle
+    WaitOther { flag: Option<std.sync.Shared<std.sync.WaitFlag>> }
+    Owner {
+        my_done: std.sync.Shared<std.sync.WaitFlag>
+        sess_done: Option<std.sync.Shared<std.sync.WaitFlag>>
+        resp_flag: Option<std.sync.Shared<std.sync.WaitFlag>>
+        waker: Option<std.sys.Waker>
+    }
+}
+
+priv fn la_do_stop(
+    shared: std.sync.Shared<std.sync.Mutex<LaShared>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> bool needs { std.sys.Fs, std.sys.Net } {
+    let plan: LaStopPlan = std.sync.Shared.with_mutex(shared, { mut s =>
+        if s.stopping {
+            let f: Option<std.sync.Shared<std.sync.WaitFlag>> = match s.stop_done {
+                .Some(sd) => .Some(sd.share())
+                .None => .None
+            }
+            LaStopPlan.WaitOther { flag: move f }
+        } else if !s.running {
+            LaStopPlan.Idle
+        } else {
+            s.stop = true
+            s.stopping = true
+            store_bool(stop_flag, true)
+            let my_done = std.sync.Shared.new(std.sync.WaitFlag.new())
+            let prev_sd = std.mem.replace(mut s.stop_done, .Some(my_done.share()))
+            notify_and_release_opt_flag(move prev_sd)
+            let sess_done = std.mem.replace(mut s.session_done, .None)
+            let resp_flag: Option<std.sync.Shared<std.sync.WaitFlag>> = match s.slot.resp_flag {
+                .Some(rf) => .Some(rf.share())
+                .None => .None
+            }
+            let waker = la_share_waker(s)
+            LaStopPlan.Owner {
+                my_done: move my_done,
+                sess_done: move sess_done,
+                resp_flag: move resp_flag,
+                waker: move waker,
+            }
+        }
+    })
+    match move plan {
+        .Idle => false
+        .WaitOther { flag } => {
+            match move flag {
+                .Some(f) => {
+                    loop {
+                        if std.sync.Shared.with(f, { wf => wf.wait_timeout(500_000_000) }) {
+                            break
+                        }
+                    }
+                    release_wait_flag(move f)
+                }
+                .None => {}
+            }
+            false
+        }
+        .Owner { my_done, sess_done, resp_flag, waker } => {
+            notify_and_release_opt_flag(move resp_flag)
+            wake_and_release(move waker)
+            match move sess_done {
+                .Some(sd) => {
+                    loop {
+                        if std.sync.Shared.with(sd, { wf => wf.wait_timeout(200_000_000) }) {
+                            break
+                        }
+                        let alive = std.sync.Shared.with_mutex(shared, { mut s => s.worker_alive })
+                        if !alive {
+                            break
+                        }
+                    }
+                    release_wait_flag(move sd)
+                }
+                .None => {}
+            }
+            // Take and unlink discovery BEFORE clearing `stopping` so concurrent `stop()` waiters
+            // and subsequent `start()` calls observe the file already removed.
+            let (left_sess, left_rf, dpath, dp_id, df_id) = std.sync.Shared.with_mutex(shared, { mut s =>
+                let ps = std.mem.replace(mut s.pending_start, .None)
+                let rf = la_clear_slot(mut s.slot)
+                let dp = std.mem.replace(mut s.discovery_path, "")
+                let dpi = std.mem.replace(mut s.disc_parent_id, .None)
+                let dfi = std.mem.replace(mut s.disc_file_id, .None)
+                (move ps, move rf, dp, dpi, dfi)
+            })
+            la_close_opt_session(move left_sess)
+            release_opt_wait_flag(move left_rf)
+            if !dpath.is_empty() {
+                unlink_regular_if_matches(dpath, dp_id, df_id)
+            }
+            let slot_sd = std.sync.Shared.with_mutex(shared, { mut s =>
+                s.running = false
+                s.stopping = false
+                std.mem.replace(mut s.stop_done, .None)
+            })
+            release_opt_wait_flag(move slot_sd)
+            std.sync.Shared.with(my_done, { wf => wf.notify_all() })
+            release_wait_flag(move my_done)
+            true
+        }
+    }
+}
+
+/// Live `LocalApi` provider with standard 2 s I/O and 10 s response deadlines.
+pub layer LocalApiLive: LocalApi
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads, Wake }
+{
+    let shared: std.sync.Shared<std.sync.Mutex<LaShared>> = la_new_shared()
+    defer la_release_shared(move shared)
+    let stop_flag: std.sync.Shared<std.sync.Atomic<bool>> = std.sync.Shared.new_atomic<bool>(false)
+    defer drop_atomic_bool(move stop_flag)
+    let wakes: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
+    defer drop_atomic_u64(move wakes)
+    let th: std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>> = la_spawn_worker(shared, stop_flag, wakes, LOCAL_API_IO_TIMEOUT_NS, LOCAL_API_RESPONSE_TIMEOUT_NS)
+    defer la_shutdown_worker(shared, stop_flag, move th)
+
+    fn start(discovery_path: str) -> u64 { la_do_start(shared, stop_flag, discovery_path) }
+    fn peek() -> Option<LocalApiPeek> { la_do_peek(shared) }
+    fn poll() -> Option<LocalApiRequest> { la_do_poll(shared) }
+    fn respond(req_id: u64, status_code: u64, content_type: [u8], body: [u8]) -> bool {
+        la_do_respond(shared, req_id, status_code, content_type, body)
+    }
+    fn stop() -> bool { la_do_stop(shared, stop_flag) }
+    fn wake_count() -> u64 { load_u64(wakes) }
+}

@@ -1,5 +1,5 @@
 /// Pause and soft breath-valley 16 kHz meeting track chunker and overlapped-seam text
-/// deduplicator (`Hex/src/meeting/chunker.rs` parity). Zero `hex_host` imports.
+/// deduplicator (`Hex/src/meeting/chunker.rs` parity). Zero `hex.host` imports.
 namespace hex
 
 priv const MEETING_CHUNK_RATE: u64 = 16_000
@@ -43,13 +43,13 @@ pub struct MeetingChunker {
     priv target_samples: u64 = MEETING_CHUNK_TARGET
     priv max_samples: u64 = MEETING_CHUNK_MAX
     priv overlap_samples: u64 = MEETING_CHUNK_OVERLAP
-    priv segmenter: hex_dsp.PauseSegmenter
+    priv segmenter: hex.dsp.PauseSegmenter
     priv pauses: Vec<u64> = []
 }
 
 pub fn MeetingChunker.new() -> MeetingChunker {
     MeetingChunker {
-        segmenter: hex_dsp.PauseSegmenter.for_meeting(),
+        segmenter: hex.dsp.PauseSegmenter.for_meeting(),
     }
 }
 
@@ -60,7 +60,7 @@ pub fn MeetingChunker.for_offline_file() -> MeetingChunker {
         target_samples: OFFLINE_CHUNK_TARGET_SAMPLES,
         max_samples: OFFLINE_CHUNK_MAX_SAMPLES,
         overlap_samples: MEETING_CHUNK_OVERLAP,
-        segmenter: hex_dsp.PauseSegmenter.for_meeting(),
+        segmenter: hex.dsp.PauseSegmenter.for_meeting(),
     }
 }
 
@@ -72,7 +72,7 @@ priv fn find_soft_breath_valley(buf: [f32], chunk_rel_start: u64, search_from: u
     let frame_offs: Vec<u64> = []
     let off = chunk_rel_start
     while off + MEETING_CHUNK_FRAME <= search_to {
-        frame_dbs.push(hex_dsp.level_db(buf[off..(off + MEETING_CHUNK_FRAME)]))
+        frame_dbs.push(hex.dsp.level_db(buf[off..(off + MEETING_CHUNK_FRAME)]))
         frame_offs.push(off)
         off += MEETING_CHUNK_FRAME
     }

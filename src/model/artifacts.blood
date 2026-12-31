@@ -1,6 +1,6 @@
 /// Pinned GGUF and legacy GGML speech model catalog matching Hex 3 (22 downloadable models)
 /// plus the macOS Smart Cleanup archive. All repositories, revisions, byte sizes, and SHA-256
-/// digests are pinned verbatim; zero `hex_host` imports.
+/// digests are pinned verbatim; zero `hex.host` imports.
 namespace hex
 
 priv const MODEL_SLOT_PARAKEET: u64 = 0

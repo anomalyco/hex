@@ -3,7 +3,7 @@
 ///   2. Recordings workspace (header segmented switch, live timer + Stop & transcribe, rail search,
 ///      day-grouped rounded rows, full-height split divider, and editorial transcript reader)
 ///   3. Meetings Settings subview (automatic call detection, call-end stop, filenames, per-app rules)
-/// Pure geometry + `ui.FrameBuffers`; semantic `Palette` tokens only; zero `hex_host` imports.
+/// Pure geometry + `ui.FrameBuffers`; semantic `Palette` tokens only; zero `hex.host` imports.
 namespace hex
 
 priv const MEETING_HDR_CY: f32 = DS_HEADER_CY
@@ -46,7 +46,7 @@ priv fn meeting_format_length(ms: u64) -> str {
 /// UTF-8-safe single-line width truncation using `approx_text_w` and an ellipsis.
 priv fn meeting_truncate_w(text: str, max_w: f32, font_pt: f32, scale: f32) -> str {
     let flat = flatten_single_line(text)
-    let limit = hex_dsp.f32_max(max_w - approx_text_w("…", font_pt) * scale, 0.0)
+    let limit = hex.dsp.f32_max(max_w - approx_text_w("…", font_pt) * scale, 0.0)
     let acc: f32 = 0.0
     let best: u64 = 0
     let pos: u64 = 0
@@ -129,7 +129,7 @@ priv fn meeting_search_rect(w_pt: f32) -> ui.Rect { ui.Rect.new(meeting_master_x
 @budget(max_heap_allocs: 0)
 priv fn meeting_search_viewport(w_pt: f32) -> ui.Rect {
     let r = meeting_search_rect(w_pt)
-    ui.Rect.new(r.x + 27.0, text_top(r.y, r.h, DS_FONT_CONTROL), hex_dsp.f32_max(r.w - 27.0 - DS_ICON_HIT, 16.0), 17.0)
+    ui.Rect.new(r.x + 27.0, text_top(r.y, r.h, DS_FONT_CONTROL), hex.dsp.f32_max(r.w - 27.0 - DS_ICON_HIT, 16.0), 17.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -173,7 +173,7 @@ priv fn meeting_empty_record_rect(st: HistoryUiState) -> ui.Rect {
     let top_y = MEETING_SEARCH_Y + meeting_offer_offset(st)
     let bot_y = meeting_card_bottom(st)
     let left = DS_SIDEBAR_W + 1.0
-    let cw = hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0)
+    let cw = hex.dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0)
     let cy = top_y + (bot_y - top_y) * 0.44
     let bw = push_button_w("", "Start recording") + 10.0
     ui.Rect.new(left + (cw - bw) * 0.5, cy + 54.0, bw, 30.0)
@@ -287,7 +287,7 @@ priv fn meeting_offer_btn_rect(w_pt: f32, k: u64) -> ui.Rect {
 priv fn meeting_list_top(st: HistoryUiState) -> f32 { MEETING_SEARCH_Y + MEETING_SEARCH_H + MEETING_LIST_TOP_GAP + meeting_offer_offset(st) }
 
 @budget(max_heap_allocs: 0)
-priv fn meeting_card_bottom(st: HistoryUiState) -> f32 { hex_dsp.f32_max(st.height - DS_BODY_INSET - 1.0, MEETING_SEARCH_Y + MEETING_SEARCH_H + 40.0) }
+priv fn meeting_card_bottom(st: HistoryUiState) -> f32 { hex.dsp.f32_max(st.height - DS_BODY_INSET - 1.0, MEETING_SEARCH_Y + MEETING_SEARCH_H + 40.0) }
 
 @budget(max_heap_allocs: 0)
 priv fn meeting_list_bottom(st: HistoryUiState) -> f32 { meeting_card_bottom(st) - DS_SPACE_2 }
@@ -299,11 +299,11 @@ priv fn meeting_list_viewport_rect(st: HistoryUiState) -> ui.Rect {
     let col_w = meeting_master_w(st.width)
     let top = MEETING_SEARCH_Y + MEETING_SEARCH_H + 1.0 + meeting_offer_offset(st)
     let sheet = page_body_rect(st.width, st.height)
-    ui.Rect.new(col_x, top, col_w, hex_dsp.f32_max(sheet.y + sheet.h - top - 1.0, 0.0))
+    ui.Rect.new(col_x, top, col_w, hex.dsp.f32_max(sheet.y + sheet.h - top - 1.0, 0.0))
 }
 
 @budget(max_heap_allocs: 0)
-priv fn meeting_list_viewport_h(st: HistoryUiState) -> f32 { hex_dsp.f32_max(meeting_list_bottom(st) - meeting_list_top(st), 40.0) }
+priv fn meeting_list_viewport_h(st: HistoryUiState) -> f32 { hex.dsp.f32_max(meeting_list_bottom(st) - meeting_list_top(st), 40.0) }
 
 @budget(max_heap_allocs: 0)
 priv fn meeting_visible_row_count(st: HistoryUiState) -> u64 { if std.text.trim_view(st.meetings.search.value).len() > 0 { st.meetings.search_hits.len() } else { st.meetings.items.len() } }
@@ -350,7 +350,7 @@ priv fn meeting_list_content_h(st: HistoryUiState) -> f32 {
 priv fn clamp_meetings_list_scroll(mut st: HistoryUiState) {
     let over = meeting_list_content_h(st) - meeting_list_viewport_h(st)
     let hi = if over > 0.0 { over } else { 0.0 }
-    st.meetings.list_scroll_y = hex_dsp.f32_clamp(st.meetings.list_scroll_y, 0.0, hi)
+    st.meetings.list_scroll_y = hex.dsp.f32_clamp(st.meetings.list_scroll_y, 0.0, hi)
 }
 
 @budget(max_heap_allocs: 0)
@@ -372,7 +372,7 @@ priv fn meeting_hit_list_row(st: HistoryUiState, x: f32, y: f32) -> Option<u64> 
     let vp = meeting_list_viewport_rect(st)
     if x < vp.x || x > vp.x + vp.w || y < vp.y || y >= vp.y + vp.h { return .None }
     let (pin_idx, push_y) = meeting_sticky_day(st)
-    if pin_idx >= 0 && y < vp.y + hex_dsp.f32_max(0.0, MEETING_STICKY_H + push_y) { return .None }
+    if pin_idx >= 0 && y < vp.y + hex.dsp.f32_max(0.0, MEETING_STICKY_H + push_y) { return .None }
     let rel = (y - meeting_list_top(st)) + st.meetings.list_scroll_y
     if rel < 0.0 { return .None }
     let n = meeting_visible_row_count(st)
@@ -490,7 +490,7 @@ priv fn draw_meetings_header_action(mut fb: ui.engine.FrameBuffers, mut tb: Vec<
 priv fn draw_meetings_empty(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, pal: Palette) {
     let top_y = MEETING_SEARCH_Y + meeting_offer_offset(st)
     let bot_y = meeting_card_bottom(st)
-    let clip = ui.Rect.new(DS_SIDEBAR_W + 1.0, top_y, hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0), hex_dsp.f32_max(bot_y - top_y, 0.0))
+    let clip = ui.Rect.new(DS_SIDEBAR_W + 1.0, top_y, hex.dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0), hex.dsp.f32_max(bot_y - top_y, 0.0))
     let cy = clip.y + clip.h * 0.44
     let hint = match st.meetings.settings.default_policy {
         MeetingPolicy.Ask => "Hex offers to record when a call starts."
@@ -569,7 +569,7 @@ priv fn draw_meetings_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     let clk = format_meeting_clock_12h_offset(m.manifest.created_at_ms, m.tz_offset_secs)
     // Size the clock column to its text (tabular digits run ~10% wide) so the title keeps the rest.
     let clk_w = approx_text_w(clk, DS_FONT_CAPTION) * 1.1 + 2.0
-    let title_w = hex_dsp.f32_max(right - clk_w - 10.0 - tx, 36.0)
+    let title_w = hex.dsp.f32_max(right - clk_w - 10.0 - tx, 36.0)
     let title_s = meeting_truncate_w(meeting_display_title(m.manifest), title_w, 13.5, 1.0)
     push_text(mut fb, mut tb, ui.Rect.new(tx, row.y + 9.0, title_w, 19.0), clip, title_s, 13.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
     push_text(mut fb, mut tb, ui.Rect.new(right - clk_w, row.y + 10.5, clk_w, 16.0), clip, clk, DS_FONT_CAPTION, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, if sel { pal.label_secondary } else { pal.label_tertiary })
@@ -577,7 +577,7 @@ priv fn draw_meetings_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
     let (sub_s, sub_ink) = meeting_row_subtitle(st, m, now_u, pal)
     let just_copied = st.meetings.is_copied(m.manifest.id, .Markdown)
     let show_act = !split && (sel || hot || just_copied)
-    let meta_w = hex_dsp.f32_max(right - tx - (if show_act { 100.0 } else { 0.0 }), 36.0)
+    let meta_w = hex.dsp.f32_max(right - tx - (if show_act { 100.0 } else { 0.0 }), 36.0)
     push_text(mut fb, mut tb, ui.Rect.new(tx, row.y + 30.0, meta_w, 16.0), clip, meeting_truncate_w(sub_s, meta_w, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, sub_ink)
 
     if show_act {
@@ -603,11 +603,11 @@ priv fn draw_meetings_hit_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, s
     let tx = row.x + MEETING_ROW_PX
     let right = row.x + row.w - MEETING_ROW_PX
     let time_w: f32 = 54.0
-    let title_w = hex_dsp.f32_max(right - time_w - 8.0 - tx, 36.0)
+    let title_w = hex.dsp.f32_max(right - time_w - 8.0 - tx, 36.0)
     let hdr = "${hit.meeting_title} · ${hit.speaker_label}"
     push_text(mut fb, mut tb, ui.Rect.new(tx, row.y + 9.0, title_w, 19.0), clip, meeting_truncate_w(hdr, title_w, 13.5, 1.08), 13.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
     push_text(mut fb, mut tb, ui.Rect.new(right - time_w, row.y + 10.5, time_w, 16.0), clip, format_meeting_duration(hit.start_ms), DS_FONT_CAPTION, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_tertiary)
-    let snip_w = hex_dsp.f32_max(right - tx, 36.0)
+    let snip_w = hex.dsp.f32_max(right - tx, 36.0)
     push_text(mut fb, mut tb, ui.Rect.new(tx, row.y + 30.0, snip_w, 16.0), clip, meeting_truncate_w(hit.snippet, snip_w, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
 }
 
@@ -648,7 +648,7 @@ priv fn draw_meetings_settings(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, 
 
     let r3 = meeting_settings_card1_row_rect(c1, 3)
     let rlbls = meeting_retention_labels()
-    draw_row_text(mut fb, mut tb, r3, hex_dsp.f32_max(r3.w - DS_ROW_PX * 3.0 - segmented_w(rlbls), 40.0), clip, "Keep audio", "Moves audio to the Trash and keeps transcripts and notes", pal)
+    draw_row_text(mut fb, mut tb, r3, hex.dsp.f32_max(r3.w - DS_ROW_PX * 3.0 - segmented_w(rlbls), 40.0), clip, "Keep audio", "Moves audio to the Trash and keeps transcripts and notes", pal)
     let rseg = row_segmented_rect(r3, rlbls)
     let rhov: Option<u64> = if st.pointer.on(rseg) is .Idle { .None } else { segment_at(rseg, rlbls, st.pointer.hover_x, st.pointer.hover_y) }
     draw_segmented(mut fb, mut tb, rseg, clip, rlbls, meeting_retention_index(st.meetings.settings.effective_retention()).to_f32(), Option<u64>.None, rhov, pal.control_well, pal)
@@ -673,7 +673,7 @@ priv fn draw_meetings_offer(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
     let ob = meeting_offer_rect(st.width)
     draw_group(mut fb, ob, full, pal)
     draw_status_dot(mut fb, ob.x + MEETING_ROW_PX + 3.0, ob.y + 16.0, full, pal.danger)
-    let hw = hex_dsp.f32_max(ob.w - MEETING_ROW_PX * 2.0 - 14.0, 40.0)
+    let hw = hex.dsp.f32_max(ob.w - MEETING_ROW_PX * 2.0 - 14.0, 40.0)
     push_text(mut fb, mut tb, text_line(ob.x + MEETING_ROW_PX + 14.0, ob.y + 16.0, hw, DS_FONT_SUB), full, meeting_truncate_w(cand.offer_headline(), hw, DS_FONT_SUB, 1.05), DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
     let b_rec = meeting_offer_btn_rect(st.width, 0)
     let b_dis = meeting_offer_btn_rect(st.width, 1)
@@ -733,12 +733,12 @@ priv fn draw_meetings_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     let clip = ui.Rect.new(col_x - 2.0, clip_top, col_w + 4.0, vp.h)
 
     if n_rows == 0 {
-        push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, clip_top + 28.0, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 18.0), clip, "No meetings match", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
+        push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, clip_top + 28.0, hex.dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 18.0), clip, "No meetings match", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
     } else {
         let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
         let (pin_idx, push_y) = meeting_sticky_day(st)
-        let pin_h = if pin_idx >= 0 { hex_dsp.f32_max(0.0, MEETING_STICKY_H + push_y) } else { 0.0 }
-        let rclip = ui.Rect.new(col_x - 2.0, clip_top + pin_h, col_w + 4.0, hex_dsp.f32_max(vp.h - pin_h, 0.0))
+        let pin_h = if pin_idx >= 0 { hex.dsp.f32_max(0.0, MEETING_STICKY_H + push_y) } else { 0.0 }
+        let rclip = ui.Rect.new(col_x - 2.0, clip_top + pin_h, col_w + 4.0, hex.dsp.f32_max(vp.h - pin_h, 0.0))
         let cur_y = meeting_list_top(st) - st.meetings.list_scroll_y
         for idx in 0..n_rows {
             let hdr_h = meeting_day_header_h(st, idx)
@@ -746,7 +746,7 @@ priv fn draw_meetings_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
                 let hy = cur_y + hdr_h - MEETING_STICKY_H + 4.0
                 if idx.to_i64() != pin_idx && hy + 16.0 >= rclip.y && hy <= rclip.y + rclip.h {
                     let day_s = meeting_day_heading_offset(st.meetings.items[idx].manifest.created_at_ms, now_u, st.meetings.items[idx].tz_offset_secs, st.meetings.now_tz_offset_secs)
-                    push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, hy, hex_dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 16.0), rclip, day_s, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_tertiary)
+                    push_text(mut fb, mut tb, ui.Rect.new(col_x + MEETING_ROW_PX, hy, hex.dsp.f32_max(col_w - MEETING_ROW_PX * 2.0, 40.0), 16.0), rclip, day_s, DS_FONT_CAPTION, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_tertiary)
                 }
                 cur_y += hdr_h
             }

@@ -4,7 +4,7 @@
 #      so blood.exe stays beside its bundled ../share/blood/std-store/sysroot.k2)
 #   2. Removes any legacy ./std directory (0.0.28 ships bundled std-store beside the compiler binary)
 #   3. Syncs upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} (c3b7430d14, v0.0.28; ui/* sub-packages live under pkg/ui)
-#   4. Checks libs/hex_host/vendor/transcribe is present and stamped (owned by install-toolchain.sh / build-transcribe.sh)
+#   4. Checks libs/hex/host/vendor/transcribe is present and stamped (owned by install-toolchain.sh / build-transcribe.sh)
 #   5. On macOS, verifies a persistent code-signing identity for TCC-safe .app rebuilds
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -217,7 +217,7 @@ if [ "$SYNC_PKGS" = "1" ] \
 fi
 # 4. Read-only check for transcribe.cpp static libs (never copy unstamped .toolchain/transcribe;
 #    install-toolchain.sh owns the pinned macOS arm64 and Windows x86_64 sidecars; build-transcribe.sh --install handles local and Linux builds).
-TC_VENDOR="$ROOT/libs/hex_host/vendor/transcribe"
+TC_VENDOR="$ROOT/libs/hex/host/vendor/transcribe"
 TC_LIB="libtranscribe.a"
 if hex_is_windows; then
   TC_LIB="transcribe.lib"

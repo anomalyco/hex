@@ -116,7 +116,7 @@ test "capture_clear_record_hotkey_clash clears overlaps except lower-priority te
 }
 
 test "direct capture opens barless for area/window/ocr, shoots screen immediately, toolbar shows bar" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-direct-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -207,7 +207,7 @@ test "toolbar, history, and repeat-area hotkeys arm wake/swallow slots c12/c13/c
     let sw_off = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap_off)
     assert sw_off.c12 == 0 && sw_off.c13 == 0 && sw_off.c14 == 0
 
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let mask = MOD_L_CTRL | MOD_L_OPT | MOD_L_CMD
         let machine = DictationMachine.new(DictationConfig.default())
         let auto_sub = AutoSubmitGate.new()

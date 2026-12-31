@@ -381,7 +381,7 @@ test "shot editor: JPEG round-trip and atomic file save/load guards" {
 }
 
 test "shot editor: headless window dispatch, inline text, popups, and dark/light frame build" {
-    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let win = se_open_headless_win(set_make_checker(640, 400, 0x2b303a, 0x3b4252, 16), "shot.png", false)
         let pal_d = se_palette_for(false, false)
         se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_d, false, 1000)

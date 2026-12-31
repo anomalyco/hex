@@ -1,6 +1,6 @@
 /// `pkg/ui` window lifecycle, Wayland layer-shell placement, X11/macOS/Windows positioning and
 /// drag-to-corner, shaped text metrics, and `--demo` presets for the pure-Blood Meeting Capsule.
-/// Zero `hex_host` calls.
+/// Zero `hex.host` calls.
 namespace hex
 
 /// Pure gate: always enabled on Linux; opt-in via `BLOOD_HEX_BLOOD_CAPSULE=1` on macOS/Windows.
@@ -44,12 +44,12 @@ pub fn MeetingCapsuleShot.parse(tok: str) -> Option<MeetingCapsuleShot> {
 
 priv fn mcap_seed_demo_wave(mut st: MeetingCapsuleState, fw: f32) {
     let sc = mcap_new_wave_scope()
-    let cfw = hex_dsp.f32_clamp(fw, 40.0, 176.0)
+    let cfw = hex.dsp.f32_clamp(fw, 40.0, 176.0)
     sc.tuning.recording_width_pt = cfw
     sc.width_pt = cfw
     let dt: f32 = 1.0 / 120.0
     for i in 0..160u64 {
-        let lvl = hex_dsp.f32_clamp(0.28 + 0.62 * demo_voice_level(i.to_f32() * dt + 0.35), 0.0, 1.0)
+        let lvl = hex.dsp.f32_clamp(0.28 + 0.62 * demo_voice_level(i.to_f32() * dt + 0.35), 0.0, 1.0)
         let _ = sc.step(dt, .Listening, lvl)
     }
     st.wave = .Some(move sc)
@@ -148,7 +148,7 @@ priv fn sync_capsule_text_metrics(mut st: MeetingCapsuleState, handle: u64) need
         st.metrics.rules_hint_w = mcap_measure(handle, "Change anytime in Settings", DS_FONT_MICRO, ui.FACE_REGULAR)
         let est = approx_text_w("Keep recording", DS_FONT_CONTROL)
         if est > 1.0 && st.metrics.btn_keep_w > 1.0 {
-            st.metrics.scale_hint = hex_dsp.f32_clamp(st.metrics.btn_keep_w / est, 0.95, 1.40)
+            st.metrics.scale_hint = hex.dsp.f32_clamp(st.metrics.btn_keep_w / est, 0.95, 1.40)
         }
     }
     if st.kind == MCAP_KIND_RECORDING {
@@ -225,7 +225,7 @@ priv fn mcap_open_surface(w: u32, h: u32, corner: CapsuleCorner, dark: bool) -> 
 
 @budget(max_heap_allocs: 0)
 priv fn mcap_dim_u32(v: f32, max_v: f32) -> u32 {
-    let c = hex_dsp.f32_clamp(std.f32.ceil(v), 10.0, hex_dsp.f32_max(10.0, max_v))
+    let c = hex.dsp.f32_clamp(std.f32.ceil(v), 10.0, hex.dsp.f32_max(10.0, max_v))
     c.to_u32()
 }
 
@@ -463,7 +463,7 @@ pub fn MeetingCapsuleWin.tick(mut cw: MeetingCapsuleWin, prefer_dark: bool, now_
     let settled = if hover_due || anim_due { cw.st.step(now_ns) } else { false }
     if cw.st.throw_st.gliding {
         let gdt = if cw.last_glide_ns > 0 && now_ns > cw.last_glide_ns {
-            hex_dsp.f32_clamp((now_ns - cw.last_glide_ns).to_f32() / 1_000_000_000.0, 1.0 / 240.0, 0.1)
+            hex.dsp.f32_clamp((now_ns - cw.last_glide_ns).to_f32() / 1_000_000_000.0, 1.0 / 240.0, 0.1)
         } else { 1.0 / 120.0 }
         cw.last_glide_ns = now_ns
         let still = cw.st.throw_st.step_glide(gdt)

@@ -57,7 +57,7 @@ priv service OfflineAsrIo {
     fn decode_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str>
 }
 
-priv layer LiveOfflineAsrIo: OfflineAsrIo needs { hex_host.AsrHost } {
+priv layer LiveOfflineAsrIo: OfflineAsrIo needs { hex.host.AsrHost } {
     fn decode_single(asr: u64, pcm: [f32]) -> Result<str, str> {
         host_asr_offline(asr, pcm)
     }
@@ -157,11 +157,11 @@ priv fn transcribe_offline_pcm_io(asr: u64, pcm: [f32]) -> Result<str, str> need
 
 /// Transcribes 16 kHz mono PCM offline, keeping clips `<= 60 s` single-shot and streaming
 /// longer clips through `MeetingChunker.for_offline_file()` one decoded chunk at a time.
-priv fn transcribe_offline_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex_host.AsrHost } {
+priv fn transcribe_offline_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex.host.AsrHost } {
     provide { LiveOfflineAsrIo } { transcribe_offline_pcm_io(asr, pcm) }
 }
 
-priv fn transcribe_stream_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex_host.AsrHost } {
+priv fn transcribe_stream_pcm(asr: u64, pcm: [f32]) -> Result<str, str> needs { hex.host.AsrHost } {
     if pcm.len() == 0 { return .Err(OFFLINE_EMPTY_AUDIO_ERR) }
     match host_asr_stream_wav(asr, pcm, 3200) {
         .Ok(pair) => .Ok(pair.0)
@@ -176,7 +176,7 @@ priv fn cmd_transcribe_wav(
     lang: str,
     explicit_db: Option<str>,
     save_roundtrip: Option<str>,
-) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex.host.AsrHost } {
     let use_stream = flags.use_stream
     let use_gpu = flags.use_gpu
     let t_wav0 = host_now_ns()
@@ -205,11 +205,11 @@ priv fn cmd_transcribe_wav(
     }
 
     let t_dsp0 = host_now_ns()
-    let peak_db: f32 = hex_dsp.sample_peak_db(pcm.view_of())
-    let rms_db: f32 = hex_dsp.level_db(pcm.view_of())
+    let peak_db: f32 = hex.dsp.sample_peak_db(pcm.view_of())
+    let rms_db: f32 = hex.dsp.level_db(pcm.view_of())
     // Match MelFrontend::compute_into(MelConfig::parakeet()) frame count in O(1);
     // the ASR backend computes the actual spectrogram once via the mel hook.
-    let mel_cfg = hex_dsp.MelConfig.parakeet()
+    let mel_cfg = hex.dsp.MelConfig.parakeet()
     let mel_pad = (mel_cfg.n_fft / 2u32).to_u64()
     let mel_hop = mel_cfg.hop_length.to_u64()
     let mel_frames: u64 = if mel_hop > 0 && pcm.len() >= mel_pad + 1 {

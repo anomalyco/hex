@@ -211,7 +211,7 @@ pub fn OnbRound.body(r: OnbRound) -> Vec<(u64, u64)> {
 /// Top of the reply field, or of the line to sign on.
 pub fn OnbRound.reply_y(r: OnbRound) -> f32 {
     if r.letter is .None { return ONB_SIGN_Y }
-    24.0 + hex_dsp.f32_max(34.0 + ONB_UI.line * r.body().len().to_f32(), 32.0)
+    24.0 + hex.dsp.f32_max(34.0 + ONB_UI.line * r.body().len().to_f32(), 32.0)
 }
 
 pub fn OnbRound.height(r: OnbRound, lines: u64) -> f32 {
@@ -262,7 +262,7 @@ priv fn OnbRound.set(mut r: OnbRound, text: str, now: f32, gap: f32) {
     r.launch.truncate(count)
     while r.launch.len() < count {
         let n = r.launch.len()
-        r.launch.push(if n == 0 { now } else { hex_dsp.f32_max(r.launch[n - 1] + gap, now) })
+        r.launch.push(if n == 0 { now } else { hex.dsp.f32_max(r.launch[n - 1] + gap, now) })
     }
 }
 
@@ -413,7 +413,7 @@ pub fn OnbGame.paste(mut g: OnbGame, text: str, now: f32) {
     if r.text.len() == 0 { return }
     let slots = r.slots()
     let landed = now
-    for f in r.flights(slots) { landed = hex_dsp.f32_max(landed, f.arrives()) }
+    for f in r.flights(slots) { landed = hex.dsp.f32_max(landed, f.arrives()) }
     g.rounds[i].answered = true
     g.rounds[i].strike = landed + ONB_AFTER_LAND
     let burst = g.rounds[i].burst()
@@ -425,7 +425,7 @@ pub fn OnbGame.paste(mut g: OnbGame, text: str, now: f32) {
     }
     if g.waiting() == 0 { g.deal(now) }
     if g.next() is .Some(j) && g.rounds[j].lit >= ONB_NEVER {
-        g.rounds[j].lit = hex_dsp.f32_max(g.rounds[j].arrive + 1.1, burst + 0.6)
+        g.rounds[j].lit = hex.dsp.f32_max(g.rounds[j].arrive + 1.1, burst + 0.6)
     }
 }
 
@@ -447,7 +447,7 @@ pub fn OnbGame.finish(mut g: OnbGame, now: f32) -> bool {
     for r in g.rounds {
         if !r.answered { continue }
         any = true
-        at = hex_dsp.f32_max(at, r.burst() + 0.35)
+        at = hex.dsp.f32_max(at, r.burst() + 0.35)
     }
     if !any { return false }
     g.forget(now)

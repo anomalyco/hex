@@ -405,7 +405,7 @@ priv fn import_live_from_hex_dir(
     hex_data_dir: str,
     mut db: bsqlite.Database,
 ) -> Result<HexLiveImportResult, HexLiveImportError>
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     if hex_data_dir.len() == 0 {
         return .Err(.Read("No Hex 3 settings.json or history.json found"))

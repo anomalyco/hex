@@ -1,0 +1,82 @@
+/// Pure-Blood Wayland focused-output probe (Hyprland and Sway) and connector-to-registry-index
+/// lookup via `LinuxShim.wayland_output_index`. JSON parsers are target-independent for unit tests.
+namespace hex.host
+
+/// Extracts the top-level `"monitor"` connector name from `hyprctl activeworkspace -j`.
+pub fn parse_hyprland_focused_monitor(raw: str) -> Option<str> {
+    try {
+        let cur = std.json.Cursor.new(raw)
+        if !(cur.kind()? is .Object) { return .None }
+        let .Some(name) = cur.opt_str("monitor")? else { return .None }
+        if name.is_empty() { .None } else { .Some(name) }
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Extracts the `"name"` of the first `"focused": true` object in a JSON array of outputs
+/// (`hyprctl monitors -j` or `swaymsg -t get_outputs`).
+pub fn parse_focused_output_list(raw: str) -> Option<str> {
+    try {
+        let cur = std.json.Cursor.new(raw)
+        if !(cur.kind()? is .Array) { return .None }
+        let it = cur
+        loop {
+            let .Some(el) = it.next_elem()? else { break }
+            if !(el.kind()? is .Object) { continue }
+            if el.opt_bool("focused")? ?? false {
+                let .Some(name) = el.opt_str("name")? else { return .None }
+                return if name.is_empty() { .None } else { .Some(name) }
+            }
+        }
+        .None
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+/// Probes the active Wayland compositor for the focused output's connector name.
+/// Returns `""` when `WAYLAND_DISPLAY` is unset or no supported compositor responds in time.
+priv fn linux_focused_wayland_connector() -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None { return "" }
+    if std.sys.Env.var_non_empty("HYPRLAND_INSTANCE_SIGNATURE") is .Some && linux_has_cmd("hyprctl") {
+        let ws_args: [str; 2] = ["activeworkspace", "-j"]
+        if linux_spawn_capture("hyprctl", ws_args, 8192, 200) is .Some(raw) {
+            if (try std.text.from_utf8(raw)) is .Ok(txt) {
+                if parse_hyprland_focused_monitor(txt) is .Some(mon) { return mon }
+            }
+        }
+        let mon_args: [str; 2] = ["monitors", "-j"]
+        if linux_spawn_capture("hyprctl", mon_args, 65536, 200) is .Some(raw) {
+            if (try std.text.from_utf8(raw)) is .Ok(txt) {
+                if parse_focused_output_list(txt) is .Some(mon) { return mon }
+            }
+        }
+        return ""
+    }
+    if std.sys.Env.var_non_empty("SWAYSOCK") is .Some && linux_has_cmd("swaymsg") {
+        let args: [str; 2] = ["-t", "get_outputs"]
+        if linux_spawn_capture("swaymsg", args, 65536, 200) is .Some(raw) {
+            if (try std.text.from_utf8(raw)) is .Ok(txt) {
+                if parse_focused_output_list(txt) is .Some(mon) { return mon }
+            }
+        }
+    }
+    ""
+}
+
+@target(os: "linux")
+@export("hex_mac_wayland_focused_output")
+pub fn linux_wayland_focused_output(mut out_name: [u8], mut out_idx: [u64]) -> u64 {
+    if !out_idx.is_empty() { out_idx[0] = std.u32.MAX.to_u64() }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        let conn = linux_focused_wayland_connector()
+        if conn.is_empty() { return 0 }
+        let cb = std.bytes.of_str(conn)
+        let idx = LinuxShim.wayland_output_index(cb.view_of())
+        if !out_idx.is_empty() { out_idx[0] = idx }
+        linux_write_utf8(conn, mut out_name)
+    }
+}

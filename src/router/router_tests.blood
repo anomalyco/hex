@@ -293,7 +293,7 @@ test "router_record_path and router_log_path validate safe paths" {
 }
 
 test "router private writers enforce 0700 dirs and 0600 files for retries, undo, and log" {
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rpriv-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = path_join(tmp.path(), "router")
@@ -378,7 +378,7 @@ test "ract_finish_delivery owns retry removal and picker status stays scoped to 
     assert st.status_note == "delivered cap-1 -> ses_site"
     assert st.dirty
 
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rfin-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()

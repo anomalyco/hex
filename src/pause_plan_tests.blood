@@ -476,7 +476,7 @@ test "Live Words feeds the whole pre-roll first, then follows PCM across uneven 
 
 // Opt in with BLOOD_HEX_TEST_PARAKEET pointing at the unified-en-0.6b Q8_0 GGUF.
 test "Live Words keeps both opening words of quiet speech on the real buffered decoder" {
-    provide { std.sys.Host, hex_host.AsrHost } {
+    provide { std.sys.Host, hex.host.AsrHost } {
         let model = env_or("BLOOD_HEX_TEST_PARAKEET", "")
         if model.len() == 0 { return }
         let .Ok((speech, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/term-parakeet-1.wav") else {
@@ -485,11 +485,11 @@ test "Live Words keeps both opening words of quiet speech on the real buffered d
         }
         // The public fixture has ~120 ms of room tone. Add 180 ms, mix at 0.010
         // speech RMS over 0.0015 RMS room noise, and stop before the old first emission.
-        let offset = hex_dsp.ms_to_samples(180)
+        let offset = hex.dsp.ms_to_samples(180)
         let pcm: Vec<f32> = []
         pp_noise(mut pcm, 2_000, -56.5, 8_102_315)
         assert speech.len() >= pcm.len() - offset
-        let gain = 0.010 / hex_dsp.measure_chunk(speech.view_of()).rms
+        let gain = 0.010 / hex.dsp.measure_chunk(speech.view_of()).rms
         let room: f32 = 0.0
         for i in 0..pcm.len() {
             room = room * 0.93 + pcm[i] * 0.37
@@ -510,7 +510,7 @@ test "Live Words keeps both opening words of quiet speech on the real buffered d
 }
 
 test "Live Words keeps the start of repeated and new phrases after pauses" {
-    provide { std.sys.Host, hex_host.AsrHost } {
+    provide { std.sys.Host, hex.host.AsrHost } {
         let model = env_or("BLOOD_HEX_TEST_PARAKEET", "")
         if model.len() == 0 { return }
         let .Ok((a, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/distractor-03.wav") else {
@@ -523,12 +523,12 @@ test "Live Words keeps the start of repeated and new phrases after pauses" {
         }
         let pcm: Vec<f32> = []
         for gap in [240u32, 480u32] {
-            for _ in 0..hex_dsp.ms_to_samples(gap) { pcm.push(0.0) }
+            for _ in 0..hex.dsp.ms_to_samples(gap) { pcm.push(0.0) }
             for i in 0..a.len() { pcm.push(a[i]) }
         }
-        for _ in 0..hex_dsp.ms_to_samples(640) { pcm.push(0.0) }
+        for _ in 0..hex.dsp.ms_to_samples(640) { pcm.push(0.0) }
         for i in 0..b.len() { pcm.push(b[i]) }
-        for _ in 0..hex_dsp.ms_to_samples(240) { pcm.push(0.0) }
+        for _ in 0..hex.dsp.ms_to_samples(240) { pcm.push(0.0) }
 
         let h = host_asr_load(model, true, 4)
         assert h != 0
@@ -659,7 +659,7 @@ test "LiveCaptionState continuous conveyor slides words progressively from off-s
 
 // Opt-in with BLOOD_HEX_TEST_PARAKEET, like the other decoder fixtures.
 test "Live Words catches up from audio queued before the first model-ready event" {
-    provide { std.sys.Host, hex_host.AsrHost } {
+    provide { std.sys.Host, hex.host.AsrHost } {
         let model = env_or("BLOOD_HEX_TEST_PARAKEET", "")
         if model.len() == 0 { return }
         let .Ok((pcm, _, _)) = read_wav_16k("../Hex/tests/fixtures/vocabulary/audio/term-parakeet-1.wav") else {

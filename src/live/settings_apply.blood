@@ -71,7 +71,7 @@ priv fn apply_live_hud_visibility(
     live_preview: Option<bool>,
     persist: bool,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, std.sys.Fs } {
+) needs { hex.host.AsrHost, std.sys.Fs } {
     if hud_visible is .Some(visible) {
         app.settings.hud_visible = visible
         if persist { save_bool_setting(mut db, "hud_visible", visible) }
@@ -122,7 +122,7 @@ priv fn apply_live_retention(
     retention: HistoryRetention,
     persist: bool,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     app.settings.retention = retention
     if app.settings.pending_history_error is .Some(msg) && msg.starts_with(HISTORY_PRUNE_ERR_PREFIX) {
         app.settings.pending_history_error = .None
@@ -142,7 +142,7 @@ priv fn apply_live_theme_mode(
     mode: ThemeMode,
     persist: bool,
     mut db: bsqlite.Database,
-) needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+) needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs } {
     app.history.theme_mode = mode
     app.history.system_dark = host_system_is_dark()
     let _ = app.companion.set_theme(companion_ui_theme(app.history))
@@ -151,14 +151,14 @@ priv fn apply_live_theme_mode(
 }
 
 /// Applies `avoid_bt_hfp`, optionally persists it, and marks `app.history.dirty`.
-priv fn set_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+priv fn set_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex.host.AudioHost, hex.host.AsrHost, std.sys.Fs } {
     apply_live_avoid_bt_hfp(mut app, enabled)
     if persist { save_bool_setting(mut db, "avoid_bt_hfp", enabled) }
     app.history.dirty = true
 }
 
 /// Applies `keep_mic_open`, optionally persists it, and marks `app.history.dirty`.
-priv fn set_live_keep_mic_open(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn set_live_keep_mic_open(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex.host.AudioHost, std.sys.Fs } {
     apply_live_keep_mic_open(mut app, enabled)
     if persist { save_bool_setting(mut db, "keep_mic_open", enabled) }
     app.history.dirty = true

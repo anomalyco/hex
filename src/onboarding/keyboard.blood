@@ -253,7 +253,7 @@ priv fn draw_deck_key(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPai
     let lit = ui.clamp01(deck.glow[cap.id.to_u64()])
     let red = if cap.id == ONB_KEY_RETURN { ui.clamp01(deck.flash) } else { 0.0 }
     let base = ui.clamp01(deck.level) * (1.0 - deck.hollow * in_pocket(r.x, r.y, r.w, r.h))
-    let vis = seen(c.dark, hex_dsp.f32_max(base + (1.0 - base) * lit, red)) * rise
+    let vis = seen(c.dark, hex.dsp.f32_max(base + (1.0 - base) * lit, red)) * rise
     let at = ui.Rect.new(x + r.x, y + r.y + 2.2 * down + (1.0 - rise) * 1.5, r.w, r.h)
     let warm = color_lerp(c.ember, c.white, if c.dark { 0.3 } else { 0.42 })
     if red > 0.02 { onb_halo(mut fb, p, at, 5.0, 10.0, well, c.danger, 0.35 * red * rise) }

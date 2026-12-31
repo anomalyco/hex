@@ -1,0 +1,16 @@
+/// `hex.dsp`: pure, cross-platform, zero-allocation audio DSP library for Blood Hex
+/// (and embeddable from Rust Hex via C ABI / `--cdylib`). No FS/Net/Env/Process access.
+Package {
+    name: "hex.dsp"
+    // `.Scheduler` is declared solely for the parallel Mel threadpool (`std.tasks.PoolTasks`).
+    caps: [.Scheduler]
+    test_caps: [.Scheduler]
+    ffi: Ffi { symbols: ["hex_dsp_*"] }
+    deps: [
+        Dep { name: "abi" }
+    ]
+    batches: [
+        Batch { name: "hex.dsp", include: ["libs/hex/dsp/*.blood"], exclude: ["libs/hex/dsp/*_tests.blood"] }
+        Batch { name: "hex.dsp-tests", marks: [.Leaf], include: ["libs/hex/dsp/*_tests.blood"] }
+    ]
+}

@@ -1,0 +1,674 @@
+/// Pure-Blood NeMo / Whisper log-Mel spectrogram extractor matching
+/// `anomalyco/transcribe.cpp/src/transcribe-mel.cpp` (Parakeet 0.6B `nemo128.onnx` defaults).
+///
+/// Key optimizations for speed and zero steady-state allocations:
+/// - Half-size real-to-complex FFT (`M = n_fft / 2`, e.g. 256 complex for 512 real inputs)
+///   with fused window-load + radix-4 DIT stages (4 passes instead of 8 for `n_fft = 512`).
+/// - Sparse banded CSR Slaney mel filterbank (~504 non-zero weights vs 32,896 dense entries),
+///   fused per-frame while `power[]` stays hot in L1 cache.
+/// - Branchless Estrin-form `fast_ln_pos_f64` (< 4e-10 relative error, ~300x tighter than f32)
+///   for strictly positive normal mel energies (`sum + 2^-24`).
+/// - Reusable `MelScratch` workspace so `compute_into` performs zero heap allocations once sized.
+namespace hex.dsp
+
+priv const MEL_PI: f64 = 3.14159265358979323846
+pub const MEL_TWO_PI: f64 = 6.28318530717958647692
+/// NeMo `log_zero_guard_value = 2^-24` (`5.9604644775390625e-8`).
+priv const MEL_LOG_EPS: f64 = 5.9604644775390625e-08
+/// NeMo per-feature normalization epsilon (`1e-5`).
+priv const MEL_NORM_EPS: f64 = 1.0e-05
+/// Whisper log10 power clamp floor (`1e-10`).
+priv const MEL_WHISPER_FLOOR: f64 = 1.0e-10
+
+priv const SLANEY_FSP: f64 = 66.66666666666667
+priv const SLANEY_MIN_LOG_HZ: f64 = 1000.0
+priv const SLANEY_MIN_LOG_MEL: f64 = 15.0
+
+/// C-ABI frontend configuration (`MelConfig.parakeet()` gives exact Parakeet 0.6B defaults).
+@repr(C, nopad)
+@derive(Copy, abi.C)
+pub struct MelConfig {
+    pub sample_rate: u32
+    pub num_mels: u32
+    pub n_fft: u32
+    pub win_length: u32
+    pub hop_length: u32
+    /// `0` = reflect (NeMo/Parakeet), `1` = constant zero (Cohere), `2` = none (`center=False`).
+    pub pad_mode: u32
+    /// `0` = symmetric Hann (NeMo), `1` = periodic Hann (Whisper/Qwen3), `2` = periodic Hamming (SpeechBrain).
+    pub window_type: u32
+    /// `0` = per-feature, `1` = per-utterance (Whisper), `2` = none, `3` = global (Voxtral), `4` = sentence-mean (SpeechBrain).
+    pub normalize: u32
+    pub pre_emphasis: f32
+    pub f_min: f32
+    pub f_max: f32
+    pub nemo_seq_len_ceil: u32
+}
+
+/// Exact Parakeet 0.6B (`nemo128.onnx`) defaults.
+pub fn MelConfig.parakeet() -> MelConfig {
+    MelConfig {
+        sample_rate: 16_000,
+        num_mels: 128,
+        n_fft: 512,
+        win_length: 400,
+        hop_length: 160,
+        pad_mode: 0,
+        window_type: 0,
+        normalize: 0,
+        pre_emphasis: 0.97,
+        f_min: 0.0,
+        f_max: 8_000.0,
+        nemo_seq_len_ceil: 0,
+    }
+}
+
+/// Exact native Whisper / Qwen3-ASR defaults (`n_fft = 400` mixed-radix, periodic Hann, PerUtterance).
+pub fn MelConfig.whisper(num_mels: u32) -> MelConfig {
+    MelConfig {
+        sample_rate: 16_000,
+        num_mels,
+        n_fft: 400,
+        win_length: 400,
+        hop_length: 160,
+        pad_mode: 0,
+        window_type: 1,
+        normalize: 1,
+        pre_emphasis: 0.0,
+        f_min: 0.0,
+        f_max: 8_000.0,
+        nemo_seq_len_ceil: 0,
+    }
+}
+
+/// Voxtral Realtime causal streaming log-Mel defaults (`n_fft = 400`, `normalize = Global`).
+pub fn MelConfig.voxtral(num_mels: u32) -> MelConfig {
+    MelConfig {
+        sample_rate: 16_000,
+        num_mels,
+        n_fft: 400,
+        win_length: 400,
+        hop_length: 160,
+        pad_mode: 0,
+        window_type: 1,
+        normalize: 3,
+        pre_emphasis: 0.0,
+        f_min: 0.0,
+        f_max: 8_000.0,
+        nemo_seq_len_ceil: 0,
+    }
+}
+
+/// Output shape produced by `MelFrontend.compute_into`.
+@repr(C, nopad)
+@derive(Copy, abi.C, Eq, Show)
+pub struct MelShape {
+    pub n_mels: u32
+    pub n_frames: u32
+}
+
+pub struct MelFrontend {
+    priv cfg: MelConfig
+    pub n_fft: u64
+    priv half_fft: u64
+    priv n_freq: u64
+    pub n_mels: u64
+    priv win_len: u64
+    priv win_pad: u64
+    priv hop: u64
+    /// Precomputed window coefficients `[n_fft]` (zero-padded outside active span for branchless loads).
+    priv win_full: Vec<f32>
+    /// Binary bit-reversal permutation for complex FFT of size `half_fft = n_fft / 2`.
+    priv bitrev: Vec<u64>
+    /// Full-circle complex FFT twiddles `[half_fft]` for direct radix-4 `W1, W2, W3` lookup.
+    priv tw_re: Vec<f32>
+    priv tw_im: Vec<f32>
+    /// Real-to-complex unpack twiddles: `cos(pi*k / half_fft)` and `-sin(...)` for `k in 0..half_fft/2+1`.
+    priv rtw_re: Vec<f32>
+    priv rtw_im: Vec<f32>
+    /// Sparse banded CSR Slaney mel filterbank (`f32` weights matching transcribe-mel.cpp).
+    priv fb_lo: Vec<u64>
+    priv fb_hi: Vec<u64>
+    priv fb_off: Vec<u64>
+    priv fb_weights: Vec<f32>
+    /// True when `n_fft` is even non-power-of-two (uses Stockham mixed-radix RFFT, e.g. `n_fft=400`).
+    priv use_mixed: bool
+    /// Prime-factor stage schedule for `half_fft` when `use_mixed == true`.
+    priv factors: Vec<u64>
+    /// Fixed log10 max clamp for Voxtral `Global` (`normalize == 3`; default `1.5`).
+    priv global_log_mel_max: f64
+    /// Explicit power clamp for `None` (LASR/MedASR) or `SentenceMean` dB floor (`<= 0` uses default).
+    priv log_clamp_min: f64
+    /// Optional dynamic-range top-dB floor for `SentenceMean` (`<= 0` disables).
+    priv top_db: f64
+}
+
+/// Reusable scratch buffers so repeated `compute_into` & `compute_into_parallel` calls allocate zero heap memory.
+pub struct MelScratch {
+    priv padded: Vec<f32>
+    priv tile_vals: Vec<f32>
+    priv row_ref: Vec<f64>
+    priv row_sum: Vec<f64>
+    priv row_sq: Vec<f64>
+}
+priv fn MelScratch.with_dims(pad_cap: u64, tile_cap: u64, n_mels: u64) -> MelScratch {
+    let padded: Vec<f32> = Vec.filled(pad_cap, 0.0f32)
+    let tile_vals: Vec<f32> = Vec.filled(tile_cap, 0.0f32)
+    let row_ref: Vec<f64> = Vec.filled(n_mels, 0.0)
+    let row_sum: Vec<f64> = Vec.filled(n_mels, 0.0)
+    let row_sq: Vec<f64> = Vec.filled(n_mels, 0.0)
+    MelScratch { padded, tile_vals, row_ref, row_sum, row_sq }
+}
+
+/// Maximum initial `tile_vals` element count (4,194,304 floats = 16 MiB) for C-ABI handles.
+/// Covers 30 s of Parakeet (`128 * 3001`) and Whisper (`128 * 3000`) without growth while
+/// bounding adversarial configs; `compute_into_parallel` grows `tile_vals` on demand.
+pub const MEL_SCRATCH_INIT_MAX_TILE_ELEMS: u64 = 4_194_304
+
+/// Allocates reusable scratch sized for `fe` and clips up to `max_samples`, clamping the
+/// initial `tile_vals` allocation to at most `max_tile_elems` floats without overflow.
+pub fn MelScratch.for_frontend_capped(fe: MelFrontend, max_samples: u64, max_tile_elems: u64) -> MelScratch {
+    let pad_extra = fe.n_fft + 4
+    let pad_cap = if max_samples > std.u64.MAX - pad_extra {
+        std.u64.MAX
+    } else {
+        max_samples + pad_extra
+    }
+    let frames = fe.out_frames_for(max_samples)
+    let tile_cap = if fe.n_mels > 0 && frames > max_tile_elems / fe.n_mels {
+        max_tile_elems
+    } else {
+        fe.n_mels * frames
+    }
+    MelScratch.with_dims(pad_cap, tile_cap, fe.n_mels)
+}
+
+/// Allocates reusable scratch sized for `fe` and clips up to `max_samples` without growth.
+pub fn MelScratch.for_frontend(fe: MelFrontend, max_samples: u64) -> MelScratch {
+    MelScratch.for_frontend_capped(fe, max_samples, std.u64.MAX)
+}
+
+pub fn MelScratch.new(max_samples: u64, n_fft: u64) -> MelScratch {
+    // Cover Parakeet and Whisper at the standard 160-sample hop, including the center frame.
+    MelScratch.with_dims(max_samples + n_fft + 4, (max_samples / 160 + 1) * 128, 256)
+}
+
+/// Ensures `scratch` has enough room for `max_samples` at `n_fft` (outside hot RT loops).
+pub fn MelScratch.ensure(mut sc: MelScratch, max_samples: u64, n_fft: u64) {
+    let need_pad = max_samples + n_fft + 4
+    if sc.padded.len() < need_pad {
+        sc.padded.reserve(need_pad - sc.padded.len())
+        while sc.padded.len() < need_pad { sc.padded.push(0.0) }
+    }
+}
+
+/// Builds a `MelFrontend` for any even `n_fft >= 4` (pow2 fast radix-4 path e.g. `512`,
+/// or Stockham mixed-radix path e.g. exact Whisper/Qwen3 `400`).
+pub fn MelFrontend.new(cfg: MelConfig) -> Option<MelFrontend> {
+    let empty: Vec<f32> = []
+    MelFrontend.new_with_options(cfg, 1.5, 0.0, 0.0, empty.view_of(), empty.view_of())
+}
+
+/// Full constructor supporting Voxtral `global_log_mel_max`, LASR/SpeechBrain `log_clamp_min`,
+/// SpeechBrain `top_db`, and optional checkpoint-supplied `custom_window` (`[win_length]`) and
+/// `custom_filterbank` (`[num_mels * (n_fft/2 + 1)]` row-major).
+pub fn MelFrontend.new_with_options(
+    cfg: MelConfig,
+    global_log_mel_max: f32,
+    log_clamp_min: f32,
+    top_db: f32,
+    custom_window: [f32],
+    custom_filterbank: [f32],
+) -> Option<MelFrontend> {
+    let n_fft = cfg.n_fft.to_u64()
+    let win_len = cfg.win_length.to_u64()
+    let hop = cfg.hop_length.to_u64()
+    let n_mels = cfg.num_mels.to_u64()
+    let nyq = cfg.sample_rate.to_f32() * 0.5 + 1.0
+    if n_fft < 4 || n_fft > 65_536 || (n_fft & 1) != 0 || win_len == 0 || win_len > n_fft || hop == 0 || n_mels == 0 || n_mels > 4_096 || cfg.sample_rate == 0 || cfg.sample_rate > 384_000
+        || !f32_is_finite(cfg.f_min) || !f32_is_finite(cfg.f_max) || !f32_is_finite(cfg.pre_emphasis)
+        || !f32_is_finite(global_log_mel_max) || !f32_is_finite(log_clamp_min) || !f32_is_finite(top_db)
+        || cfg.f_min < 0.0 || cfg.f_max <= cfg.f_min || cfg.f_max > nyq
+        || cfg.pad_mode > 2 || cfg.window_type > 2 || cfg.normalize > 4
+    {
+        return .None
+    }
+    let half_fft = n_fft / 2
+    let n_freq = half_fft + 1
+    if custom_window.len() != 0 && custom_window.len() != win_len { return .None }
+    if custom_filterbank.len() != 0 && custom_filterbank.len() != n_mels * n_freq { return .None }
+    let win_pad = if cfg.pad_mode == 2 { 0 } else { (n_fft - win_len) / 2 }
+    // 1. Zero-padded window `[0..n_fft]` for branchless paired loads.
+    let win_full: Vec<f32> = Vec.with_capacity(n_fft)
+    for _ in 0..n_fft { win_full.push(0.0f32) }
+    if custom_window.len() == win_len {
+        for k in 0..win_len {
+            win_full[win_pad + k] = f32_sanitize(custom_window[k])
+        }
+    } else {
+        let periodic = cfg.window_type != 0
+        let denom = if periodic {
+            win_len.to_f64()
+        } else if win_len > 1 {
+            (win_len - 1).to_f64()
+        } else {
+            1.0
+        }
+        let is_hamming = cfg.window_type == 2
+        for k in 0..win_len {
+            let c = std.f64.cos(MEL_TWO_PI * k.to_f64() / denom)
+            let w = if is_hamming { 0.54 - 0.46 * c } else { 0.5 - 0.5 * c }
+            win_full[win_pad + k] = w.to_f32()
+        }
+    }
+    // 2. Pow2 bit-reversal table OR mixed-radix factorization for `half_fft`.
+    let use_mixed = !is_pow2(n_fft)
+    let bitrev: Vec<u64> = Vec.with_capacity(if use_mixed { 0 } else { half_fft })
+    let factors: Vec<u64> = if use_mixed { factor_mixed_radix(half_fft) } else { [] }
+    if !use_mixed {
+        let log_m: u64 = 0
+        let tmp = half_fft
+        while tmp > 1 {
+            tmp = tmp >> 1
+            log_m += 1
+        }
+        for i in 0..half_fft {
+            let rev: u64 = 0
+            let x = i
+            for _ in 0..log_m {
+                rev = (rev << 1) | (x & 1)
+                x = x >> 1
+            }
+            bitrev.push(rev)
+        }
+    }
+    // 3. Full-circle complex FFT twiddles `[0..half_fft)` for direct radix-4 W1/W2/W3 lookup.
+    let tw_re: Vec<f32> = Vec.with_capacity(half_fft)
+    let tw_im: Vec<f32> = Vec.with_capacity(half_fft)
+    let half_f = half_fft.to_f64()
+    for k in 0..half_fft {
+        let theta = MEL_TWO_PI * k.to_f64() / half_f
+        tw_re.push(std.f64.cos(theta).to_f32())
+        tw_im.push((0.0 - std.f64.sin(theta)).to_f32())
+    }
+    let q = half_fft / 2
+    let rtw_re: Vec<f32> = Vec.with_capacity(q + 1)
+    let rtw_im: Vec<f32> = Vec.with_capacity(q + 1)
+    for k in 0..(q + 1) {
+        let theta = MEL_PI * k.to_f64() / half_f
+        rtw_re.push(std.f64.cos(theta).to_f32())
+        rtw_im.push((0.0 - std.f64.sin(theta)).to_f32())
+    }
+    // 4. Sparse banded Slaney-normalized mel filterbank (rounded through f32 like transcribe-mel.cpp).
+    let log_step = std.f64.ln(6.4) / 27.0
+    let sr_f = cfg.sample_rate.to_f64()
+    let n_fft_f = n_fft.to_f64()
+    let fft_freqs: Vec<f64> = Vec.with_capacity(n_freq)
+    for k in 0..n_freq {
+        fft_freqs.push(sr_f * k.to_f64() / n_fft_f)
+    }
+    let mel_min = slaney_hz_to_mel(cfg.f_min.to_f64(), log_step)
+    let mel_max = slaney_hz_to_mel(cfg.f_max.to_f64(), log_step)
+    let hz_freqs: Vec<f64> = Vec.with_capacity(n_mels + 2)
+    let span = (n_mels + 1).to_f64()
+    for m in 0..(n_mels + 2) {
+        let mel = mel_min + (mel_max - mel_min) * m.to_f64() / span
+        hz_freqs.push(slaney_mel_to_hz(mel, log_step))
+    }
+    let fb_lo: Vec<u64> = Vec.with_capacity(n_mels)
+    let fb_hi: Vec<u64> = Vec.with_capacity(n_mels)
+    let fb_off: Vec<u64> = Vec.with_capacity(n_mels)
+    let fb_weights: Vec<f32> = Vec.with_capacity(n_mels * 6)
+
+    if custom_filterbank.len() == n_mels * n_freq {
+        for m in 0..n_mels {
+            let rbase = m * n_freq
+            let lo = n_freq
+            let hi: u64 = 0
+            for k in 0..n_freq {
+                let wf = f32_sanitize(custom_filterbank[rbase + k])
+                if wf != 0.0 {
+                    if k < lo { lo = k }
+                    hi = k + 1
+                }
+            }
+            let off = fb_weights.len()
+            if lo >= hi {
+                fb_lo.push(0)
+                fb_hi.push(0)
+                fb_off.push(off)
+            } else {
+                fb_lo.push(lo)
+                fb_hi.push(hi)
+                fb_off.push(off)
+                for k in lo..hi { fb_weights.push(f32_sanitize(custom_filterbank[rbase + k])) }
+            }
+        }
+    } else {
+        for m in 0..n_mels {
+            let f_left = hz_freqs[m]
+            let f_mid = hz_freqs[m + 1]
+            let f_right = hz_freqs[m + 2]
+            let d_lo = f_mid - f_left
+            let d_hi = f_right - f_mid
+            let enorm = 2.0 / (f_right - f_left)
+            let lo = n_freq
+            let hi: u64 = 0
+            for k in 0..n_freq {
+                let fk = fft_freqs[k]
+                let w_raw = std.f64.max(0.0, std.f64.min((fk - f_left) / d_lo, (f_right - fk) / d_hi)) * enorm
+                let wf = w_raw.to_f32()
+                if wf > 0.0 {
+                    if k < lo { lo = k }
+                    hi = k + 1
+                }
+            }
+            let off = fb_weights.len()
+            if lo >= hi {
+                fb_lo.push(0)
+                fb_hi.push(0)
+                fb_off.push(off)
+            } else {
+                fb_lo.push(lo)
+                fb_hi.push(hi)
+                fb_off.push(off)
+                for k in lo..hi {
+                    let fk = fft_freqs[k]
+                    let w_raw = std.f64.max(0.0, std.f64.min((fk - f_left) / d_lo, (f_right - fk) / d_hi)) * enorm
+                    fb_weights.push(w_raw.to_f32())
+                }
+            }
+        }
+    }
+
+    .Some(MelFrontend {
+        cfg,
+        n_fft,
+        half_fft,
+        n_freq,
+        n_mels,
+        win_len,
+        win_pad,
+        hop,
+        win_full,
+        bitrev,
+        tw_re,
+        tw_im,
+        rtw_re,
+        rtw_im,
+        fb_lo,
+        fb_hi,
+        fb_off,
+        fb_weights,
+        use_mixed,
+        factors,
+        global_log_mel_max: global_log_mel_max.to_f64(),
+        log_clamp_min: log_clamp_min.to_f64(),
+        top_db: top_db.to_f64(),
+    })
+}
+
+/// Number of raw STFT frames produced for `n_samples` input audio samples.
+@budget(max_heap_allocs: 0)
+pub fn MelFrontend.stft_frames_for(fe: MelFrontend, n_samples: u64) -> u64 {
+    let hop = fe.hop
+    if hop == 0 { return 0 }
+    if fe.cfg.pad_mode == 2 {
+        if n_samples < fe.win_len { return 0 }
+        return (n_samples - fe.win_len) / hop + 1
+    }
+    if fe.cfg.nemo_seq_len_ceil != 0 {
+        if n_samples == 0 { return 0 }
+        return (n_samples - 1) / hop + 1
+    }
+    n_samples / hop + 1
+}
+
+/// Number of emitted output frames (Whisper `PerUtterance` & Voxtral `Global` drop the trailing center frame).
+@budget(max_heap_allocs: 0)
+pub fn MelFrontend.out_frames_for(fe: MelFrontend, n_samples: u64) -> u64 {
+    let nf = fe.stft_frames_for(n_samples)
+    if (fe.cfg.normalize == 1 || fe.cfg.normalize == 3) && nf > 0 { nf - 1 } else { nf }
+}
+
+/// Total non-zero weights kept in the sparse banded filterbank (for diagnostics & tests).
+@budget(max_heap_allocs: 0)
+pub fn MelFrontend.sparse_weight_count(fe: MelFrontend) -> u64 {
+    fe.fb_weights.len()
+}
+
+/// Pre-emphasizes and pads `pcm` into `sc.padded` (`f32`) in a single pass.
+@budget(max_heap_allocs: 0)
+priv fn prepare_padded_pcm(
+    fe: MelFrontend,
+    pcm: [f32],
+    pad: u64,
+    use_reflect: bool,
+    no_pad: bool,
+    mut sc: MelScratch,
+) {
+    let n = pcm.len()
+    let alpha = fe.cfg.pre_emphasis
+    if alpha != 0.0f32 {
+        let prev = f32_sanitize(pcm[0])
+        sc.padded[pad] = prev
+        for i in 1..n {
+            let cur = f32_sanitize(pcm[i])
+            sc.padded[pad + i] = cur - alpha * prev
+            prev = cur
+        }
+    } else {
+        for i in 0..n { sc.padded[pad + i] = f32_sanitize(pcm[i]) }
+    }
+    if use_reflect {
+        let two_pad = 2 * pad
+        for i in 0..pad {
+            sc.padded[i] = sc.padded[two_pad - i]
+        }
+        let right_base = pad + n
+        for i in 0..pad {
+            sc.padded[right_base + i] = sc.padded[right_base - 2 - i]
+        }
+    } else if !no_pad {
+        for i in 0..pad { sc.padded[i] = 0.0f32 }
+        let right_base = pad + n
+        for i in 0..pad { sc.padded[right_base + i] = 0.0f32 }
+    } else {
+        let tail = fe.n_fft - fe.win_len
+        for i in 0..tail { sc.padded[n + i] = 0.0f32 }
+    }
+}
+
+/// Validated framing and normalization plan shared by `compute_into` and `compute_into_parallel`.
+priv struct MelComputePlan {
+    no_pad: bool
+    use_reflect: bool
+    mask_last: bool
+    pad: u64
+    n_mels: u64
+    hop: u64
+    n_out: u64
+    n_norm: u64
+    total_need: u64
+    pad_need: u64
+    norm_mode: u32
+    is_whisper: bool
+    is_global: bool
+    is_db: bool
+    log10_mode: bool
+    global_log_mel_max: f64
+    top_db: f64
+}
+
+/// Validates STFT framing and output buffer capacity for both 1T and parallel Mel paths.
+@budget(max_heap_allocs: 0)
+priv fn mel_validate_compute_args(fe: MelFrontend, n_samples: u64, out_len: u64) -> Option<MelComputePlan> {
+    let hop = fe.hop
+    if hop == 0 { return .None }
+    let no_pad = fe.cfg.pad_mode == 2
+    let use_reflect = fe.cfg.pad_mode == 0
+    let pad = if no_pad { 0 } else { fe.half_fft }
+    let n_frames = fe.stft_frames_for(n_samples)
+    let min_frames: u64 = if no_pad { 1 } else { 2 }
+    if n_frames < min_frames { return .None }
+    if use_reflect && n_samples < pad + 1 { return .None }
+    if no_pad && n_samples < fe.win_len { return .None }
+    let norm_mode = fe.cfg.normalize
+    let is_whisper = norm_mode == 1u32
+    let is_global = norm_mode == 3u32
+    let is_db = norm_mode == 4u32
+    let log10_mode = is_whisper || is_global
+    let n_out = if log10_mode { n_frames - 1 } else { n_frames }
+    if n_out == 0 { return .None }
+    let total_need = fe.n_mels * n_out
+    if out_len < total_need { return .None }
+    let pad_need = n_samples + 2 * pad + (if no_pad { fe.n_fft - fe.win_len } else { 0 })
+    let mask_last = fe.cfg.pad_mode == 1
+    let n_norm = if mask_last { n_out - 1 } else { n_out }
+    .Some(MelComputePlan {
+        no_pad, use_reflect, mask_last, pad, n_mels: fe.n_mels, hop, n_out, n_norm,
+        total_need, pad_need, norm_mode, is_whisper, is_global, is_db, log10_mode,
+        global_log_mel_max: fe.global_log_mel_max, top_db: fe.top_db,
+    })
+}
+
+/// Computes row-major `[n_mels, n_frames]` log-Mel spectrogram directly into caller-owned `out`
+/// using reusable `sc` with **zero heap allocations**.
+/// Returns `.None` if inputs are too short or `sc`/`out` are undersized.
+@budget(max_heap_allocs: 0)
+pub fn MelFrontend.compute_into(
+    fe: MelFrontend,
+    pcm: [f32],
+    mut sc: MelScratch,
+    mut out: [f32],
+) -> Option<MelShape> {
+    let n = pcm.len()
+    let .Some(plan) = mel_validate_compute_args(fe, n, out.len()) else { return .None }
+    if sc.padded.len() < plan.pad_need { return .None }
+    let no_pad = plan.no_pad
+    let use_reflect = plan.use_reflect
+    let pad = plan.pad
+    let is_whisper = plan.is_whisper
+    let is_db = plan.is_db
+    let log10_mode = plan.log10_mode
+    let db_floor = if fe.log_clamp_min > 0.0 { fe.log_clamp_min } else { MEL_WHISPER_FLOOR }
+    let clamp_ln = plan.norm_mode == 2u32 && fe.log_clamp_min > 0.0
+    let n_out = plan.n_out
+    prepare_padded_pcm(fe, pcm, pad, use_reflect, no_pad, mut sc)
+
+    // 3. Per-frame half-size radix-4 RFFT fused with sparse Slaney mel filterbank, fast Estrin ln,
+    //    AND online shifted-mean / sum-of-squares (or global max for Whisper) while `val` sits in a register!
+    let n_mels = plan.n_mels
+    let hop = plan.hop
+    let n_norm = plan.n_norm
+    let online_norm = plan.norm_mode == 0u32 && sc.row_ref.len() >= n_mels
+    if online_norm {
+        for m in 0..n_mels {
+            sc.row_sum[m] = 0.0
+            sc.row_sq[m] = 0.0
+        }
+    }
+    let db_floor_f32 = db_floor.to_f32()
+    let clamp_min_f32 = fe.log_clamp_min.to_f32()
+    let gmax: f64 = -1.0e300
+    provide { Arena } {
+        let padded_v = sc.padded.view_of()
+        let win_v = fe.win_full.view_of()
+        let bitrev_v = fe.bitrev.view_of()
+        let tw_re_v = fe.tw_re.view_of()
+        let tw_im_v = fe.tw_im.view_of()
+        let rtw_re_v = fe.rtw_re.view_of()
+        let rtw_im_v = fe.rtw_im.view_of()
+        let fb_lo_v = fe.fb_lo.view_of()
+        let fb_hi_v = fe.fb_hi.view_of()
+        let fb_off_v = fe.fb_off.view_of()
+        let fb_w_v = fe.fb_weights.view_of()
+        let factors_v = fe.factors.view_of()
+        let zero4 = std.simd.f32x4.splat(0.0f32)
+        let re4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(fe.half_fft, zero4)
+        let im4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(fe.half_fft, zero4)
+        let tre4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(if fe.use_mixed { fe.half_fft } else { 0 }, zero4)
+        let tim4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(if fe.use_mixed { fe.half_fft } else { 0 }, zero4)
+        let pwr4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(fe.n_freq, zero4)
+        let track_max = is_whisper || (is_db && fe.top_db > 0.0)
+        let frame_base: u64 = 0
+        let t: u64 = 0
+        let hop2 = hop << 1
+        let hop3 = hop2 + hop
+        let hop4 = hop << 2
+        while t < n_out {
+            let rem = n_out - t
+            let n_valid = if rem >= 4 { 4 } else { rem }
+            let b0 = frame_base
+            let b1 = if n_valid > 1 { frame_base + hop } else { b0 }
+            let b2 = if n_valid > 2 { frame_base + hop2 } else { b0 }
+            let b3 = if n_valid > 3 { frame_base + hop3 } else { b0 }
+            if fe.use_mixed {
+                frame_power_rfft_mixed_4x_f32(
+                    fe.half_fft, b0, b1, b2, b3,
+                    padded_v, win_v, factors_v,
+                    tw_re_v, tw_im_v, rtw_re_v, rtw_im_v,
+                    mut re4, mut im4, mut tre4, mut tim4, mut pwr4,
+                )
+            } else {
+                frame_power_rfft_4x_f32(
+                    fe.half_fft, b0, b1, b2, b3,
+                    padded_v, win_v, bitrev_v,
+                    tw_re_v, tw_im_v, rtw_re_v, rtw_im_v,
+                    mut re4, mut im4, mut pwr4,
+                )
+            }
+            let row_off = t
+            if online_norm && n_valid == 4 && t > 0 && t + 4 <= n_norm {
+                for m in 0..n_mels {
+                    let sums = std.simd.f32x4.to_array(mel_dot_row_4x(m, pwr4, fb_lo_v, fb_hi_v, fb_off_v, fb_w_v))
+                    let vf0 = fast_ln_unchecked_f32(sums[0] + MEL_LOG_EPS_F32)
+                    let vf1 = fast_ln_unchecked_f32(sums[1] + MEL_LOG_EPS_F32)
+                    let vf2 = fast_ln_unchecked_f32(sums[2] + MEL_LOG_EPS_F32)
+                    let vf3 = fast_ln_unchecked_f32(sums[3] + MEL_LOG_EPS_F32)
+                    std.simd.f32x4.store_slice(std.simd.f32x4.from_array([vf0, vf1, vf2, vf3]), mut out, row_off)
+                    let rf = sc.row_ref[m]
+                    let d0 = vf0.to_f64() - rf
+                    let d1 = vf1.to_f64() - rf
+                    let d2 = vf2.to_f64() - rf
+                    let d3 = vf3.to_f64() - rf
+                    sc.row_sum[m] = sc.row_sum[m] + (d0 + d1) + (d2 + d3)
+                    sc.row_sq[m] = sc.row_sq[m] + (d0 * d0 + d1 * d1) + (d2 * d2 + d3 * d3)
+                    row_off += n_out
+                }
+            } else {
+                for m in 0..n_mels {
+                    let sums = std.simd.f32x4.to_array(mel_dot_row_4x(m, pwr4, fb_lo_v, fb_hi_v, fb_off_v, fb_w_v))
+                    for lane in 0..n_valid {
+                        let vf = mel_log_scalar_f32(sums[lane], is_db, log10_mode, clamp_ln, db_floor_f32, clamp_min_f32)
+                        out[row_off + lane] = vf
+                        let idx = t + lane
+                        if online_norm && idx < n_norm {
+                            let vd = vf.to_f64()
+                            if idx == 0 {
+                                sc.row_ref[m] = vd
+                            } else {
+                                let d = vd - sc.row_ref[m]
+                                sc.row_sum[m] = sc.row_sum[m] + d
+                                sc.row_sq[m] = sc.row_sq[m] + d * d
+                            }
+                        } else if track_max {
+                            let vd = vf.to_f64()
+                            if vd > gmax { gmax = vd }
+                        }
+                    }
+                    row_off += n_out
+                }
+            }
+            t += 4
+            frame_base += hop4
+        }
+    }
+
+    // 4. Normalization (single linear pass over `out`!).
+    mel_normalize_frames(
+        plan, n, 0, n_mels, gmax, online_norm,
+        sc.row_ref.view_of(), sc.row_sum.view_of(), sc.row_sq.view_of(), mut out,
+    )
+    .Some(MelShape { n_mels: n_mels.to_u32(), n_frames: n_out.to_u32() })
+}

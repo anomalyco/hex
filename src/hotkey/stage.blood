@@ -68,7 +68,7 @@ priv fn keycap_font(t: KeyToken) -> f32 {
 priv fn keycap_w(t: KeyToken) -> f32 {
     let min_w = if t.side is .Left || t.side is .Right || t.symbol.len() > 0 { DS_KEY_SIDE_W } else { DS_KEY_MIN_W }
     if glyph_count(t.label) == 1 || t.symbol.len() > 0 { return min_w }
-    hex_dsp.f32_max(min_w, approx_text_w(t.label, keycap_font(t)) + DS_KEY_PAD_X * 2.0)
+    hex.dsp.f32_max(min_w, approx_text_w(t.label, keycap_font(t)) + DS_KEY_PAD_X * 2.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -82,15 +82,15 @@ priv fn stage_keycap_rect_pad(stage: ui.Rect, caps: Vec<KeyToken>, i: u64, right
     for c in caps { total_w += keycap_w(c) }
     let base_scale = DS_KEY_ROW_H / DS_KEY_H
     let gaps = if n > 1 { (n - 1).to_f32() * DS_KEY_ROW_GAP } else { 0.0 }
-    let avail = hex_dsp.f32_max(stage.w * 0.52 - right_pad - gaps, 24.0)
+    let avail = hex.dsp.f32_max(stage.w * 0.52 - right_pad - gaps, 24.0)
     let fit = if total_w > 0.0 { avail / total_w } else { base_scale }
     let scale = if fit < base_scale { fit } else { base_scale }
-    let gap = hex_dsp.f32_max(DS_KEY_ROW_GAP * (scale / base_scale), 2.5)
+    let gap = hex.dsp.f32_max(DS_KEY_ROW_GAP * (scale / base_scale), 2.5)
     let row_w = total_w * scale + (if n > 1 { (n - 1).to_f32() * gap } else { 0.0 })
     let x = stage.x + stage.w - right_pad - row_w
     for k in 0..i { x += keycap_w(caps[k]) * scale + gap }
     let h = snap_half(DS_KEY_H * scale)
-    ui.Rect.new(snap_half(x), snap_half(stage.y + (stage.h - h) * 0.5), hex_dsp.f32_max(snap_half(keycap_w(caps[i]) * scale), 8.0), h)
+    ui.Rect.new(snap_half(x), snap_half(stage.y + (stage.h - h) * 0.5), hex.dsp.f32_max(snap_half(keycap_w(caps[i]) * scale), 8.0), h)
 }
 
 priv fn stage_keycap_rect(stage: ui.Rect, caps: Vec<KeyToken>, i: u64) -> ui.Rect {
@@ -107,7 +107,7 @@ priv fn draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: History
     let face_y = snap_half(cy + (travel - 1.6) * scale)
     let dx = (st.pointer.hover_x - cx) / r.w
     let dy = (st.pointer.hover_y - cy) / r.h
-    let near = if st.pointer.pointer_inside { hex_dsp.f32_max(0.0, 1.0 - dx*dx - dy*dy) } else { 0.0f32 }
+    let near = if st.pointer.pointer_inside { hex.dsp.f32_max(0.0, 1.0 - dx*dx - dy*dy) } else { 0.0f32 }
     let resin = color_lerp(pal.control_thumb, pal.knob, near * 0.012)
     let warm = if st.blood_theme { press } else { 0.0f32 }
     if st.companion_shader_ready {
@@ -327,7 +327,7 @@ priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
     } else {
         "${hotkey_verb_keys(snap.hotkey)}  ·  Click to change"
     }
-    draw_row_icon_text(mut fb, mut tb, stage, hex_dsp.f32_max(stage.w * 0.48 - DS_ROW_PX, 120.0), clip, "keyboard", "Dictation shortcut", sub, pal)
+    draw_row_icon_text(mut fb, mut tb, stage, hex.dsp.f32_max(stage.w * 0.48 - DS_ROW_PX, 120.0), clip, "keyboard", "Dictation shortcut", sub, pal)
     if rec && (snap.recorder_mask | snap.recorder_peak) == 0 {
         let pw: f32 = 122.0
         let ph: f32 = 26.0
@@ -355,7 +355,7 @@ priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
 
     let mrow = hotkey_mode_row(stage)
     let mode = hotkey_mode_rect(stage)
-    draw_row_icon_text(mut fb, mut tb, mrow, hex_dsp.f32_max(mode.x - mrow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "hand.tap", "Shortcut behavior", hotkey_mode_detail(snap.hotkey), pal)
+    draw_row_icon_text(mut fb, mut tb, mrow, hex.dsp.f32_max(mode.x - mrow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "hand.tap", "Shortcut behavior", hotkey_mode_detail(snap.hotkey), pal)
     let labels = hotkey_mode_labels()
     let hov: Option<u64> = if !(ptr.on(mode) is .Idle) { segment_at(mode, labels, ptr.hover_x, ptr.hover_y) } else { .None }
     draw_segmented(mut fb, mut tb, mode, clip, labels, anim.mode.x, .None, hov, pal.control_well, pal)
@@ -366,7 +366,7 @@ priv fn draw_hotkey_section(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st:
         let srect = hotkey_side_rect(stage)
         let slabels = hotkey_side_labels()
         let stitle = hotkey_single_sided_mod_label(snap.hotkey, KeycapPlatform.current())
-        draw_row_icon_text(mut fb, mut tb, srow, hex_dsp.f32_max(srect.x - srow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "arrow.left.and.right", stitle, "", pal)
+        draw_row_icon_text(mut fb, mut tb, srow, hex.dsp.f32_max(srect.x - srow.x - DS_ROW_PX - DS_SPACE_2, 120.0), clip, "arrow.left.and.right", stitle, "", pal)
         let shov: Option<u64> = if !(ptr.on(srect) is .Idle) { segment_at(srect, slabels, ptr.hover_x, ptr.hover_y) } else { .None }
         draw_segmented(mut fb, mut tb, srect, clip, slabels, anim.side.x, .None, shov, pal.control_well, pal)
     }

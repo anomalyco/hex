@@ -1,5 +1,5 @@
 /// Picker options, toolbar placement, timer/padding validation, and host sync
-/// helpers (Hex #4051 / #4082). Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// helpers (Hex #4051 / #4082). Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv const CAP_TOOLBAR_POS_SCALE: u64 = 10_000
@@ -179,7 +179,7 @@ priv fn cap_save_extra_settings(mut db: bsqlite.Database, s: CaptureSettings) ne
     history_set_setting(mut db, "capture_window_shadow", cap_bool_setting_str(s.window_shadow))?
 }
 
-priv fn cap_push_picker_options(s: CaptureSettings) needs { hex_host.StatusHost } {
+priv fn cap_push_picker_options(s: CaptureSettings) needs { hex.host.StatusHost } {
     host_picker_set_options(
         cap_normalize_timer_seconds(s.timer_seconds),
         cap_picker_option_flags(s),
@@ -189,7 +189,7 @@ priv fn cap_push_picker_options(s: CaptureSettings) needs { hex_host.StatusHost 
     )
 }
 
-priv fn cap_push_capture_style(s: CaptureSettings) needs { hex_host.PasteHost } {
+priv fn cap_push_capture_style(s: CaptureSettings) needs { hex.host.PasteHost } {
     host_screen_capture_set_style(HostScreenCaptureStyle {
         hide_desktop_icons: s.hide_desktop_icons,
         window_wallpaper: s.window_wallpaper,
@@ -200,7 +200,7 @@ priv fn cap_push_capture_style(s: CaptureSettings) needs { hex_host.PasteHost } 
 
 /// Applies and persists any in-bar picker option toggles or toolbar drags before `step_live_capture`.
 priv fn cap_sync_picker_options(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     let (mask, flags, pos_kind, pos_x, pos_y) = host_picker_poll_options()
     if !cap_apply_picker_options_delta(mut app.capture.settings, mask, flags, pos_kind, pos_x, pos_y) {

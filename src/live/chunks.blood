@@ -63,7 +63,7 @@ priv fn live_feed_pauses(
     screen_vocab_enabled: bool,
     now_ns: u64,
     mut followups: Vec<Event>,
-) -> bool needs { hex_host.AsrHost, hex_host.PasteHost } {
+) -> bool needs { hex.host.AsrHost, hex.host.PasteHost } {
     if !lp.recording || asr == 0 || cap.len() <= lp.fed { return false }
     let sealed: Vec<AudioChunkSpan> = []
     provide { Arena } {
@@ -93,7 +93,7 @@ priv fn live_feed_pauses(
 /// Feeds pending capture samples to the pause planner and, for single-handle `DraftOnly`,
 /// restarts the draft stream behind the newly sealed offline job(s) on the FIFO worker.
 priv fn live_tick_pauses(mut app: LiveRuntime, asr: u64, now_ns: u64, mut followups: Vec<Event>)
-    needs { hex_host.AsrHost, hex_host.PasteHost }
+    needs { hex.host.AsrHost, hex.host.PasteHost }
 {
     if !app.machine.is_active() || app.pauses.gen != app.machine.gen || !live_pauses_enabled(app.machine.cfg, app.models) {
         return
@@ -117,7 +117,7 @@ priv fn live_tick_pauses(mut app: LiveRuntime, asr: u64, now_ns: u64, mut follow
     }
 }
 
-priv fn asr_unavailable_msg(asr: u64, model_path: str) -> str needs { hex_host.AsrHost } {
+priv fn asr_unavailable_msg(asr: u64, model_path: str) -> str needs { hex.host.AsrHost } {
     if asr == 0 && model_path.len() == 0 { return "No speech model installed" }
     match host_asr_ready_state(asr) {
         AsrReadyState.Loading => "Model still loading"
@@ -148,7 +148,7 @@ priv struct ChunkSubmitter {
 }
 
 priv fn chunk_submit_slice(mut sub: ChunkSubmitter, asr: u64, gen: u64, pcm: [f32]) -> bool
-    needs { hex_host.AsrHost }
+    needs { hex.host.AsrHost }
 {
     if !sub.in_memory { return submit_padded_slice(asr, gen, pcm) }
     if pcm.len() == 0 || !sub.allow { return false }
@@ -157,33 +157,33 @@ priv fn chunk_submit_slice(mut sub: ChunkSubmitter, asr: u64, gen: u64, pcm: [f3
 }
 
 /// True when the trailing remainder after a pause-sealed chunk is quiet by both `audio_has_speech`
-/// and `hex_dsp.SpeechFrames` (no 20 ms frame rises 12 dB over the tail's floor and past -55 dBFS).
+/// and `hex.dsp.SpeechFrames` (no 20 ms frame rises 12 dB over the tail's floor and past -55 dBFS).
 /// Mirrors Hex's `worth_decoding` so short, soft trailing words still decode while silent or
 /// room-tone tails skip an unnecessary ASR pass.
 @budget(max_heap_allocs: 0)
 priv fn chunk_tail_is_silent(tail: [f32]) -> bool {
     if tail.len() == 0 { return true }
     if audio_has_speech(tail) { return false }
-    let frames = hex_dsp.SpeechFrames.new()
+    let frames = hex.dsp.SpeechFrames.new()
     let off: u64 = 0
-    while off + hex_dsp.FRAME_SAMPLES <= tail.len() {
-        if frames.classify(tail[off..(off + hex_dsp.FRAME_SAMPLES)]).speech {
+    while off + hex.dsp.FRAME_SAMPLES <= tail.len() {
+        if frames.classify(tail[off..(off + hex.dsp.FRAME_SAMPLES)]).speech {
             return false
         }
-        off += hex_dsp.FRAME_SAMPLES
+        off += hex.dsp.FRAME_SAMPLES
     }
     true
 }
 
 priv fn live_run_offline(mut app: LiveRuntime, gen: u64, now_ns: u64, mut followups: Vec<Event>)
-    needs { hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.CleanupHost, hex.host.PasteHost, std.sys.Stdio }
 {
     let sub = ChunkSubmitter {}
     live_run_offline_with(mut app, gen, now_ns, mut followups, mut sub)
 }
 
 priv fn live_run_offline_with(mut app: LiveRuntime, gen: u64, now_ns: u64, mut followups: Vec<Event>, mut sub: ChunkSubmitter)
-    needs { hex_host.AsrHost, hex_host.CleanupHost, hex_host.PasteHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.CleanupHost, hex.host.PasteHost, std.sys.Stdio }
 {
     let asr = app.models.active_handle
     let cap = app.audio.captured_16k.view_of()
@@ -254,14 +254,14 @@ priv fn live_run_offline_with(mut app: LiveRuntime, gen: u64, now_ns: u64, mut f
 /// Joins decoded chunk transcripts, retrying the whole clip once when a seam ends on a question
 /// mark (Hex #3582), then cleans and reports the final offline transcript.
 priv fn live_finish_chunks(mut app: LiveRuntime, job_id: u64, now_ns: u64, mut events: Vec<Event>)
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Stdio }
 {
     let sub = ChunkSubmitter {}
     live_finish_chunks_with(mut app, job_id, now_ns, mut events, mut sub)
 }
 
 priv fn live_finish_chunks_with(mut app: LiveRuntime, job_id: u64, now_ns: u64, mut events: Vec<Event>, mut sub: ChunkSubmitter)
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Stdio }
 {
     let asr = app.models.active_handle
     let cap = app.audio.captured_16k.view_of()
@@ -283,7 +283,7 @@ priv fn live_finish_chunks_with(mut app: LiveRuntime, job_id: u64, now_ns: u64, 
 /// Routes one offline result to the live chunk queue: records the decoded piece, chains the next
 /// known span, and joins only once capture has finished and every submitted span has returned.
 priv fn live_offline_final(mut app: LiveRuntime, text: str, job_id: u64, chunk_ms: i64, now_ns: u64, mut events: Vec<Event>)
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Stdio }
 {
     let asr = app.models.active_handle
     let cap = app.audio.captured_16k.view_of()

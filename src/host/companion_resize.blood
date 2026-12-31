@@ -1,7 +1,7 @@
 /// Synchronous live-resize callback and paired poll helper for the companion window.
 /// Runs inside AppKit's modal `inLiveResize` tracking loop during both HUD and companion
 /// `ui.poll_live` calls so every drag step redraws and flushes in the same CATransaction
-/// (`presentsWithTransaction = YES`) without waiting for mouse-up. Zero hex_host imports.
+/// (`presentsWithTransaction = YES`) without waiting for mouse-up. Zero hex.host imports.
 namespace hex
 
 pub extern service CompanionResizeSym {

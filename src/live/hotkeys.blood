@@ -69,7 +69,7 @@ priv fn hk_reset_after_open(mut ls: LiveSettings, listen_now: bool) {
 /// Probes the macOS tap's effective event mask on `ensure_hotkey_running`'s throttled
 /// cadence and logs once when entering the stripped-keys state.
 priv fn hk_sync_key_events(handle: u64, mut ls: LiveSettings, listen_now: bool)
-    needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio }
+    needs { hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Stdio }
 {
     if !std.os.macos() || handle == 0 {
         if ls.hk_missing_keys {
@@ -94,7 +94,7 @@ priv fn hk_maybe_reopen_for_keys(
     was_active: bool,
     mut ls: LiveSettings,
     listen_now: bool,
-) -> HotkeyTapState needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio } {
+) -> HotkeyTapState needs { hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Stdio } {
     if !std.os.macos() { return state }
     hk_sync_key_events(state.handle, mut ls, listen_now)
     if !should_reopen_hotkey_for_keys(ls.hk_missing_keys, listen_now, ls.hk_open_listen) {
@@ -118,7 +118,7 @@ priv fn ensure_hotkey_running(
     mut ls: LiveSettings,
     now_ns: u64,
     dictation_active: bool,
-) -> HotkeyTapState needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio } {
+) -> HotkeyTapState needs { hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Stdio } {
     if dictation_active { return state }
     let first_check = ls.next_hotkey_retry_ns == 0
     if !first_check && now_ns < ls.next_hotkey_retry_ns { return state }
@@ -187,7 +187,7 @@ priv fn apply_aux_action(
     mut target: str,
     t_ns: u64,
     mut events: Vec<Event>,
-) needs { hex_host.PasteHost } {
+) needs { hex.host.PasteHost } {
     match act {
         AuxTriggerAction.StartHandsFree => {
             active = true
@@ -338,7 +338,7 @@ priv fn drain_hotkeys(
     hk: u64, mut ls: LiveSettings, machine: DictationMachine, now_ns: u64,
     mut auto_submit: AutoSubmitGate, cap_cfg: CaptureSettings, mut triggers: HotkeyTriggers,
     mut paste_gesture: PasteLastGesture, mut events: Vec<Event>, modes: HotkeyActiveModes,
-) -> RecorderResult needs { hex_host.HotkeyHost, hex_host.PasteHost } {
+) -> RecorderResult needs { hex.host.HotkeyHost, hex.host.PasteHost } {
     drain_hotkeys_with(hk, [], mut ls, machine, now_ns, mut auto_submit, cap_cfg, mut triggers, mut paste_gesture, mut events, modes)
 }
 
@@ -346,7 +346,7 @@ priv fn drain_hotkeys_with(
     hk: u64, move injected: Vec<PolledHotkeyEvent>, mut ls: LiveSettings, machine: DictationMachine,
     now_ns: u64, mut auto_submit: AutoSubmitGate, cap_cfg: CaptureSettings, mut triggers: HotkeyTriggers,
     mut paste_gesture: PasteLastGesture, mut events: Vec<Event>, modes: HotkeyActiveModes,
-) -> RecorderResult needs { hex_host.HotkeyHost, hex_host.PasteHost } {
+) -> RecorderResult needs { hex.host.HotkeyHost, hex.host.PasteHost } {
     let annot_active = modes.annotate
     let rec_active = modes.recording
     let rec_out = RecorderResult.None

@@ -5,7 +5,7 @@ namespace hex
 
 priv const ONB_PERM_POLL_NS: u64 = 350_000_000
 
-priv fn onboarding_env(app: LiveRuntime) -> OnboardingEnv needs { hex_host.AsrHost, hex_host.AudioHost } {
+priv fn onboarding_env(app: LiveRuntime) -> OnboardingEnv needs { hex.host.AsrHost, hex.host.AudioHost } {
     let installed_path = onboarding_chosen_installed_path(app.history.onboarding, app.history.models.view_of())
     let model_state = match installed_path {
         .Some(p) => chosen_model_state(app, p)
@@ -25,7 +25,7 @@ priv fn onboarding_env(app: LiveRuntime) -> OnboardingEnv needs { hex_host.AsrHo
 }
 
 /// How loading the model at `path` goes. It failed if the guide asked for it and nothing came of it.
-priv fn chosen_model_state(app: LiveRuntime, path: str) -> AsrReadyState needs { hex_host.AsrHost } {
+priv fn chosen_model_state(app: LiveRuntime, path: str) -> AsrReadyState needs { hex.host.AsrHost } {
     if app.models.is_warming() { return .Loading }
     if app.models.active_handle != 0 && path == app.models.active_path { return host_asr_ready_state(app.models.active_handle) }
     if path == app.history.onboarding.staged_path { .Failed } else { .Loading }
@@ -34,7 +34,7 @@ priv fn chosen_model_state(app: LiveRuntime, path: str) -> AsrReadyState needs {
 /// Checks persisted settings at startup and prepares the guide when needed.
 /// Returns `true` when the companion window should open straight into it.
 priv fn init_live_onboarding(mut app: LiveRuntime, policy: LaunchWindowPolicy, mut db: bsqlite.Database) -> bool
-    needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.AudioHost, std.sys.Fs }
 {
     app.history.onboarding.no_model = policy.no_model
     let .Some(step) = onboarding_load_launch_step(mut db, policy) else {
@@ -48,7 +48,7 @@ priv fn init_live_onboarding(mut app: LiveRuntime, policy: LaunchWindowPolicy, m
 }
 
 /// Opens the guide at `step` with the models found just now.
-priv fn begin_live_onboarding(mut app: LiveRuntime, step: OnboardingStep, again: bool, mut db: bsqlite.Database) needs { hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs } {
+priv fn begin_live_onboarding(mut app: LiveRuntime, step: OnboardingStep, again: bool, mut db: bsqlite.Database) needs { hex.host.AsrHost, hex.host.AudioHost, std.sys.Fs } {
     app.history.onboarding.stage.seed = host_now_ns()
     app.history.onboarding.stage.best = onboarding_load_best(mut db)
     app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
@@ -58,7 +58,7 @@ priv fn begin_live_onboarding(mut app: LiveRuntime, step: OnboardingStep, again:
 
 /// Opens (or resets) the guide inside an already-open companion window.
 priv fn start_live_onboarding_in_window(mut app: LiveRuntime, reset: bool, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, std.sys.Fs }
 {
     app.history.find.close()
     app.history.shortcuts.close()
@@ -91,7 +91,7 @@ priv fn start_live_onboarding_in_window(mut app: LiveRuntime, reset: bool, mut d
 
 /// Opens the companion window and enters the guide (used by `ctl onboarding [reset]`).
 priv fn open_live_onboarding(mut app: LiveRuntime, reset: bool, mut db: bsqlite.Database) -> str
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     open_companion_window(mut app, .General, mut db)
     start_live_onboarding_in_window(mut app, reset, mut db)
@@ -108,7 +108,7 @@ priv fn leave_live_onboarding(mut app: LiveRuntime, mut db: bsqlite.Database) ne
 }
 
 priv fn close_companion_after_onboarding(mut app: LiveRuntime)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost }
 {
     if app.history.playing_id >= 0 {
         host_play_stop()
@@ -128,7 +128,7 @@ priv fn close_companion_after_onboarding(mut app: LiveRuntime)
 }
 
 priv fn apply_onboarding_action(mut app: LiveRuntime, act: OnboardingAction, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let prev_step = app.history.onboarding.step
     let env = onboarding_env(app)
@@ -187,7 +187,7 @@ priv fn apply_onboarding_action(mut app: LiveRuntime, act: OnboardingAction, mut
 
 /// Keeps permissions fresh, fetches and loads the chosen model, and moves the guide on.
 priv fn step_live_onboarding(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio }
 {
     if !app.history.onboarding.active {
         return

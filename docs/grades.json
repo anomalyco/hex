@@ -13,7 +13,7 @@
       "^(cmd|src|libs|tools|shaders|scripts)/.*\\.(blood|c|h|m|metal|hlsl|wgsl|sh|ps1|py)$"
     ],
     "exclude": [
-      "^libs/hex_host/vendor/"
+      "^libs/hex/host/vendor/"
     ],
     "min_lines": 200,
     "sha_min": 7,
@@ -686,8 +686,8 @@
       "grade": "A",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "Three decoupled, pure-Blood, zero-unsafe packages with minimal caps (empty in libs/hex_asr and libs/hex_net; Scheduler only in libs/hex_dsp) and 106 tests spanning oracle, seeded sim, abort-race, and live loopback suites. All three earn A on inside and reality. Debt is localized: KaldiFbank duplicates MelFrontend bitrev and twiddle setup, hex_dsp.h is hand-mirrored (c_test.c runs outside CI), libs/hex_net repeats poller setup, and libs/hex_asr/worker_ops.blood repeats run_active_job without begin_active_job in stream_begin_on.",
-      "next": "Route run_offline_clean, stream_begin_on, stream_feed_clean, and stream_finalize_on in libs/hex_asr/worker_ops.blood through shared session helpers with run_active_job in libs/hex_asr/worker.blood, including begin_active_job on stream_begin_on.",
+      "evidence": "Three decoupled, pure-Blood, zero-unsafe packages with minimal caps (empty in libs/hex/asr and libs/hex/net; Scheduler only in libs/hex/dsp) and 106 tests spanning oracle, seeded sim, abort-race, and live loopback suites. All three earn A on inside and reality. Debt is localized: KaldiFbank duplicates MelFrontend bitrev and twiddle setup, hex_dsp.h is hand-mirrored (c_test.c runs outside CI), libs/hex/net repeats poller setup, and libs/hex/asr/worker_ops.blood repeats run_active_job without begin_active_job in stream_begin_on.",
+      "next": "Route run_offline_clean, stream_begin_on, stream_feed_clean, and stream_finalize_on in libs/hex/asr/worker_ops.blood through shared session helpers with run_active_job in libs/hex/asr/worker.blood, including begin_active_job on stream_begin_on.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -702,17 +702,17 @@
       "children_digest": "049d54913f4fd9d1"
     },
     {
-      "key": "libs/hex_asr",
+      "key": "libs/hex/asr",
       "section": "libs",
       "parent": "libs",
       "paths": [
-        "libs/hex_asr/"
+        "libs/hex/asr/"
       ],
       "grade": "B",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "Zero-cap, zero-unsafe package splitting AsrEngine, AsrQueue, PackedVocab, linear AsrWorker, and serial AsrRetirer, with 31 tests covering caps, abort races, spawn-failure cleanup, and stress (libs/hex_asr/worker_lifecycle_tests.blood is 751 LOC). SharedState and WorkerSignals mirror cancel watermarks (apply_cancel, request_stop) and vocab_gen (set_packed_vocabulary, set_vocabulary_tsv_bytes). Sync helpers in worker_ops.blood repeat run_active_job in worker.blood, and stream_begin_on omits begin_active_job.",
-      "next": "Route run_offline_clean, stream_begin_on, stream_feed_clean, and stream_finalize_on in libs/hex_asr/worker_ops.blood through shared session helpers with run_active_job in libs/hex_asr/worker.blood, including begin_active_job on stream_begin_on.",
+      "evidence": "Zero-cap, zero-unsafe package splitting AsrEngine, AsrQueue, PackedVocab, linear AsrWorker, and serial AsrRetirer, with 31 tests covering caps, abort races, spawn-failure cleanup, and stress (libs/hex/asr/worker_lifecycle_tests.blood is 751 LOC). SharedState and WorkerSignals mirror cancel watermarks (apply_cancel, request_stop) and vocab_gen (set_packed_vocabulary, set_vocabulary_tsv_bytes). Sync helpers in worker_ops.blood repeat run_active_job in worker.blood, and stream_begin_on omits begin_active_job.",
+      "next": "Route run_offline_clean, stream_begin_on, stream_feed_clean, and stream_finalize_on in libs/hex/asr/worker_ops.blood through shared session helpers with run_active_job in libs/hex/asr/worker.blood, including begin_active_job on stream_begin_on.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -726,17 +726,17 @@
       }
     },
     {
-      "key": "libs/hex_dsp",
+      "key": "libs/hex/dsp",
       "section": "libs",
       "parent": "libs",
       "paths": [
-        "libs/hex_dsp/"
+        "libs/hex/dsp/"
       ],
       "grade": "A",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "Pure Blood with caps limited to Scheduler, zero unsafe, 141 @budget annotations, reusable MelScratch and RnntScratch, and 53 tests including oracle checks in libs/hex_dsp/dsp_mel_tests.blood and seeded sim tests in dsp_core_tests.blood. All 56 exports in c_abi.blood match hand-mirrored hex_dsp.h; 9 rely on caller-serialized handle_valid then box_take, and examples/c_test.c runs only via scripts/verify-dsp.sh outside CI. KaldiFbank in kaldi_fbank.blood duplicates MelFrontend bitrev and twiddle setup and lacks scratch.",
-      "next": "Extract the duplicated radix-4 bitrev and twiddle table builder from MelFrontend.new_with_options in libs/hex_dsp/mel.blood and KaldiFbank.new in libs/hex_dsp/kaldi_fbank.blood into one shared helper.",
+      "evidence": "Pure Blood with caps limited to Scheduler, zero unsafe, 141 @budget annotations, reusable MelScratch and RnntScratch, and 53 tests including oracle checks in libs/hex/dsp/dsp_mel_tests.blood and seeded sim tests in dsp_core_tests.blood. All 56 exports in c_abi.blood match hand-mirrored hex_dsp.h; 9 rely on caller-serialized handle_valid then box_take, and examples/c_test.c runs only via scripts/verify-dsp.sh outside CI. KaldiFbank in kaldi_fbank.blood duplicates MelFrontend bitrev and twiddle setup and lacks scratch.",
+      "next": "Extract the duplicated radix-4 bitrev and twiddle table builder from MelFrontend.new_with_options in libs/hex/dsp/mel.blood and KaldiFbank.new in libs/hex/dsp/kaldi_fbank.blood into one shared helper.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -750,17 +750,17 @@
       }
     },
     {
-      "key": "libs/hex_net",
+      "key": "libs/hex/net",
       "section": "libs",
       "parent": "libs",
       "paths": [
-        "libs/hex_net/"
+        "libs/hex/net/"
       ],
       "grade": "A",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "Zero-cap, zero-unsafe loopback IPC and HTTP package. libs/hex_net/io.blood centralizes Poll deadlines and send/recv loops for Ctl, LocalApi, and LoopbackHttp. ct_eq auth, Secret.wipe and zeroize, and 0o600 CreateNew symlink-refusing writes in files.blood have 22 live tests across ctl_tests, ctl_win_tests, files_tests, local_api_tests, and loopback_http_tests. ctl_watch.blood, loopback_async.blood, and local_api.blood repeat poller, waker, and spawn setup; ctl.blood (747 LOC) bundles server, path, and client code.",
-      "next": "Extract a shared poller-and-waker open and worker-shutdown helper into libs/hex_net/io.blood and reuse it across ctl_watch.blood, loopback_async.blood, and local_api.blood.",
+      "evidence": "Zero-cap, zero-unsafe loopback IPC and HTTP package. libs/hex/net/io.blood centralizes Poll deadlines and send/recv loops for Ctl, LocalApi, and LoopbackHttp. ct_eq auth, Secret.wipe and zeroize, and 0o600 CreateNew symlink-refusing writes in files.blood have 22 live tests across ctl_tests, ctl_win_tests, files_tests, local_api_tests, and loopback_http_tests. ctl_watch.blood, loopback_async.blood, and local_api.blood repeat poller, waker, and spawn setup; ctl.blood (747 LOC) bundles server, path, and client code.",
+      "next": "Extract a shared poller-and-waker open and worker-shutdown helper into libs/hex/net/io.blood and reuse it across ctl_watch.blood, loopback_async.blood, and local_api.blood.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -780,8 +780,8 @@
       "grade": "C",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "All four children are B inside and C on SSOT, with at least 24 files at 755-800 LOC. The shared contract and primary backend are C: libs/hex_host/host.blood packs 98 bindings in StatusHost and 49 in PasteHost, and Linux/Windows Blood exports keep the hex_mac_ prefix. libs/hex_host/mac/paste_mac.m (800 LOC) mixes pasteboard, async writes, and HUD glass duplicating hex_glass_kit.h. Linux repeats libdbus and Wayland tables; Windows repeats atomic writes and clipboard code. 12 macOS ASan/UBSan suites pass, yet CI has no macOS job.",
-      "next": "Split StatusHost and PasteHost in libs/hex_host/host.blood into focused extern services for capture/editors, files/downloads, calendar, and JSC so callers stop taking catch-all effects, keeping all host and Blood suites passing.",
+      "evidence": "All four children are B inside and C on SSOT, with at least 24 files at 755-800 LOC. The shared contract and primary backend are C: libs/hex/host/host.blood packs 98 bindings in StatusHost and 49 in PasteHost, and Linux/Windows Blood exports keep the hex_mac_ prefix. libs/hex/host/mac/paste_mac.m (800 LOC) mixes pasteboard, async writes, and HUD glass duplicating hex_glass_kit.h. Linux repeats libdbus and Wayland tables; Windows repeats atomic writes and clipboard code. 12 macOS ASan/UBSan suites pass, yet CI has no macOS job.",
+      "next": "Split StatusHost and PasteHost in libs/hex/host/host.blood into focused extern services for capture/editors, files/downloads, calendar, and JSC so callers stop taking catch-all effects, keeping all host and Blood suites passing.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -801,14 +801,14 @@
       "parent": "host",
       "paths": [
         "src/host/",
-        "libs/hex_host/*.blood",
-        "libs/hex_host/*.c"
+        "libs/hex/host/*.blood",
+        "libs/hex/host/*.c"
       ],
       "grade": "C",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "libs/hex_host/host.blood exposes 240 extern bindings across 7 services, led by catch-all StatusHost (98: HUD, capture, editors, files, JSC) and PasteHost (49: paste, AX, bundle, calendar, OCR). All 151 Linux and 70 Windows Blood exports use the hex_mac_ prefix. Four files sit at 755-791 LOC; src/host/parity_mac.blood embeds cmd_updater_internal. linux_util.blood and win_util.blood repeat FNV-1a, hex, and path helpers, win_net.blood repeats safe-leaf checks, and mac_objc.blood and mac_calendar.blood use raw calloc word slots.",
-      "next": "Split StatusHost and PasteHost in libs/hex_host/host.blood into focused extern services for capture/editors, files/downloads, calendar, and JSC so callers stop taking catch-all effects.",
+      "evidence": "libs/hex/host/host.blood exposes 240 extern bindings across 7 services, led by catch-all StatusHost (98: HUD, capture, editors, files, JSC) and PasteHost (49: paste, AX, bundle, calendar, OCR). All 151 Linux and 70 Windows Blood exports use the hex_mac_ prefix. Four files sit at 755-791 LOC; src/host/parity_mac.blood embeds cmd_updater_internal. linux_util.blood and win_util.blood repeat FNV-1a, hex, and path helpers, win_net.blood repeats safe-leaf checks, and mac_objc.blood and mac_calendar.blood use raw calloc word slots.",
+      "next": "Split StatusHost and PasteHost in libs/hex/host/host.blood into focused extern services for capture/editors, files/downloads, calendar, and JSC so callers stop taking catch-all effects.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -826,13 +826,13 @@
       "section": "host",
       "parent": "host",
       "paths": [
-        "libs/hex_host/linux/"
+        "libs/hex/host/linux/"
       ],
       "grade": "B",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "libs/hex_host/linux is careful: hotkey_linux.c tracks per-device modifiers (hx_evdev_mods_or), and audio_linux.c pairs lock-free HxFloatRing with refcounted threads (hx_audio_spawn_owned) alongside volume, media, and ffmpeg decode. CI runs test_linux_host and test_portal_linux under ASan/UBSan; test_portal_mock_live_dbus is opt-in via BLOOD_HEX_TEST_PORTAL_DBUS. libdbus ABI mirrors repeat in portal_linux.h and runtime_linux.c, Wayland dlopen tables repeat in kde_linux.c and wayland_linux.c, and four files sit at 798-800 LOC.",
-      "next": "Extract the duplicated libdbus ABI structs and dlopen bindings from libs/hex_host/linux/portal_linux.h and runtime_linux.c into one shared header used by both, verified by test_linux_host and test_portal_linux.",
+      "evidence": "libs/hex/host/linux is careful: hotkey_linux.c tracks per-device modifiers (hx_evdev_mods_or), and audio_linux.c pairs lock-free HxFloatRing with refcounted threads (hx_audio_spawn_owned) alongside volume, media, and ffmpeg decode. CI runs test_linux_host and test_portal_linux under ASan/UBSan; test_portal_mock_live_dbus is opt-in via BLOOD_HEX_TEST_PORTAL_DBUS. libdbus ABI mirrors repeat in portal_linux.h and runtime_linux.c, Wayland dlopen tables repeat in kde_linux.c and wayland_linux.c, and four files sit at 798-800 LOC.",
+      "next": "Extract the duplicated libdbus ABI structs and dlopen bindings from libs/hex/host/linux/portal_linux.h and runtime_linux.c into one shared header used by both, verified by test_linux_host and test_portal_linux.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -850,13 +850,13 @@
       "section": "host",
       "parent": "host",
       "paths": [
-        "libs/hex_host/mac/"
+        "libs/hex/host/mac/"
       ],
       "grade": "C",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "libs/hex_host/mac/paste_mac.m (800 LOC) mixes pasteboard code with HUD glass (hex_make_hud_glass, update_glass, hex_set_glass_kvc duplicating hg_glass_make and hg_set in hex_glass_kit.h), HUD alpha/hover, and hex_mac_write_file_async. Eleven files sit at 777-800 LOC. Aggregate UID prefixes stay manually synced across audio_mac.m, tap_mac.m, and meeting_mac.m; hotkey_mac.m mirrors src/hotkey.blood. All 12 ASan/UBSan suites pass, yet CI runs no macOS test job and tests/Makefile omits screen_rec_mac.m from perf_host_tests deps.",
-      "next": "Move HUD glass slot management out of libs/hex_host/mac/paste_mac.m into a dedicated module backed by hg_glass_make and hg_set in hex_glass_kit.h, leaving one NSGlassEffectView KVC owner covered by glass_kit_tests.",
+      "evidence": "libs/hex/host/mac/paste_mac.m (800 LOC) mixes pasteboard code with HUD glass (hex_make_hud_glass, update_glass, hex_set_glass_kvc duplicating hg_glass_make and hg_set in hex_glass_kit.h), HUD alpha/hover, and hex_mac_write_file_async. Eleven files sit at 777-800 LOC. Aggregate UID prefixes stay manually synced across audio_mac.m, tap_mac.m, and meeting_mac.m; hotkey_mac.m mirrors src/hotkey.blood. All 12 ASan/UBSan suites pass, yet CI runs no macOS test job and tests/Makefile omits screen_rec_mac.m from perf_host_tests deps.",
+      "next": "Move HUD glass slot management out of libs/hex/host/mac/paste_mac.m into a dedicated module backed by hg_glass_make and hg_set in hex_glass_kit.h, leaving one NSGlassEffectView KVC owner covered by glass_kit_tests.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -874,13 +874,13 @@
       "section": "host",
       "parent": "host",
       "paths": [
-        "libs/hex_host/windows/"
+        "libs/hex/host/windows/"
       ],
       "grade": "B",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "libs/hex_host/windows shares helpers in win_util.h, WASAPI in audio_win_common.h, and D2D plus UpdateLayeredWindow in glass_win.h. CI runs 12 C11 suites (plus header test_annot_render_win.h) for handle leaks and MP4 encode, without ASan/UBSan. Atomic writes repeat in capture_win.c (hx_write_atomic, missing FILE_ATTRIBUTE_DEVICE), shot_editor_io_win.h (se_write_atomic), and annot_wic_win.h (aw_write_atomic). Clipboard PNG/CF_DIBV5 repeats in capture_win.c, shot_editor_io_win.h, and paste_win.c; five files sit at 767-799 LOC.",
-      "next": "Unify hx_write_atomic, se_write_atomic, and aw_write_atomic into one shared reparse- and device-rejecting helper under libs/hex_host/windows, verified by test_capture_win, test_shot_editor_win, and test_annot_win.",
+      "evidence": "libs/hex/host/windows shares helpers in win_util.h, WASAPI in audio_win_common.h, and D2D plus UpdateLayeredWindow in glass_win.h. CI runs 12 C11 suites (plus header test_annot_render_win.h) for handle leaks and MP4 encode, without ASan/UBSan. Atomic writes repeat in capture_win.c (hx_write_atomic, missing FILE_ATTRIBUTE_DEVICE), shot_editor_io_win.h (se_write_atomic), and annot_wic_win.h (aw_write_atomic). Clipboard PNG/CF_DIBV5 repeats in capture_win.c, shot_editor_io_win.h, and paste_win.c; five files sit at 767-799 LOC.",
+      "next": "Unify hx_write_atomic, se_write_atomic, and aw_write_atomic into one shared reparse- and device-rejecting helper under libs/hex/host/windows, verified by test_capture_win, test_shot_editor_win, and test_annot_win.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",
@@ -1003,8 +1003,8 @@
       "grade": "C",
       "graded_sha": "7b439b381",
       "graded_at": "2026-12-27",
-      "evidence": "libs/hex_host/host.blood (240 bindings) and libs/hex_host/mac/hex_host.h (243 decls, shared by all 3 OSes) sync by hand; hex_mac_write_file_async takes a const char pointer and 3 decls are header-only. HK_EV constants are absent from hex_host.h, repeated in hotkey_win.c, and raw ints in hotkey_mac.m and hotkey_linux.c. The hex_mac_ prefix spans 77 linux_stubs.blood and 21 win_stubs.blood exports plus hex_mac_wayland_focused_output. StatusHost and PasteHost reach 42 non-test files outside src/host/; CI lacks a macOS job.",
-      "next": "Add a Blood parity test in libs/hex_host/ parsing host.blood, mac/hex_host.h, and all @export functions to assert exact symbol, parameter-type, and HK_EV constant parity, immediately catching hex_mac_write_file_async and header-only hex_mac_cleanup_run_v3.",
+      "evidence": "libs/hex/host/host.blood (240 bindings) and libs/hex/host/mac/hex_host.h (243 decls, shared by all 3 OSes) sync by hand; hex_mac_write_file_async takes a const char pointer and 3 decls are header-only. HK_EV constants are absent from hex_host.h, repeated in hotkey_win.c, and raw ints in hotkey_mac.m and hotkey_linux.c. The hex_mac_ prefix spans 77 linux_stubs.blood and 21 win_stubs.blood exports plus hex_mac_wayland_focused_output. StatusHost and PasteHost reach 42 non-test files outside src/host/; CI lacks a macOS job.",
+      "next": "Add a Blood parity test in libs/hex/host/ parsing host.blood, mac/hex_host.h, and all @export functions to assert exact symbol, parameter-type, and HK_EV constant parity, immediately catching hex_mac_write_file_async and header-only hex_mac_cleanup_run_v3.",
       "audit": {
         "by": "independent-reviewer",
         "pass": "bootstrap-2026-12-27",

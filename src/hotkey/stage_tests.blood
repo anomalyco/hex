@@ -1,5 +1,5 @@
 /// Hotkey stage keycaps (only the chord's keys, centered, sized to their legends) and the sidebar
-/// credit footer's equidistant hover pill. Zero hex_host imports.
+/// credit footer's equidistant hover pill. Zero hex.host imports.
 namespace hex
 
 test "hotkey stage shows only each chord's keys as centered keycaps" {

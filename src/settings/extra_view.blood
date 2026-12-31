@@ -1,5 +1,5 @@
 /// Extra General-pane settings (output switches, hands-free phrase, and more shortcuts).
-/// Pure cross-platform view + hit-testing; zero hex_host imports.
+/// Pure cross-platform view + hit-testing; zero hex.host imports.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -351,7 +351,7 @@ priv fn sex_draw_shortcut_row(
     let sym = sex_shortcut_icon_symbol(snap, slot)
     let label = sex_record_label(snap, slot)
     let btn = sex_record_button_rect(row, label, sym.len() > 0)
-    let text_w = hex_dsp.f32_max(btn.x - DS_SPACE_2 - row.x - DS_ROW_PX, 40.0)
+    let text_w = hex.dsp.f32_max(btn.x - DS_SPACE_2 - row.x - DS_ROW_PX, 40.0)
     draw_row_icon_text(mut fb, mut tb, row, text_w, clip, icon, title, detail, pal)
     let recording = snap.recording_hotkey && snap.recording_slot == slot
     let tone = if recording { ButtonTone.OnCard } else { ButtonTone.Plain }
@@ -411,18 +411,18 @@ priv fn draw_extra_settings(
     draw_group_separators(mut fb, setup, setup_n, DS_DESC_ROW_H, clip, pal)
     let srow = group_row_rect(setup, 0, DS_DESC_ROW_H)
     let sbtn = extra_settings_setup_button_for(anchor, en)
-    let stw = hex_dsp.f32_max(sbtn.x - DS_SPACE_2 - srow.x - DS_ROW_PX, 40.0)
+    let stw = hex.dsp.f32_max(sbtn.x - DS_SPACE_2 - srow.x - DS_ROW_PX, 40.0)
     draw_row_icon_text(mut fb, mut tb, srow, stw, clip, "arrow.counterclockwise", "Run setup again", "Replay the first-run guide and permission checks", pal)
     draw_push_button(mut fb, mut tb, sbtn, clip, "", "Run setup", ButtonTone.Plain, ptr.on(sbtn), pal)
     let arow = group_row_rect(setup, 1, DS_DESC_ROW_H)
     let abtn = extra_settings_agent_prompt_button_for(anchor, en)
-    let atw = hex_dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
+    let atw = hex.dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
     draw_row_icon_text(mut fb, mut tb, arow, atw, clip, "terminal", "Use Hex from your coding agent", "Lets your agent read history, meetings, and settings", pal)
     draw_push_button(mut fb, mut tb, abtn, clip, "", "Copy prompt", ButtonTone.Plain, ptr.on(abtn), pal)
     if snap.hex_import_available {
         let irow = group_row_rect(setup, 2, DS_DESC_ROW_H)
         let ibtn = extra_settings_import_button_for(anchor, en)
-        let itw = hex_dsp.f32_max(ibtn.x - DS_SPACE_2 - irow.x - DS_ROW_PX, 40.0)
+        let itw = hex.dsp.f32_max(ibtn.x - DS_SPACE_2 - irow.x - DS_ROW_PX, 40.0)
         draw_row_icon_text(mut fb, mut tb, irow, itw, clip, "square.and.arrow.down", "Import from Hex 3", "Copy history, settings, vocabulary, and modes. Hex 3 stays untouched", pal)
         draw_push_button(mut fb, mut tb, ibtn, clip, "", "Import", ButtonTone.Plain, ptr.on(ibtn), pal)
     }

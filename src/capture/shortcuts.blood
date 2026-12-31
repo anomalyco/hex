@@ -1,7 +1,7 @@
 /// Capture shortcut defaults (`⌃⌥⌘1–7` on release macOS, isolated `.None` in dev builds),
 /// `record_hotkey` clash clearing (#4319), direct vs. toolbar capture launch (#4101), and
 /// opt-in macOS `com.apple.symbolichotkeys` `⇧⌘3–5` replacement coordinator (#4102).
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 /// macOS ANSI virtual key codes for digits 1–7 (`src/hotkey.blood`).
@@ -164,7 +164,7 @@ priv fn capture_clear_record_hotkey_clash(mut s: CaptureSettings) -> bool {
 /// - `Screen`: captures the display under the pointer immediately (no picker, no timer delay).
 /// - `Record`: opens the picker with the toolbar (for Mic/Audio/Full Screen) or stops recording.
 priv fn trigger_live_capture_direct(mut app: LiveRuntime, mode: CaptureMode, now_ms: u64) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let picker = CapturePicker {}
     trigger_live_capture_direct_with(mut app, mode, now_ms, mut picker)
@@ -175,7 +175,7 @@ priv fn trigger_live_capture_direct_with(
     mode: CaptureMode,
     now_ms: u64,
     mut picker: CapturePicker,
-) -> bool needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+) -> bool needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     if mode is .Record {
         return trigger_live_capture_launch_with(mut app, .Record, .Toolbar, mut picker)
     }
@@ -207,7 +207,7 @@ priv fn trigger_live_capture_direct_with(
 /// Opens or focuses the native Capture History window on macOS, falling back to the companion
 /// window on the Captures history list (not the Settings sub-pane).
 priv fn open_live_capture_history(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio }
 {
     if std.os.macos() {
         let now_ms = app.capture.last_now_ms
@@ -331,7 +331,7 @@ priv fn sym_hotkeys_plan_restore(
 }
 
 priv fn sym_hotkeys_apply_replace(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     if !host_sym_hotkeys_supported() || !app.capture.settings.enabled { return false }
     let path = sym_hotkeys_backup_path(app.capture.base_dir)
@@ -360,7 +360,7 @@ priv fn sym_hotkeys_apply_replace(mut app: LiveRuntime, mut db: bsqlite.Database
 }
 
 priv fn sym_hotkeys_apply_restore(mut app: LiveRuntime, mut db: bsqlite.Database) -> bool
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     if !host_sym_hotkeys_supported() { return false }
     let path = sym_hotkeys_backup_path(app.capture.base_dir)

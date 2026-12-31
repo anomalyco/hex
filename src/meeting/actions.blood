@@ -1,5 +1,5 @@
 /// Live companion UI actions, dictation preemption, and retention sweeps for Blood Hex
-/// Meetings. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Meetings. Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv fn init_live_meetings(mut db: bsqlite.Database, db_path: str) -> LiveMeetingRuntime needs { std.sys.Fs } {
@@ -10,7 +10,7 @@ priv fn init_live_meetings(mut db: bsqlite.Database, db_path: str) -> LiveMeetin
     rt
 }
 
-priv fn close_live_meetings(mut rt: LiveMeetingRuntime, now_ms: u64) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn close_live_meetings(mut rt: LiveMeetingRuntime, now_ms: u64) needs { hex.host.AudioHost, std.sys.Fs } {
     defer rt.release_writer()
     if rt.menu_state is .Recording {
         let _ = stop_live_meeting(mut rt, now_ms)
@@ -107,7 +107,7 @@ priv fn ensure_visible_meeting_lines(mut st: HistoryUiState) needs { std.sys.Fs 
 
 /// Resolves a meeting's creation-time UTC offset, preferring the persisted manifest offset
 /// and falling back to the host timezone at `created_at_ms` for legacy manifests.
-priv fn meeting_tz_offset_secs(manifest: MeetingManifest) -> i64 needs { hex_host.AsrHost } {
+priv fn meeting_tz_offset_secs(manifest: MeetingManifest) -> i64 needs { hex.host.AsrHost } {
     match manifest.created_tz_offset_secs {
         .Some(off) => off
         .None => host_local_tz_offset_secs(manifest.created_at_ms)
@@ -115,13 +115,13 @@ priv fn meeting_tz_offset_secs(manifest: MeetingManifest) -> i64 needs { hex_hos
 }
 
 /// Populates each meeting row's local UTC offset once per load using its creation-time offset.
-priv fn populate_meeting_tz_offsets(mut items: Vec<LoadedMeeting>) needs { hex_host.AsrHost } {
+priv fn populate_meeting_tz_offsets(mut items: Vec<LoadedMeeting>) needs { hex.host.AsrHost } {
     for item in mut items {
         item.tz_offset_secs = meeting_tz_offset_secs(item.manifest)
     }
 }
 
-priv fn sync_meetings_ui_tz(mut ms: MeetingUiState, now_u: u64) needs { hex_host.AsrHost } {
+priv fn sync_meetings_ui_tz(mut ms: MeetingUiState, now_u: u64) needs { hex.host.AsrHost } {
     let ts = if now_u > 0 { now_u } else { host_epoch_ms().to_u64() }
     ms.now_tz_offset_secs = host_local_tz_offset_secs(ts)
     ms.now_tz_checked_min = ts / 60_000
@@ -130,14 +130,14 @@ priv fn sync_meetings_ui_tz(mut ms: MeetingUiState, now_u: u64) needs { hex_host
 }
 
 priv fn refresh_meetings_ui_with_tz(mut app: LiveRuntime, now_u: u64)
-    needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost, hex_host.AsrHost }
+    needs { std.sys.Fs, hex.host.AudioHost, hex.host.PasteHost, hex.host.AsrHost }
 {
     refresh_meetings_ui(mut app, now_u)
     sync_meetings_ui_tz(mut app.history.meetings, now_u)
 }
 
 /// Syncs `HistoryUiState.meetings` from `LiveMeetingRuntime` + disk manifests (transcripts load lazily).
-priv fn refresh_meetings_ui(mut app: LiveRuntime, now_u: u64) needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost } {
+priv fn refresh_meetings_ui(mut app: LiveRuntime, now_u: u64) needs { std.sys.Fs, hex.host.AudioHost, hex.host.PasteHost } {
     app.history.meetings.settings = app.meetings.settings.clone()
     app.history.meetings.menu_state = app.meetings.menu_state.clone()
     app.history.meetings.active_offer = app.meetings.active_offer.clone()
@@ -192,7 +192,7 @@ priv fn meeting_other_asr_busy(
 
 /// Steps live meeting capture/detection/ASR on each `run_live_app` tick.
 priv fn step_live_meeting_for_app(mut app: LiveRuntime, asr: u64, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost }
 {
     if app.history.meetings.loaded_once {
         let now_u = host_epoch_ms().to_u64()
@@ -288,7 +288,7 @@ priv fn apply_meeting_ui_action(
     act: MeetingUiAction,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs } {
+) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.AsrHost, std.sys.Fs } {
     let now_ms = host_epoch_ms().to_u64()
     match act {
         MeetingUiAction.EnableMeetings => {

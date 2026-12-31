@@ -15,7 +15,7 @@ priv layer CalmSystem: std.sys.Process {
 }
 
 /// The app as it stands after a launch without a speech model, its window open but off screen.
-priv fn guide_app(mut db: bsqlite.Database) -> LiveRuntime needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn guide_app(mut db: bsqlite.Database) -> LiveRuntime needs { hex.host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let home = "/nonexistent/guide"
     let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
     let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
@@ -44,7 +44,7 @@ priv fn guide_app(mut db: bsqlite.Database) -> LiveRuntime needs { hex_host.AsrH
 }
 
 test "guide: opened from Settings it borrows the window and gives it back" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = guide_app(mut db)
@@ -73,7 +73,7 @@ test "guide: opened from Settings it borrows the window and gives it back" {
 }
 
 test "guide: a practice dictation answers the conversation and is never pasted" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Process = CalmSystem, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Process = CalmSystem, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         let app = guide_app(mut db)

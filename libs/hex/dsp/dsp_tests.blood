@@ -1,0 +1,486 @@
+/// Unit & parity tests for `hex.dsp` (matching `Hex/src/audio/input_level.rs` and
+/// `Hex/src/transcription/pause_segmenter.rs` constants and edge cases).
+namespace hex.dsp
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn make_vec_f32(n: u64, fill: f32) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { v.push(fill) }
+    v
+}
+
+/// Deterministic LCG noise matching `Hex/src/transcription/pause_segmenter.rs::tests::noise`.
+priv fn push_noise(mut dst: Vec<f32>, duration_ms: u64, target_db: f32, mut seed: u32) {
+    let amp = std.f32.pow(10.0, target_db / 20.0) * std.f32.sqrt(3.0)
+    let count = duration_ms * SAMPLE_RATE / 1_000
+    for _ in 0..count {
+        let next = ((seed.to_u64() * 1_664_525) + 1_013_904_223) & 0xffff_ffff
+        seed = next.to_u32()
+        let unit = (seed >> 8).to_f32() / 16_777_216.0 * 2.0 - 1.0
+        dst.push(amp * unit)
+    }
+}
+
+test "ring rounds capacity up to power of two and preserves FIFO order across wrap" {
+    let r = AudioRing.new(5)
+    assert r.capacity() == 8
+    assert r.is_empty()
+
+    let a: Vec<f32> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let w1 = r.push_bounded(a.view_of())
+    assert w1 == 6
+    assert r.len() == 6
+    assert r.available() == 2
+
+    let out1 = make_vec_f32(4, 0.0)
+    let d1 = provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(4, 0.0)
+        let n = r.drain_into(mut s)
+        for i in 0..n { out1[i] = s[i] }
+        n
+    }
+    assert d1 == 4
+    assert out1[0] == 1.0 && out1[3] == 4.0
+    assert r.len() == 2
+
+    // Wrap around end of backing array and overflow by 1.
+    let b: Vec<f32> = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0]
+    let w2 = r.push_bounded(b.view_of())
+    assert w2 == 6
+    assert r.dropped == 1
+    assert r.len() == 8
+
+    let tail = make_vec_f32(3, 0.0)
+    let tn = provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(3, 0.0)
+        let n = r.snapshot_tail(3, mut s)
+        for i in 0..n { tail[i] = s[i] }
+        n
+    }
+    assert tn == 3
+    assert tail[0] == 10.0 && tail[1] == 11.0 && tail[2] == 12.0
+    assert r.len() == 8
+}
+
+test "ring push_overwrite keeps the newest pre-roll window" {
+    let r = AudioRing.new(4)
+    let a: Vec<f32> = [1.0, 2.0, 3.0]
+    let b: Vec<f32> = [4.0, 5.0, 6.0]
+    {
+        r.push_overwrite(a.view_of())
+        r.push_overwrite(b.view_of())
+    }
+    assert r.len() == 4
+    assert r.dropped == 2
+    let out = make_vec_f32(4, 0.0)
+    provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(4, 0.0)
+        let n = r.drain_into(mut s)
+        assert n == 4
+        for i in 0..4 { out[i] = s[i] }
+    }
+    assert out[0] == 3.0 && out[1] == 4.0 && out[2] == 5.0 && out[3] == 6.0
+
+    // Overwriting with a chunk larger than capacity keeps only its final `cap` samples.
+    let big: Vec<f32> = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+    r.push_overwrite(big.view_of())
+    assert r.len() == 4
+    provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(4, 0.0)
+        let _ = r.drain_into(mut s)
+        for i in 0..4 { out[i] = s[i] }
+    }
+    assert out[0] == 12.0 && out[3] == 15.0
+}
+
+test "peak is current for 250 ms, clamps clipping, and handles u32 wrap-around" {
+    let packed = pack_peak(0.5, 1_000)
+    assert unpack_peak(packed, 1_000) == .Some(0.5)
+    assert unpack_peak(packed, 1_250) == .Some(0.5)
+    assert unpack_peak(packed, 1_251) == .None
+    assert unpack_peak(0, 5) == .None
+
+    let clipped = pack_peak(1.7, 0xffff_ffff)
+    assert unpack_peak(clipped, 3) == .Some(1.0)
+    assert unpack_peak(clipped, 250) == .None
+}
+
+test "dc offset never reads as a microphone level (Hex #841)" {
+    let flat = make_vec_f32(64, 0.42)
+    let m = measure_chunk(flat.view_of())
+    assert approx(m.mean, 0.42, 0.0001)
+    assert approx(m.peak, 0.0, 0.0001)
+    assert approx(m.rms, 0.0, 0.0001)
+    assert m.level_db < -100.0
+
+    let biased: Vec<f32> = [0.65, -0.10, 0.65, 0.40, 0.40]
+    let p = chunk_peak(biased.view_of())
+    assert approx(p, 0.5, 0.001)
+}
+
+test "measure_chunk handles SIMD lanes plus tail elements and non-finite inputs" {
+    let xs: Vec<f32> = [0.25, -0.5, 0.25, 0.0, 0.5, -0.5, 0.0]
+    let m = measure_chunk(xs.view_of())
+    assert approx(m.mean, 0.0, 0.0001)
+    assert approx(m.peak, 0.5, 0.0001)
+    let expected_db = level_db(xs.view_of())
+    assert approx(m.level_db, expected_db, 0.001)
+
+    let nan = std.f32.from_bits(0x7fc0_0000)
+    assert !f32_is_finite(nan)
+    assert f32_is_finite(0.0)
+    assert unpack_peak(pack_peak(nan, 10), 10) == .Some(0.0)
+}
+
+test "speech frames tracks adaptive noise floor and ignores Ryzen DC offset" {
+    let sf = SpeechFrames.new()
+    let seed: u32 = 42
+    let room: Vec<f32> = []
+    push_noise(mut room, 20, -60.0, mut seed)
+    // Add huge +0.35 DC bias — must still read as quiet room floor.
+    for i in 0..room.len() { room[i] = room[i] + 0.35 }
+    let r1 = sf.classify(room.view_of())
+    assert r1.quiet
+    assert !r1.speech
+
+    let speech: Vec<f32> = []
+    push_noise(mut speech, 20, -20.0, mut seed)
+    let r2 = sf.classify(speech.view_of())
+    assert r2.speech
+    assert !r2.quiet
+    // Floor only crept up by FLOOR_RISE_DB_PER_FRAME (+0.06 dB), never jumped to -20 dB.
+    assert sf.floor_db < -55.0
+}
+
+test "pause segmenter cuts in the middle of a qualifying pause" {
+    let seg = PauseSegmenter.default()
+    let seed: u32 = 7
+    let audio: Vec<f32> = []
+    // 3200 ms speech at -20 dBFS, then 800 ms room at -60 dBFS (default requires >=3000 ms piece, >=600 ms pause).
+    push_noise(mut audio, 100, -60.0, mut seed)
+    push_noise(mut audio, 3_200, -20.0, mut seed)
+    push_noise(mut audio, 800, -60.0, mut seed)
+
+    let cut = seg.push(audio.view_of())
+    assert cut is .Some
+    let .Some(cut_sample) = cut else {
+        assert false
+        return
+    }
+    let cut_ms = cut_sample * 1_000 / SAMPLE_RATE
+    // Pause starts at 3300 ms, triggers after 600 ms (3900 ms) -> midpoint ~3600 ms.
+    assert cut_ms >= 3_500 && cut_ms <= 3_700
+}
+
+test "dictation segmenter leaves short clips uncut" {
+    let seg = PauseSegmenter.for_dictation()
+    let seed: u32 = 9
+    let audio: Vec<f32> = []
+    push_noise(mut audio, 4_000, -20.0, mut seed)
+    push_noise(mut audio, 1_000, -60.0, mut seed)
+    let cut = seg.push(audio.view_of())
+    assert cut == .None
+}
+
+test "decimator 48->16 has exact unit DC gain and 3:1 output count" {
+    let dec = Decimator48To16.new()
+    let gain: f32 = 0.0
+    for c in dec.s.table { gain += c }
+    assert approx(gain, 1.0, 0.00001)
+
+    let dc = make_vec_f32(300, 0.75)
+    let out = make_vec_f32(100, 0.0)
+    let (cin, pout) = provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(100, 0.0)
+        let pair = dec.process(dc.view_of(), mut s)
+        for i in 0..pair.1 { out[i] = s[i] }
+        pair
+    }
+    assert cin == 300
+    assert pout == 100
+    // After the 96-sample FIR history fills (32 output samples), steady-state equals 0.75 exactly.
+    assert approx(out[32], 0.75, 0.0001)
+    assert approx(out[99], 0.75, 0.0001)
+}
+
+test "linear resampler and stereo downmix produce expected counts and values" {
+    let stereo: Vec<f32> = [0.2, 0.6, -0.4, 0.4, 1.0, 0.0]
+    let mono = make_vec_f32(3, 0.0)
+    let mn = provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(3, 0.0)
+        let n = downmix_to_mono(stereo.view_of(), 2, mut s)
+        for i in 0..n { mono[i] = s[i] }
+        n
+    }
+    assert mn == 3
+    assert approx(mono[0], 0.4, 0.0001)
+    assert approx(mono[1], 0.0, 0.0001)
+    assert approx(mono[2], 0.5, 0.0001)
+
+    let rs = LinearResampler.new(48_000, 16_000)
+    let src = make_vec_f32(480, 0.5)
+    let dst = make_vec_f32(200, 0.0)
+    let (cin, pout) = provide { Arena } {
+        let s: [f32] = std.slice.new<f32>(200, 0.0)
+        let pair = rs.process(src.view_of(), mut s)
+        for i in 0..pair.1 { dst[i] = s[i] }
+        pair
+    }
+    assert cin == 480
+    assert pout == 160
+    assert approx(dst[80], 0.5, 0.0001)
+}
+
+test "level_db & measure_chunk never treat NaN as speech and handle extreme finite magnitudes" {
+    let nan = std.f32.from_bits(0x7fc0_0000)
+    let all_nan: Vec<f32> = [nan, nan, nan, nan, nan]
+    let mn = measure_chunk(all_nan.view_of())
+    assert mn.level_db < -100.0 && mn.peak == 0.0 && mn.rms == 0.0
+
+    let mixed: Vec<f32> = [0.0, nan, 0.0, 0.0, 0.0]
+    assert level_db(mixed.view_of()) < -100.0
+
+    // Finite |x| = 1e20 overflows f32 (x*x > 3.4e38) but stays exact in f64 accumulators.
+    let huge: Vec<f32> = [1.0e20, -1.0e20, 1.0e20, -1.0e20]
+    let mh = measure_chunk(huge.view_of())
+    assert f32_is_finite(mh.rms) && mh.rms > 5.0e19
+
+    // pack_peak maps at_ms == 0 to 1 so u32 wrap-around never disappears into empty sentinel 0.
+    let p0 = pack_peak(0.5, 0)
+    assert unpack_peak(p0, 10) == .Some(0.5)
+}
+
+test "speech framer, pause segmenter push_cuts & set_piece_start bounds safety" {
+    let fr = SpeechFramer.new()
+    let seed: u32 = 101
+    let room: Vec<f32> = []
+    push_noise(mut room, 40, -65.0, mut seed)
+    // Feed in irregular 85-sample chunks; only 2 complete 320-sample frames should update floor.
+    let off: u64 = 0
+    while off < room.len() {
+        let rem = room.len() - off
+        let take = if rem < 85 { rem } else { 85 }
+        let sp = fr.push(room.view_of()[off..(off + take)])
+        assert !sp
+        off += take
+    }
+
+    // pause_ms > 2 * minimum_piece_ms must never underflow u64 or cut before piece_start.
+    let weird = PauseThresholds { minimum_piece_ms: 100, pause_ms: 500, long_piece_ms: 200, long_piece_pause_ms: 500 }
+    let seg = PauseSegmenter.new(weird)
+    let buf: Vec<f32> = []
+    push_noise(mut buf, 60, -70.0, mut seed)
+    push_noise(mut buf, 140, -20.0, mut seed)
+    push_noise(mut buf, 600, -70.0, mut seed)
+    seg.set_piece_start(0)
+    let cuts_found = provide { Arena } {
+        let out: [u64] = std.slice.new<u64>(4, 0)
+        let n = seg.push_cuts(buf.view_of(), mut out)
+        for i in 0..n { assert out[i] <= seg.position }
+        n
+    }
+    assert cuts_found >= 1
+}
+
+test "decimator 48->16 matches whole-buffer output across ragged chunks; biquad & zero-rate safe" {
+    let n: u64 = 240
+    let src: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { src.push(std.f32.sin(0.17 * i.to_f32()) * 0.6) }
+
+    let whole_dec = Decimator48To16.new()
+    let whole_out = make_vec_f32(80, 0.0)
+    provide { Arena } {
+        let dst: [f32] = std.slice.new<f32>(80, 0.0)
+        let (ci, po) = whole_dec.process(src.view_of(), mut dst)
+        assert ci == n && po == 80
+        for i in 0..80 { whole_out[i] = dst[i] }
+    }
+
+    let chunk_dec = Decimator48To16.new()
+    let chunk_out: Vec<f32> = []
+    let sizes: Vec<u64> = [1, 2, 5, 7, 11, 13, 3, 19, 4, 23]
+    let pos: u64 = 0
+    let si: u64 = 0
+    while pos < n {
+        let sz = sizes[si % sizes.len()]
+        si += 1
+        let rem = n - pos
+        let take = if sz < rem { sz } else { rem }
+        let sub_off: u64 = 0
+        while sub_off < take {
+            provide { Arena } {
+                let small: [f32] = std.slice.new<f32>(2, 0.0)
+                let (ci, po) = chunk_dec.process(src.view_of()[(pos + sub_off)..(pos + take)], mut small)
+                for k in 0..po { chunk_out.push(small[k]) }
+                assert ci > 0
+                sub_off += ci
+            }
+        }
+        pos += take
+    }
+    assert chunk_out.len() == 80
+    for i in 0..80 {
+        assert approx(chunk_out[i], whole_out[i], 0.000001)
+    }
+
+    // LinearResampler.new(0, 16000) never stalls.
+    let rs0 = LinearResampler.new(0, 16_000)
+    let one: Vec<f32> = [0.25, 0.5]
+    provide { Arena } {
+        let dst: [f32] = std.slice.new<f32>(4, 0.0)
+        let (ci, _) = rs0.process(one.view_of(), mut dst)
+        assert ci == 2
+    }
+
+    // Anti-aliasing Butterworth LPF (44.1k -> 16k) preserves DC and attenuates 18 kHz alias tone.
+    let lpf = BiquadLowpass.for_resample(44_100, 16_000)
+    provide { Arena } {
+        let dc: [f32] = std.slice.new<f32>(64, 0.5)
+        lpf.process_in_place(mut dc)
+        assert approx(dc[0], 0.5, 0.0001) && approx(dc[63], 0.5, 0.0001)
+    }
+    let lpf_hi = BiquadLowpass.for_resample(44_100, 16_000)
+    let hi_peak = provide { Arena } {
+        let tone: [f32] = std.slice.new<f32>(256, 0.0)
+        for i in 0..256 {
+            tone[i] = std.f32.sin(2.0 * 3.14159265 * 18_000.0 * i.to_f32() / 44_100.0)
+        }
+        lpf_hi.process_in_place(mut tone)
+        chunk_peak(tone[64..256])
+    }
+    assert hi_peak < 0.08
+}
+
+test "96 kHz Butterworth cascade is -3 dB at cutoff and below -36 dB an octave above" {
+    let lpf = BiquadLowpass.for_resample(96_000, 16_000)
+    provide { Arena } {
+        // 7,040 Hz is 11 cycles in 150 samples. Measure RMS after startup settles.
+        let tone: [f32] = std.slice.new<f32>(600, 0.0)
+        for octave in 1..3u64 {
+            lpf.reset()
+            for i in 0..600u64 {
+                tone[i] = std.f64.sin(MEL_TWO_PI * (11 * octave * i).to_f64() / 150.0).to_f32()
+            }
+            lpf.process_in_place(mut tone[0..317])
+            lpf.process_in_place(mut tone[317..600])
+            let rms = measure_chunk(tone[300..600]).rms
+            if octave == 1 { assert approx(rms, 0.5, 0.001) } else { assert rms < 0.011 }
+        }
+    }
+}
+
+priv fn dt_assert_level_bit_exact(xs: [f32]) {
+    assert std.f32.to_bits(level_db(xs)) == std.f32.to_bits(measure_chunk(xs).level_db)
+}
+
+test "level_db is bit-exact with measure_chunk.level_db and pause push matches push_cuts" {
+    let empty: Vec<f32> = []
+    dt_assert_level_bit_exact(empty.view_of())
+    let s1: Vec<f32> = [0.25]
+    dt_assert_level_bit_exact(s1.view_of())
+    let s7: Vec<f32> = [0.42, 0.43, 0.41, 0.42, 0.44, 0.40, 0.425]
+    dt_assert_level_bit_exact(s7.view_of()[0..3])
+    dt_assert_level_bit_exact(s7.view_of()[0..4])
+    dt_assert_level_bit_exact(s7.view_of()[0..5])
+    dt_assert_level_bit_exact(s7.view_of())
+
+    let noisy: Vec<f32> = Vec.with_capacity(323)
+    let seed: u32 = 9_001u32
+    push_noise(mut noisy, 20, -24.0, mut seed)
+    noisy.push(0.11)
+    noisy.push(-0.07)
+    noisy.push(0.03)
+    for i in 0..noisy.len() { noisy[i] = noisy[i] + 0.42 }
+    dt_assert_level_bit_exact(noisy.view_of()[0..320])
+    dt_assert_level_bit_exact(noisy.view_of())
+
+    let nan = std.f32.from_bits(0x7fc0_0000)
+    let inf = std.f32.from_bits(0x7f80_0000)
+    let ninf = std.f32.from_bits(0xff80_0000)
+    let all_bad: Vec<f32> = [nan, inf, ninf, nan]
+    dt_assert_level_bit_exact(all_bad.view_of())
+    let mixed: Vec<f32> = [0.1, nan, -0.3, inf, 0.2, ninf, 0.05]
+    dt_assert_level_bit_exact(mixed.view_of())
+    let huge: Vec<f32> = [1.0e30, -1.0e30, 1.0e30, -1.0e30, 0.0]
+    dt_assert_level_bit_exact(huge.view_of())
+
+    // PauseSegmenter.push returns the final cut across multiple cuts and consumes all samples.
+    let th = PauseThresholds {
+        minimum_piece_ms: 20, pause_ms: 20, long_piece_ms: 20, long_piece_pause_ms: 20,
+    }
+    let seg_a = PauseSegmenter.new(th)
+    let seg_b = PauseSegmenter.new(th)
+    provide { Arena } {
+        let pcm: [f32] = std.slice.new<f32>(5 * FRAME_SAMPLES + 17, 0.0)
+        for i in 0..FRAME_SAMPLES {
+            let x: f32 = if (i & 1) == 0 { 0.5 } else { -0.5 }
+            pcm[FRAME_SAMPLES + i] = x
+            pcm[3 * FRAME_SAMPLES + i] = x
+        }
+        let cuts: [u64] = std.slice.new<u64>(4, 0)
+        let nc = seg_a.push_cuts(pcm, mut cuts)
+        let last = seg_b.push(pcm)
+        assert nc == 2 && last == .Some(cuts[1])
+        assert seg_a.position == seg_b.position && seg_a.frame_len == seg_b.frame_len
+    }
+}
+
+test "vad_probs_to_segments edge cases: invalid args, max_speech_ms, use_max_possible_silence=0 & padding" {
+    let base = VadParams {
+        threshold: 0.5, neg_threshold: 0.3, min_speech_ms: 0u32, min_silence_ms: 20u32,
+        speech_pad_ms: 20u32, max_speech_ms: 0u32, min_silence_at_max_speech_ms: 0u32,
+        use_max_possible_silence: 1u32,
+    }
+    let nan = std.f32.from_bits(0x7fc0_0000)
+    provide { Arena } {
+        let s: [i64] = std.slice.new<i64>(8, 0)
+        let e: [i64] = std.slice.new<i64>(8, 0)
+        let one: Vec<f32> = [0.9]
+        assert vad_probs_to_segments(one.view_of(), 160, 0, base, mut s, mut e) == -3
+        assert vad_probs_to_segments(one.view_of(), 160, -1, base, mut s, mut e) == -3
+        assert vad_probs_to_segments(one.view_of(), -1, 160, base, mut s, mut e) == -3
+        let bad = base
+        bad.threshold = -0.1
+        assert vad_probs_to_segments(one.view_of(), 160, 160, bad, mut s, mut e) == -3
+        bad.threshold = 1.1
+        assert vad_probs_to_segments(one.view_of(), 160, 160, bad, mut s, mut e) == -3
+        bad.threshold = nan
+        assert vad_probs_to_segments(one.view_of(), 160, 160, bad, mut s, mut e) == -3
+        let bad_neg = base
+        bad_neg.neg_threshold = 0.6
+        assert vad_probs_to_segments(one.view_of(), 160, 160, bad_neg, mut s, mut e) == -3
+        bad_neg.neg_threshold = nan
+        assert vad_probs_to_segments(one.view_of(), 160, 160, bad_neg, mut s, mut e) == -3
+
+        // Padding clamps at [0, n_samples] and splits tight gap at midpoint.
+        let p_pad: Vec<f32> = [0.0, 0.9, 0.9, 0.1, 0.1, 0.1, 0.9, 0.9, 0.9, 0.9]
+        let np = vad_probs_to_segments(p_pad.view_of(), 1_600, 160, base, mut s, mut e)
+        assert np == 2 && s[0] == 0 && e[0] == 720 && s[1] == 720 && e[1] == 1_600
+        assert vad_probs_to_segments(p_pad.view_of(), 1_600, 160, base, mut s[0..1], mut e[0..1]) == 1
+
+        // Two internal dips: longer first dip (640) vs shorter later dip (480).
+        let p_dip: Vec<f32> = [0.9, 0.1, 0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.1, 0.9, 0.9]
+        let pm1 = VadParams {
+            threshold: 0.5, neg_threshold: 0.3, min_speech_ms: 0u32, min_silence_ms: 1_000u32,
+            speech_pad_ms: 0u32, max_speech_ms: 105u32, min_silence_at_max_speech_ms: 10u32,
+            use_max_possible_silence: 1u32,
+        }
+        let n1 = vad_probs_to_segments(p_dip.view_of(), 1_760, 160, pm1, mut s, mut e)
+        assert n1 == 2 && s[0] == 0 && e[0] == 160 && s[1] == 800 && e[1] == 1_760
+
+        let pm0 = pm1
+        pm0.use_max_possible_silence = 0u32
+        let n0 = vad_probs_to_segments(p_dip.view_of(), 1_760, 160, pm0, mut s, mut e)
+        assert n0 == 2 && s[0] == 0 && e[0] == 960 && s[1] == 1_440 && e[1] == 1_760
+
+        // Hard split on max_speech_ms when no silence dip exists.
+        let p_all: Vec<f32> = [0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9]
+        let pm_hard = pm1
+        pm_hard.max_speech_ms = 85u32
+        let nh = vad_probs_to_segments(p_all.view_of(), 1_600, 160, pm_hard, mut s, mut e)
+        assert nh == 2 && s[0] == 0 && e[0] == 1_280 && s[1] == 1_440 && e[1] == 1_600
+    }
+}

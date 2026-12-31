@@ -1,7 +1,7 @@
 /// Inline shortcut conflict detection for the nine capture shortcut slots in Captures › Settings.
 /// Each bound slot is checked against primary and extra dictation, Paste Last, Cancel, and the
 /// other eight capture slots, and flagged when macOS still owns `⇧⌘3/4/5`.
-/// Pure Blood, zero `hex_host` imports.
+/// Pure Blood, zero `hex.host` imports.
 namespace hex
 
 /// Binding stored in capture slot `slot`, or `.None` when unbound or not a capture slot.

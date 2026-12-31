@@ -102,7 +102,7 @@ priv fn dta_reset_active(mut st: DropTranscribeState) needs { std.sys.Fs } {
     dta_remove_quiet(wav)
 }
 
-priv fn dta_clear_stale_prefetch(mut st: DropTranscribeState) needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn dta_clear_stale_prefetch(mut st: DropTranscribeState) needs { hex.host.StatusHost, std.sys.Fs } {
     if st.prefetch.state == 0 { return }
     if st.queue.len() > 0 && st.prefetch.path == st.queue[0] { return }
     let pf = std.mem.replace(mut st.prefetch, DropPrefetch {})
@@ -121,7 +121,7 @@ priv fn dta_sync_ui_status(mut app: LiveRuntime) {
 }
 
 priv fn dta_try_write_dir(dir: str, stem: str, content: str) -> Option<str>
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     if dir.len() == 0 || content.len() > dta_max_output_bytes { return .None }
     for attempt in 0..dta_max_attempts {
@@ -135,7 +135,7 @@ priv fn dta_try_write_dir(dir: str, stem: str, content: str) -> Option<str>
 }
 
 priv fn dta_write_transcript(app: LiveRuntime, src_path: str, text: str) -> Option<(str, bool)>
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     let stem = drop_file_stem(src_path)
     let body = if text.ends_with("\n") { text.clone() } else { "${text}\n" }
@@ -171,7 +171,7 @@ priv fn dta_record_batch_finish(mut app: LiveRuntime, ok: bool, single_msg: str)
 }
 
 priv fn dta_cancel_all(mut app: LiveRuntime) -> DropClearReceipt
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     host_audio_decode_cancel()
     let rec = drop_clear_state(mut app.drop)
@@ -189,7 +189,7 @@ priv fn dta_cancel_all(mut app: LiveRuntime) -> DropClearReceipt
 
 /// Cancels any active or queued file transcriptions while keeping drag-and-drop attached.
 priv fn cancel_live_drop_transcribe(mut app: LiveRuntime)
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let rec = dta_cancel_all(mut app)
     if rec.had_work {
@@ -202,7 +202,7 @@ priv fn cancel_live_drop_transcribe(mut app: LiveRuntime)
     }
 }
 
-priv fn close_live_drop_transcribe(mut app: LiveRuntime) needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs } {
+priv fn close_live_drop_transcribe(mut app: LiveRuntime) needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs } {
     host_file_drop_detach()
     app.history.drop_hovering = false
     let _ = dta_cancel_all(mut app)
@@ -229,14 +229,14 @@ priv fn enqueue_live_audio_file(mut app: LiveRuntime, path: str) {
     }
 }
 
-priv fn trigger_pick_audio_file(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn trigger_pick_audio_file(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     if host_pick_open_file("Transcribe Audio File", DROP_AUDIO_EXTS_CSV) is .Some(path) {
         enqueue_live_audio_file(mut app, path)
     }
 }
 
 priv fn on_drop_transcribe_asr_result(mut app: LiveRuntime, job_id: u64, ok: bool, text: str)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     match drop_on_asr_chunk_result(mut app.drop, job_id, ok, text) {
         DropChunkOutcome.Ignore => return
@@ -314,7 +314,7 @@ priv fn dta_finish_decode(mut app: LiveRuntime, dec_st: u64) needs { std.sys.Fs 
 /// Starts a background decode of `src_path` into a fresh scratch WAV.
 /// Returns `(rc, job_id, temp_wav)` where `rc` is `1` started, `2` busy, `0` failed.
 priv fn dta_spawn_decode(mut app: LiveRuntime, sdir: str, src_path: str) -> (u64, u64, str)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     let jid = app.drop.next_decode_id
     let _ = try {
@@ -334,7 +334,7 @@ priv fn dta_spawn_decode(mut app: LiveRuntime, sdir: str, src_path: str) -> (u64
 /// Promotes a prefetched file or starts decoding the next queued file whenever idle.
 /// Returns the updated `dec_busy` flag.
 priv fn dta_advance_idle(mut app: LiveRuntime, gate: DropModelGate, dec_busy_in: bool) -> bool
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     let dec_busy = dec_busy_in
     while app.drop.phase is .Idle && app.drop.queue.len() > 0 {
@@ -388,7 +388,7 @@ priv fn dta_advance_idle(mut app: LiveRuntime, gate: DropModelGate, dec_busy_in:
     dec_busy
 }
 
-priv fn dta_start_prefetch(mut app: LiveRuntime) needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn dta_start_prefetch(mut app: LiveRuntime) needs { hex.host.StatusHost, std.sys.Fs } {
     if app.drop.queue.len() == 0 { return }
     let sdir = dta_scratch_dir(app)
     if sdir.len() == 0 { return }
@@ -402,7 +402,7 @@ priv fn dta_start_prefetch(mut app: LiveRuntime) needs { hex_host.StatusHost, st
 }
 
 priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGate, now_ns: u64)
-    needs { hex_host.AsrHost, std.sys.Fs }
+    needs { hex.host.AsrHost, std.sys.Fs }
 {
     if !live_asr_idle_for_swap(app) {
         let _ = drop_apply_wait(mut app.drop, .None)
@@ -457,7 +457,7 @@ priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGat
 }
 
 priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.history_open {
         let hov = host_file_drop_is_hovering()

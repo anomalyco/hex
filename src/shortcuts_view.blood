@@ -1,7 +1,7 @@
 /// Searchable Keyboard shortcuts modal sheet (`Cmd+/`).
 /// Generated from a single table combining live configured global hotkeys (`SettingsSnap` +
 /// `CaptureSettings`), `WindowTab` navigation, and per-pane shortcuts.
-/// Mirrors `find_popover.blood` overlay chrome. Zero hex_host imports.
+/// Mirrors `find_popover.blood` overlay chrome. Zero hex.host imports.
 namespace hex
 
 priv const sc_row_h: f32 = 34.0
@@ -46,12 +46,12 @@ pub fn ShortcutsSheetState.close(mut s: ShortcutsSheetState) {
 
 @budget(max_heap_allocs: 0)
 priv fn shortcuts_sheet_card(w_pt: f32, h_pt: f32) -> ui.Rect {
-    let cw = hex_dsp.f32_clamp(w_pt - 48.0, 320.0, sc_card_max_w)
+    let cw = hex.dsp.f32_clamp(w_pt - 48.0, 320.0, sc_card_max_w)
     let min_y: f32 = if std.os.windows() { DS_WIN_TITLEBAR_H + 8.0 } else { 24.0 }
     let pad_y: f32 = if std.os.windows() { min_y + 24.0 } else { 64.0 }
-    let ch = hex_dsp.f32_clamp(h_pt - pad_y, 260.0, sc_card_max_h)
+    let ch = hex.dsp.f32_clamp(h_pt - pad_y, 260.0, sc_card_max_h)
     let cx = (w_pt - cw) * 0.5
-    let cy = hex_dsp.f32_max((h_pt - ch) * 0.44, min_y)
+    let cy = hex.dsp.f32_max((h_pt - ch) * 0.44, min_y)
     ui.Rect.new(cx, cy, cw, ch)
 }
 
@@ -201,15 +201,15 @@ priv fn sc_total_height(entries: [ShortcutEntry]) -> f32 {
 }
 
 priv fn sc_clamp_scroll(mut s: ShortcutsSheetState, card: ui.Rect, entries: [ShortcutEntry]) {
-    let view_h = hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
+    let view_h = hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
     let total = sc_total_height(entries)
-    let max_s = hex_dsp.f32_max(total - view_h, 0.0)
-    s.scroll_y = hex_dsp.f32_clamp(s.scroll_y, 0.0, max_s)
+    let max_s = hex.dsp.f32_max(total - view_h, 0.0)
+    s.scroll_y = hex.dsp.f32_clamp(s.scroll_y, 0.0, max_s)
 }
 
 @budget(max_heap_allocs: 0)
 priv fn sc_list_clip(card: ui.Rect) -> ui.Rect {
-    ui.Rect.new(card.x + 1.0, card.y + DS_MODAL_HEADER_H + 2.0, card.w - 2.0, hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - 6.0, 0.0))
+    ui.Rect.new(card.x + 1.0, card.y + DS_MODAL_HEADER_H + 2.0, card.w - 2.0, hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - 6.0, 0.0))
 }
 
 @budget(max_heap_allocs: 0)
@@ -285,8 +285,8 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
     }
     if ev.kind == ui.engine.EV_SCROLL {
         let dy_down = 0.0 - (ev.b.to_f32() / 16.0)
-        let view_h = hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
-        let max_s = hex_dsp.f32_max(sc_total_height(entries.view_of()) - view_h, 0.0)
+        let view_h = hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H, 40.0)
+        let max_s = hex.dsp.f32_max(sc_total_height(entries.view_of()) - view_h, 0.0)
         let _ = wheel_apply_event(mut st.wheel.shortcuts, mut st.wheel.kind, mut st.shortcuts.scroll_y, ev, dy_down, max_s, view_h, st.height, st.wheel.scale, st.wheel.reduce_motion)
         sc_clamp_scroll(mut st.shortcuts, card, entries.view_of())
         st.shortcuts.hover_idx = -1
@@ -330,7 +330,7 @@ priv fn shortcuts_sheet_dispatch(mut st: HistoryUiState, host: u64, snap: Settin
         return .None
     }
     if ev.kind == ui.engine.EV_KEY {
-        let page = hex_dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - sc_row_h, sc_row_h)
+        let page = hex.dsp.f32_max(card.h - DS_MODAL_HEADER_H - DS_MODAL_FOOTER_H - sc_row_h, sc_row_h)
         let step: Option<f32> = match ev.a {
             63232i32 => .Some(0.0 - sc_row_h)
             63233i32 => .Some(sc_row_h)
@@ -371,7 +371,7 @@ priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x:
     let h: f32 = 22.0
     let scale: f32 = if KeycapPlatform.current() is .Mac { 1.08 } else { 1.15 }
     if is_rec {
-        let w = hex_dsp.f32_max(approx_text_w(sc_record_label, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
+        let w = hex.dsp.f32_max(approx_text_w(sc_record_label, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
         let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
         fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, color_with_alpha(pal.accent, 0.18), pal.accent, 0.0, 0.0, 0.0, 1.0))
         push_text(mut fb, mut tb, text_line(r.x, cy, r.w, DS_FONT_MICRO), clip, sc_record_label, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.accent_ink)
@@ -379,7 +379,7 @@ priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x:
     }
     if !e.is_set {
         if e.slot is .Some {
-            let w = hex_dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + pad_x * 2.0, 52.0)
+            let w = hex.dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + pad_x * 2.0, 52.0)
             let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
             let fill = if is_hov { pal.button_hover } else { color_with_alpha(pal.control_well, 0.6) }
             let ink = if is_hov { pal.label_primary } else { pal.label_tertiary }
@@ -387,11 +387,11 @@ priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x:
             push_text(mut fb, mut tb, text_line(r.x, cy, r.w, DS_FONT_MICRO), clip, sc_unset_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, ink)
             return w
         }
-        let w = hex_dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + 4.0, 44.0)
+        let w = hex.dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + 4.0, 44.0)
         push_text(mut fb, mut tb, text_line(right_x - w, cy, w, DS_FONT_MICRO), clip, sc_unset_label, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_tertiary)
         return w
     }
-    let w = hex_dsp.f32_max(approx_text_w(e.keys, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
+    let w = hex.dsp.f32_max(approx_text_w(e.keys, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
     let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
     let fill = if is_hov { pal.button_hover } else { pal.control_well }
     fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, fill, pal.group_border, 0.0, 0.0, 0.0, 1.0))
@@ -437,7 +437,7 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
                     }
                     let cy = y + rh * 0.5
                     let kw = sc_draw_keycap(mut fb, mut tb, card.x + card.w - pad, cy, e, is_rec, is_hov, list_clip, pal)
-                    let tw = hex_dsp.f32_max(card.w - pad * 2.0 - kw - 12.0, 60.0)
+                    let tw = hex.dsp.f32_max(card.w - pad * 2.0 - kw - 12.0, 60.0)
                     push_text(mut fb, mut tb, text_line(card.x + pad, cy, tw, DS_FONT_BODY), list_clip, e.title, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
                     let next_is_row = i + 1 < entries.len() && !entries[i + 1].is_header
                     let next_active = next_is_row && (sc_is_recording(snap, entries[i + 1]) || (entries[i + 1].slot is .Some && st.shortcuts.hover_idx >= 0 && i + 1 == st.shortcuts.hover_idx.to_u64()))
@@ -450,11 +450,11 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
         }
         let total_h = y - top_y + 8.0
         if total_h > list_clip.h && list_clip.h > 20.0 {
-            let ratio = hex_dsp.f32_clamp(list_clip.h / total_h, 0.14, 1.0)
+            let ratio = hex.dsp.f32_clamp(list_clip.h / total_h, 0.14, 1.0)
             let th = list_clip.h * ratio
-            let max_s = hex_dsp.f32_max(total_h - list_clip.h, 1.0)
-            let frac = hex_dsp.f32_clamp(st.shortcuts.scroll_y / max_s, 0.0, 1.0)
-            let ty = list_clip.y + 4.0 + frac * hex_dsp.f32_max(list_clip.h - th - 8.0, 0.0)
+            let max_s = hex.dsp.f32_max(total_h - list_clip.h, 1.0)
+            let frac = hex.dsp.f32_clamp(st.shortcuts.scroll_y / max_s, 0.0, 1.0)
+            let ty = list_clip.y + 4.0 + frac * hex.dsp.f32_max(list_clip.h - th - 8.0, 0.0)
             fill_rect(mut fb, ui.Rect.new(card.x + card.w - 6.0, ty, 3.0, th), list_clip, 1.5, color_with_alpha(pal.label_tertiary, 0.45))
         }
     }

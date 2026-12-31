@@ -127,7 +127,7 @@ test "44.1 kHz capture, meeting and WAV paths all use the Kaiser-sinc resampler"
         let raw: [f32] = std.slice.new<f32>(2_205, 0.0)
         let tmp: [f32] = std.slice.new<f32>(audio_resample_tmp_cap(44_100), 0.0)
         for i in 0..2_205 { raw[i] = x[i] }
-        let rs = hex_dsp.Resampler441To16.new()
+        let rs = hex.dsp.Resampler441To16.new()
         let (_, w) = rs.process(raw, mut tmp)
         for i in 0..w { want.push(tmp[i]) }
         audio_resample_to_16k(44_100, mut raw, 2_205, mut ap.dec48, mut ap.rs441, mut ap.lpf, mut ap.resamp, mut tmp, mut live)
@@ -462,7 +462,7 @@ test "text pipeline: sentence-start capitalization after . / ? / ! and accidenta
 @budget(max_heap_allocs: 0)
 priv fn paint_warm_hud(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, hud: LiveHudState, scope: DotScope, pose: HudMotionPose, cap: LiveCaptionState,
-) needs { hex_host.StatusHost } {
+) needs { hex.host.StatusHost } {
     let _ = paint_live_hud(mut fb, mut tb, hud, scope, pose, scope.uniforms(2.0),
         HudPillControls {}, cap, true, hud.h.to_f32() - 38.0)
 }
@@ -484,7 +484,7 @@ test "HUD paint: single-pill and live-words glass stay within window bounds" {
     let tb: Vec<u8> = []
     reserve_hud_buffers(mut fb, mut tb)
     // No NSWindow in the test process: exercise the Metal glass fallback.
-    provide { hex_host.StatusHost } {
+    provide { hex.host.StatusHost } {
         for lp in [false, true] {
             hud.live_preview = lp
             paint_warm_hud(mut fb, mut tb, hud, scope, scope.motion_pose(), cap)

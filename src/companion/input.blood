@@ -1,7 +1,7 @@
 /// Companion-window state and input routing: pointer tracking for hover / press feedback
 /// (`EV_MOVE` with negative coordinates means the pointer left), page and list scrolling, sidebar
 /// and Cmd+1..5 tab switching, the sidebar's OpenCode credit link, per-pane click dispatch, and UTF-8 text entry for History search and
-/// the Vocabulary add bar. Unit-testable without a GPU; zero hex_host imports.
+/// the Vocabulary add bar. Unit-testable without a GPU; zero hex.host imports.
 namespace hex
 
 /// Which inline General picker is expanded.
@@ -265,7 +265,7 @@ priv fn clamp_page_scroll(mut st: HistoryUiState, snap: SettingsSnap) {
 
 priv fn clamp_scroll_bottom(mut st: HistoryUiState, bottom: f32) {
     let over = bottom + DS_BOTTOM_MARGIN - st.height
-    st.page_scroll = hex_dsp.f32_clamp(st.page_scroll, 0.0, hex_dsp.f32_max(over, 0.0))
+    st.page_scroll = hex.dsp.f32_clamp(st.page_scroll, 0.0, hex.dsp.f32_max(over, 0.0))
 }
 
 priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {

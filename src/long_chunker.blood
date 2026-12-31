@@ -1,5 +1,5 @@
 /// Pure-Blood silence gate and pause-aware long-form audio chunker (> 30 s dictations).
-/// Uses `hex_dsp.measure_chunk` and `hex_dsp.SpeechFramer` so:
+/// Uses `hex.dsp.measure_chunk` and `hex.dsp.SpeechFramer` so:
 /// 1. Pure silence / room noise / tiny mic clicks skip ASR cleanly (eliminating Whisper/Qwen
 ///    "Thank you." silence hallucinations).
 /// 2. Multi-minute dictations split right inside the quietest 100 ms natural pause within the
@@ -34,7 +34,7 @@ priv struct AudioChunkSpan {
 @budget(max_heap_allocs: 0)
 priv fn speech_sample_span(pcm: [f32]) -> Option<AudioChunkSpan> {
     if pcm.len() < 800 { return .None }
-    if hex_dsp.measure_chunk(pcm).peak < SILENCE_FLOOR_PEAK_MIN { return .None }
+    if hex.dsp.measure_chunk(pcm).peak < SILENCE_FLOOR_PEAK_MIN { return .None }
     let floor_rms: f32 = 0.002
     let speech_run: u64 = 0
     let max_speech_run: u64 = 0
@@ -45,8 +45,8 @@ priv fn speech_sample_span(pcm: [f32]) -> Option<AudioChunkSpan> {
     let off: u64 = 0
     let frame_len: u64 = 320
     while off + frame_len <= pcm.len() {
-        let fm = hex_dsp.measure_chunk(pcm[off..(off + frame_len)])
-        let thr = hex_dsp.f32_max(floor_rms * 2.6, 0.0025)
+        let fm = hex.dsp.measure_chunk(pcm[off..(off + frame_len)])
+        let thr = hex.dsp.f32_max(floor_rms * 2.6, 0.0025)
         let speech = fm.rms >= thr && fm.peak >= SILENCE_FLOOR_PEAK_MIN
         let loud = fm.rms >= SILENCE_LOUD_PEAK_MIN
         if speech {
@@ -83,11 +83,11 @@ priv fn audio_has_speech(pcm: [f32]) -> bool {
     let off: u64 = 0
     let frame_len: u64 = 320
     while off + frame_len <= pcm.len() {
-        let fm = hex_dsp.measure_chunk(pcm[off..(off + frame_len)])
+        let fm = hex.dsp.measure_chunk(pcm[off..(off + frame_len)])
         // Per-frame DC-removed peak can exceed whole-clip peak by up to 2x near the floor;
         // once a frame reaches 2x the floor, the whole-clip pre-pass is guaranteed to pass.
         if fm.peak >= SILENCE_FLOOR_PEAK_MIN * 2.0 { saw_strong_peak = true }
-        let thr = hex_dsp.f32_max(floor_rms * 2.6, 0.0025)
+        let thr = hex.dsp.f32_max(floor_rms * 2.6, 0.0025)
         if fm.rms >= thr && fm.peak >= SILENCE_FLOOR_PEAK_MIN {
             speech_run += 1
         } else {
@@ -100,7 +100,7 @@ priv fn audio_has_speech(pcm: [f32]) -> bool {
             loud_run = 0
         }
         if speech_run >= SILENCE_MIN_SPEECH_FRAMES || loud_run >= 5 {
-            return saw_strong_peak || hex_dsp.measure_chunk(pcm).peak >= SILENCE_FLOOR_PEAK_MIN
+            return saw_strong_peak || hex.dsp.measure_chunk(pcm).peak >= SILENCE_FLOOR_PEAK_MIN
         }
         off += frame_len
     }
@@ -143,13 +143,13 @@ priv fn is_silence_hallucination(text: str) -> bool {
 /// recordings are not discarded when chunked past 60 s (Hex #4830).
 @budget(max_heap_allocs: 0)
 priv fn offline_signal_span(pcm: [f32]) -> Option<AudioChunkSpan> {
-    let frame_len = hex_dsp.FRAME_SAMPLES
+    let frame_len = hex.dsp.FRAME_SAMPLES
     if pcm.len() < frame_len { return .None }
     let n_frames = pcm.len() / frame_len
     let first_idx = n_frames
     for i in 0..n_frames {
         let off = i * frame_len
-        if hex_dsp.measure_chunk(pcm[off..(off + frame_len)]).peak >= OFFLINE_SILENCE_PEAK_MIN {
+        if hex.dsp.measure_chunk(pcm[off..(off + frame_len)]).peak >= OFFLINE_SILENCE_PEAK_MIN {
             first_idx = i
             break
         }
@@ -160,7 +160,7 @@ priv fn offline_signal_span(pcm: [f32]) -> Option<AudioChunkSpan> {
     while j > first_idx + 1 {
         j -= 1
         let off = j * frame_len
-        if hex_dsp.measure_chunk(pcm[off..(off + frame_len)]).peak >= OFFLINE_SILENCE_PEAK_MIN {
+        if hex.dsp.measure_chunk(pcm[off..(off + frame_len)]).peak >= OFFLINE_SILENCE_PEAK_MIN {
             last_idx = j
             break
         }
@@ -264,7 +264,7 @@ priv fn plan_audio_chunks(pcm: [f32], max_window_samples: u64) -> Vec<AudioChunk
     out
 }
 
-/// Live long-dictation planner: wraps `hex_dsp.PauseSegmenter` (dictation profile: 12 s minimum
+/// Live long-dictation planner: wraps `hex.dsp.PauseSegmenter` (dictation profile: 12 s minimum
 /// piece, 650 ms pause, 480 ms once past 18 s) over the 16 kHz capture stream so sealed
 /// `AudioChunkSpan`s can be pre-encoded while the user is still talking, instead of waiting for
 /// release and chunking the whole clip offline.
@@ -274,13 +274,13 @@ priv fn plan_audio_chunks(pcm: [f32], max_window_samples: u64) -> Vec<AudioChunk
 /// dedupe. Nothing is sealed before `LIVE_SEAL_MIN_SAMPLES` (12 s) so short dictations stay whole,
 /// and the trailing partial piece is taken once at release with `take_tail`.
 pub struct LivePausePlanner {
-    priv seg: hex_dsp.PauseSegmenter
+    priv seg: hex.dsp.PauseSegmenter
     priv total_samples: u64 = 0
     priv emitted_until: u64 = 0
 }
 
 pub fn LivePausePlanner.new() -> LivePausePlanner {
-    LivePausePlanner { seg: hex_dsp.PauseSegmenter.for_dictation() }
+    LivePausePlanner { seg: hex.dsp.PauseSegmenter.for_dictation() }
 }
 
 /// Absolute sample where the last sealed span ended; everything before it is already covered.

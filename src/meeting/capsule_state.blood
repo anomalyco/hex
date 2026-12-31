@@ -1,6 +1,6 @@
 /// Pure-Blood Meeting Capsule formatting, sizing, corner/Wayland placement math, and
 /// `MeetingCapsuleState` animation/pointer/action-queue state machine.
-/// Zero `hex_host` calls and zero `ui.WindowHost` requirements.
+/// Zero `hex.host` calls and zero `ui.WindowHost` requirements.
 namespace hex
 
 // --- Pure formatting, sizing, and corner geometry -----------------------------------------------
@@ -41,7 +41,7 @@ priv fn mcap_timer_width(secs: u64, measured: f32) -> f32 {
         }
         58.0 + extra.to_f32() * 8.0
     }
-    if measured > 0.0 { hex_dsp.f32_max(38.0, std.f32.ceil(measured) + 2.0) } else { base }
+    if measured > 0.0 { hex.dsp.f32_max(38.0, std.f32.ceil(measured) + 2.0) } else { base }
 }
 
 priv fn mcap_auto_subtitle(raw: str) -> str {
@@ -88,28 +88,28 @@ priv fn mcap_compute_size(kind: u64, expanded: bool, flags: u64, elapsed_sec: u6
     if kind == MCAP_KIND_OFFER {
         let lead = MCAP_OFFER_MARK_X + MCAP_OFFER_MARK_SZ + MCAP_OFFER_MARK_GAP
         if !expanded {
-            let text_w = hex_dsp.f32_clamp(mcap_est_w(title, DS_FONT_BODY, m.title_w, sc) + 2.0, 28.0, 280.0)
+            let text_w = hex.dsp.f32_clamp(mcap_est_w(title, DS_FONT_BODY, m.title_w, sc) + 2.0, 28.0, 280.0)
             let more_w = if !subtitle.is_empty() { MCAP_OFFER_MORE_W + MCAP_OFFER_GAP } else { 0.0 }
             let act_w = more_w + mcap_btn_w("Not now", m.btn_not_now_w, 22.0, sc) + MCAP_OFFER_GAP + mcap_btn_w("Record", m.btn_record_w, 22.0, sc)
             return (std.f32.ceil(lead + text_w + MCAP_OFFER_GROUP_GAP + act_w + MCAP_OFFER_PR), MCAP_BANNER_H)
         }
         let prov = if !subtitle.is_empty() { subtitle } else { title }
         let prov_c = if !subtitle.is_empty() { m.subtitle_w } else { m.title_w }
-        let text_w = hex_dsp.f32_clamp(hex_dsp.f32_max(mcap_est_w(prov, DS_FONT_BODY, prov_c, sc), mcap_est_w("Change anytime in Settings", DS_FONT_MICRO, m.rules_hint_w, sc)) + 2.0, 60.0, 280.0)
+        let text_w = hex.dsp.f32_clamp(hex.dsp.f32_max(mcap_est_w(prov, DS_FONT_BODY, prov_c, sc), mcap_est_w("Change anytime in Settings", DS_FONT_MICRO, m.rules_hint_w, sc)) + 2.0, 60.0, 280.0)
         let always_w = if (flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0 { MCAP_OFFER_GAP + mcap_btn_w("Always record", m.btn_always_w, 22.0, sc) } else { 0.0 }
         let act_w = mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc) + MCAP_OFFER_GAP + mcap_btn_w("Don’t offer", m.btn_never_w, 22.0, sc) + always_w
         return (std.f32.ceil(lead + text_w + MCAP_OFFER_GROUP_GAP + act_w + MCAP_OFFER_PR), MCAP_BANNER_H)
     }
     if kind == MCAP_KIND_CALL_ENDED {
-        let stop_w = hex_dsp.f32_max(mcap_btn_w("Stop now", m.btn_stop_now_w, 24.0, sc), mcap_btn_w("Stop & transcribe", m.btn_stop_tx_w, 24.0, sc))
+        let stop_w = hex.dsp.f32_max(mcap_btn_w("Stop now", m.btn_stop_now_w, 24.0, sc), mcap_btn_w("Stop & transcribe", m.btn_stop_tx_w, 24.0, sc))
         let keep_w = mcap_btn_w("Keep recording", m.btn_keep_w, 24.0, sc)
-        return (hex_dsp.f32_max(452.0, std.f32.ceil(MCAP_PAD + MCAP_RING_SIZE + MCAP_BODY_GAP + 148.0 + MCAP_BODY_GAP + keep_w + MCAP_PAD + stop_w + MCAP_PAD)), MCAP_BANNER_H)
+        return (hex.dsp.f32_max(452.0, std.f32.ceil(MCAP_PAD + MCAP_RING_SIZE + MCAP_BODY_GAP + 148.0 + MCAP_BODY_GAP + keep_w + MCAP_PAD + stop_w + MCAP_PAD)), MCAP_BANNER_H)
     }
     if kind == MCAP_KIND_REMINDER { return (512.0, MCAP_BANNER_H) }
     if kind == MCAP_KIND_SAVED { return (MCAP_PANEL_W, MCAP_SAVED_H) }
     if kind == MCAP_KIND_AUTO_REC {
         let stop_w = mcap_btn_w("Stop", m.btn_stop_w, 24.0, sc)
-        return (hex_dsp.f32_max(292.0, std.f32.ceil(MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP + 116.0 + MCAP_BODY_GAP + stop_w + MCAP_PAD + MCAP_ROW_H + MCAP_PAD)), MCAP_BANNER_H)
+        return (hex.dsp.f32_max(292.0, std.f32.ceil(MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP + 116.0 + MCAP_BODY_GAP + stop_w + MCAP_PAD + MCAP_ROW_H + MCAP_PAD)), MCAP_BANNER_H)
     }
     (150.0, MCAP_HEADER_H)
 }
@@ -117,7 +117,7 @@ priv fn mcap_compute_size(kind: u64, expanded: bool, flags: u64, elapsed_sec: u6
 @budget(max_heap_allocs: 0)
 priv fn mcap_field_width_for(kind: u64, pill_w: f32, elapsed_sec: u64, timer_measured: f32) -> f32 {
     if kind != MCAP_KIND_RECORDING { return MCAP_FIELD_REST_W }
-    hex_dsp.f32_max(40.0, pill_w - MCAP_REST_PL - MCAP_REST_PX - MCAP_METER_GAP - mcap_timer_width(elapsed_sec, timer_measured))
+    hex.dsp.f32_max(40.0, pill_w - MCAP_REST_PL - MCAP_REST_PX - MCAP_METER_GAP - mcap_timer_width(elapsed_sec, timer_measured))
 }
 
 @budget(max_heap_allocs: 0)
@@ -130,9 +130,9 @@ priv fn mcap_corner_is_bottom(c: CapsuleCorner) -> bool { c is .BottomLeft || c 
 priv fn mcap_corner_origin(corner: CapsuleCorner, w: f32, h: f32, vis: ui.Rect) -> (f32, f32) {
     let raw_x = if mcap_corner_is_right(corner) { vis.x + vis.w - MCAP_SCREEN_MARGIN - w } else { vis.x + MCAP_SCREEN_MARGIN }
     let raw_y = if mcap_corner_is_bottom(corner) { vis.y + vis.h - MCAP_SCREEN_MARGIN - h } else { vis.y + MCAP_SCREEN_MARGIN }
-    let max_x = hex_dsp.f32_max(vis.x, vis.x + vis.w - w)
-    let max_y = hex_dsp.f32_max(vis.y, vis.y + vis.h - h)
-    (std.f32.round(hex_dsp.f32_clamp(raw_x, vis.x, max_x)), std.f32.round(hex_dsp.f32_clamp(raw_y, vis.y, max_y)))
+    let max_x = hex.dsp.f32_max(vis.x, vis.x + vis.w - w)
+    let max_y = hex.dsp.f32_max(vis.y, vis.y + vis.h - h)
+    (std.f32.round(hex.dsp.f32_clamp(raw_x, vis.x, max_x)), std.f32.round(hex.dsp.f32_clamp(raw_y, vis.y, max_y)))
 }
 
 @budget(max_heap_allocs: 0)
@@ -323,13 +323,13 @@ pub fn MeetingCapsuleState.cur_elapsed(st: MeetingCapsuleState, now_ns: u64) -> 
 pub fn MeetingCapsuleState.cur_countdown(st: MeetingCapsuleState, now_ns: u64) -> f32 {
     if !st.countdown_valid || st.countdown_base_sec == 0 { return 0.0 }
     let dt = if now_ns > st.countdown_base_ns { (now_ns - st.countdown_base_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
-    hex_dsp.f32_max(0.0, st.countdown_base_sec.to_f32() - dt)
+    hex.dsp.f32_max(0.0, st.countdown_base_sec.to_f32() - dt)
 }
 
 @budget(max_heap_allocs: 0)
 pub fn MeetingCapsuleState.cur_stay_past(st: MeetingCapsuleState, now_ns: u64) -> f32 {
     let dt = if st.stay_running && now_ns > st.stay_resume_ns { (now_ns - st.stay_resume_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
-    let left = hex_dsp.f32_clamp(st.stay_left_s - dt, 0.0, MCAP_READY_STAY_S)
+    let left = hex.dsp.f32_clamp(st.stay_left_s - dt, 0.0, MCAP_READY_STAY_S)
     1.0 - left / MCAP_READY_STAY_S
 }
 
@@ -529,7 +529,7 @@ pub fn MeetingCapsuleState.on_hover_changed(mut st: MeetingCapsuleState, inside:
     } else if st.kind == MCAP_KIND_SAVED {
         if inside && st.stay_running {
             let dt = if now_ns > st.stay_resume_ns { (now_ns - st.stay_resume_ns).to_f32() / 1_000_000_000.0 } else { 0.0 }
-            st.stay_left_s = hex_dsp.f32_max(0.0, st.stay_left_s - dt)
+            st.stay_left_s = hex.dsp.f32_max(0.0, st.stay_left_s - dt)
             st.stay_running = false
         } else if !inside && !st.stay_running {
             st.stay_resume_ns = now_ns
@@ -570,7 +570,7 @@ pub fn MeetingCapsuleState.step_wave(mut st: MeetingCapsuleState, dt: f32, fw: f
         .Some(s) => s
         .None => mcap_new_wave_scope()
     }
-    let clamped_fw = hex_dsp.f32_clamp(fw, 40.0, 176.0)
+    let clamped_fw = hex.dsp.f32_clamp(fw, 40.0, 176.0)
     sc.tuning.recording_width_pt = clamped_fw
     sc.width_pt = clamped_fw
     let _ = sc.step_rms(dt, .Listening, rms)
@@ -585,7 +585,7 @@ pub fn MeetingCapsuleState.step(mut st: MeetingCapsuleState, now_ns: u64) -> boo
         return false
     }
     let dt = if st.last_tick_ns > 0 && now_ns > st.last_tick_ns {
-        hex_dsp.f32_clamp((now_ns - st.last_tick_ns).to_f32() / 1_000_000_000.0, 1.0 / 240.0, 0.1)
+        hex.dsp.f32_clamp((now_ns - st.last_tick_ns).to_f32() / 1_000_000_000.0, 1.0 / 240.0, 0.1)
     } else { 1.0 / 120.0 }
     st.last_tick_ns = now_ns
     if st.hover_exit_deadline_ns > 0 && now_ns >= st.hover_exit_deadline_ns {

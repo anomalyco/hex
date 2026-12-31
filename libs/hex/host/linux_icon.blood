@@ -1,0 +1,347 @@
+/// Pure-Blood Linux `hex_mac_icon_rgba` loader: validates a lowercase ASCII icon slug, locates the
+/// bundled PNG beside `/proc/self/exe` without following symlinks, decodes 8-bit non-interlaced PNG
+/// via `std.compress.deflate.inflate_zlib` + `std.hash.crc32`, and resizes in premultiplied alpha
+/// before returning straight-alpha RGBA8 (matching `status_mac.m` and `status_win.c`).
+namespace hex.host
+
+priv const LINUX_ICON_MAX_SIDE: u64 = 1024
+priv const LINUX_ICON_MAX_SRC_DIM: u64 = 2048
+priv const LINUX_ICON_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024
+priv const LINUX_ICON_MAX_SLUG: u64 = 32
+
+priv fn linux_icon_valid_slug(name: [u8]) -> Option<str> {
+    if name.is_empty() || name.len() > LINUX_ICON_MAX_SLUG { return .None }
+    for i in 0..name.len() {
+        let b = name[i]
+        if b < 'a' || b > 'z' { return .None }
+    }
+    slice_to_str_exact(name, name.len())
+}
+
+priv fn linux_png_be32(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24)
+        | (data[at + 1].to_u32() << 16)
+        | (data[at + 2].to_u32() << 8)
+        | data[at + 3].to_u32()
+}
+
+priv fn linux_png_tag_is(data: [u8], at: u64, a: u8, b: u8, c: u8, d: u8) -> bool {
+    data[at] == a && data[at + 1] == b && data[at + 2] == c && data[at + 3] == d
+}
+
+priv fn linux_png_paeth(a: u8, b: u8, c: u8) -> u32 {
+    let ia = a.to_i32()
+    let ib = b.to_i32()
+    let ic = c.to_i32()
+    let p = ia + ib - ic
+    let pa = if p >= ia { p - ia } else { ia - p }
+    let pb = if p >= ib { p - ib } else { ib - p }
+    let pc = if p >= ic { p - ic } else { ic - p }
+    if pa <= pb && pa <= pc {
+        a.to_u32()
+    } else if pb <= pc {
+        b.to_u32()
+    } else {
+        c.to_u32()
+    }
+}
+
+priv fn linux_png_unfilter_row(
+    filter: u8,
+    raw: [u8],
+    row_off: u64,
+    prev: [u8],
+    mut cur: Vec<u8>,
+    stride: u64,
+    bpp: u64,
+) -> bool {
+    for i in 0..stride {
+        let x = raw[row_off + i].to_u32()
+        let a: u8 = if i >= bpp { cur[i - bpp] } else { 0u8 }
+        let b: u8 = prev[i]
+        let c: u8 = if i >= bpp { prev[i - bpp] } else { 0u8 }
+        let pred: u32 = match filter {
+            0u8 => 0u32
+            1u8 => a.to_u32()
+            2u8 => b.to_u32()
+            3u8 => (a.to_u32() + b.to_u32()) >> 1
+            4u8 => linux_png_paeth(a, b, c)
+            _ => return false
+        }
+        cur[i] = ((x + pred) & 0xFFu32).to_u8()
+    }
+    true
+}
+
+/// Decodes an 8-bit non-interlaced PNG (color types 0, 2, 4, 6) into straight-alpha RGBA8.
+priv fn linux_png_decode_rgba(data: [u8]) -> Option<(u64, u64, Vec<u8>)> {
+    if data.len() < 33 { return .None }
+    let sig: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8]
+    for i in 0..8 {
+        if data[i] != sig[i] { return .None }
+    }
+    let pos: u64 = 8
+    let seen_ihdr = false
+    let seen_idat = false
+    let idat_done = false
+    let seen_iend = false
+    let w: u64 = 0
+    let h: u64 = 0
+    let color_type: u8 = 0
+    let bpp: u64 = 0
+    let idat = std.bytes.Bytes.new()
+
+    while pos < data.len() {
+        if data.len() - pos < 12 { return .None }
+        let clen = linux_png_be32(data, pos).to_u64()
+        if clen > data.len() - pos - 12 { return .None }
+        let t_off = pos + 4
+        let d_off = pos + 8
+        let c_off = d_off + clen
+        let want_crc = linux_png_be32(data, c_off)
+        if std.hash.crc32(data[t_off..c_off]) != want_crc { return .None }
+
+        if linux_png_tag_is(data, t_off, 'I', 'H', 'D', 'R') {
+            if seen_ihdr || clen != 13 { return .None }
+            w = linux_png_be32(data, d_off).to_u64()
+            h = linux_png_be32(data, d_off + 4).to_u64()
+            if w == 0 || h == 0 || w > LINUX_ICON_MAX_SRC_DIM || h > LINUX_ICON_MAX_SRC_DIM {
+                return .None
+            }
+            let bit_depth = data[d_off + 8]
+            color_type = data[d_off + 9]
+            let comp = data[d_off + 10]
+            let filt = data[d_off + 11]
+            let interlace = data[d_off + 12]
+            if bit_depth != 8u8 || comp != 0u8 || filt != 0u8 || interlace != 0u8 { return .None }
+            bpp = match color_type {
+                0u8 => 1
+                2u8 => 3
+                4u8 => 2
+                6u8 => 4
+                _ => return .None
+            }
+            seen_ihdr = true
+        } else if !seen_ihdr {
+            return .None
+        } else if linux_png_tag_is(data, t_off, 'I', 'D', 'A', 'T') {
+            if idat_done { return .None }
+            if clen > LINUX_ICON_MAX_FILE_BYTES - idat.len() { return .None }
+            idat.push_bytes(data[d_off..c_off])
+            seen_idat = true
+        } else if linux_png_tag_is(data, t_off, 'I', 'E', 'N', 'D') {
+            if clen != 0 || !seen_idat { return .None }
+            seen_iend = true
+            break
+        } else {
+            if seen_idat { idat_done = true }
+            // Reject unknown critical chunks (uppercase first byte).
+            if (data[t_off] & 0x20u8) == 0u8 { return .None }
+        }
+        pos = c_off + 4
+    }
+    if !seen_iend || idat.is_empty() { return .None }
+
+    let stride = w * bpp
+    let raw_len = h * (1 + stride)
+    let opts = std.compress.deflate.Options { max_out: raw_len, size_hint: raw_len }
+    let .Ok(raw) = try std.compress.deflate.inflate_zlib(idat.view_of(), opts) else { return .None }
+    if raw.len() != raw_len { return .None }
+
+    let prev = Vec.filled<u8>(stride, 0u8)
+    let cur = Vec.filled<u8>(stride, 0u8)
+    let rgba = Vec.with_capacity<u8>(w * h * 4)
+    let raw_view = raw.view_of()
+    for y in 0..h {
+        let base = y * (1 + stride)
+        let filter = raw_view[base]
+        if !linux_png_unfilter_row(filter, raw_view, base + 1, prev.view_of(), mut cur, stride, bpp) {
+            return .None
+        }
+        for x in 0..w {
+            let p = x * bpp
+            match color_type {
+                6u8 => {
+                    rgba.push(cur[p])
+                    rgba.push(cur[p + 1])
+                    rgba.push(cur[p + 2])
+                    rgba.push(cur[p + 3])
+                }
+                2u8 => {
+                    rgba.push(cur[p])
+                    rgba.push(cur[p + 1])
+                    rgba.push(cur[p + 2])
+                    rgba.push(255u8)
+                }
+                4u8 => {
+                    let g = cur[p]
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(cur[p + 1])
+                }
+                _ => {
+                    let g = cur[p]
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(g)
+                    rgba.push(255u8)
+                }
+            }
+        }
+        for i in 0..stride { prev[i] = cur[i] }
+    }
+    .Some((w, h, rgba))
+}
+
+priv fn linux_icon_clamp_u8(v: f64) -> u8 {
+    let r = v + 0.5
+    if r <= 0.0 { 0u8 } else if r >= 255.0 { 255u8 } else { r.to_u64().to_u8() }
+}
+
+priv fn linux_icon_store_unpremul(mut out: [u8], dst: u64, pr: f64, pg: f64, pb: f64, pa: f64) {
+    let a = linux_icon_clamp_u8(pa)
+    if a == 0u8 || pa <= 1e-9 {
+        out[dst] = 0u8
+        out[dst + 1] = 0u8
+        out[dst + 2] = 0u8
+        out[dst + 3] = 0u8
+        return
+    }
+    let inv = 255.0 / pa
+    out[dst] = linux_icon_clamp_u8(pr * inv)
+    out[dst + 1] = linux_icon_clamp_u8(pg * inv)
+    out[dst + 2] = linux_icon_clamp_u8(pb * inv)
+    out[dst + 3] = a
+}
+
+/// Resizes straight-alpha RGBA8 `sw x sh` into `side x side` straight-alpha RGBA8, filtering in
+/// premultiplied alpha so transparent edges never bleed dark or white fringes.
+priv fn linux_rgba_resize(src: [u8], sw: u64, sh: u64, side: u64, mut out: [u8]) {
+    if sw == side && sh == side {
+        let total = side * side * 4
+        for i in 0..total { out[i] = src[i] }
+        return
+    }
+    let sx = sw.to_f64() / side.to_f64()
+    let sy = sh.to_f64() / side.to_f64()
+    if sw > side && sh > side {
+        // Exact box/area average for crisp downsampling.
+        for dy in 0..side {
+            let y0 = dy.to_f64() * sy
+            let y1 = (dy + 1).to_f64() * sy
+            let iy0 = y0.to_u64()
+            let iy1_raw = (y1 + 0.999999999).to_u64()
+            let iy1 = if iy1_raw > sh { sh } else { iy1_raw }
+            for dx in 0..side {
+                let x0 = dx.to_f64() * sx
+                let x1 = (dx + 1).to_f64() * sx
+                let ix0 = x0.to_u64()
+                let ix1_raw = (x1 + 0.999999999).to_u64()
+                let ix1 = if ix1_raw > sw { sw } else { ix1_raw }
+                let pr: f64 = 0.0
+                let pg: f64 = 0.0
+                let pb: f64 = 0.0
+                let pa: f64 = 0.0
+                let wt_sum: f64 = 0.0
+                for iy in iy0..iy1 {
+                    let wy0 = if iy.to_f64() > y0 { iy.to_f64() } else { y0 }
+                    let wy1 = if (iy + 1).to_f64() < y1 { (iy + 1).to_f64() } else { y1 }
+                    let wy = wy1 - wy0
+                    if wy <= 0.0 { continue }
+                    for ix in ix0..ix1 {
+                        let wx0 = if ix.to_f64() > x0 { ix.to_f64() } else { x0 }
+                        let wx1 = if (ix + 1).to_f64() < x1 { (ix + 1).to_f64() } else { x1 }
+                        let wx = wx1 - wx0
+                        if wx <= 0.0 { continue }
+                        let wt = wx * wy
+                        let p = (iy * sw + ix) * 4
+                        let a = src[p + 3].to_f64()
+                        let af = (a / 255.0) * wt
+                        pr += src[p].to_f64() * af
+                        pg += src[p + 1].to_f64() * af
+                        pb += src[p + 2].to_f64() * af
+                        pa += a * wt
+                        wt_sum += wt
+                    }
+                }
+                let inv_w = if wt_sum > 0.0 { 1.0 / wt_sum } else { 0.0 }
+                linux_icon_store_unpremul(mut out, (dy * side + dx) * 4, pr * inv_w, pg * inv_w, pb * inv_w, pa * inv_w)
+            }
+        }
+        return
+    }
+    // Premultiplied bilinear interpolation for upscaling or mixed-aspect sources.
+    for dy in 0..side {
+        let fy_raw = (dy.to_f64() + 0.5) * sy - 0.5
+        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > (sh - 1).to_f64() { (sh - 1).to_f64() } else { fy_raw }
+        let y0 = fy.to_u64()
+        let y1 = if y0 + 1 < sh { y0 + 1 } else { y0 }
+        let ty = fy - y0.to_f64()
+        for dx in 0..side {
+            let fx_raw = (dx.to_f64() + 0.5) * sx - 0.5
+            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > (sw - 1).to_f64() { (sw - 1).to_f64() } else { fx_raw }
+            let x0 = fx.to_u64()
+            let x1 = if x0 + 1 < sw { x0 + 1 } else { x0 }
+            let tx = fx - x0.to_f64()
+            let coords: [(u64, u64, f64); 4] = [
+                (x0, y0, (1.0 - tx) * (1.0 - ty)),
+                (x1, y0, tx * (1.0 - ty)),
+                (x0, y1, (1.0 - tx) * ty),
+                (x1, y1, tx * ty),
+            ]
+            let pr: f64 = 0.0
+            let pg: f64 = 0.0
+            let pb: f64 = 0.0
+            let pa: f64 = 0.0
+            for c in coords {
+                let p = (c.1 * sw + c.0) * 4
+                let a = src[p + 3].to_f64()
+                let af = (a / 255.0) * c.2
+                pr += src[p].to_f64() * af
+                pg += src[p + 1].to_f64() * af
+                pb += src[p + 2].to_f64() * af
+                pa += a * c.2
+            }
+            linux_icon_store_unpremul(mut out, (dy * side + dx) * 4, pr, pg, pb, pa)
+        }
+    }
+}
+
+priv fn linux_icon_rgba_from_dir(icons_dir: str, name: [u8], side: u64, mut out: [u8]) -> u64 needs { std.sys.Fs } {
+    if side == 0 || side > LINUX_ICON_MAX_SIDE || out.len() < side * side * 4 { return 0 }
+    let .Some(slug) = linux_icon_valid_slug(name) else { return 0 }
+    let path = "${icons_dir}/${slug}.png"
+    if path.len() >= LINUX_PATH_MAX { return 0 }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return 0 }
+    if !(st.kind is .File) || st.len > LINUX_ICON_MAX_FILE_BYTES { return 0 }
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, LINUX_ICON_MAX_FILE_BYTES) else { return 0 }
+    let .Some((sw, sh, rgba)) = linux_png_decode_rgba(raw.view_of()) else { return 0 }
+    linux_rgba_resize(rgba.view_of(), sw, sh, side, mut out)
+    1
+}
+
+@target(os: "linux")
+@export("hex_mac_icon_rgba")
+pub fn linux_icon_rgba(name: [u8], side: u64, mut out: [u8]) -> u64 {
+    if side == 0 || side > LINUX_ICON_MAX_SIDE || out.len() < side * side * 4 { return 0 }
+    if linux_icon_valid_slug(name) is .None { return 0 }
+    provide { std.sys.SystemFs } {
+        let .Some(exe) = linux_self_exe() else { return 0 }
+        let .Some((dir, _leaf)) = linux_split_parent_leaf(exe) else { return 0 }
+        let cands: [str; 4] = [
+            "resources/icons",
+            "../resources/icons",
+            "../share/blood-hex/icons",
+            "../share/hex/icons",
+        ]
+        for rel in cands {
+            let icons_dir = if dir == "/" { "/${rel}" } else { "${dir}/${rel}" }
+            if icons_dir.len() >= LINUX_PATH_MAX || !linux_is_dir(icons_dir) { continue }
+            if linux_icon_rgba_from_dir(icons_dir, name, side, mut out) == 1 {
+                return 1
+            }
+        }
+        0
+    }
+}

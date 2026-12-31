@@ -1,6 +1,6 @@
 /// Glue between the companion shell (`src/companion/`, `src/capture/view.blood`) and the
 /// Captures › Settings panel: page offset, action wrapping, slider drags, and popup dismissal.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 /// Top of the unheaded first Settings card, on the same rail as General's first card.

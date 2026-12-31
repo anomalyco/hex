@@ -36,7 +36,7 @@ priv fn cap_rec_deliver_recording(
     done_path: str,
     done_did: u64,
     mut io: RecDeliveryIo,
-) -> bool needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+) -> bool needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     if !cap_rec_delivery_ready(done_path, io) {
         cap_rec_delivery_note(app, mut io, "error")
         cap_report_error(mut app, cap_rec_error_msg("Screen recording produced no file."), !io.in_memory)
@@ -88,7 +88,7 @@ priv fn cap_rec_deliver_recording(
 }
 
 priv fn cap_rec_hud_close_if_open_with_delivery(mut rt: LiveCaptureRuntime, mut io: RecDeliveryIo)
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     if rt.rec_hud_shown_kind != 0 {
         if io.in_memory { io.hud_closes += 1 } else { host_rec_hud_close() }
@@ -106,7 +106,7 @@ priv fn cap_finish_recording_stop_with(
     mut app: LiveRuntime,
     rst: u64,
     mut io: RecDeliveryIo,
-) needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+) needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     let done_path = app.capture.active_rec_path.clone()
     let done_did = app.capture.rec_hud_display_id
     app.capture.active_rec_path = ""
@@ -131,7 +131,7 @@ priv fn cap_finish_recording_stop_with(
 }
 
 priv fn cap_finish_recording_stop(mut app: LiveRuntime, rst: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     let io = RecDeliveryIo {}
     cap_finish_recording_stop_with(mut app, rst, mut io)
 }

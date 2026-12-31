@@ -1,6 +1,6 @@
 /// Pure-Blood `Cmd+K` quick-jump & search popover for the companion window.
 /// Searches panes, quick actions, recent transcripts, captures, and meetings.
-/// Zero `hex_host` imports; semantic `Palette` tokens only.
+/// Zero `hex.host` imports; semantic `Palette` tokens only.
 namespace hex
 
 priv const fp_card_w: f32 = 468.0
@@ -443,8 +443,8 @@ priv fn fp_fit_subtitle(subtitle: str, max_w: f32) -> str {
     if approx_text_w(subtitle, fp_sub_font) * fp_sub_scale + fp_sub_pad <= max_w + 0.01 {
         return subtitle.clone()
     }
-    let budget = hex_dsp.f32_max(max_w - fp_sub_pad, 0.0)
-    let limit = hex_dsp.f32_max(budget - approx_text_w("…", fp_sub_font) * fp_sub_scale, 0.0)
+    let budget = hex.dsp.f32_max(max_w - fp_sub_pad, 0.0)
+    let limit = hex.dsp.f32_max(budget - approx_text_w("…", fp_sub_font) * fp_sub_scale, 0.0)
     let acc: f32 = 0.0
     let best: u64 = 0
     let pos: u64 = 0
@@ -469,13 +469,13 @@ priv fn fp_fit_subtitle(subtitle: str, max_w: f32) -> str {
 /// yields (down to a 132 pt floor) when a long title needs the space.
 @budget(max_heap_allocs: 0)
 priv fn fp_row_split(row_w: f32, title: str, subtitle: str) -> (f32, f32) {
-    let inner = hex_dsp.f32_max(row_w - 34.0 - 10.0, 0.0)
+    let inner = hex.dsp.f32_max(row_w - 34.0 - 10.0, 0.0)
     let gap: f32 = 16.0
     let title_need = approx_text_w(title, 13.0) * fp_sub_scale
     let sub_need = approx_text_w(subtitle, fp_sub_font) * fp_sub_scale + fp_sub_pad
-    let room = hex_dsp.f32_max(inner - title_need - gap, min_f32(sub_need, 132.0))
-    let sub_w = hex_dsp.f32_clamp(min_f32(sub_need, room), 0.0, hex_dsp.f32_max(inner - 80.0 - gap, 0.0))
-    (hex_dsp.f32_max(inner - sub_w - gap, 80.0), sub_w)
+    let room = hex.dsp.f32_max(inner - title_need - gap, min_f32(sub_need, 132.0))
+    let sub_w = hex.dsp.f32_clamp(min_f32(sub_need, room), 0.0, hex.dsp.f32_max(inner - 80.0 - gap, 0.0))
+    (hex.dsp.f32_max(inner - sub_w - gap, 80.0), sub_w)
 }
 
 priv fn draw_find_popover(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {

@@ -42,7 +42,7 @@ test "capture intro: middle_truncate handles ASCII, bounds, and UTF-8" {
 }
 
 test "capture intro: visibility, dismiss, transient reopen, and first-capture auto-dismiss" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-intro-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

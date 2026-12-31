@@ -1,6 +1,6 @@
 /// General-pane "Extra dictation shortcuts" card (up to 4 simultaneous bindings, each with its
 /// own shortcut recorder, activation-mode segmented picker, and remove button).
-/// Pure cross-platform view + hit-testing; zero hex_host imports.
+/// Pure cross-platform view + hit-testing; zero hex.host imports.
 namespace hex
 
 priv const EHK_KEY_ROW_H: f32 = DS_DESC_ROW_H
@@ -117,7 +117,7 @@ priv fn draw_extra_hotkeys_card(
         let krow = ehk_key_row(card, i)
         let lbl = ehk_record_label(snap, i, b)
         let btn = sex_record_button_rect(krow, lbl, true)
-        let ktw = hex_dsp.f32_max(btn.x - DS_SPACE_2 - krow.x - DS_ROW_PX, 40.0)
+        let ktw = hex.dsp.f32_max(btn.x - DS_SPACE_2 - krow.x - DS_ROW_PX, 40.0)
         let sub = if rec { "Press a new shortcut · Esc to cancel" } else { hotkey_verb_keys(b) }
         draw_row_icon_text(mut fb, mut tb, krow, ktw, clip, "keyboard", slot.label(), sub, pal)
         let tone = if rec { ButtonTone.OnCard } else { ButtonTone.Plain }
@@ -127,7 +127,7 @@ priv fn draw_extra_hotkeys_card(
 
         let mrow = ehk_mode_row(card, i)
         let mrect = ehk_mode_rect(mrow)
-        let mtw = hex_dsp.f32_max(mrect.x - DS_SPACE_2 - mrow.x - DS_ROW_PX, 40.0)
+        let mtw = hex.dsp.f32_max(mrect.x - DS_SPACE_2 - mrow.x - DS_ROW_PX, 40.0)
         draw_row_icon_text(mut fb, mut tb, mrow, mtw, clip, "hand.tap", "Shortcut behavior", hotkey_mode_detail(b), pal)
         let hov: Option<u64> = if !(ptr.on(mrect) is .Idle) { segment_at(mrect, labels, ptr.hover_x, ptr.hover_y) } else { .None }
         draw_segmented(mut fb, mut tb, mrect, clip, labels, hotkey_mode_index(b.mode).to_f32(), .None, hov, pal.control_well, pal)
@@ -138,7 +138,7 @@ priv fn draw_extra_hotkeys_card(
         let rec_new = snap.recording_hotkey && snap.recording_slot == slot
         let arow = ehk_add_row(card, n)
         let abtn = ehk_add_button_rect(arow, rec_new)
-        let atw = hex_dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
+        let atw = hex.dsp.f32_max(abtn.x - DS_SPACE_2 - arow.x - DS_ROW_PX, 40.0)
         let sub = if rec_new {
             "Press a key or modifier chord · Esc to cancel"
         } else {

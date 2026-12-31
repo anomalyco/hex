@@ -104,7 +104,7 @@ priv fn wheel_apply_event(
     let is_notched = kind.step(now_s, notch && !precise && !is_fling)
     if is_notched && !reduce_motion && max_s > 0.0 {
         let sc = wheel_safe_scale(scale)
-        let cur = hex_dsp.f32_clamp(offset, 0.0, max_s)
+        let cur = hex.dsp.f32_clamp(offset, 0.0, max_s)
         let cur64 = cur.to_f64()
         let max64 = max_s.to_f64()
         let curve = if slot.ease is .Some(c) && std.f32.abs(offset - slot.last_applied) <= 0.5 {
@@ -128,7 +128,7 @@ priv fn wheel_apply_event(
         return false
     }
     slot.cancel()
-    let nxt = hex_dsp.f32_clamp(offset + step_dy, 0.0, max_s)
+    let nxt = hex.dsp.f32_clamp(offset + step_dy, 0.0, max_s)
     let changed = nxt != offset
     offset = nxt
     slot.last_applied = nxt
@@ -184,17 +184,17 @@ priv fn companion_hist_detail_bounds(st: HistoryUiState) -> (f32, f32) {
         return (0.0, 0.0)
     }
     let dr = hist_detail_rect(st)
-    let body_h = hex_dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
+    let body_h = hex.dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
     let total = hd_content_height(st, st.entries[st.selected_idx], dr.w)
-    (hex_dsp.f32_max(total - body_h, 0.0), body_h)
+    (hex.dsp.f32_max(total - body_h, 0.0), body_h)
 }
 
 priv fn companion_mtg_detail_bounds(st: HistoryUiState) -> (f32, f32) {
     if !meeting_detail_visible(st) || !meeting_split_active(st) || meeting_active_item_index(st) is .None {
         return (0.0, 0.0)
     }
-    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
-    (hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0), body_h)
+    let body_h = hex.dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    (hex.dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0), body_h)
 }
 
 @budget(max_heap_allocs: 0)
@@ -206,7 +206,7 @@ priv fn companion_mtg_list_bounds(st: HistoryUiState) -> (f32, f32) {
 
 priv fn companion_page_max_scroll(st: HistoryUiState, snap: SettingsSnap) -> f32 {
     let over = page_content_bottom(st, snap) + DS_BOTTOM_MARGIN - st.height
-    hex_dsp.f32_max(over, 0.0)
+    hex.dsp.f32_max(over, 0.0)
 }
 
 /// Routes a companion-window `EV_SCROLL` event through `WheelScrollState`.
@@ -241,7 +241,7 @@ priv fn companion_handle_wheel(mut st: HistoryUiState, snap: SettingsSnap, ev: u
         st.mtg_detail_focus = false
     } else {
         let max_s = companion_page_max_scroll(st, snap)
-        let vp_h = hex_dsp.f32_max(wh - DS_PAGE_CLIP_Y, 40.0)
+        let vp_h = hex.dsp.f32_max(wh - DS_PAGE_CLIP_Y, 40.0)
         let _ = wheel_apply_event(mut st.wheel.page, mut st.wheel.kind, mut st.page_scroll, ev, dy_down, max_s, vp_h, wh, sc, rm)
         clamp_page_scroll(mut st, snap)
     }
@@ -252,7 +252,7 @@ priv fn companion_handle_wheel(mut st: HistoryUiState, snap: SettingsSnap, ev: u
 /// (keeping the 120 Hz display link awake).
 priv fn companion_step_wheel_scroll(mut st: HistoryUiState, dt_s: f32, snap: SettingsSnap) -> bool {
     if !st.wheel.is_active() { return false }
-    let wdt = if std.f32.is_finite(dt_s) && dt_s > 0.0 { hex_dsp.f32_clamp(dt_s, 0.0, 0.25) } else { 0.0 }
+    let wdt = if std.f32.is_finite(dt_s) && dt_s > 0.0 { hex.dsp.f32_clamp(dt_s, 0.0, 0.25) } else { 0.0 }
     let sc = st.wheel.scale
     let land = st.wheel.reduce_motion
     let live = false

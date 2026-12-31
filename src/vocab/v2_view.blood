@@ -1,6 +1,6 @@
 /// Vocabulary v2 view helpers: sounds-like field parsing, the Terms header toggle,
 /// and the Import / CSV / .hexwords toolbar above the terms card. Pure geometry plus
-/// ui.FrameBuffers and Palette tokens; zero raw colors and zero hex_host calls.
+/// ui.FrameBuffers and Palette tokens; zero raw colors and zero hex.host calls.
 namespace hex
 
 @derive(Copy, Eq, Show)

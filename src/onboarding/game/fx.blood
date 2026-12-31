@@ -80,7 +80,7 @@ priv fn onb_strike_light(n: u64, te: f32) -> f32 {
     let most: f32 = 0.0
     for k in 0..STROKES {
         let (core, glow) = stroke_light(seed, k, te - ONB_HITSTOP - stroke_at(seed, k))
-        most = hex_dsp.f32_max(most, core + 0.6 * glow)
+        most = hex.dsp.f32_max(most, core + 0.6 * glow)
     }
     most
 }
@@ -109,7 +109,7 @@ priv fn stray(level: u32, ix: u32, salt: u32, shape: u32, strike: u32) -> f32 {
 @budget(max_heap_allocs: 0)
 priv fn OnbJag.between(x0: f32, y0: f32, x1: f32, y1: f32, levels: u32, shape: u32, strike: u32, amplitude: f32) -> OnbJag {
     let n = 1u64 << levels.to_u64()
-    let span = hex_dsp.f32_max(std.f32.hypot(x1 - x0, y1 - y0), 0.001)
+    let span = hex.dsp.f32_max(std.f32.hypot(x1 - x0, y1 - y0), 0.001)
     let across: [f32; 65] = [0.0; 65]
     let along: [f32; 65] = [0.0; 65]
     for level in 0..levels {
@@ -136,7 +136,7 @@ priv fn OnbJag.between(x0: f32, y0: f32, x1: f32, y1: f32, levels: u32, shape: u
 /// The point `at` stretches along it.
 @budget(max_heap_allocs: 0)
 priv fn OnbJag.point(j: OnbJag, at: f32) -> (f32, f32) {
-    let i = std.num.min(hex_dsp.f32_max(at, 0.0).to_u64(), j.n - 1)
+    let i = std.num.min(hex.dsp.f32_max(at, 0.0).to_u64(), j.n - 1)
     let u = ui.clamp01(at - i.to_f32())
     (onb_mix(j.x[i], j.x[i + 1], u), onb_mix(j.y[i], j.y[i + 1], u))
 }
@@ -166,7 +166,7 @@ priv fn draw_jag_core(mut fb: ui.engine.FrameBuffers, p: OnbPaint, j: OnbJag, up
         let to = std.num.min(i + 1, j.n)
         let dx = j.x[to] - j.x[from]
         let dy = j.y[to] - j.y[from]
-        let l = hex_dsp.f32_max(std.f32.hypot(dx, dy), 0.0001)
+        let l = hex.dsp.f32_max(std.f32.hypot(dx, dy), 0.0001)
         let w = half * (1.0 - 0.45 * i.to_f32() / last.to_f32())
         let a = (j.x[i] - dy / l * w, j.y[i] + dx / l * w)
         let b = (j.x[i] + dy / l * w, j.y[i] - dx / l * w)
@@ -266,9 +266,9 @@ priv fn lattice(x: f32, y: f32, salt: u32) -> f32 {
 /// (`hit_x`, `hit_y`).
 @budget(max_heap_allocs: 0)
 priv fn burn_field(x: f32, y: f32, w: f32, h: f32, hit_x: f32, hit_y: f32, seed: u32) -> f32 {
-    let far_x = hex_dsp.f32_max(hit_x, w - hit_x)
-    let far_y = hex_dsp.f32_max(hit_y, h - hit_y)
-    let radial = std.f32.hypot(x - hit_x, y - hit_y) / hex_dsp.f32_max(std.f32.hypot(far_x, far_y), 1.0)
+    let far_x = hex.dsp.f32_max(hit_x, w - hit_x)
+    let far_y = hex.dsp.f32_max(hit_y, h - hit_y)
+    let radial = std.f32.hypot(x - hit_x, y - hit_y) / hex.dsp.f32_max(std.f32.hypot(far_x, far_y), 1.0)
     let qx = x * 0.035
     let qy = y * 0.035
     let sum: f32 = 0.0
@@ -306,7 +306,7 @@ priv fn onb_burn(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, n: u64
 /// A speck of ash or a spark: `heat` glows, what is cold is only ash.
 priv fn draw_mote(mut fb: ui.engine.FrameBuffers, p: OnbPaint, tones: OnbTones, x: f32, y: f32, radius: f32, heat: f32, alpha: f32) {
     if alpha <= 0.01 { return }
-    let r = hex_dsp.f32_max(radius, 0.3)
+    let r = hex.dsp.f32_max(radius, 0.3)
     let hot = tones.corona.mix(tones.core, heat * heat)
     let ash = onb_veil(p.c.bg_deep, tones.ash, tones.ash_a * (1.0 - heat) * alpha)
     if ash.a > 0.01 { onb_dot(mut fb, p, x, y, r, ash) }
@@ -330,7 +330,7 @@ priv fn onb_ashes(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, n: u6
         let life = chance(seed, i * 7 + 2, 0.6, 1.3)
         let t = age - burn_passes(burn_field(x, y, r.w, r.h, hit_x, hit_y, seed))
         if t < 0.0 || t >= life { continue }
-        let l = hex_dsp.f32_max(std.f32.hypot(x - hit_x, y - hit_y), 1.0)
+        let l = hex.dsp.f32_max(std.f32.hypot(x - hit_x, y - hit_y), 1.0)
         let push = chance(seed, i * 7 + 3, 15.0, 60.0)
         let vx = (x - hit_x) / l * push + chance(seed, i * 7 + 4, -25.0, 25.0)
         let vy = (y - hit_y) / l * push - chance(seed, i * 7 + 5, 30.0, 110.0)

@@ -1,5 +1,5 @@
 /// Cleanup v3 eligibility gate: Verbatim exclusion, cancellation, generation match, and non-empty
-/// text, on top of the pure checks in `hex.core`. Zero hex_host imports.
+/// text, on top of the pure checks in `hex.core`. Zero hex.host imports.
 namespace hex
 
 @derive(Copy)

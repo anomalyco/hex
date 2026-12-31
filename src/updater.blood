@@ -1,7 +1,7 @@
 /// Pure auto-updater policy, protocol codec, UI state snapshot, menu bar copy, and
 /// Settings General → Updates row renderer backed by the pinned `release` package.
 /// Strictly gated to bundled `anomaly.hex` `Hex.app` builds targeting `hex/desktop` `beta`.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 priv const UPDATER_BASE_URL: str = "https://anoma.ly/release"
@@ -326,7 +326,7 @@ priv fn draw_updates_pref_row(
     }
     let btn = updater_button_rect(row, u)
     let note_w = approx_text_w(note, DS_FONT_CAPTION) * 1.1
-    let text_w = hex_dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
+    let text_w = hex.dsp.f32_max(btn.x - note_w - DS_SPACE_3 - row.x - DS_ROW_PX, 60.0)
     draw_row_icon_text(mut fb, mut tb, row, text_w, clip, "arrow.triangle.2.circlepath", "Updates", "", pal)
     push_text(mut fb, mut tb, text_line(btn.x - note_w - DS_SPACE_2, cy, note_w, DS_FONT_CAPTION), clip, note, DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, note_col)
     draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)

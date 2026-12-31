@@ -1,0 +1,491 @@
+/// Stateless synchronous `AsrShim` FFI bindings and `AsrEngineLive` layer over
+/// `libs/hex/host/asr_shim.c` (macOS + Linux), plus `AsrPendingIo` retry stash.
+namespace hex.host
+
+priv const ASR_SCRATCH_BYTES: u64 = 16_384
+priv const ASR_ERR_BYTES: u64 = 512
+priv const ASR_ROW_BYTES: u64 = 1024
+
+/// Stateless, thread-safe synchronous bindings to `libs/hex/host/asr_shim.c`.
+pub shareable extern service AsrShim {
+    fn anchor_lock() = "hex_asr_shim_anchor_lock"
+    fn anchor_unlock() = "hex_asr_shim_anchor_unlock"
+    fn anchor_get() -> u64 = "hex_asr_shim_anchor_get"
+    fn anchor_set(box_id: u64) = "hex_asr_shim_anchor_set"
+    fn arm_atexit(cb: std.ffi.CFn<fn() -> ()>) = "hex_asr_shim_arm_atexit"
+    @c_symbol("hex_asr_shutdown_atexit") fn shutdown_atexit_cb() -> std.ffi.CFn<fn() -> ()>
+
+    fn init_logging(verbose: u64) = "hex_asr_shim_init_logging"
+    fn log_stderr(bytes: [u8]) = "hex_asr_shim_log"
+    fn set_error(msg: [u8]) = "hex_asr_shim_set_error"
+    fn last_error(mut out: [u8]) -> u64 = "hex_asr_shim_last_error"
+    fn set_worker_qos(qos: u32) = "hex_asr_shim_set_worker_qos"
+    fn buf_geometry(mut out: [i32]) = "hex_asr_shim_buf_geometry"
+
+    fn load(path: [u8], use_gpu: u64, n_threads: u64, mut out_caps: [u64], mut out_err: [u8]) -> u64 = "hex_asr_shim_load"
+    fn free(handle: u64) = "hex_asr_shim_free"
+    fn set_abort(handle: u64, aborted: u64) = "hex_asr_shim_set_abort"
+    fn copy_text(handle: u64, mut out: [u8]) -> u64 = "hex_asr_shim_copy_text"
+    fn transcribe(
+        handle: u64,
+        pcm: [f32],
+        lang: [u8],
+        timed: u32,
+        vocab_mode: u32,
+        vb: [u8],
+        term_offs: [i32],
+        sl_offs: [i32],
+        sl_term: [i32],
+        ctx: [i32],
+        mut out_meta: [u64],
+        mut out: [u8],
+    ) -> i64 = "hex_asr_shim_transcribe"
+    fn timing_counts(handle: u64, mut out: [i32]) = "hex_asr_shim_timing_counts"
+    fn timing_row(handle: u64, is_word: u32, idx: i32, mut out_ms: [i64], mut out: [u8]) -> i64 = "hex_asr_shim_timing_row"
+    fn stream_begin(
+        handle: u64,
+        lang: [u8],
+        vocab_mode: u32,
+        vb: [u8],
+        term_offs: [i32],
+        sl_offs: [i32],
+        sl_term: [i32],
+        ctx: [i32],
+        policy: u32,
+        p0: i32,
+        p1: i32,
+        p2: i32,
+        mut out_err: [u8],
+    ) -> i64 = "hex_asr_shim_stream_begin"
+    fn stream_feed(handle: u64, pcm: [f32], mut out_meta: [u64], mut out: [u8]) -> i64 = "hex_asr_shim_stream_feed"
+    fn stream_finish(handle: u64, mut out_meta: [u64], mut out: [u8]) -> i64 = "hex_asr_shim_stream_finish"
+    fn stream_reset(handle: u64) = "hex_asr_shim_stream_reset"
+    fn stream_is_active(handle: u64) -> u64 = "hex_asr_shim_stream_is_active"
+    fn wake_ui() = "hex_mac_wake_ui"
+}
+
+priv fn vocab_mode_code(m: hex.asr.VocabApplyMode) -> u32 {
+    match m {
+        .Skip => 0u32
+        .TermsOnly => 1u32
+        .ParakeetExt => 2u32
+    }
+}
+
+priv fn read_shim_text(handle: u64, buf: [u8], len: u64) -> str needs { AsrShim } {
+    if len == 0 { return "" }
+    if len <= buf.len() { return slice_to_str(buf, len) }
+    provide { std.mem.Arena } {
+        let big: [u8] = std.slice.new<u8>(len, 0u8)
+        let got = AsrShim.copy_text(handle, mut big)
+        slice_to_str(big, got)
+    }
+}
+
+priv fn read_timing_row(
+    handle: u64,
+    is_word: u32,
+    idx: i32,
+    mut ms: [i64],
+    mut scratch: [u8],
+) -> Option<(i64, i64, str)> needs { AsrShim } {
+    let rc = AsrShim.timing_row(handle, is_word, idx, mut ms, mut scratch)
+    if rc < 0 { return .None }
+    let len = rc.to_u64()
+    if len <= scratch.len() {
+        return .Some((ms[0], ms[1], slice_to_str(scratch, len)))
+    }
+    provide { std.mem.Arena } {
+        let big: [u8] = std.slice.new<u8>(len, 0u8)
+        let rc2 = AsrShim.timing_row(handle, is_word, idx, mut ms, mut big)
+        if rc2 < 0 { return .None }
+        let n2 = rc2.to_u64()
+        let take = if n2 <= big.len() { n2 } else { big.len() }
+        .Some((ms[0], ms[1], slice_to_str(big, take)))
+    }
+}
+
+priv fn read_shim_timings(handle: u64) -> hex.asr.Timings needs { AsrShim } {
+    provide { std.mem.Arena } {
+        let counts: [i32] = std.slice.new<i32>(3, 0i32)
+        AsrShim.timing_counts(handle, mut counts)
+        let kind = hex.asr.TimestampKind.from_i32(counts[0])
+        let n_seg: u64 = if counts[1] > 0i32 { counts[1].to_u64() } else { 0 }
+        let n_word: u64 = if counts[2] > 0i32 { counts[2].to_u64() } else { 0 }
+        let ms: [i64] = std.slice.new<i64>(2, 0i64)
+        let scratch: [u8] = std.slice.new<u8>(ASR_ROW_BYTES, 0u8)
+        let segments: Vec<hex.asr.Segment> = Vec.with_capacity(n_seg)
+        for i in 0..n_seg {
+            if read_timing_row(handle, 0u32, i.to_i32(), mut ms, mut scratch) is .Some((t0, t1, text)) {
+                segments.push(hex.asr.Segment { t0_ms: t0, t1_ms: t1, text: move text })
+            }
+        }
+        let words: Vec<hex.asr.Word> = Vec.with_capacity(n_word)
+        for i in 0..n_word {
+            if read_timing_row(handle, 1u32, i.to_i32(), mut ms, mut scratch) is .Some((t0, t1, text)) {
+                words.push(hex.asr.Word { t0_ms: t0, t1_ms: t1, text: move text })
+            }
+        }
+        hex.asr.Timings { kind, segments: move segments, words: move words }
+    }
+}
+
+/// Stateless production `hex.asr.AsrEngine` layer backed by `AsrShim`.
+pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
+    fn set_worker_qos(qos: hex.asr.WorkerQos) {
+        let code: u32 = match qos {
+            .UserInteractive => 0u32
+            .Utility => 1u32
+        }
+        AsrShim.set_worker_qos(code)
+    }
+
+    fn load_model(path: str, use_gpu: bool, n_threads: u64) -> Result<hex.asr.LoadedModel, str> {
+        provide { std.mem.Arena } {
+            let caps_w: [u64] = std.slice.new<u64>(7, 0)
+            let err_buf: [u8] = std.slice.new<u8>(ASR_ERR_BYTES, 0u8)
+            let gpu: u64 = if use_gpu { 1 } else { 0 }
+            let h = AsrShim.load(path, gpu, n_threads, mut caps_w, mut err_buf)
+            if h == 0 {
+                return .Err(slice_to_str(err_buf, caps_w[0]))
+            }
+            AsrShim.arm_atexit(AsrShim.shutdown_atexit_cb())
+            let caps = hex.asr.ModelCaps {
+                supports_streaming: caps_w[0] != 0,
+                supports_lang_detect: caps_w[1] != 0,
+                max_audio_ms: caps_w[2],
+                n_languages: caps_w[3],
+                vocab_support: hex.asr.VocabSupport.from_u32(caps_w[4].to_u32()),
+                accepts_parakeet_buffered_stream: caps_w[5] != 0,
+                backend: hex.asr.AsrBackend.from_u64(caps_w[6]),
+            }
+            .Ok(hex.asr.LoadedModel { handle: h, caps })
+        }
+    }
+
+    fn free_model(handle: u64) {
+        AsrShim.free(handle)
+    }
+
+    fn set_abort(handle: u64, aborted: bool) {
+        AsrShim.set_abort(handle, if aborted { 1 } else { 0 })
+    }
+
+    fn transcribe(handle: u64, pcm: [f32], params: hex.asr.RunParams) -> hex.asr.OfflineOutcome {
+        provide { std.mem.Arena } {
+            let meta: [u64] = std.slice.new<u64>(1, 0)
+            let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
+            let timed: u32 = if params.timed { 1u32 } else { 0u32 }
+            let rc = AsrShim.transcribe(
+                handle,
+                pcm,
+                params.language,
+                timed,
+                vocab_mode_code(params.vocab_mode),
+                params.vocab.bytes.view_of(),
+                params.vocab.term_offsets.view_of(),
+                params.vocab.sounds_like_offsets.view_of(),
+                params.vocab.sounds_like_term.view_of(),
+                params.vocab.contextual_terms.view_of(),
+                mut meta,
+                mut buf,
+            )
+            if rc == -2 {
+                return .Aborted
+            }
+            if rc < 0 {
+                return .Err(slice_to_str(buf, meta[0]))
+            }
+            let text = read_shim_text(handle, buf, rc.to_u64())
+            let timings: Option<hex.asr.Timings> = if params.timed {
+                .Some(read_shim_timings(handle))
+            } else {
+                .None
+            }
+            .Ok(hex.asr.OfflineOutput { text: move text, timings: move timings })
+        }
+    }
+
+    fn stream_begin(handle: u64, params: hex.asr.RunParams, policy: hex.asr.StreamPolicy) -> Result<(), str> {
+        let (pcode, p0, p1, p2): (u32, i32, i32, i32) = match policy {
+            .Default => (0u32, 0i32, 0i32, 0i32)
+            .ParakeetBuffered { left_ms, chunk_ms, right_ms } => (1u32, left_ms, chunk_ms, right_ms)
+            .ParakeetCache { right_frames } => (2u32, right_frames, 0i32, 0i32)
+        }
+        provide { std.mem.Arena } {
+            let err_buf: [u8] = std.slice.new<u8>(ASR_ERR_BYTES, 0u8)
+            let rc = AsrShim.stream_begin(
+                handle,
+                params.language,
+                vocab_mode_code(params.vocab_mode),
+                params.vocab.bytes.view_of(),
+                params.vocab.term_offsets.view_of(),
+                params.vocab.sounds_like_offsets.view_of(),
+                params.vocab.sounds_like_term.view_of(),
+                params.vocab.contextual_terms.view_of(),
+                pcode,
+                p0,
+                p1,
+                p2,
+                mut err_buf,
+            )
+            if rc == 0 {
+                .Ok(())
+            } else {
+                let mag = std.i64.unsigned_abs(rc)
+                let elen = if mag > 0 { mag - 1 } else { 0 }
+                .Err(slice_to_str(err_buf, elen))
+            }
+        }
+    }
+
+    fn stream_feed(handle: u64, pcm: [f32]) -> Result<hex.asr.StreamFeedOutput, str> {
+        provide { std.mem.Arena } {
+            let meta: [u64] = std.slice.new<u64>(2, 0)
+            let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
+            let rc = AsrShim.stream_feed(handle, pcm, mut meta, mut buf)
+            if rc < 0 {
+                return .Err(slice_to_str(buf, meta[0]))
+            }
+            let changed = meta[0] != 0
+            let text: Option<str> = if meta[1] != 0 {
+                .Some(read_shim_text(handle, buf, rc.to_u64()))
+            } else {
+                .None
+            }
+            .Ok(hex.asr.StreamFeedOutput { result_changed: changed, text: move text })
+        }
+    }
+
+    fn stream_finish(handle: u64) -> Result<str, str> {
+        provide { std.mem.Arena } {
+            let meta: [u64] = std.slice.new<u64>(1, 0)
+            let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
+            let rc = AsrShim.stream_finish(handle, mut meta, mut buf)
+            if rc < 0 {
+                return .Err(slice_to_str(buf, meta[0]))
+            }
+            .Ok(read_shim_text(handle, buf, rc.to_u64()))
+        }
+    }
+
+    fn stream_reset(handle: u64) {
+        AsrShim.stream_reset(handle)
+    }
+
+    fn stream_is_active(handle: u64) -> bool {
+        AsrShim.stream_is_active(handle) != 0
+    }
+
+    fn wake_ui() {
+        AsrShim.wake_ui()
+    }
+
+    fn on_job_timing(timing: hex.asr.JobTiming) {
+        let msg = timing.format_log()
+        if !msg.is_empty() {
+            AsrShim.log_stderr(msg)
+        }
+    }
+
+    fn on_log(msg: str) {
+        if !msg.is_empty() {
+            AsrShim.log_stderr(msg)
+        }
+    }
+}
+
+// ---- Lossless C-ABI retry stash for `poll_result` (-2) and `take_timings` (-need) ----
+
+priv fn asr_copy_bytes(src: [u8], n: u64, mut out: [u8]) {
+    for i in 0..n {
+        out[i] = src[i]
+    }
+}
+
+priv fn asr_copy_text_utf8(txt: str, mut out: [u8]) -> i64 {
+    let len = txt.len()
+    if len == 0 { return 0 }
+    if out.is_empty() { return len.to_i64() }
+    let n = utf8_safe_prefix_len(txt, out.len())
+    if n > 0 { asr_copy_bytes(txt, n, mut out) }
+    n.to_i64()
+}
+
+priv enum PollStep {
+    Empty
+    TooSmall { job_id: u64, kind: u64, elapsed_us: u64, text_len: u64 }
+    Ready { job_id: u64, kind: u64, elapsed_us: u64, ready_to_poll_us: u64, text: str }
+}
+
+priv enum TimingsStep {
+    Empty
+    TooSmall(u64)
+    Ready(str)
+}
+
+priv fn write_poll_step(move step: PollStep, mut meta: [u64], mut out: [u8]) -> i64 {
+    match move step {
+        .Empty => -1
+        .TooSmall { job_id, kind, elapsed_us, text_len } => {
+            meta[0] = job_id
+            meta[1] = kind
+            meta[2] = elapsed_us
+            meta[3] = text_len
+            -2
+        }
+        .Ready { job_id, kind, elapsed_us, ready_to_poll_us, text } => {
+            let len = text.len()
+            meta[0] = job_id
+            meta[1] = kind
+            meta[2] = elapsed_us
+            meta[3] = len
+            if meta.len() >= 5 { meta[4] = ready_to_poll_us }
+            if len > 0 { asr_copy_bytes(text, len, mut out) }
+            len.to_i64()
+        }
+    }
+}
+
+priv fn write_timings_step(move step: TimingsStep, mut out: [u8]) -> i64 {
+    match move step {
+        .Empty => 0
+        .TooSmall(need) => -(need.to_i64())
+        .Ready(tsv) => {
+            let len = tsv.len()
+            if len > 0 { asr_copy_bytes(tsv, len, mut out) }
+            len.to_i64()
+        }
+    }
+}
+
+/// Per-worker lossless buffer-retry stash backing `hex_asr_poll_result` (`-2`)
+/// and `hex_asr_take_timings` (`-required_bytes`).
+pub struct AsrPendingIo {
+    priv has_result: bool = false
+    priv res_job_id: u64 = 0
+    priv res_kind: u64 = 0
+    priv res_elapsed_us: u64 = 0
+    priv res_published_ns: u64 = 0
+    priv res_has_timings: bool = false
+    priv res_text: str = ""
+    priv timings_job_id: u64 = 0
+    priv timings_tsv: Option<str> = .None
+}
+
+pub fn AsrPendingIo.new() -> AsrPendingIo {
+    AsrPendingIo {}
+}
+
+pub fn AsrPendingIo.has_pending_result(p: AsrPendingIo) -> bool {
+    p.has_result
+}
+
+pub fn AsrPendingIo.stash_result(
+    mut p: AsrPendingIo,
+    job_id: u64,
+    kind: u64,
+    elapsed_us: u64,
+    published_ns: u64,
+    has_timings: bool,
+    move text: str,
+) {
+    p.has_result = true
+    p.res_job_id = job_id
+    p.res_kind = kind
+    p.res_elapsed_us = elapsed_us
+    p.res_published_ns = published_ns
+    p.res_has_timings = has_timings
+    p.res_text = move text
+}
+
+priv fn take_result_step(mut p: AsrPendingIo, now_ns: u64, out_cap: u64) -> PollStep {
+    if !p.has_result { return .Empty }
+    let len = p.res_text.len()
+    if len > out_cap {
+        return .TooSmall {
+            job_id: p.res_job_id,
+            kind: p.res_kind,
+            elapsed_us: p.res_elapsed_us,
+            text_len: len,
+        }
+    }
+    let text = std.mem.replace(mut p.res_text, "")
+    let rtp = hex.asr.elapsed_us_between(p.res_published_ns, now_ns)
+    if p.res_has_timings {
+        p.timings_job_id = 0
+        p.timings_tsv = .None
+    }
+    p.has_result = false
+    p.res_has_timings = false
+    .Ready {
+        job_id: p.res_job_id,
+        kind: p.res_kind,
+        elapsed_us: p.res_elapsed_us,
+        ready_to_poll_us: rtp,
+        text: move text,
+    }
+}
+
+/// Copies the stashed result into `out`, or retains it and returns `-2` when
+/// `out` is too small (leaving `meta[4]` untouched until successful dequeue).
+pub fn AsrPendingIo.drain_result(mut p: AsrPendingIo, now_ns: u64, mut meta: [u64], mut out: [u8]) -> i64 {
+    if meta.len() < 4 { return -1 }
+    let step = take_result_step(mut p, now_ns, out.len())
+    write_poll_step(move step, mut meta, mut out)
+}
+
+/// Returns `true` while a timed result for `job_id` is still awaiting `-2` retry.
+pub fn AsrPendingIo.blocks_timings(p: AsrPendingIo, job_id: u64) -> bool {
+    p.has_result && p.res_has_timings && p.res_job_id == job_id
+}
+
+pub fn AsrPendingIo.has_timings_for(p: AsrPendingIo, job_id: u64) -> bool {
+    job_id != 0 && p.timings_job_id == job_id && p.timings_tsv is .Some
+}
+
+pub fn AsrPendingIo.stash_timings(mut p: AsrPendingIo, job_id: u64, move tsv: str) {
+    if job_id == 0 || tsv.is_empty() {
+        p.timings_job_id = 0
+        p.timings_tsv = .None
+    } else {
+        p.timings_job_id = job_id
+        p.timings_tsv = .Some(move tsv)
+    }
+}
+
+priv fn take_timings_step(mut p: AsrPendingIo, job_id: u64, out_cap: u64) -> TimingsStep {
+    if job_id == 0 || p.blocks_timings(job_id) || p.timings_job_id != job_id {
+        return .Empty
+    }
+    let cur = std.mem.replace(mut p.timings_tsv, .None)
+    let .Some(tsv) = move cur else {
+        p.timings_job_id = 0
+        return .Empty
+    }
+    let len = tsv.len()
+    if len == 0 {
+        p.timings_job_id = 0
+        return .Empty
+    }
+    if out_cap < len {
+        p.timings_tsv = .Some(move tsv)
+        return .TooSmall(len)
+    }
+    p.timings_job_id = 0
+    .Ready(move tsv)
+}
+
+/// Copies and consumes stashed timings for `job_id`, returns `0` when absent
+/// (or blocked by an un-dequeued `-2` result), or `-required_bytes` if `out` is too small.
+pub fn AsrPendingIo.drain_timings(mut p: AsrPendingIo, job_id: u64, mut out: [u8]) -> i64 {
+    let step = take_timings_step(mut p, job_id, out.len())
+    write_timings_step(move step, mut out)
+}
+
+pub fn AsrPendingIo.prune_timings(mut p: AsrPendingIo, upto: u64) {
+    if p.timings_job_id != 0 && p.timings_job_id <= upto {
+        p.timings_job_id = 0
+        p.timings_tsv = .None
+    }
+}

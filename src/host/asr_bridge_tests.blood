@@ -1,9 +1,9 @@
-/// Unit and non-interactive smoke tests for the pure-Blood `hex_asr` bridge
-/// (`libs/hex_host/asr_bridge.blood`, `asr_engine.blood`, `asr_shim.c`).
+/// Unit and non-interactive smoke tests for the pure-Blood `hex.asr` bridge
+/// (`libs/hex/host/asr_bridge.blood`, `asr_engine.blood`, `asr_shim.c`).
 namespace hex
 
 test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
-    let p = hex_host.AsrPendingIo.new()
+    let p = hex.host.AsrPendingIo.new()
     assert !p.has_pending_result()
     provide { std.mem.Arena } {
         let meta: [u64] = std.slice.new<u64>(5, 0)
@@ -15,7 +15,7 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
         assert p.drain_result(10_000, mut meta, mut exact) == -1
 
         // Stash a timed result ("hello", 5 bytes) published at 1_000 ns.
-        p.stash_result(10, hex_host.ASR_RES_OFFLINE_FINAL, 55, 1_000, true, "hello")
+        p.stash_result(10, hex.host.ASR_RES_OFFLINE_FINAL, 55, 1_000, true, "hello")
         assert p.has_pending_result()
         assert p.blocks_timings(10)
         assert !p.blocks_timings(11)
@@ -29,7 +29,7 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
         meta[4] = 999
         assert p.drain_result(11_000, mut meta, mut small) == -2
         assert meta[0] == 10
-        assert meta[1] == hex_host.ASR_RES_OFFLINE_FINAL
+        assert meta[1] == hex.host.ASR_RES_OFFLINE_FINAL
         assert meta[2] == 55
         assert meta[3] == 5
         assert meta[4] == 999
@@ -37,7 +37,7 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
 
         // Retry with exact buffer succeeds and measures total time since original published_ns.
         assert p.drain_result(18_000, mut meta, mut exact) == 5
-        assert hex_host.slice_to_str(exact, 5) == "hello"
+        assert hex.host.slice_to_str(exact, 5) == "hello"
         assert meta[4] == 17
         assert !p.has_pending_result()
         assert !p.blocks_timings(10)
@@ -45,9 +45,9 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
 
         // Four-word meta callers keep working without writing a fifth word.
         let meta4: [u64] = std.slice.new<u64>(4, 0)
-        p.stash_result(11, hex_host.ASR_RES_STREAM_FINAL, 12, 1_000, false, "ok")
+        p.stash_result(11, hex.host.ASR_RES_STREAM_FINAL, 12, 1_000, false, "ok")
         assert p.drain_result(9_000, mut meta4, mut exact) == 2
-        assert hex_host.slice_to_str(exact, 2) == "ok"
+        assert hex.host.slice_to_str(exact, 2) == "ok"
 
         // Timings sidecar: wrong-id miss, -need retry, consume-once, and prune.
         let tsv = "K\t4\nW\t80\t240\thi\n"
@@ -59,7 +59,7 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
         assert p.drain_timings(10, mut tsmall) == -tlen
         assert p.has_timings_for(10)
         assert p.drain_timings(10, mut tbuf) == tlen
-        assert hex_host.slice_to_str(tbuf, tsv.len()) == tsv
+        assert hex.host.slice_to_str(tbuf, tsv.len()) == tsv
         assert p.drain_timings(10, mut tbuf) == 0
 
         // Prune clears timings <= upto and preserves newer jobs.
@@ -73,7 +73,7 @@ test "asr bridge: AsrPendingIo lossless -2 poll retry and -need timings retry" {
 }
 
 test "asr bridge: null and unknown handles fail closed across all AsrHost ops" {
-    provide { hex_host.AsrHost } {
+    provide { hex.host.AsrHost } {
         host_asr_init_logging(false)
         provide { std.mem.Arena } {
             let caps: [u64] = std.slice.new<u64>(4, 0)
@@ -81,40 +81,40 @@ test "asr bridge: null and unknown handles fail closed across all AsrHost ops" {
             let out: [u8] = std.slice.new<u8>(64, 0u8)
             let pcm: [f32] = std.slice.new<f32>(16, 0.0)
             for h in [0u64, 0xdead_beef_cafeu64] {
-                assert hex_host.AsrHost.is_ready(h) == hex_host.ASR_STATE_FAILED
-                assert hex_host.AsrHost.supports_streaming(h) == 0
-                assert hex_host.AsrHost.get_caps(h, mut caps) == 0
-                assert hex_host.AsrHost.set_language(h, "en") == 0
-                assert hex_host.AsrHost.set_vocabulary(h, "Hex\t1\n") == 0
-                assert hex_host.AsrHost.free_model(h) == 0
-                assert hex_host.AsrHost.run_offline(h, pcm, mut out) == -1
-                assert hex_host.AsrHost.stream_begin(h) == 0
-                assert hex_host.AsrHost.stream_feed(h, pcm, mut out) == -1
-                assert hex_host.AsrHost.stream_finalize(h, mut out) == -1
-                assert hex_host.AsrHost.stream_reset(h) == 0
-                assert hex_host.AsrHost.submit_offline(h, 1, pcm) == 0
-                assert hex_host.AsrHost.submit_offline_timed(h, 1, pcm) == 0
-                assert hex_host.AsrHost.submit_stream_begin(h, 1) == 0
-                assert hex_host.AsrHost.submit_stream_feed(h, 1, pcm) == 0
-                assert hex_host.AsrHost.submit_stream_finalize(h, 1) == 0
-                assert hex_host.AsrHost.cancel_stream(h, 1) == 0
-                assert hex_host.AsrHost.cancel(h, 1) == 0
-                assert hex_host.AsrHost.poll_result(h, mut meta, mut out) == -1
-                assert hex_host.AsrHost.take_timings(h, 1, mut out) == 0
+                assert hex.host.AsrHost.is_ready(h) == hex.host.ASR_STATE_FAILED
+                assert hex.host.AsrHost.supports_streaming(h) == 0
+                assert hex.host.AsrHost.get_caps(h, mut caps) == 0
+                assert hex.host.AsrHost.set_language(h, "en") == 0
+                assert hex.host.AsrHost.set_vocabulary(h, "Hex\t1\n") == 0
+                assert hex.host.AsrHost.free_model(h) == 0
+                assert hex.host.AsrHost.run_offline(h, pcm, mut out) == -1
+                assert hex.host.AsrHost.stream_begin(h) == 0
+                assert hex.host.AsrHost.stream_feed(h, pcm, mut out) == -1
+                assert hex.host.AsrHost.stream_finalize(h, mut out) == -1
+                assert hex.host.AsrHost.stream_reset(h) == 0
+                assert hex.host.AsrHost.submit_offline(h, 1, pcm) == 0
+                assert hex.host.AsrHost.submit_offline_timed(h, 1, pcm) == 0
+                assert hex.host.AsrHost.submit_stream_begin(h, 1) == 0
+                assert hex.host.AsrHost.submit_stream_feed(h, 1, pcm) == 0
+                assert hex.host.AsrHost.submit_stream_finalize(h, 1) == 0
+                assert hex.host.AsrHost.cancel_stream(h, 1) == 0
+                assert hex.host.AsrHost.cancel(h, 1) == 0
+                assert hex.host.AsrHost.poll_result(h, mut meta, mut out) == -1
+                assert hex.host.AsrHost.take_timings(h, 1, mut out) == 0
             }
         }
     }
 }
 
 test "asr bridge: invalid path, async load error, lossless -2 retry, retire, and idempotent shutdown" {
-    provide { hex_host.AsrHost } {
+    provide { hex.host.AsrHost } {
         defer { host_asr_shutdown() }
 
         // Empty and embedded-NUL paths fail immediately before spawning.
         assert host_asr_load("", false, 2) == 0
         assert host_asr_last_error() == "invalid model path"
         let nul_path: Vec<u8> = ['/', 'a', 0u8, 'b']
-        assert hex_host.AsrHost.load_model_async(nul_path.view_of(), 0, 2) == 0
+        assert hex.host.AsrHost.load_model_async(nul_path.view_of(), 0, 2) == 0
         assert host_asr_last_error() == "invalid model path"
 
         // Synchronous load of a nonexistent GGUF sets a descriptive last_error.
@@ -137,7 +137,7 @@ test "asr bridge: invalid path, async load error, lossless -2 retry, retire, and
             let got_retry = false
             for _i in 0..500 {
                 meta[4] = 777
-                let rc = hex_host.AsrHost.poll_result(h, mut meta, mut tiny)
+                let rc = hex.host.AsrHost.poll_result(h, mut meta, mut tiny)
                 if rc == -2 {
                     got_retry = true
                     break
@@ -147,25 +147,25 @@ test "asr bridge: invalid path, async load error, lossless -2 retry, retire, and
             }
             assert got_retry
             assert meta[0] == 0
-            assert meta[1] == hex_host.ASR_RES_MODEL_ERROR
+            assert meta[1] == hex.host.ASR_RES_MODEL_ERROR
             assert meta[3] > 2
             assert meta[4] == 777
 
             // Exact-sized retry dequeues the retained error text losslessly.
             let need = meta[3]
             let exact: [u8] = std.slice.new<u8>(need, 0u8)
-            let rc2 = hex_host.AsrHost.poll_result(h, mut meta, mut exact)
+            let rc2 = hex.host.AsrHost.poll_result(h, mut meta, mut exact)
             assert rc2 == need.to_i64()
-            let msg = hex_host.slice_to_str(exact, need)
+            let msg = hex.host.slice_to_str(exact, need)
             assert msg.starts_with("transcribe_model_load_file:")
             assert host_asr_last_error() == msg
-            assert hex_host.AsrHost.poll_result(h, mut meta, mut exact) == -1
+            assert hex.host.AsrHost.poll_result(h, mut meta, mut exact) == -1
 
             // Failed worker reports Failed, returns zeroed caps, and rejects new jobs.
             assert host_asr_ready_state(h) is .Failed
             assert !host_asr_supports_streaming(h)
             let short_caps: [u64] = std.slice.new<u64>(3, 0)
-            assert hex_host.AsrHost.get_caps(h, mut short_caps) == 0
+            assert hex.host.AsrHost.get_caps(h, mut short_caps) == 0
             let caps = host_asr_get_caps(h)
             assert !caps.supports_streaming
             let pcm: [f32] = std.slice.new<f32>(16, 0.0)
@@ -175,8 +175,8 @@ test "asr bridge: invalid path, async load error, lossless -2 retry, retire, and
         }
 
         // First free retires asynchronously; second free on the same handle is a safe no-op.
-        assert hex_host.AsrHost.free_model(h) == 1
-        assert hex_host.AsrHost.free_model(h) == 0
+        assert hex.host.AsrHost.free_model(h) == 1
+        assert hex.host.AsrHost.free_model(h) == 0
         assert host_asr_ready_state(h) is .Failed
 
         // Shutdown drains the retirer and is idempotent; reopening afterward also works.
@@ -191,7 +191,7 @@ test "asr bridge: invalid path, async load error, lossless -2 retry, retire, and
 }
 
 test "asr bridge: cancel(u64.MAX) and poll_result return while sync run is blocked" {
-    provide { std.sys.Threads.Live, std.sys.Clock.Live, hex_host.AsrShim } {
-        assert hex_host.asr_bridge_probe_sync_cancel_poll() == .Ok(())
+    provide { std.sys.Threads.Live, std.sys.Clock.Live, hex.host.AsrShim } {
+        assert hex.host.asr_bridge_probe_sync_cancel_poll() == .Ok(())
     }
 }

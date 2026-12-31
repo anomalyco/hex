@@ -1,0 +1,458 @@
+/// Safe, zero-copy, zero-allocation GGUF v2/v3 header, KV metadata, and tensor-table validator
+/// (`caps: []`, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on the entire parser!).
+///
+/// Designed to inspect untrusted/downloaded `.gguf` model headers in microseconds BEFORE handing
+/// them to C++ `ggml`/`transcribe.cpp`, preventing OOB reads, integer-overflow length bombs,
+/// deeply nested array DoS, bad alignment panics, and truncated-download crashes.
+///
+/// Reference: ggml `gguf.h` GGUF v2/v3 binary layout (little-endian).
+namespace hex.dsp
+
+priv const GGUF_MAGIC_LE: u32 = 0x4655_4747u32 // "GGUF"
+priv const GGUF_DEFAULT_ALIGN: u64 = 32
+priv const GGUF_MAX_TENSORS: u64 = 262_144
+priv const GGUF_MAX_KV: u64 = 262_144
+priv const GGUF_MAX_ARRAY_DEPTH: u32 = 4u32
+priv const GGUF_MAX_ARRAY_LEN: u64 = 16_777_216
+priv const GGUF_MAX_STR_LEN: u64 = 16_777_216
+priv const GGUF_MAX_DIMS: u32 = 4u32
+priv const GGUF_MAX_GGML_TYPE: u32 = 43u32
+
+// GGUF metadata value type tags (`enum gguf_type`).
+priv const GGUF_TYPE_UINT8: u32 = 0u32
+priv const GGUF_TYPE_INT8: u32 = 1u32
+priv const GGUF_TYPE_UINT16: u32 = 2u32
+priv const GGUF_TYPE_INT16: u32 = 3u32
+pub const GGUF_TYPE_UINT32: u32 = 4u32
+pub const GGUF_TYPE_INT32: u32 = 5u32
+pub const GGUF_TYPE_FLOAT32: u32 = 6u32
+priv const GGUF_TYPE_BOOL: u32 = 7u32
+pub const GGUF_TYPE_STRING: u32 = 8u32
+priv const GGUF_TYPE_ARRAY: u32 = 9u32
+priv const GGUF_TYPE_UINT64: u32 = 10u32
+priv const GGUF_TYPE_INT64: u32 = 11u32
+priv const GGUF_TYPE_FLOAT64: u32 = 12u32
+
+// Status codes returned in `GgufInfo.status` (also mirrored in `hex_dsp.h`).
+pub const GGUF_OK: i32 = 0i32
+pub const GGUF_ERR_BAD_MAGIC: i32 = -10i32
+pub const GGUF_ERR_BAD_VERSION: i32 = -11i32
+pub const GGUF_ERR_LIMIT: i32 = -12i32
+pub const GGUF_ERR_BAD_TYPE: i32 = -13i32
+pub const GGUF_ERR_BAD_ALIGN: i32 = -14i32
+pub const GGUF_ERR_BAD_TENSOR: i32 = -15i32
+pub const GGUF_ERR_TRUNCATED_FILE: i32 = -16i32
+/// Valid header so far, but caller supplied only a prefix buffer and the header continues past `buf.len`.
+pub const GGUF_NEED_MORE_BYTES: i32 = -17i32
+
+/// Zero-copy summary of a parsed GGUF header (`arch_*` and `name_*` index directly into the input buffer).
+@repr(C, nopad)
+@derive(abi.C, Eq, Show)
+pub struct GgufInfo {
+    pub status: i32
+    pub version: u32
+    pub file_type: u32
+    pub tensors_checked: u32
+    pub tensor_count: u64
+    pub kv_count: u64
+    pub kv_parsed: u64
+    pub alignment: u64
+    pub header_end: u64
+    pub data_offset: u64
+    pub arch_off: u64
+    pub arch_len: u64
+    pub name_off: u64
+    pub name_len: u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_empty_info(status: i32) -> GgufInfo {
+    GgufInfo {
+        status,
+        version: 0u32,
+        file_type: 0xffff_ffffu32,
+        tensors_checked: 0u32,
+        tensor_count: 0,
+        kv_count: 0,
+        kv_parsed: 0,
+        alignment: GGUF_DEFAULT_ALIGN,
+        header_end: 0,
+        data_offset: 0,
+        arch_off: 0,
+        arch_len: 0,
+        name_off: 0,
+        name_len: 0,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_u32_le(buf: [u8], off: u64) -> Option<u32> {
+    if off > buf.len() || buf.len() - off < 4 { return .None }
+    let b0 = buf[off].to_u32()
+    let b1 = buf[off + 1].to_u32()
+    let b2 = buf[off + 2].to_u32()
+    let b3 = buf[off + 3].to_u32()
+    .Some(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rd_u64_le(buf: [u8], off: u64) -> Option<u64> {
+    if off > buf.len() || buf.len() - off < 8 { return .None }
+    let lo = (buf[off].to_u64())
+        | (buf[off + 1].to_u64() << 8)
+        | (buf[off + 2].to_u64() << 16)
+        | (buf[off + 3].to_u64() << 24)
+    let hi = (buf[off + 4].to_u64())
+        | (buf[off + 5].to_u64() << 8)
+        | (buf[off + 6].to_u64() << 16)
+        | (buf[off + 7].to_u64() << 24)
+    .Some(lo | (hi << 32))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_scalar_size(ty: u32) -> u64 {
+    if ty == GGUF_TYPE_UINT8 || ty == GGUF_TYPE_INT8 || ty == GGUF_TYPE_BOOL {
+        1
+    } else if ty == GGUF_TYPE_UINT16 || ty == GGUF_TYPE_INT16 {
+        2
+    } else if ty == GGUF_TYPE_UINT32 || ty == GGUF_TYPE_INT32 || ty == GGUF_TYPE_FLOAT32 {
+        4
+    } else if ty == GGUF_TYPE_UINT64 || ty == GGUF_TYPE_INT64 || ty == GGUF_TYPE_FLOAT64 {
+        8
+    } else {
+        0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_is_pow2(v: u64) -> bool {
+    v > 0 && (v & (v - 1)) == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gguf_align_up(off: u64, align: u64) -> Option<u64> {
+    let rem = off & (align - 1)
+    if rem == 0 { return .Some(off) }
+    let add = align - rem
+    if off > 0xffff_ffff_ffff_ffff - add { return .None }
+    .Some(off + add)
+}
+
+/// Byte-exact ASCII key comparison without allocating.
+@budget(max_heap_allocs: 0)
+priv fn slice_eq_str(buf: [u8], off: u64, len: u64, target: str) -> bool {
+    if len != target.len() { return false }
+    if off > buf.len() || buf.len() - off < len { return false }
+    for i in 0..len {
+        if buf[off + i] != target.byte(i) { return false }
+    }
+    true
+}
+
+/// Reads a GGUF length-prefixed string header, returning `(status, data_off, data_len, next_off)`.
+@budget(max_heap_allocs: 0)
+priv fn gguf_read_str_span(buf: [u8], pos: u64, max_len: u64) -> (i32, u64, u64, u64) {
+    let .Some(slen) = rd_u64_le(buf, pos) else {
+        return (GGUF_NEED_MORE_BYTES, 0, 0, pos)
+    }
+    if slen > max_len {
+        return (GGUF_ERR_LIMIT, 0, 0, pos)
+    }
+    let data_off = pos + 8
+    if data_off > buf.len() || buf.len() - data_off < slen {
+        return (GGUF_NEED_MORE_BYTES, 0, 0, pos)
+    }
+    (GGUF_OK, data_off, slen, data_off + slen)
+}
+
+/// Skips one typed GGUF KV value with bounded recursion (`depth <= GGUF_MAX_ARRAY_DEPTH`).
+/// Uses O(1) multiplication for scalar arrays (so a 200k-entry float score array skips in 1 ns!).
+@budget(max_heap_allocs: 0)
+priv fn gguf_skip_value(buf: [u8], pos: u64, ty: u32, depth: u32) -> (i32, u64) {
+    let ssz = gguf_scalar_size(ty)
+    if ssz > 0 {
+        if pos > buf.len() || buf.len() - pos < ssz { return (GGUF_NEED_MORE_BYTES, pos) }
+        if ty == GGUF_TYPE_BOOL && buf[pos] > 1u8 { return (GGUF_ERR_BAD_TYPE, pos) }
+        return (GGUF_OK, pos + ssz)
+    }
+    if ty == GGUF_TYPE_STRING {
+        let (st, _do, _dl, next) = gguf_read_str_span(buf, pos, GGUF_MAX_STR_LEN)
+        return (st, next)
+    }
+    if ty == GGUF_TYPE_ARRAY {
+        if depth >= GGUF_MAX_ARRAY_DEPTH { return (GGUF_ERR_LIMIT, pos) }
+        let .Some(elem_ty) = rd_u32_le(buf, pos) else { return (GGUF_NEED_MORE_BYTES, pos) }
+        let .Some(count) = rd_u64_le(buf, pos + 4) else { return (GGUF_NEED_MORE_BYTES, pos) }
+        if count > GGUF_MAX_ARRAY_LEN { return (GGUF_ERR_LIMIT, pos) }
+        let cur = pos + 12
+        let esz = gguf_scalar_size(elem_ty)
+        if esz > 0 {
+            if elem_ty == GGUF_TYPE_BOOL {
+                if cur > buf.len() || buf.len() - cur < count { return (GGUF_NEED_MORE_BYTES, pos) }
+                for i in 0..count {
+                    if buf[cur + i] > 1u8 { return (GGUF_ERR_BAD_TYPE, cur + i) }
+                }
+                return (GGUF_OK, cur + count)
+            }
+            // Safe multiply: count <= 16_777_216 and esz <= 8 -> max 128 MiB (cannot overflow u64).
+            let total = count * esz
+            if cur > buf.len() || buf.len() - cur < total { return (GGUF_NEED_MORE_BYTES, pos) }
+            return (GGUF_OK, cur + total)
+        }
+        if elem_ty != GGUF_TYPE_STRING && elem_ty != GGUF_TYPE_ARRAY {
+            return (GGUF_ERR_BAD_TYPE, pos)
+        }
+        let c = cur
+        for _i in 0..count {
+            let (st, nxt) = gguf_skip_value(buf, c, elem_ty, depth + 1u32)
+            if st != GGUF_OK { return (st, pos) }
+            c = nxt
+        }
+        return (GGUF_OK, c)
+    }
+    (GGUF_ERR_BAD_TYPE, pos)
+}
+
+/// (elements per block, bytes per block) from ggml.h and ggml-common.h.
+/// Retired and unknown GGML types have no on-disk representation.
+@budget(max_heap_allocs: 0)
+priv fn ggml_block_layout(ty: u32) -> (u64, u64) {
+    match ty {
+        0 => (1, 4)       // F32
+        1 => (1, 2)       // F16
+        2 => (32, 18)     // Q4_0
+        3 => (32, 20)     // Q4_1
+        6 => (32, 22)     // Q5_0
+        7 => (32, 24)     // Q5_1
+        8 => (32, 34)     // Q8_0
+        9 => (32, 36)     // Q8_1
+        10 => (256, 84)   // Q2_K
+        11 => (256, 110)  // Q3_K
+        12 => (256, 144)  // Q4_K
+        13 => (256, 176)  // Q5_K
+        14 => (256, 210)  // Q6_K
+        15 => (256, 292)  // Q8_K
+        16 => (256, 66)   // IQ2_XXS
+        17 => (256, 74)   // IQ2_XS
+        18 => (256, 98)   // IQ3_XXS
+        19 => (256, 50)   // IQ1_S
+        20 => (32, 18)    // IQ4_NL
+        21 => (256, 110)  // IQ3_S
+        22 => (256, 82)   // IQ2_S
+        23 => (256, 136)  // IQ4_XS
+        24 => (1, 1)      // I8
+        25 => (1, 2)      // I16
+        26 => (1, 4)      // I32
+        27 => (1, 8)      // I64
+        28 => (1, 8)      // F64
+        29 => (256, 56)   // IQ1_M
+        30 => (1, 2)      // BF16
+        34 => (256, 54)   // TQ1_0
+        35 => (256, 66)   // TQ2_0
+        39 => (32, 17)    // MXFP4
+        40 => (64, 36)    // NVFP4
+        41 => (128, 18)   // Q1_0
+        42 => (64, 18)    // Q2_0
+        43 => (1, 1)      // F8_E4M3
+        _ => (0, 0)
+    }
+}
+
+/// Validates the 24-byte GGUF v2/v3 header prefix, returning `(status, version, n_tensors, n_kv)`.
+/// Populates `version` on `GGUF_ERR_BAD_VERSION` and both counts on `GGUF_ERR_LIMIT`.
+@budget(max_heap_allocs: 0)
+priv fn gguf_read_header(buf: [u8]) -> (i32, u32, u64, u64) {
+    let .Some(magic) = rd_u32_le(buf, 0) else { return (GGUF_NEED_MORE_BYTES, 0u32, 0, 0) }
+    if magic != GGUF_MAGIC_LE { return (GGUF_ERR_BAD_MAGIC, 0u32, 0, 0) }
+    let .Some(ver) = rd_u32_le(buf, 4) else { return (GGUF_NEED_MORE_BYTES, 0u32, 0, 0) }
+    if ver != 2u32 && ver != 3u32 { return (GGUF_ERR_BAD_VERSION, ver, 0, 0) }
+    let .Some(n_tensors) = rd_u64_le(buf, 8) else { return (GGUF_NEED_MORE_BYTES, 0u32, 0, 0) }
+    let .Some(n_kv) = rd_u64_le(buf, 16) else { return (GGUF_NEED_MORE_BYTES, 0u32, 0, 0) }
+    if n_tensors > GGUF_MAX_TENSORS || n_kv > GGUF_MAX_KV {
+        return (GGUF_ERR_LIMIT, ver, n_tensors, n_kv)
+    }
+    (GGUF_OK, ver, n_tensors, n_kv)
+}
+
+/// Scans one GGUF KV entry header at `pos`, returning `(status, key_off, key_len, val_ty, val_off)`.
+/// Leaves advancing past the value to the caller so matches can return without skipping.
+@budget(max_heap_allocs: 0)
+priv fn gguf_scan_kv(buf: [u8], pos: u64) -> (i32, u64, u64, u32, u64) {
+    let (kst, koff, klen, after_key) = gguf_read_str_span(buf, pos, 65_536)
+    if kst != GGUF_OK { return (kst, 0, 0, 0u32, pos) }
+    let .Some(vty) = rd_u32_le(buf, after_key) else {
+        return (GGUF_NEED_MORE_BYTES, 0, 0, 0u32, pos)
+    }
+    (GGUF_OK, koff, klen, vty, after_key + 4)
+}
+
+/// Validates a GGUF v2/v3 buffer (full file or leading header prefix) with zero heap allocations.
+/// Pass `file_size = 0` when inspecting an in-memory header without a known on-disk total size.
+/// Returns `GGUF_OK` (0) when header + full tensor table are verified, `GGUF_NEED_MORE_BYTES` (-17)
+/// when the prefix is valid so far (`version`, `tensor_count`, `kv_count`, and any already-read
+/// `arch`/`name` spans remain populated!), or a specific negative `GGUF_ERR_*` code on corruption.
+@budget(max_heap_allocs: 0)
+pub fn gguf_inspect(buf: [u8], file_size: u64) -> GgufInfo {
+    let (hst, ver, n_tensors, n_kv) = gguf_read_header(buf)
+    let info = gguf_empty_info(hst)
+    if hst == GGUF_ERR_BAD_VERSION {
+        info.version = ver
+        return info
+    }
+    if hst != GGUF_OK && hst != GGUF_ERR_LIMIT {
+        return info
+    }
+    info.version = ver
+    info.tensor_count = n_tensors
+    info.kv_count = n_kv
+    if hst != GGUF_OK {
+        return info
+    }
+
+    let pos: u64 = 24
+    for i in 0..n_kv {
+        let (kst, koff, klen, vty, vpos) = gguf_scan_kv(buf, pos)
+        if kst != GGUF_OK {
+            info.status = kst
+            info.kv_parsed = i
+            return info
+        }
+        if vty == GGUF_TYPE_STRING && slice_eq_str(buf, koff, klen, "general.architecture") {
+            let (sst, soff, slen, nxt) = gguf_read_str_span(buf, vpos, 256)
+            if sst != GGUF_OK {
+                info.status = sst
+                info.kv_parsed = i
+                return info
+            }
+            info.arch_off = soff
+            info.arch_len = slen
+            pos = nxt
+        } else if vty == GGUF_TYPE_STRING && slice_eq_str(buf, koff, klen, "general.name") {
+            let (sst, soff, slen, nxt) = gguf_read_str_span(buf, vpos, 1_024)
+            if sst != GGUF_OK {
+                info.status = sst
+                info.kv_parsed = i
+                return info
+            }
+            info.name_off = soff
+            info.name_len = slen
+            pos = nxt
+        } else if vty == GGUF_TYPE_UINT32 && slice_eq_str(buf, koff, klen, "general.alignment") {
+            let .Some(al) = rd_u32_le(buf, vpos) else {
+                info.status = GGUF_NEED_MORE_BYTES
+                info.kv_parsed = i
+                return info
+            }
+            let al64 = al.to_u64()
+            if !gguf_is_pow2(al64) || al64 > 65_536 {
+                info.status = GGUF_ERR_BAD_ALIGN
+                info.kv_parsed = i
+                return info
+            }
+            info.alignment = al64
+            pos = vpos + 4
+        } else if vty == GGUF_TYPE_UINT32 && slice_eq_str(buf, koff, klen, "general.file_type") {
+            let .Some(ft) = rd_u32_le(buf, vpos) else {
+                info.status = GGUF_NEED_MORE_BYTES
+                info.kv_parsed = i
+                return info
+            }
+            info.file_type = ft
+            pos = vpos + 4
+        } else {
+            let (vst, nxt) = gguf_skip_value(buf, vpos, vty, 0u32)
+            if vst != GGUF_OK {
+                info.status = vst
+                info.kv_parsed = i
+                return info
+            }
+            pos = nxt
+        }
+        info.kv_parsed = i + 1
+    }
+
+    // Validate every tensor descriptor in the tensor-info table.
+    let max_tensor_end: u64 = 0
+    for ti in 0..n_tensors {
+        let (nst, _noff, nlen, after_name) = gguf_read_str_span(buf, pos, 512)
+        if nst != GGUF_OK {
+            info.status = nst
+            return info
+        }
+        if nlen == 0 {
+            info.status = GGUF_ERR_BAD_TENSOR
+            return info
+        }
+        let .Some(ndims) = rd_u32_le(buf, after_name) else {
+            info.status = GGUF_NEED_MORE_BYTES
+            return info
+        }
+        if ndims == 0u32 || ndims > GGUF_MAX_DIMS {
+            info.status = GGUF_ERR_BAD_TENSOR
+            return info
+        }
+        let dpos = after_name + 4
+        let dims_bytes = ndims.to_u64() * 8
+        if dpos > buf.len() || buf.len() - dpos < dims_bytes + 12 {
+            info.status = GGUF_NEED_MORE_BYTES
+            return info
+        }
+        let row_elems: u64 = 0
+        let prod: u64 = 1
+        for d in 0..ndims.to_u64() {
+            let .Some(ne) = rd_u64_le(buf, dpos + d * 8) else {
+                info.status = GGUF_NEED_MORE_BYTES
+                return info
+            }
+            if ne == 0 || (prod > 0 && ne > 0x0000_ffff_ffff_ffff / prod) {
+                info.status = GGUF_ERR_BAD_TENSOR
+                return info
+            }
+            if d == 0 { row_elems = ne }
+            prod = prod * ne
+        }
+        let tpos = dpos + dims_bytes
+        let .Some(ggml_ty) = rd_u32_le(buf, tpos) else {
+            info.status = GGUF_NEED_MORE_BYTES
+            return info
+        }
+        let (block_elems, block_bytes) = ggml_block_layout(ggml_ty)
+        if ggml_ty > GGUF_MAX_GGML_TYPE || block_elems == 0 || row_elems % block_elems != 0 {
+            info.status = GGUF_ERR_BAD_TENSOR
+            return info
+        }
+        let .Some(toff) = rd_u64_le(buf, tpos + 4) else {
+            info.status = GGUF_NEED_MORE_BYTES
+            return info
+        }
+        if (toff & (info.alignment - 1)) != 0 {
+            info.status = GGUF_ERR_BAD_TENSOR
+            return info
+        }
+        // Each row contains whole blocks. Check both operations before forming the
+        // exclusive end; tensor descriptors need not be ordered by offset or size.
+        let blocks = prod / block_elems
+        if blocks > (0xffff_ffff_ffff_ffff - toff) / block_bytes {
+            info.status = GGUF_ERR_TRUNCATED_FILE
+            return info
+        }
+        let tensor_end = toff + blocks * block_bytes
+        if tensor_end > max_tensor_end { max_tensor_end = tensor_end }
+        pos = tpos + 12
+        info.tensors_checked = (ti + 1).to_u32()
+    }
+
+    info.header_end = pos
+    let .Some(data_off) = gguf_align_up(pos, info.alignment) else {
+        info.status = GGUF_ERR_LIMIT
+        return info
+    }
+    info.data_offset = data_off
+    if file_size > 0 {
+        if data_off > file_size || max_tensor_end > file_size - data_off {
+            info.status = GGUF_ERR_TRUNCATED_FILE
+            return info
+        }
+    }
+    info
+}

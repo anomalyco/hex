@@ -391,7 +391,7 @@ test "paste picker window: centering, pre-focus blur guard, and headless live op
     let (bx, by) = paste_picker_center_origin(bl, PP_W, PP_H)
     assert bx == -1070.0 && by == 211.0
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let rows = ppvt_sample_rows()
         let parent = ui.Window.headless(.Dark)
         let .Some(w) = ppw_open(rows.view_of(), 0, parent, .Dark, Palette.dark(), true) else { assert false }

@@ -59,8 +59,8 @@ pub fn OnbFlight.new(from_x: f32, from_y: f32, to_x: f32, to_y: f32, start: f32,
         size: onb_mix(16.0, 52.0, std.f32.pow(force, 1.2))
         land
         bend: side * onb_mix(0.1, 0.24, force) * pick(ix.to_f32(), 0.55, 1.0)
-        secs: min_f32(hex_dsp.f32_max(dist / pace, 0.18), 0.85) * 1.2
-        back: std.f32.pow(22.0 * onb_mix(1.6, 3.2, force) / (4.0 * hex_dsp.f32_max(dist, 60.0)), 0.3333)
+        secs: min_f32(hex.dsp.f32_max(dist / pace, 0.18), 0.85) * 1.2
+        back: std.f32.pow(22.0 * onb_mix(1.6, 3.2, force) / (4.0 * hex.dsp.f32_max(dist, 60.0)), 0.3333)
     }
 }
 
@@ -88,7 +88,7 @@ priv fn OnbFlight.heading(f: OnbFlight) -> (f32, f32) {
     let (x, y) = f.point(f.secs - FRAME_SECS)
     let dx = f.to_x - x
     let dy = f.to_y - y
-    let d = hex_dsp.f32_max(std.f32.hypot(dx, dy), 0.001)
+    let d = hex.dsp.f32_max(std.f32.hypot(dx, dy), 0.001)
     (dx / d, dy / d)
 }
 
@@ -100,7 +100,7 @@ priv fn OnbFlight.glow(f: OnbFlight) -> f32 { onb_mix(0.08, 0.9, f.force) }
 pub fn OnbFlight.pose(f: OnbFlight, now: f32) -> Option<OnbFlying> {
     let age = now - f.start
     if age < 0.0 || age > f.secs + ONB_HANDOFF { return .None }
-    let hot = hex_dsp.f32_max(f.glow(), 0.75)
+    let hot = hex.dsp.f32_max(f.glow(), 0.75)
     if age >= f.secs {
         return .Some(OnbFlying { x: f.to_x, y: f.to_y, vx: 0.0, vy: 0.0, size: f.land, tilt: 0.0, heat: hot, alpha: 1.0 - ui.clamp01((age - f.secs) / ONB_HANDOFF) })
     }
@@ -130,7 +130,7 @@ pub fn OnbFlight.landed(f: OnbFlight, now: f32, still: bool) -> Option<(f32, f32
     let since = now - if still { f.start } else { f.arrives() }
     if since < 0.0 { return .None }
     if still { return .Some((1.0, 0.0)) }
-    let left = ui.clamp01(1.0 - hex_dsp.f32_max(since - ONB_HANDOFF, 0.0) / onb_mix(0.24, 0.42, f.force))
+    let left = ui.clamp01(1.0 - hex.dsp.f32_max(since - ONB_HANDOFF, 0.0) / onb_mix(0.24, 0.42, f.force))
     .Some((ui.clamp01(since / ONB_HANDOFF), left * left))
 }
 
@@ -147,7 +147,7 @@ pub fn OnbFlight.hit(f: OnbFlight, now: f32) -> (f32, f32) { f.kick(now, if f.fo
 pub fn OnbFlight.flash(f: OnbFlight, now: f32) -> f32 {
     let t = now - f.arrives()
     if t < 0.0 { return 0.0 }
-    hex_dsp.f32_max((if f.force < 0.36 { 0.12 } else { onb_mix(0.22, 0.55, f.force) }) - t * 7.5, 0.0)
+    hex.dsp.f32_max((if f.force < 0.36 { 0.12 } else { onb_mix(0.22, 0.55, f.force) }) - t * 7.5, 0.0)
 }
 
 /// The travel, `t` seconds after it, of a blow in the word's direction.
@@ -234,7 +234,7 @@ priv fn onb_flying_word(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbP
     let speed = std.f32.hypot(f.vx, f.vy)
     if speed > 60.0 {
         // Copies along the last 7.5 ms of its way, close enough together to blur into one.
-        let taps = hex_dsp.f32_clamp(std.f32.ceil(speed * 0.0075 / 0.8), 4.0, 10.0)
+        let taps = hex.dsp.f32_clamp(std.f32.ceil(speed * 0.0075 / 0.8), 4.0, 10.0)
         for i in 0..taps.to_u64() {
             let back = (i.to_f32() + 0.5) / taps - 0.5
             let a = 1.0 - std.f32.exp(-1.17 * (1.0 - 1.7 * back * back) / taps)
@@ -297,7 +297,7 @@ priv fn onb_impact(mut fb: ui.engine.FrameBuffers, p: OnbPaint, f: OnbFlight, ix
         let vy = std.f32.sin(back + graze) * speed - pick(seed + 4.0, 20.0, 85.0)
         let x0 = f.to_x + pick(seed + 2.0, -2.5, 2.5)
         let y0 = f.to_y + pick(seed + 3.0, -2.5, 2.5)
-        let (ax, ay) = onb_thrown(x0, y0, vx, vy, hex_dsp.f32_max(t - 0.0076, 0.0), 4.6, 360.0)
+        let (ax, ay) = onb_thrown(x0, y0, vx, vy, hex.dsp.f32_max(t - 0.0076, 0.0), 4.6, 360.0)
         let (bx, by) = onb_thrown(x0, y0, vx, vy, t + 0.0076, 4.6, 360.0)
         let left = 1.0 - t / life
         let ink = onb_veil(page, c.ember_tone(pick(seed + 6.0, 0.45, 0.92) * left), left * 0.85)
@@ -400,7 +400,7 @@ pub fn OnbLight.plus(a: OnbLight, b: OnbLight) -> OnbLight { OnbLight { r: a.r +
 @budget(max_heap_allocs: 0)
 pub fn OnbLight.glare(l: OnbLight, k: f32, dark: bool) -> simd<f16, 4> {
     if dark { return onb_ink4(l.r * k, l.g * k, l.b * k, 0.03) }
-    let peak = hex_dsp.f32_max(l.r, hex_dsp.f32_max(l.g, l.b))
+    let peak = hex.dsp.f32_max(l.r, hex.dsp.f32_max(l.g, l.b))
     let a = ui.clamp01(peak * k * 1.6)
     if a <= 0.0001 { return onb_ink4(0.0, 0.0, 0.0, 0.0) }
     let paint = 0.85 * a / peak
@@ -415,7 +415,7 @@ priv fn OnbLight.ink(l: OnbLight, k: f32, dark: bool) -> simd<f16, 4> {
     let b = l.b * k
     // The host drops pixels without alpha, so light carries a little.
     if dark { return onb_ink4(r, g, b, 0.03) }
-    let peak = hex_dsp.f32_max(r, hex_dsp.f32_max(g, b))
+    let peak = hex.dsp.f32_max(r, hex.dsp.f32_max(g, b))
     if peak <= 0.00001 { return onb_ink4(0.0, 0.0, 0.0, 0.0) }
     let a = ui.clamp01(peak * 1.4)
     // Deeper than the light's own hue: pale gold is lost on a white page.
@@ -453,7 +453,7 @@ priv fn onb_streak(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x0: f32, y0: f32
     let core = k * min_f32(half * 2.4, 1.0)
     let head = light.ink(core, dark)
     let soft = light.ink(k * 0.32, dark)
-    let w = hex_dsp.f32_max(half, 0.4)
+    let w = hex.dsp.f32_max(half, 0.4)
     fb.quads.push(onb_light(p, x1, y1, halo, soft))
     let len = std.f32.hypot(x1 - x0, y1 - y0)
     if len < 1.0 {
@@ -484,7 +484,7 @@ priv fn onb_lit_by(s: f32, l: f32, fall: f32) -> f32 { onb_decode(min_f32(s * (1
 /// The flash of a burst at (`x`, `y`) falling on `on`: a dark surface brightens by its own color, a
 /// light one takes on some of the burst's hue.
 priv fn onb_flash(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, light: OnbLight, strength: f32, reach: f32, on: ui.Color) {
-    let peak = hex_dsp.f32_max(light.r, hex_dsp.f32_max(light.g, light.b))
+    let peak = hex.dsp.f32_max(light.r, hex.dsp.f32_max(light.g, light.b))
     if peak * strength <= 0.001 { return }
     // What the light does right under the burst, and at 0.8 of its reach where it is down to 0.192.
     let falls: [f32; 2] = [1.0, 0.1923]
@@ -512,8 +512,8 @@ priv fn onb_flash(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, l
         fb.quads.push(ui.engine.QuadInst { fill: onb_ink4(near[0], near[1], near[2], 0.02), ..inner })
         return
     }
-    let a = hex_dsp.f32_max(wide[0], hex_dsp.f32_max(wide[1], wide[2]))
-    let b = hex_dsp.f32_max(near[0], hex_dsp.f32_max(near[1], near[2]))
+    let a = hex.dsp.f32_max(wide[0], hex.dsp.f32_max(wide[1], wide[2]))
+    let b = hex.dsp.f32_max(near[0], hex.dsp.f32_max(near[1], near[2]))
     fb.quads.push(ui.engine.QuadInst { fill: onb_ink4(a - wide[0], a - wide[1], a - wide[2], a), ..outer })
     fb.quads.push(ui.engine.QuadInst { fill: onb_ink4(b - near[0], b - near[1], b - near[2], b), ..inner })
 }
@@ -547,7 +547,7 @@ priv fn onb_fireworks(mut fb: ui.engine.FrameBuffers, back: OnbPaint, lit: OnbPa
         let salt = n.to_f32() * 16.0
         if st < SHELL_RISE {
             let (hx, hy) = shell.climb(x, y, st, n)
-            let (tx, ty) = shell.climb(x, y, hex_dsp.f32_max(st - 0.14, 0.0), n)
+            let (tx, ty) = shell.climb(x, y, hex.dsp.f32_max(st - 0.14, 0.0), n)
             onb_streak(mut fb, p, tx, ty, hx, hy, gold, 1.1 * min_f32(bright, 1.0), 0.75 * half, 2.2, 0.0)
             onb_streak(mut fb, p, hx, hy, hx, hy, white, 1.4 * min_f32(bright, 1.0), 1.1 * half, 3.5, 1.0)
             for k in 0..14u64 {
@@ -577,7 +577,7 @@ priv fn onb_fireworks(mut fb: ui.engine.FrameBuffers, back: OnbPaint, lit: OnbPa
         // The first instants pack every spark into one point; hold their light back until they part.
         let spread = shell.speed * (1.0 - std.f32.exp(-2.3 * age)) / 2.3
         let parted = std.f32.pow(spread / (0.45 * shell.speed / 2.3), 6.0)
-        let packed = min_f32(hex_dsp.f32_max(parted, 0.002), 1.0)
+        let packed = min_f32(hex.dsp.f32_max(parted, 0.002), 1.0)
         for i in 0..shell.sparks {
             let s = i.to_f32()
             let life = (if shell.willow { 1.85 } else { 1.55 }) * (0.75 + 0.45 * onb_noise(s, salt + 1.0))
@@ -596,7 +596,7 @@ priv fn onb_fireworks(mut fb: ui.engine.FrameBuffers, back: OnbPaint, lit: OnbPa
             }
             if k < 0.01 { continue }
             let (hx, hy) = onb_thrown(bx, by, vx, vy, age, 2.3, 90.0)
-            let (tx, ty) = onb_thrown(bx, by, vx, vy, hex_dsp.f32_max(age - trail, 0.0), 2.3, 90.0)
+            let (tx, ty) = onb_thrown(bx, by, vx, vy, hex.dsp.f32_max(age - trail, 0.0), 2.3, 90.0)
             let tone = hue.mix(second, 0.35 * onb_noise(s, salt + 10.0)).mix(white, heat).mix(ember, onb_smooth((u - 0.55) / 0.45))
             onb_streak(mut fb, p, tx, ty, hx, hy, tone, 1.1 * k, half * (0.35 + 0.5 * std.f32.sqrt(1.0 - u)), halo + 0.5 * heat, if shell.willow { 0.0 } else { 0.5 })
         }

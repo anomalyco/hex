@@ -1,7 +1,7 @@
 /// Pure `pkg/ui` view for the Blood Shot Editor: matte/checkerboard canvas, live GPU-vector
 /// annotation overlay, 8-handle selection & crop overlays, inline `ui.TextField`, floating
 /// toolbar plates, bottom status/zoom/toast pills, and style/more/marks/frame popups.
-/// Zero `hex_host` references; all chrome uses semantic `Palette` tokens only.
+/// Zero `hex.host` references; all chrome uses semantic `Palette` tokens only.
 namespace hex
 
 priv struct SeAnchors {
@@ -16,7 +16,7 @@ priv fn se_draw_live_mark(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, m: Sh
     if m.pts.is_empty() { return }
     let s = m.style
     let sf = scale * lay.fit
-    let lw = hex_dsp.f32_max(s.size.to_f32() * sf, 1.0)
+    let lw = hex.dsp.f32_max(s.size.to_f32() * sf, 1.0)
     let col = se_swatch_color(s.color, 1.0)
     match m.tool {
         .Select | .Crop | .Redact => ()
@@ -58,24 +58,24 @@ priv fn se_draw_live_mark(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, m: Sh
         }
         .Highlight => {
             let vr = se_shot_rect_to_view(lay, se_mark_bounds(m, scale))
-            let op = hex_dsp.f32_clamp(s.opacity.to_f32() / 100.0, 0.0, 1.0)
+            let op = hex.dsp.f32_clamp(s.opacity.to_f32() / 100.0, 0.0, 1.0)
             let rad = min_f32(4.0 * sf, min_f32(vr.w, vr.h) * 0.25)
             se_quad(mut fb, vr, clip, rad, 0.0, se_swatch_color(s.color, op), ui.Color.clear())
         }
         .Spotlight => {
             let vr = se_shot_rect_to_view(lay, se_mark_bounds(m, scale))
-            let a = hex_dsp.f32_clamp(dim.to_f32() / 100.0, 0.0, 0.95)
+            let a = hex.dsp.f32_clamp(dim.to_f32() / 100.0, 0.0, 0.95)
             se_draw_dim_outside(mut fb, lay.image, vr, clip, se_swatch_color(0x000000, a))
         }
         .Step => {
             let p = se_shot_to_view(lay, m.pts[0])
-            let r = hex_dsp.f32_max(se_step_radius(s, sf), 6.0)
+            let r = hex.dsp.f32_max(se_step_radius(s, sf), 6.0)
             let br = ui.Rect.new(p.x - r, p.y - r, r * 2.0, r * 2.0)
-            let ring_w = hex_dsp.f32_max(1.8 * sf, 1.25)
+            let ring_w = hex.dsp.f32_max(1.8 * sf, 1.25)
             let ring = se_swatch_color(if s.color == 0xffffff { 0x171717 } else { 0xffffff }, 0.95)
             se_quad_shadow(mut fb, br, clip, r, ring_w, col, ring, 6.0, 2.0, 0.36)
             let num = if m.step_num > 0 { m.step_num } else { 1u32 }
-            let fsz = hex_dsp.f32_max(r * (if num >= 10 { 0.88 } else { 1.06 }), 7.0)
+            let fsz = hex.dsp.f32_max(r * (if num >= 10 { 0.88 } else { 1.06 }), 7.0)
             let ink = se_swatch_color(se_contrast_ink(s.color), 1.0)
             let tr = ui.Rect.new(br.x, p.y - fsz * 0.62, br.w, fsz * 1.24)
             push_text(mut fb, mut tb, tr, clip, "${num}", fsz, ui.FACE_BOLD, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, ink)
@@ -83,7 +83,7 @@ priv fn se_draw_live_mark(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, m: Sh
         .Text => {
             if m.text.is_empty() { return }
             let p = se_shot_to_view(lay, m.pts[0])
-            let fsz = hex_dsp.f32_max(s.size.to_f32() * sf, 7.0)
+            let fsz = hex.dsp.f32_max(s.size.to_f32() * sf, 7.0)
             let lh = fsz * 1.25
             let tw = se_text_est_w(m.text, fsz, s.text)
             let (px, py, rad) = se_text_pad(fsz, s.text)
@@ -95,7 +95,7 @@ priv fn se_draw_live_mark(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, m: Sh
                 let tr = ui.Rect.new(br.x + 2.0, p.y, br.w - 4.0, lh)
                 push_text(mut fb, mut tb, tr, clip, m.text, fsz, face, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, ci)
             } else if s.text is .Outlined {
-                let d = hex_dsp.f32_max(1.0, fsz * 0.065)
+                let d = hex.dsp.f32_max(1.0, fsz * 0.065)
                 let tr = ui.Rect.new(p.x, p.y, tw + 24.0, lh)
                 for off in [(-d, 0.0f32), (d, 0.0f32), (0.0f32, -d), (0.0f32, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
                     push_text(mut fb, mut tb, ui.Rect.new(tr.x + off.0, tr.y + off.1, tr.w, tr.h), clip, m.text, fsz, face, TEXT_ALIGN_LEFT, ci)
@@ -183,7 +183,7 @@ priv fn se_draw_crop_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
     let lbl = "${cw} × ${ch}"
     let bw = approx_text_w(lbl, 11.0) + 20.0
     let bh: f32 = 22.0
-    let bx = hex_dsp.f32_clamp(cr.x + (cr.w - bw) * 0.5, SE_PAD, st.win_w - bw - SE_PAD)
+    let bx = hex.dsp.f32_clamp(cr.x + (cr.w - bw) * 0.5, SE_PAD, st.win_w - bw - SE_PAD)
     let by = if cr.y + cr.h + 10.0 + bh < lay.zoom_r.y - 4.0 { cr.y + cr.h + 10.0 }
         else if cr.y - 10.0 - bh > lay.tools_r.y + lay.tools_r.h + 4.0 { cr.y - 10.0 - bh }
         else { cr.y + cr.h - bh - 10.0 }
@@ -232,7 +232,7 @@ priv fn se_draw_color_picker_btn(mut fb: ui.engine.FrameBuffers, mut st: ShotEdi
 priv fn se_draw_width_picker_btn(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: ShotEditorState, r: ui.Rect, clip: ui.Rect, sz: u16, enabled: bool, pal: Palette) {
     se_draw_picker_bg(mut fb, mut st, r, clip, .Width, enabled, pal)
     let ink = if enabled { pal.label_primary } else { color_with_alpha(pal.label_tertiary, 0.4) }
-    let bh = hex_dsp.f32_clamp(sz.to_f32() * 0.55, 1.5, 10.0)
+    let bh = hex.dsp.f32_clamp(sz.to_f32() * 0.55, 1.5, 10.0)
     se_quad(mut fb, ui.Rect.new(r.x + 8.0, r.y + (r.h - bh) * 0.5, 18.0, bh), clip, bh * 0.5, 0.0, ink, ui.Color.clear())
     push_text(mut fb, mut tb, ui.Rect.new(r.x + 29.0, r.y + 5.0, 36.0, 18.0), clip, "${sz}px", 11.5, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, ink)
 }
@@ -241,7 +241,7 @@ priv fn se_draw_slider(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, 
     let f = ui.clamp01(frac)
     let ty = r.y + r.h * 0.5 - 2.0
     let k = SE_SLIDER_KNOB
-    let usable = hex_dsp.f32_max(r.w - k, 1.0)
+    let usable = hex.dsp.f32_max(r.w - k, 1.0)
     se_quad(mut fb, ui.Rect.new(r.x + k * 0.5, ty, usable, 4.0), clip, 2.0, 0.0, pal.control_well, ui.Color.clear())
     se_quad(mut fb, ui.Rect.new(r.x + k * 0.5, ty, usable * f, 4.0), clip, 2.0, 0.0, pal.accent, ui.Color.clear())
     let kx = r.x + usable * f
@@ -430,7 +430,7 @@ priv fn se_draw_bottom_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut 
     let by = zr.y + 3.0
     let bh = SE_BOTTOM_H - 6.0
     se_draw_icon_btn(mut fb, mut st, ui.Rect.new(zr.x + 4.0, by, 24.0, bh), full, .Minus, .ZoomOut, false, true, false, pal)
-    let pct = std.f32.round(lay.fit * hex_dsp.f32_max(st.shot_scale, 1.0) * 100.0).to_u64()
+    let pct = std.f32.round(lay.fit * hex.dsp.f32_max(st.shot_scale, 1.0) * 100.0).to_u64()
     let pr = ui.Rect.new(zr.x + 29.0, by, 52.0, bh)
     if st.hover_hit is .Zoom100 { se_quad(mut fb, pr, full, bh * 0.5, 0.0, pal.button_hover, ui.Color.clear()) }
     push_text(mut fb, mut tb, ui.Rect.new(pr.x, pr.y + 3.0, pr.w, 18.0), full, "${pct}%", 11.0, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER | ui.engine.RUN_TRIM_CAP, pal.label_primary)
@@ -452,8 +452,8 @@ priv fn se_draw_bottom_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut 
 }
 
 priv fn se_popup_rect(anchor: ui.Rect, w: f32, h: f32, win_w: f32, win_h: f32, bar_bot: f32) -> ui.Rect {
-    let x = hex_dsp.f32_clamp(anchor.x - SE_PLATE_IN, 8.0, hex_dsp.f32_max(win_w - w - 8.0, 8.0))
-    let y = hex_dsp.f32_clamp(bar_bot + 7.0, 8.0, hex_dsp.f32_max(win_h - h - 8.0, 8.0))
+    let x = hex.dsp.f32_clamp(anchor.x - SE_PLATE_IN, 8.0, hex.dsp.f32_max(win_w - w - 8.0, 8.0))
+    let y = hex.dsp.f32_clamp(bar_bot + 7.0, 8.0, hex.dsp.f32_max(win_h - h - 8.0, 8.0))
     ui.Rect.new(std.f32.round(x), std.f32.round(y), w, min_f32(h, win_h - 16.0))
 }
 
@@ -531,7 +531,7 @@ priv fn se_draw_popup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: S
                     let rr = ui.Rect.new(pr.x + pad, pr.y + pad + i.to_f32() * rh, pr.w - pad * 2.0, rh)
                     let hit = ShotHit.Choice { idx: i }
                     if st.hover_hit == hit { se_quad(mut fb, rr, pr, 8.0, 0.0, pal.row_hover, ui.Color.clear()) }
-                    let bh = hex_dsp.f32_clamp(wv.to_f32() * 0.65, 1.2, 14.0)
+                    let bh = hex.dsp.f32_clamp(wv.to_f32() * 0.65, 1.2, 14.0)
                     se_quad(mut fb, ui.Rect.new(rr.x + 10.0, rr.y + (rh - bh) * 0.5, 48.0, bh), pr, bh * 0.5, 0.0, pal.label_primary, ui.Color.clear())
                     push_text(mut fb, mut tb, ui.Rect.new(rr.x + 68.0, rr.y + 5.0, 56.0, 18.0), pr, "${wv} px", 12.0, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT | ui.engine.RUN_TRIM_CAP, pal.label_primary)
                     if wv == s.size { se_draw_icon(mut fb, ui.Rect.new(rr.x + rr.w - 22.0, rr.y + 8.0, 12.0, 12.0), pr, .Check, 11.5, pal.accent_ink) }
@@ -545,8 +545,8 @@ priv fn se_draw_popup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: S
                 se_popup_shell(mut fb, mut st, pr, full, pal)
                 let sc = ui.Rect.new(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, pr.h - pad * 2.0)
                 st.popup_scroll_r = sc
-                st.popup_max_scroll = hex_dsp.f32_max(total_h - sc.h, 0.0)
-                st.popup_scroll = hex_dsp.f32_clamp(st.popup_scroll, 0.0, st.popup_max_scroll)
+                st.popup_max_scroll = hex.dsp.f32_max(total_h - sc.h, 0.0)
+                st.popup_scroll = hex.dsp.f32_clamp(st.popup_scroll, 0.0, st.popup_max_scroll)
                 for i in 0..12u64 {
                     let fv = SE_FONT_SIZES[i]
                     let rr = ui.Rect.new(sc.x, sc.y + i.to_f32() * rh - st.popup_scroll, sc.w, rh)
@@ -659,8 +659,8 @@ priv fn se_draw_popup(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: S
             }
             let sc = ui.Rect.new(pr.x + pad, pr.y + pad, pr.w - pad * 2.0, pr.h - pad * 2.0)
             st.popup_scroll_r = sc
-            st.popup_max_scroll = hex_dsp.f32_max(total_h - sc.h, 0.0)
-            st.popup_scroll = hex_dsp.f32_clamp(st.popup_scroll, 0.0, st.popup_max_scroll)
+            st.popup_max_scroll = hex.dsp.f32_max(total_h - sc.h, 0.0)
+            st.popup_scroll = hex.dsp.f32_clamp(st.popup_scroll, 0.0, st.popup_max_scroll)
             for k in 0..n {
                 let i = n - 1 - k
                 let rr = ui.Rect.new(sc.x, sc.y + k.to_f32() * rh - st.popup_scroll, sc.w, rh)
@@ -762,7 +762,7 @@ priv fn se_build_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, mut st: 
         let mk_tf = se_fb_mark(fb)
         let fr = se_inline_field_rect(st, lay)
         se_quad_shadow(mut fb, fr, full, 8.0, 1.5, pal.field_bg, pal.accent, 14.0, 4.0, 0.35)
-        let vp = ui.Rect.new(fr.x + 8.0, fr.y + 4.0, hex_dsp.f32_max(fr.w - 16.0, 12.0), hex_dsp.f32_max(fr.h - 8.0, 12.0))
+        let vp = ui.Rect.new(fr.x + 8.0, fr.y + 4.0, hex.dsp.f32_max(fr.w - 16.0, 12.0), hex.dsp.f32_max(fr.h - 8.0, 12.0))
         let focus = if st.caret_on { ui.FieldFocus.Visible } else { ui.FieldFocus.BlinkingOff }
         st.text_field.paint(mut fb, mut tb, vp, "Type label…", field_ink(pal), focus)
         se_stamp_band(mut fb, mk_tf, 210u32)

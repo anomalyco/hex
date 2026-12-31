@@ -1,6 +1,6 @@
 /// One-way "Meetings from iPhone" watched sync folder (`meetings_sync_dir`),
 /// setting validation, and the Meetings settings "Transcripts & apps" card.
-/// Zero `hex_host` imports; operates purely over `std.sys.Fs`.
+/// Zero `hex.host` imports; operates purely over `std.sys.Fs`.
 namespace hex
 
 priv const MEETING_SYNC_INTERVAL_NS: u64 = 30_000_000_000
@@ -467,7 +467,7 @@ priv fn draw_meetings_settings_card2(
     let has_sync = st.meetings.settings.sync_dir.len() > 0
     let btns = meeting_sync_row_buttons(t2, has_sync)
     let sub = if has_sync { path_basename(st.meetings.settings.sync_dir) } else { "Import finished meetings from a shared folder" }
-    let tw = hex_dsp.f32_max(btns.left_x - t2.x - DS_ROW_PX * 2.0, 40.0)
+    let tw = hex.dsp.f32_max(btns.left_x - t2.x - DS_ROW_PX * 2.0, 40.0)
     draw_row_text(mut fb, mut tb, t2, tw, clip, "Meetings from iPhone", sub, pal)
     if btns.clear is .Some(cr) {
         draw_push_button(mut fb, mut tb, cr, clip, "", "Clear", ButtonTone.OnCard, st.pointer.on(cr), pal)

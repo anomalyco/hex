@@ -5,7 +5,7 @@ priv fn acli_default_root(db_path: str) -> str {
     capture_default_dir(path_dirname(db_path), .Annotation)
 }
 
-priv fn cmd_annotate_cli(args: [str], db_path: str) -> u8 needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn cmd_annotate_cli(args: [str], db_path: str) -> u8 needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     let sub = if args.len() > 0 { args[0] } else { "list" }
     let root = acli_default_root(db_path)
     let i: u64 = 1

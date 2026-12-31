@@ -193,7 +193,7 @@ test "capture settings: init_live_capture seeds Recording HUD runtime from persi
 }
 
 test "rec hud: mode, camera, camera frame, and tile visibility toggles persist" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rh-persist-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

@@ -99,7 +99,7 @@ priv fn refresh_history_state(mut st: HistoryUiState, mut db: bsqlite.Database, 
     }
 }
 
-priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_dir: str) -> Option<str> needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_dir: str) -> Option<str> needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     try {
         let _ = history_prune_before_audio(mut db, r.cutoff_ms(host_epoch_ms()), recordings_dir)?
         .None
@@ -112,7 +112,7 @@ priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_
     }
 }
 
-priv fn companion_model_state(models: WarmModelPool) -> AsrReadyState needs { hex_host.AsrHost } {
+priv fn companion_model_state(models: WarmModelPool) -> AsrReadyState needs { hex.host.AsrHost } {
     if models.active_handle == 0 && models.is_warming() {
         AsrReadyState.Loading
     } else {
@@ -120,7 +120,7 @@ priv fn companion_model_state(models: WarmModelPool) -> AsrReadyState needs { he
     }
 }
 
-priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, models: WarmModelPool, now_ns: u64) -> SettingsSnap needs { hex_host.AsrHost } {
+priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, models: WarmModelPool, now_ns: u64) -> SettingsSnap needs { hex.host.AsrHost } {
     SettingsSnap {
         scope: hs.scope_style,
         hotkey: ls.binding,
@@ -179,7 +179,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, models: WarmModelPool
 }
 
 /// Re-reads privacy grants (1.5 s while missing, 15 s once all are granted); returns `true` on change.
-priv fn refresh_perms(mut ls: LiveSettings, now_ns: u64) -> bool needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost } {
+priv fn refresh_perms(mut ls: LiveSettings, now_ns: u64) -> bool needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost } {
     let gap: u64 = if ls.perms.mic_ok && ls.perms.ax_ok && ls.perms.input_ok { 15_000_000_000 } else { 1_500_000_000 }
     if ls.perms_checked_ns != 0 && now_ns < ls.perms_checked_ns + gap { return false }
     ls.perms_checked_ns = now_ns
@@ -190,7 +190,7 @@ priv fn refresh_perms(mut ls: LiveSettings, now_ns: u64) -> bool needs { hex_hos
 }
 
 /// Refreshes global and Captures privacy grants on the idle poll cadence.
-priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost } {
+priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost } {
     let prev_ts = app.settings.perms_checked_ns
     let changed = refresh_perms(mut app.settings, now_ns)
     if app.settings.perms_checked_ns != prev_ts && (app.history.tab is .Captures) {
@@ -228,7 +228,7 @@ priv fn sync_companion_mic_state(mut st: HistoryUiState, audio: AudioPipeline) {
 }
 
 /// Rescans local models and CoreAudio inputs for the inline pickers.
-priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, mut audio: AudioPipeline, pool: WarmModelPool, mut db: bsqlite.Database) needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn refresh_devices(mut hist_st: HistoryUiState, ls: LiveSettings, mut audio: AudioPipeline, pool: WarmModelPool, mut db: bsqlite.Database) needs { hex.host.AudioHost, std.sys.Fs } {
     hist_st.models = discover_models_in(ls.model_path, live_hex_models_dir(ls), ls.blood_hex_home)
     sync_installed_model_deletable(mut hist_st, ls, pool)
     hist_st.mics = host_audio_list_inputs()
@@ -308,7 +308,7 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
         }
         if n == 0 { return }
         let vh = list_viewport_h(st)
-        let first_f = std.f32.floor(hex_dsp.f32_max(st.scroll_y, 0.0) / DS_TALL_ROW_H)
+        let first_f = std.f32.floor(hex.dsp.f32_max(st.scroll_y, 0.0) / DS_TALL_ROW_H)
         let first = first_f.to_u64()
         let vis = std.f32.ceil(vh / DS_TALL_ROW_H).to_u64() + 3u64
         let last = first + vis
@@ -322,7 +322,7 @@ priv fn sync_companion_text_metrics(mut st: HistoryUiState, handle: u64, snap: S
     }
 }
 
-priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Database) needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Database) needs { hex.host.StatusHost, std.sys.Fs } {
     st.blood_theme = load_text_setting(mut db, "theme") == .Some("blood")
     st.theme_mode = ThemeMode.from_slug(load_text_setting(mut db, "appearance") ?? "dark") ?? ThemeMode.Dark
     st.system_dark = host_system_is_dark()
@@ -377,7 +377,7 @@ priv fn companion_display_scale(sh: ui.Window) -> f32 needs { ui.WindowHost } {
 
 /// Refreshes companion monitor DPI scale, OS reduced-motion preference (for smooth wheel
 /// scrolling), and `app.history.opaque_sidebar` from the live Windows backdrop state.
-priv fn sync_companion_opaque_sidebar(mut app: LiveRuntime) needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn sync_companion_opaque_sidebar(mut app: LiveRuntime) needs { ui.WindowHost, hex.host.StatusHost } {
     let scale = if app.history_open { companion_display_scale(app.companion) } else { 0.0 }
     if std.f32.is_finite(scale) && scale > 0.0 { app.history.wheel.scale = scale }
     app.history.wheel.reduce_motion = host_system_reduce_motion()
@@ -390,7 +390,7 @@ priv fn sync_companion_opaque_sidebar(mut app: LiveRuntime) needs { ui.WindowHos
     }
 }
 
-priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Fs, std.sys.Stdio } {
+priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsqlite.Database) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Fs, std.sys.Stdio } {
     let _ = set_tab(mut app.history, tab)
     let win_title = app.settings.app_name.clone()
     app.history.app_name = win_title.clone()

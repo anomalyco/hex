@@ -57,7 +57,7 @@ priv struct HistoryDecode {
 }
 
 priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: u64, now_ns: u64) -> bool
-    needs { hex_host.AsrHost, std.sys.Fs }
+    needs { hex.host.AsrHost, std.sys.Fs }
 {
     let _ = labs_ensure_model_loaded(mut app, now_ns)
     let asr = app.models.active_handle
@@ -75,7 +75,7 @@ priv fn queue_history_decode(mut app: LiveRuntime, row_id: i64, path: str, ctl: 
 }
 
 priv fn finish_history_decode(mut app: LiveRuntime, job: HistoryDecode, ok: bool, text: str, ms: i64, mut db: bsqlite.Database)
-    needs { hex_net.Ctl, std.sys.Fs, std.sys.Stdio }
+    needs { hex.net.Ctl, std.sys.Fs, std.sys.Stdio }
 {
     app.retranscribe = .None
     let saved = false
@@ -140,7 +140,7 @@ priv fn format_hex_import_note(res: HexLiveImportResult) -> str {
 }
 
 priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     match import_live_from_hex_dir(mut app, live_hex_data_dir(app.settings), mut db) {
         .Err(.Read(e)) => {
@@ -163,7 +163,7 @@ priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
     }
 }
 
-priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let active = app.machine.is_active()
     let tick = app.hud.haptics_enabled
     if app.history.tab is .AppIcon && !app.history.icons_loaded { load_icon_shelf(mut app.history, mut app.companion) }
@@ -548,7 +548,7 @@ priv fn pending_draft_runtime_language(models: WarmModelPool, draft_lang: str) -
 }
 
 /// Pushes the resolved runtime language hint to the streaming draft worker when it changed.
-priv fn sync_draft_worker_language(mut models: WarmModelPool, draft_lang: str) needs { hex_host.AsrHost } {
+priv fn sync_draft_worker_language(mut models: WarmModelPool, draft_lang: str) needs { hex.host.AsrHost } {
     if pending_draft_runtime_language(models, draft_lang) is .Some(want) {
         if host_asr_set_language(models.draft_handle, want) {
             models.draft_lang = want
@@ -557,7 +557,7 @@ priv fn sync_draft_worker_language(mut models: WarmModelPool, draft_lang: str) n
 }
 
 /// Use a separate Parakeet handle only when the final model can't stream drafts.
-priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex.host.AsrHost, std.sys.Fs } {
     // All callers, including model-ready callbacks, must preserve the stream of an active take.
     if app.machine.is_active() {
         app.hud.preview_sync_pending = true

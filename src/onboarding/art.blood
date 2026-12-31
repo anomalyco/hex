@@ -11,7 +11,7 @@ pub struct OnbArt {
 
 /// Loads the art into `sh` unless it already holds it. Missing files leave the system face and a
 /// drawn initial in their place.
-pub fn OnbArt.load(mut a: OnbArt, mut sh: ui.Window) needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost } {
+pub fn OnbArt.load(mut a: OnbArt, mut sh: ui.Window) needs { ui.WindowHost, hex.host.PasteHost, hex.host.StatusHost } {
     if a.window == sh.host_handle() { return }
     a.window = sh.host_handle()
     a.fonts = false

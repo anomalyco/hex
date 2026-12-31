@@ -1,0 +1,219 @@
+/// Unit and seeded simulation tests for `hex.dsp` `TokenVocab`, GPT-2 byte-level BPE,
+/// text normalization, and continuation joining.
+namespace hex.dsp
+
+priv fn push_ascii(mut b: Vec<u8>, s: str) {
+    for i in 0..s.len() { b.push(s.byte(i)) }
+}
+
+priv fn bytes_eq_str(buf: [u8], len: u64, lit: str) -> bool {
+    if len != lit.len() || len > buf.len() { return false }
+    for i in 0..len { if buf[i] != lit.byte(i) { return false } }
+    true
+}
+
+priv fn push_sp_word(mut data: Vec<u8>, mut lens: Vec<u32>, word: str) {
+    data.push(0xE2u8)
+    data.push(0x96u8)
+    data.push(0x81u8)
+    push_ascii(mut data, word)
+    lens.push((3 + word.len()).to_u32())
+}
+
+priv fn push_piece(mut data: Vec<u8>, mut lens: Vec<u32>, piece: str) {
+    push_ascii(mut data, piece)
+    lens.push(piece.len().to_u32())
+}
+
+test "TokenVocab decodes SentencePiece words, <0xNN> UTF-8 emoji & skips specials" {
+    let data: Vec<u8> = []
+    let lens: Vec<u32> = []
+    push_piece(mut data, mut lens, "<unk>")         // 0 special
+    push_sp_word(mut data, mut lens, "Hello")       // 1 ▁Hello
+    push_piece(mut data, mut lens, ",")             // 2 ,
+    push_sp_word(mut data, mut lens, "world")       // 3 ▁world
+    push_piece(mut data, mut lens, "<|endoftext|>") // 4 special
+    push_sp_word(mut data, mut lens, "")            // 5 ▁
+    push_piece(mut data, mut lens, "<0xF0>")        // 6 🔥 byte 0
+    push_piece(mut data, mut lens, "<0x9F>")        // 7 🔥 byte 1
+    push_piece(mut data, mut lens, "<0x94>")        // 8 🔥 byte 2
+    push_piece(mut data, mut lens, "<0xA5>")        // 9 🔥 byte 3
+
+    let .Some(vocab) = TokenVocab.from_flat(data.view_of(), lens.view_of()) else {
+        assert false
+        return
+    }
+    assert vocab.len() == 10
+    let toks: Vec<u32> = [0u32, 1u32, 2u32, 3u32, 4u32, 999u32, 5u32, 6u32, 7u32, 8u32, 9u32]
+    let ok = provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(64, 0u8)
+        let n = vocab.decode(toks.view_of(), false, mut out)
+        // "Hello, world " (13 bytes) + 🔥 (4 bytes) = 17 bytes
+        let h_ok = bytes_eq_str(out, 13, "Hello, world ")
+            && n == 17
+            && out[13] == 0xF0u8 && out[14] == 0x9Fu8 && out[15] == 0x94u8 && out[16] == 0xA5u8
+        // Mid-emoji truncation (cap=15) rewinds cleanly to 13 bytes so UTF-8 stays valid!
+        let small: [u8] = std.slice.new<u8>(15, 0u8)
+        let ns = vocab.decode(toks.view_of(), false, mut small)
+        // preserve_leading_space = true keeps leading ' ' for streaming chunks
+        let chunk: Vec<u32> = [3u32]
+        let nc = vocab.decode(chunk.view_of(), true, mut out)
+        h_ok && ns == 13 && bytes_eq_str(out, nc, " world")
+    }
+    assert ok
+    // Mismatched length sum rejected cleanly.
+    let bad_lens: Vec<u32> = [1u32, 2u32]
+    assert TokenVocab.from_flat(data.view_of(), bad_lens.view_of()) is .None
+}
+
+test "text pipeline: normalize_ws, flatten, utf8 truncate, continuation & word-bound replace" {
+    let ok = provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(128, 0u8)
+        let raw = std.bytes.of_str("  hello   \t world  \n  line   two  ")
+        let n1 = text_normalize_ws(raw.view_of(), mut out)
+        let c1 = bytes_eq_str(out, n1, "hello world\nline two")
+
+        let n2 = text_flatten_line(raw.view_of(), mut out)
+        let c2 = bytes_eq_str(out, n2, "hello world line two")
+
+        // Truncate inside 2-byte UTF-8 'é' (0xC3 0xA9): "café latte" -> cap 7 => "caf…" (6 bytes)
+        let cafe: Vec<u8> = ['c', 'a', 'f', 0xC3u8, 0xA9u8, ' ', 'l', 'a', 't', 't', 'e']
+        let n3 = text_truncate_ellipsis(cafe.view_of(), 7, mut out)
+        let c3 = n3 == 6 && out[0] == 'c' && out[1] == 'a' && out[2] == 'f'
+            && out[3] == 0xE2u8 && out[4] == 0x80u8 && out[5] == 0xA6u8
+
+        // Continuation: sentence end before closing quote capitalizes next word
+        let p1 = std.bytes.of_str("She said \"hello.\"")
+        let x1 = std.bytes.of_str("then left")
+        let j1 = text_continuation_join(p1.view_of(), x1.view_of(), mut out)
+        let c4 = j1 == 10 && bytes_eq_str(out, 10, " Then left")
+
+        // Continuation: comma lowercases ordinary word, preserves "I" and "API"
+        let p2 = std.bytes.of_str("Wait,")
+        let x2 = std.bytes.of_str("Please")
+        let j2 = text_continuation_join(p2.view_of(), x2.view_of(), mut out)
+        let c5 = j2 == 7 && bytes_eq_str(out, 7, " please")
+
+        let x3 = std.bytes.of_str("API works")
+        let j3 = text_continuation_join(p2.view_of(), x3.view_of(), mut out)
+        let c6 = j3 == 10 && bytes_eq_str(out, 10, " API works")
+
+        let x4 = std.bytes.of_str("I agree")
+        let j4 = text_continuation_join(p2.view_of(), x4.view_of(), mut out)
+        let c7 = j4 == 8 && bytes_eq_str(out, 8, " I agree")
+
+        // Whole-word replace: "caf" must NOT match inside "café"
+        let find = std.bytes.of_str("caf")
+        let repl = std.bytes.of_str("BAR")
+        let r1 = text_replace_literal(cafe.view_of(), find.view_of(), repl.view_of(), true, mut out)
+        let c8 = r1 == 11 && out[0] == 'c' && out[3] == 0xC3u8
+
+        let sent = std.bytes.of_str("open code and OpenCode")
+        let f2 = std.bytes.of_str("open code")
+        let rp2 = std.bytes.of_str("OpenCode")
+        let r2 = text_replace_literal(sent.view_of(), f2.view_of(), rp2.view_of(), true, mut out)
+        let c9 = r2 == 21 && bytes_eq_str(out, 21, "OpenCode and OpenCode")
+
+        c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && c9
+    }
+    assert ok
+}
+
+test "sim: text pipeline & TokenVocab decode preserve UTF-8 tails under arbitrary caps" (seed: u64) {
+    let st = lcg_next(seed ^ 0x517c_c1b7_2722_0a95)
+    let data: Vec<u8> = []
+    let lens: Vec<u32> = []
+    push_sp_word(mut data, mut lens, "hi")
+    push_sp_word(mut data, mut lens, "caf")
+    data.push(0xC3u8)
+    data.push(0xA9u8)
+    lens[1] = 8u32 // ▁café
+    push_piece(mut data, mut lens, "<|pad|>")
+    push_piece(mut data, mut lens, "<0xF0>")
+    push_piece(mut data, mut lens, "<0x9F>")
+    push_piece(mut data, mut lens, "<0x98>")
+    push_piece(mut data, mut lens, "<0x80>")
+    let .Some(vocab) = TokenVocab.from_flat(data.view_of(), lens.view_of()) else {
+        assert false
+        return
+    }
+
+    let n_tok = 1 + ((st >> 48) % 24)
+    let toks: Vec<u32> = Vec.with_capacity(n_tok)
+    for _ in 0..n_tok {
+        st = lcg_next(st)
+        let pick = (st >> 40) & 7
+        if pick == 3 {
+            toks.push(3u32)
+            toks.push(4u32)
+            toks.push(5u32)
+            toks.push(6u32)
+        } else {
+            toks.push((pick % 3).to_u32())
+        }
+    }
+    let cap = (st >> 32) % 40
+    let ok = provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(cap, 0u8)
+        let nw = vocab.decode(toks.view_of(), (seed & 1) == 1, mut out)
+        let trunc: [u8] = std.slice.new<u8>(cap + 4, 0u8)
+        let lim = seed % 19
+        let nt = if nw <= cap { text_truncate_ellipsis(out[0..nw], lim, mut trunc) } else { 0 }
+        let norm: [u8] = std.slice.new<u8>(cap, 0u8)
+        let nn = if nw <= cap { text_normalize_ws(out[0..nw], mut norm) } else { 0 }
+        nw <= cap && nt <= lim && nt <= cap + 4 && nn <= cap
+    }
+    assert ok
+}
+
+test "GPT-2 byte-level BPE roundtrips all 256 bytes and decodes Ġ/Ċ/emoji tokens" {
+    for b in 0..256u64 {
+        let cp = gpt2_byte_to_codepoint(b.to_u8())
+        assert gpt2_codepoint_to_byte(cp) == b.to_i32()
+    }
+    assert gpt2_codepoint_to_byte(0x120u32) == 0x20i32 // 'Ġ' -> ' '
+    assert gpt2_codepoint_to_byte(0x10Au32) == 0x0Ai32 // 'Ċ' -> '\n'
+    assert gpt2_codepoint_to_byte(0x2000u32) == -1i32
+
+    // Pieces: "Hello", "Ġworld" (C4 A0 + world), "Ċ" (C4 8A), "Ġ" + UTF-8 'é' (C3 A9 via U+00C3 U+00A9)
+    let data: Vec<u8> = []
+    let lens: Vec<u32> = []
+    push_piece(mut data, mut lens, "Hello")
+    data.push(0xC4u8)
+    data.push(0xA0u8)
+    push_ascii(mut data, "world")
+    lens.push(7u32)
+    data.push(0xC4u8)
+    data.push(0x8Au8)
+    lens.push(2u32)
+    // Raw byte 0xC3 maps to U+00C3 (UTF-8 C3 83), 0xA9 maps to U+00A9 (UTF-8 C2 A9)
+    data.push(0xC3u8)
+    data.push(0x83u8)
+    data.push(0xC2u8)
+    data.push(0xA9u8)
+    lens.push(4u32)
+    let .Some(v) = TokenVocab.from_flat(data.view_of(), lens.view_of()) else {
+        assert false
+        return
+    }
+    let toks: Vec<u32> = [0u32, 1u32, 2u32, 3u32]
+    let ok = provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(64, 0u8)
+        let n = v.decode_gpt2(toks.view_of(), mut out)
+        n == 14 && bytes_eq_str(out, 12, "Hello world\n") && out[12] == 0xC3u8 && out[13] == 0xA9u8
+    }
+    assert ok
+}
+
+test "text_continuation_join handles trailing and newline-only prev" {
+    let next = std.bytes.of_str("hello")
+    let out_b: [u8; 32] = [0u8; 32]
+    let p1 = std.bytes.of_str("first line\n")
+    assert text_continuation_join(p1.view_of(), next.view_of(), mut out_b) == 5 && out_b[0] == 'H'
+    let p2 = std.bytes.of_str("\n")
+    assert text_continuation_join(p2.view_of(), next.view_of(), mut out_b) == 5 && out_b[0] == 'H'
+    let p3 = std.bytes.of_str("  \r\n  ")
+    assert text_continuation_join(p3.view_of(), next.view_of(), mut out_b) == 5 && out_b[0] == 'H'
+    let p4 = std.bytes.of_str("   ")
+    assert text_continuation_join(p4.view_of(), next.view_of(), mut out_b) == 5 && out_b[0] == 'h'
+}

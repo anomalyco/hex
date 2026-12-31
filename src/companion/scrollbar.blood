@@ -1,5 +1,5 @@
 /// Shared interactive, draggable scrollbars, soft scroll-edge fades, Meetings sticky day headers,
-/// and History vocabulary-suggestion scoping for the companion panes. Zero hex_host imports.
+/// and History vocabulary-suggestion scoping for the companion panes. Zero hex.host imports.
 namespace hex
 
 priv const SCROLLBAR_HIT_W: f32 = 12.0
@@ -41,9 +41,9 @@ priv fn scrollbar_geom(track: ui.Rect, vp_h: f32, content_h: f32, scroll_y: f32)
     }
     let max_scroll = content_h - vp_h
     let min_h = min_f32(SCROLLBAR_MIN_THUMB, track.h)
-    let thumb_h = hex_dsp.f32_clamp(track.h * (vp_h / content_h), min_h, track.h)
-    let travel = hex_dsp.f32_max(track.h - thumb_h, 0.0)
-    let frac = hex_dsp.f32_clamp(scroll_y / max_scroll, 0.0, 1.0)
+    let thumb_h = hex.dsp.f32_clamp(track.h * (vp_h / content_h), min_h, track.h)
+    let travel = hex.dsp.f32_max(track.h - thumb_h, 0.0)
+    let frac = hex.dsp.f32_clamp(scroll_y / max_scroll, 0.0, 1.0)
     let thumb = ui.Rect.new(track.x, track.y + travel * frac, track.w, thumb_h)
     .Some(ScrollbarGeom { track, thumb, max_scroll })
 }
@@ -52,7 +52,7 @@ priv fn scrollbar_geom(track: ui.Rect, vp_h: f32, content_h: f32, scroll_y: f32)
 priv fn scrollbar_scroll_for_y(g: ScrollbarGeom, pointer_y: f32, grab_offset: f32) -> f32 {
     let travel = g.track.h - g.thumb.h
     if travel <= 0.5 { return 0.0 }
-    let frac = hex_dsp.f32_clamp((pointer_y - grab_offset - g.track.y) / travel, 0.0, 1.0)
+    let frac = hex.dsp.f32_clamp((pointer_y - grab_offset - g.track.y) / travel, 0.0, 1.0)
     frac * g.max_scroll
 }
 
@@ -62,12 +62,12 @@ priv fn scrollbar_scroll_for_y(g: ScrollbarGeom, pointer_y: f32, grab_offset: f3
 priv fn scrollbar_gutter_track(left: f32, right: f32, vp_y: f32, vp_h: f32) -> ui.Rect {
     let gap = right - left
     let avail = gap - SCROLLBAR_EDGE_CLEAR * 2.0
-    let w = hex_dsp.f32_clamp(avail, 0.0, SCROLLBAR_HIT_W)
+    let w = hex.dsp.f32_clamp(avail, 0.0, SCROLLBAR_HIT_W)
     if w < 6.0 { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
     let raw_x = if gap > DS_PAGE_PAD { left + 4.0 } else { left + (gap - w) * 0.5 }
     let x = min_f32(raw_x, right - SCROLLBAR_EDGE_CLEAR - w)
     let ty = vp_y + SCROLLBAR_INSET_Y
-    let th = hex_dsp.f32_max(vp_h - SCROLLBAR_INSET_Y * 2.0, 0.0)
+    let th = hex.dsp.f32_max(vp_h - SCROLLBAR_INSET_Y * 2.0, 0.0)
     ui.Rect.new(x, ty, w, th)
 }
 
@@ -118,7 +118,7 @@ priv fn scrollbar_track_for(st: HistoryUiState, target: ScrollDragTarget) -> Opt
                 if tx < sheet.x + SCROLLBAR_EDGE_CLEAR {
                     ui.Rect.new(0.0, 0.0, 0.0, 0.0)
                 } else {
-                    ui.Rect.new(tx, card_y + SCROLLBAR_INSET_Y, tw, hex_dsp.f32_max(card_h - SCROLLBAR_INSET_Y * 2.0, 0.0))
+                    ui.Rect.new(tx, card_y + SCROLLBAR_INSET_Y, tw, hex.dsp.f32_max(card_h - SCROLLBAR_INSET_Y * 2.0, 0.0))
                 }
             }
             if tr.w <= 0.0 { .None } else { .Some(tr) }
@@ -129,7 +129,7 @@ priv fn scrollbar_track_for(st: HistoryUiState, target: ScrollDragTarget) -> Opt
             }
             let dr = hist_detail_rect(st)
             if dr.w < 120.0 || dr.h < 80.0 { return .None }
-            let bc = rect_intersect(ui.Rect.new(dr.x, dr.y + HD_HEADER_H, dr.w, hex_dsp.f32_max(dr.h - HD_HEADER_H, 0.0)), page_clip(st.width, st.height))
+            let bc = rect_intersect(ui.Rect.new(dr.x, dr.y + HD_HEADER_H, dr.w, hex.dsp.f32_max(dr.h - HD_HEADER_H, 0.0)), page_clip(st.width, st.height))
             let sheet = page_body_rect(st.width, st.height)
             let tr = scrollbar_gutter_track(dr.x + dr.w, sheet.x + sheet.w, bc.y, bc.h)
             if tr.w <= 0.0 { .None } else { .Some(tr) }
@@ -143,13 +143,13 @@ priv fn scrollbar_geom_for(st: HistoryUiState, target: ScrollDragTarget) -> Opti
         ScrollDragTarget.None => .None
         ScrollDragTarget.MeetingsList => scrollbar_geom(track, meeting_list_viewport_h(st), meeting_list_content_h(st), st.meetings.list_scroll_y)
         ScrollDragTarget.MeetingsDetail => {
-            let vp_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+            let vp_h = hex.dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
             scrollbar_geom(track, vp_h, meeting_detail_content_height(st), st.meetings.detail_scroll_y)
         }
         ScrollDragTarget.HistoryList => scrollbar_geom(track, list_viewport_h(st), st.entries.len().to_f32() * DS_TALL_ROW_H, st.scroll_y)
         ScrollDragTarget.HistoryDetail => {
             let dr = hist_detail_rect(st)
-            let vp_h = hex_dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
+            let vp_h = hex.dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
             scrollbar_geom(track, vp_h, hd_content_height(st, st.entries[st.selected_idx], dr.w), st.detail_scroll_y)
         }
     }
@@ -297,14 +297,14 @@ priv fn draw_meetings_sticky_day(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>
     if pin_idx < 0 { return }
     let idx = pin_idx.to_u64()
     if idx >= st.meetings.items.len() { return }
-    let pin_h = hex_dsp.f32_max(0.0, MEETING_STICKY_H + push_y)
+    let pin_h = hex.dsp.f32_max(0.0, MEETING_STICKY_H + push_y)
     if pin_h <= 0.0 { return }
     let strip_y = vp.y + push_y
     let pclip = ui.Rect.new(vp.x - 2.0, vp.y, vp.w + 4.0, pin_h + 1.0)
     fill_rect(mut fb, ui.Rect.new(vp.x - 2.0, vp.y, vp.w + 4.0, pin_h), pclip, 0.0, pal.page_bg)
     let it = st.meetings.items[idx]
     let day_s = meeting_day_heading_offset(it.manifest.created_at_ms, now_u, it.tz_offset_secs, st.meetings.now_tz_offset_secs)
-    let lbl_w = hex_dsp.f32_max(vp.w - MEETING_ROW_PX * 2.0, 40.0)
+    let lbl_w = hex.dsp.f32_max(vp.w - MEETING_ROW_PX * 2.0, 40.0)
     push_text(mut fb, mut tb, ui.Rect.new(vp.x + MEETING_ROW_PX, strip_y + 4.0, lbl_w, 16.0), pclip, day_s, DS_FONT_CAPTION, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
     draw_hairline(mut fb, vp.x, vp.y + pin_h, vp.w, pclip, pal.split_divider)
 }

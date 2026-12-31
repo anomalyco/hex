@@ -1,9 +1,9 @@
 /// Live capture coordinator for screenshots, Vision OCR, screen recording,
 /// interactive selection picker, and the floating Quick Access thumbnail stack.
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
-priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex_host.StatusHost } {
+priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs { hex.host.StatusHost } {
     app.capture.last_error = msg.clone()
     app.capture.error_log_pending = true
     app.history.status_note = msg.clone()
@@ -16,12 +16,12 @@ priv fn cap_report_error(mut app: LiveRuntime, msg: str, show_toast: bool) needs
     }
 }
 
-priv fn cap_rec_error_msg(fallback: str) -> str needs { hex_host.StatusHost } {
+priv fn cap_rec_error_msg(fallback: str) -> str needs { hex.host.StatusHost } {
     let err = host_screen_rec_last_error()
     if err.len() > 0 { err } else { fallback }
 }
 
-priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn close_live_capture(mut rt: LiveCaptureRuntime) needs { ui.WindowHost, hex.host.StatusHost } {
     host_picker_close()
     host_rec_hud_close()
     if !rt.rec_hud_cam_on {
@@ -62,14 +62,14 @@ priv fn capture_root_dir(rt: LiveCaptureRuntime) -> str {
     capture_strip_trailing_slashes(if f.len() > 0 { f } else { rt.base_dir })
 }
 
-priv fn cap_hide_countdown_pill_with(mut rt: LiveCaptureRuntime, mut picker: CapturePicker) needs { hex_host.StatusHost } {
+priv fn cap_hide_countdown_pill_with(mut rt: LiveCaptureRuntime, mut picker: CapturePicker) needs { hex.host.StatusHost } {
     if rt.countdown_shown_sec == 0 { return }
     rt.countdown_shown_sec = 0
     if picker.in_memory { picker.pill_hides += 1 }
     else { host_annot_capsule_set_result(HostAnnotResult { kind: 0u64 }) }
 }
 
-priv fn cap_sync_countdown_pill_with(mut app: LiveRuntime, now_ms: u64, mut picker: CapturePicker) needs { hex_host.StatusHost } {
+priv fn cap_sync_countdown_pill_with(mut app: LiveRuntime, now_ms: u64, mut picker: CapturePicker) needs { hex.host.StatusHost } {
     if app.quit_requested || !(app.annot.phase is .Idle) {
         cap_hide_countdown_pill_with(mut app.capture, mut picker)
         return
@@ -91,7 +91,7 @@ priv fn cap_sync_countdown_pill_with(mut app: LiveRuntime, now_ms: u64, mut pick
     else { host_annot_capsule_set_result(HostAnnotResult { kind: 1u64, title }) }
 }
 
-priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, hide_toolbar: bool, mut picker: CapturePicker) -> bool needs { hex_host.StatusHost } {
+priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, hide_toolbar: bool, mut picker: CapturePicker) -> bool needs { hex.host.StatusHost } {
     let freeze = capture_should_freeze_picker(rt.settings, mode)
     let ok = if picker.in_memory {
         if picker.open_ok {
@@ -117,13 +117,13 @@ priv fn cap_open_picker_with(mut rt: LiveCaptureRuntime, mode: CaptureMode, hide
     ok
 }
 
-priv fn cap_close_still_picker_with(mut rt: LiveCaptureRuntime, mut picker: CapturePicker) needs { hex_host.StatusHost } {
+priv fn cap_close_still_picker_with(mut rt: LiveCaptureRuntime, mut picker: CapturePicker) needs { hex.host.StatusHost } {
     if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
     rt.still_picking = false
 }
 
 priv fn cap_ensure_capture_ready(mut app: LiveRuntime, picker: CapturePicker) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     if !picker.in_memory && !host_overlays_supported() {
         cap_report_error(mut app, "Interactive screen capture is not yet supported on Linux.", false)
@@ -143,20 +143,20 @@ priv fn cap_ensure_capture_ready(mut app: LiveRuntime, picker: CapturePicker) ->
 /// Starts an interactive capture with the toolbar (or stops an active screen recording when `mode` is `.Record`).
 /// Prompts for Screen Recording permission strictly on this explicit user action.
 priv fn trigger_live_capture(mut app: LiveRuntime, mode: CaptureMode) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     let picker = CapturePicker {}
     trigger_live_capture_with(mut app, mode, mut picker)
 }
 
 priv fn trigger_live_capture_with(mut app: LiveRuntime, mode: CaptureMode, mut picker: CapturePicker) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     trigger_live_capture_launch_with(mut app, mode, .Toolbar, mut picker)
 }
 
 priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode, launch: CaptureLaunch, mut picker: CapturePicker) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     if !app.capture.settings.enabled { return false }
     let annot_busy = !(app.annot.phase is .Idle)
@@ -206,7 +206,7 @@ priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode
 }
 
 priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.None {
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
@@ -257,7 +257,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
 
 /// Arms a live post-selection countdown when `timer_seconds > 0`, otherwise captures immediately.
 priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.None {
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
@@ -279,7 +279,7 @@ priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now
 }
 
 priv fn step_live_capture_countdown_with(mut app: LiveRuntime, now_ms: u64, mut picker: CapturePicker) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let .Some(_) = capture_step_countdown(mut app.capture.phase, now_ms) else {
         cap_sync_countdown_pill_with(mut app, now_ms, mut picker)
@@ -293,7 +293,7 @@ priv fn step_live_capture_countdown_with(mut app: LiveRuntime, now_ms: u64, mut 
     cap_shoot_still_with(mut app, shot, now_ms, mut picker)
 }
 
-priv fn pause_live_screen_recording(mut app: LiveRuntime, paused: bool) -> bool needs { hex_host.StatusHost } {
+priv fn pause_live_screen_recording(mut app: LiveRuntime, paused: bool) -> bool needs { hex.host.StatusHost } {
     let valid = if paused { app.capture.phase is .Recording } else { app.capture.phase is .Paused }
     if !valid { return false }
     if !host_screen_rec_pause(paused) { return false }
@@ -303,7 +303,7 @@ priv fn pause_live_screen_recording(mut app: LiveRuntime, paused: bool) -> bool 
     true
 }
 
-priv fn stop_live_screen_recording(mut app: LiveRuntime, cancel: bool) -> bool needs { hex_host.StatusHost } {
+priv fn stop_live_screen_recording(mut app: LiveRuntime, cancel: bool) -> bool needs { hex.host.StatusHost } {
     if !cap_phase_rec_active(app.capture.phase) {
         return false
     }
@@ -321,12 +321,12 @@ priv fn stop_live_screen_recording(mut app: LiveRuntime, cancel: bool) -> bool n
     true
 }
 
-priv fn cancel_live_capture(mut app: LiveRuntime) -> bool needs { hex_host.StatusHost } {
+priv fn cancel_live_capture(mut app: LiveRuntime) -> bool needs { hex.host.StatusHost } {
     let picker = CapturePicker {}
     cancel_live_capture_with(mut app, mut picker)
 }
 
-priv fn cancel_live_capture_with(mut app: LiveRuntime, mut picker: CapturePicker) -> bool needs { hex_host.StatusHost } {
+priv fn cancel_live_capture_with(mut app: LiveRuntime, mut picker: CapturePicker) -> bool needs { hex.host.StatusHost } {
     if app.capture.still_picking {
         cap_close_still_picker_with(mut app.capture, mut picker)
         return true
@@ -359,7 +359,7 @@ priv fn cap_apply_picker_result_with(
     polled: (u64, u64, u64, f64, f64, f64, f64, u64, u64),
     now_ms: u64,
     mut picker: CapturePicker,
-) -> bool needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs } {
+) -> bool needs { hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
     let (st, m_code, tid, x, y, w, h, flags, timer_word) = polled
     let rec_busy = cap_phase_rec_active(app.capture.phase)
     if st == 2 || st == 3 {
@@ -427,7 +427,7 @@ priv fn cap_apply_picker_result_with(
 
 /// Polls countdowns, picker selections, active screen recording completion, and Quick Access thumbnail actions.
 priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     app.capture.last_now_ms = now_ms
     if now_ms > 0 { app.capture.tz_offset_secs = host_local_tz_offset_secs(now_ms) }
@@ -483,7 +483,7 @@ priv fn step_live_capture(mut app: LiveRuntime, now_ms: u64)
 
 /// Moves a trashed recording's sibling `.hex-layers.json` and `.hex-camera.mp4` sidecars
 /// to the OS Trash when present and passing the same resolved-parent regular-file guard.
-priv fn capture_trash_recording_sidecars(root: str, base_dir: str, video_path: str) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn capture_trash_recording_sidecars(root: str, base_dir: str, video_path: str) needs { std.sys.Fs, hex.host.PasteHost } {
     if video_path.is_empty() { return }
     let layers = "${video_path}.hex-layers.json"
     if capture_can_trash_path(root, base_dir, layers) {
@@ -495,7 +495,7 @@ priv fn capture_trash_recording_sidecars(root: str, base_dir: str, video_path: s
     }
 }
 
-priv fn cap_trash_thumb_path(mut app: LiveRuntime, path: str) -> bool needs { std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+priv fn cap_trash_thumb_path(mut app: LiveRuntime, path: str) -> bool needs { std.sys.Fs, hex.host.PasteHost, hex.host.StatusHost } {
     let root = capture_root_dir(app.capture)
     let allowed = capture_can_trash_path(root, app.capture.base_dir, path) || capture_can_trash_annotation(root, app.capture.base_dir, path)
     if allowed && host_trash_path(path) {
@@ -514,11 +514,11 @@ priv fn cap_trash_thumb_path(mut app: LiveRuntime, path: str) -> bool needs { st
     false
 }
 
-priv fn refresh_captures_ui(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn refresh_captures_ui(mut app: LiveRuntime) needs { std.sys.Fs, hex.host.PasteHost } {
     refresh_captures_ui_at(mut app, app.capture.last_now_ms)
 }
 
-priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sys.Fs, hex.host.PasteHost } {
     if now_ms > 0 { app.capture.last_now_ms = now_ms }
     app.history.captures.screen_rec_missing = !host_screen_cap_auth()
     let prev_path: str = if app.history.captures.selected_idx < app.history.captures.rows.len() {
@@ -560,7 +560,7 @@ priv fn refresh_captures_ui_at(mut app: LiveRuntime, now_ms: u64) needs { std.sy
 }
 
 priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, now_ms: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.AsrHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.AsrHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if !(act is CapturesUiAction.TrashRow) {
         app.history.captures.confirm_trash_path = ""
@@ -679,7 +679,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
     }
 }
 
-priv fn format_live_capture_status(rt: LiveCaptureRuntime) -> str needs { hex_host.StatusHost } {
+priv fn format_live_capture_status(rt: LiveCaptureRuntime) -> str needs { hex.host.StatusHost } {
     let phase_s = capture_phase_slug(rt.phase)
     let elapsed = capture_format_elapsed(host_screen_rec_elapsed_ms())
     "phase=${phase_s} elapsed=${elapsed} format=${rt.settings.format.slug()} codec=${rt.settings.record_codec.slug()} err=${rt.last_error}\n"
@@ -691,7 +691,7 @@ priv fn format_live_capture_list(rt: LiveCaptureRuntime) -> str needs { std.sys.
 
 /// Plays a recording in the native Recording Editor (AVPlayer on macOS), falling back to opening
 /// it with the OS default player (matching Quick Access `Play`). `pkg/ui` has no embedded video surface.
-priv fn captures_play_row(mut app: LiveRuntime, index: u64) needs { hex_host.StatusHost, hex_host.PasteHost } {
+priv fn captures_play_row(mut app: LiveRuntime, index: u64) needs { hex.host.StatusHost, hex.host.PasteHost } {
     if index >= app.history.captures.rows.len() { return }
     let row = app.history.captures.rows[index]
     if captures_is_pending_path(app.history.captures, row.path) { return }
@@ -710,7 +710,7 @@ priv fn captures_play_row(mut app: LiveRuntime, index: u64) needs { hex_host.Sta
 
 /// Handles the 2-step `Clear private copies` setting actions. Returns `true` when haptic should fire.
 priv fn capture_apply_clear_private_action(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64) -> bool
-    needs { ui.WindowHost, std.sys.Fs, hex_host.PasteHost }
+    needs { ui.WindowHost, std.sys.Fs, hex.host.PasteHost }
 {
     match act {
         CaptureSettingAction.PromptClearPrivate => {

@@ -1,0 +1,444 @@
+/// Pure-Blood Linux verified HTTPS model downloader (replaces `libs/hex/host/linux/net_linux.c`).
+///
+/// Coordinates with regular Hex's shared models directory via `std.sys.Fs.lock` (`flock`), fetches
+/// through `curl` over `std.sys.Process` (keeping audited OS/curl TLS and keeping `hex.host`
+/// strictly `.Net`-free), and verifies staged bytes with `std.crypto.Sha256` plus the `GGUF` magic.
+namespace hex.host
+
+priv const LINUX_SHA_CHUNK: u64 = 65_536
+
+priv struct LinuxDlJob {
+    kind: u64
+    expected: u64
+    has_curl: bool
+    url: str
+    dir: str
+    name: str
+    sha: str
+    ua: str
+}
+
+/// Streams a regular, non-symlink file through `std.crypto.Sha256`, returning `(lower_hex, size)`.
+priv fn linux_sha256_file(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(st) = try std.sys.Fs.stat_fd(fd) else { return .None }
+    if !(st.kind is .File) { return .None }
+    let hasher = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(LINUX_SHA_CHUNK)
+    let total: u64 = 0
+    loop {
+        buf.clear()
+        let .Ok(n) = try std.sys.Fs.read_some_max(fd, mut buf, LINUX_SHA_CHUNK) else { return .None }
+        if n == 0 { break }
+        hasher.update(buf.view_of())
+        total += n
+    }
+    let digest = hasher.finish()
+    .Some((linux_hex_lower(digest), total))
+}
+
+priv fn linux_ends_with_bin_ci(name: str) -> bool {
+    if name.len() < 4 || !name.is_char_boundary(name.len() - 4) { return false }
+    std.text.eq_ignore_ascii_case(name[(name.len() - 4)..name.len()], ".bin")
+}
+
+priv fn linux_has_model_magic(path: str, filename: str) -> bool needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(4)
+    let .Ok(n) = try std.sys.Fs.read_at(fd, 0, 4, mut buf) else { return false }
+    if n != 4 { return false }
+    let v = buf.view_of()
+    if linux_ends_with_bin_ci(filename) {
+        v[0] == 'l' && v[1] == 'm' && v[2] == 'g' && v[3] == 'g'
+    } else {
+        v[0] == 'G' && v[1] == 'G' && v[2] == 'U' && v[3] == 'F'
+    }
+}
+
+priv fn linux_has_gguf_magic(path: str) -> bool needs { std.sys.Fs } {
+    linux_has_model_magic(path, "model.gguf")
+}
+
+priv fn linux_dl_set(state: u64, done: u64, err: str) needs { LinuxShim } {
+    if linux_state_take() is .Some((box_id, st)) {
+        st.dl.state = state
+        st.dl.done = done
+        if !err.is_empty() {
+            st.dl.err = err.clone()
+        } else if state != LINUX_DL_FAILED {
+            st.dl.err = ""
+        }
+        if state >= LINUX_DL_DONE {
+            st.dl.busy = false
+            st.dl.pid = 0
+        }
+        linux_state_put(box_id, move st)
+    }
+    LinuxShim.wake_ui()
+}
+
+priv fn linux_dl_is_cancelled() -> bool needs { LinuxShim } {
+    let .Some((box_id, st)) = linux_state_take() else { return true }
+    let c = st.dl.cancel
+    linux_state_put(box_id, move st)
+    c
+}
+
+/// Non-blocking poll under `LinuxShim`'s anchor lock so `dl_cancel`'s `kill(pid, SIGTERM)` can
+/// never race past `try_wait` reaping `pid` and hit a recycled PID.
+priv fn linux_dl_step_child(mut child: std.sys.IoChild, done_opt: Option<u64>) -> (bool, Option<std.sys.Exit>, bool)
+    needs { LinuxShim }
+{
+    let .Some((box_id, st)) = linux_state_take() else { return (true, .None, false) }
+    let progressed = false
+    if done_opt is .Some(sz) && sz != st.dl.done {
+        st.dl.done = sz
+        progressed = true
+    }
+    if st.dl.cancel {
+        st.dl.pid = 0
+        linux_state_put(box_id, move st)
+        return (true, .None, false)
+    }
+    let res = try child.try_wait()
+    let out = match res {
+        .Ok(.Some(exit)) => {
+            st.dl.pid = 0
+            (false, .Some(exit), false)
+        }
+        .Ok(.None) => (false, .None, false)
+        .Err(_) => {
+            st.dl.pid = 0
+            (false, .None, true)
+        }
+    }
+    linux_state_put(box_id, move st)
+    if progressed { LinuxShim.wake_ui() }
+    out
+}
+
+priv fn linux_dl_run(j: LinuxDlJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, LinuxShim } {
+    if !j.has_curl {
+        linux_dl_set(LINUX_DL_FAILED, 0, "curl is not installed")
+        return
+    }
+    if !linux_mkdir_p(j.dir, 0o755u32) {
+        linux_dl_set(LINUX_DL_FAILED, 0, "cannot create models directory")
+        return
+    }
+    let lname = if j.kind == 1 { ".cleanup-v3.install.lock" } else { ".download.lock" }
+    let lock_p = "${j.dir}/${lname}"
+    let part_p = "${j.dir}/.${j.name}.part"
+    let dest_p = "${j.dir}/${j.name}"
+    if lock_p.len() >= LINUX_PATH_MAX || part_p.len() >= LINUX_PATH_MAX || dest_p.len() >= LINUX_PATH_MAX {
+        linux_dl_set(LINUX_DL_FAILED, 0, "path too long")
+        return
+    }
+
+    let .Ok(lfd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock_p), .ReadWriteCreateNoFollow, 0o600u32) else {
+        linux_dl_set(LINUX_DL_FAILED, 0, "cannot open download lock")
+        return
+    }
+    defer std.sys.Fs.close_quiet(move lfd)
+    loop {
+        match try std.sys.Fs.lock(lfd, .ExclusiveNonBlocking) {
+            .Ok(()) => break
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) && !e.is_interrupted() {
+                    linux_dl_set(LINUX_DL_FAILED, 0, "cannot acquire download lock")
+                    return
+                }
+            }
+        }
+        if linux_dl_is_cancelled() {
+            linux_dl_set(LINUX_DL_CANCELLED, 0, "")
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+
+    // Drop a stale/oversized partial file so `curl -C -` cannot fail permanently on HTTP 416.
+    if (try std.sys.Fs.lstat(part_p)) is .Ok(pst) {
+        if !(pst.kind is .File) || pst.len > j.expected {
+            linux_remove_quiet(part_p)
+        }
+    }
+    linux_dl_set(LINUX_DL_DOWNLOADING, 0, "")
+    let args: [str; 21] = [
+        "-fSL", "--silent", "--show-error",
+        "--proto", "=https", "--tlsv1.2",
+        "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "60", "--retry", "2",
+        "-A", j.ua.clone(), "-C", "-", "-o", part_p.clone(), j.url.clone(),
+    ]
+    let cmd = linux_make_cmd("curl", args, 0, false)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let .Ok(child) = try std.sys.spawn_io(cmd, opts) else {
+        linux_dl_set(LINUX_DL_FAILED, 0, "failed to launch curl")
+        return
+    }
+    let pid = child.pid()
+    let cancelled_early = match linux_state_take() {
+        .Some((box_id, st)) => {
+            let c = st.dl.cancel
+            if !c { st.dl.pid = pid }
+            linux_state_put(box_id, move st)
+            c
+        }
+        .None => true
+    }
+    if cancelled_early {
+        std.sys.IoChild.abort(move child)
+        linux_dl_set(LINUX_DL_CANCELLED, 0, "")
+        return
+    }
+
+    let exit_ok = false
+    let final_exit: Option<std.sys.Exit> = .None
+    loop {
+        let done_opt: Option<u64> = match linux_stat_follow(part_p) {
+            .Some(st) => .Some(st.len)
+            .None => .None
+        }
+        let (cancelled, exit_opt, wait_err) = linux_dl_step_child(mut child, done_opt)
+        if cancelled {
+            linux_kill_quiet(pid, LINUX_SIGTERM)
+            match try child.wait_within(2_000_000_000) {
+                .Ok(.Some(_)) => linux_close_child_quiet(move child)
+                _ => std.sys.IoChild.abort(move child)
+            }
+            linux_dl_set(LINUX_DL_CANCELLED, 0, "")
+            return
+        }
+        if exit_opt is .Some(exit) {
+            linux_close_child_quiet(move child)
+            exit_ok = linux_exit_is_zero(exit)
+            final_exit = .Some(exit)
+            break
+        }
+        if wait_err {
+            std.sys.IoChild.abort(move child)
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(150))
+    }
+    if !exit_ok {
+        linux_dl_set(LINUX_DL_FAILED, 0, linux_curl_exit_error(final_exit))
+        return
+    }
+
+    if linux_dl_is_cancelled() {
+        linux_remove_quiet(part_p)
+        linux_dl_set(LINUX_DL_CANCELLED, 0, "")
+        return
+    }
+    linux_dl_set(LINUX_DL_VERIFYING, j.expected, "")
+    let .Some((hex, actual)) = linux_sha256_file(part_p) else {
+        linux_remove_quiet(part_p)
+        linux_dl_set(LINUX_DL_FAILED, 0, "failed to hash downloaded file")
+        return
+    }
+    if linux_dl_is_cancelled() {
+        linux_remove_quiet(part_p)
+        linux_dl_set(LINUX_DL_CANCELLED, 0, "")
+        return
+    }
+    if actual != j.expected {
+        linux_remove_quiet(part_p)
+        linux_dl_set(LINUX_DL_FAILED, actual, "downloaded file size mismatch")
+        return
+    }
+    if !linux_eq_ascii_ci(hex, j.sha) {
+        linux_remove_quiet(part_p)
+        linux_dl_set(LINUX_DL_FAILED, actual, "SHA-256 verification failed")
+        return
+    }
+    if j.kind == 0 {
+        if !linux_has_model_magic(part_p, j.name) {
+            linux_remove_quiet(part_p)
+            let msg = if linux_ends_with_bin_ci(j.name) { "invalid GGML header" } else { "invalid GGUF header" }
+            linux_dl_set(LINUX_DL_FAILED, actual, msg)
+            return
+        }
+        if linux_dl_is_cancelled() {
+            linux_remove_quiet(part_p)
+            linux_dl_set(LINUX_DL_CANCELLED, 0, "")
+            return
+        }
+        linux_dl_set(LINUX_DL_INSTALLING, actual, "")
+        if (try std.sys.Fs.rename(part_p, dest_p)) is .Err {
+            linux_dl_set(LINUX_DL_FAILED, actual, "failed to install model file")
+            return
+        }
+    } else {
+        linux_remove_quiet(part_p)
+        linux_dl_set(LINUX_DL_FAILED, 0, "CoreML cleanup bundle is macOS-only")
+        return
+    }
+    linux_dl_set(LINUX_DL_DONE, actual, "")
+}
+
+priv fn linux_curl_exit_hint(code: u8) -> str {
+    match code {
+        6u8 => "DNS lookup failed"
+        7u8 => "could not connect to host"
+        18u8 => "partial transfer"
+        22u8 => "HTTP error"
+        23u8 => "write error"
+        28u8 => "timed out or stalled"
+        35u8 => "TLS handshake failed"
+        56u8 => "network receive failure"
+        60u8 => "TLS certificate verification failed"
+        _ => ""
+    }
+}
+
+priv fn linux_curl_exit_error(exit_opt: Option<std.sys.Exit>) -> str {
+    match exit_opt {
+        .Some(.Code { code }) => {
+            let hint = linux_curl_exit_hint(code)
+            if hint.is_empty() {
+                "curl download failed (exit ${code})"
+            } else {
+                "curl download failed (exit ${code}: ${hint})"
+            }
+        }
+        .Some(.Signal { number }) => "curl download failed (signal ${number})"
+        .Some(.Unknown) => "curl download failed (unknown exit status)"
+        .None => "curl download failed (wait error)"
+    }
+}
+
+/// Rejects traversal, slashes, and leading-dot names (such as `.download.lock` and `.*.part`).
+priv fn linux_dl_valid_filename(name: str) -> bool {
+    !name.is_empty() && !name.contains("/") && !name.starts_with(".")
+}
+
+priv fn linux_dl_worker(move j: LinuxDlJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, LinuxShim } {
+    linux_dl_run(j)
+}
+
+@target(os: "linux")
+@export("hex_mac_download_start")
+pub fn linux_download_start(
+    job_id: u64,
+    slot: u64,
+    kind: u64,
+    url: [u8],
+    models_dir: [u8],
+    filename: [u8],
+    expected_bytes: u64,
+    sha256_hex: [u8],
+    user_agent: [u8],
+) -> u64 {
+    // Reject kind != 0 (CoreML cleanup bundle is macOS-only) before spawning a download.
+    if job_id == 0 || expected_bytes == 0 || kind != 0 || sha256_hex.len() != 64 { return 0 }
+    let .Some(url_s) = linux_decode_cstr(url, 4096) else { return 0 }
+    let .Some(dir_s) = linux_decode_cstr(models_dir, LINUX_PATH_MAX - 1) else { return 0 }
+    let .Some(name_s) = linux_decode_cstr(filename, 255) else { return 0 }
+    let .Some(sha_s) = linux_decode_cstr(sha256_hex, 64) else { return 0 }
+    let ua_s = if user_agent.is_empty() {
+        "blood-hex/linux"
+    } else {
+        linux_decode_cstr(user_agent, 256) ?? "blood-hex/linux"
+    }
+    if !url_s.starts_with("https://") || url_s.len() <= 8 { return 0 }
+    if !linux_dl_valid_filename(name_s) { return 0 }
+
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Threads.Live, LinuxShim } {
+        let has_curl = linux_has_cmd("curl")
+        let job = LinuxDlJob {
+            kind,
+            expected: expected_bytes,
+            has_curl,
+            url: url_s,
+            dir: dir_s,
+            name: name_s,
+            sha: sha_s,
+            ua: ua_s,
+        }
+        let .Some((box_id, st)) = linux_state_take() else { return 0 }
+        if st.dl.busy {
+            linux_state_put(box_id, move st)
+            return 0
+        }
+        st.dl = LinuxDlState {
+            state: LINUX_DL_WAIT_LOCK,
+            job: job_id,
+            slot,
+            done: 0,
+            total: expected_bytes,
+            cancel: false,
+            busy: true,
+            pid: 0,
+            err: "",
+        }
+        let opts = std.sys.Thread.Options { name: .Some("hex-dl") }
+        let (started, prev_th): (bool, Option<std.sys.Thread<()>>) = match std.sys.Thread.spawn(move job, opts, { move j => linux_dl_worker(move j) }) {
+            .Ok(th) => (true, std.mem.replace(mut st.dl_thread, .Some(move th)))
+            .Err(_) => {
+                st.dl.busy = false
+                st.dl.state = LINUX_DL_IDLE
+                (false, .None)
+            }
+        }
+        linux_state_put(box_id, move st)
+        if move prev_th is .Some(old) {
+            std.sys.Thread.join(move old)
+        }
+        if started { 1 } else { 0 }
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_download_cancel")
+pub fn linux_download_cancel() {
+    provide { std.sys.SystemProcess, LinuxShim } {
+        let .Some((box_id, st)) = linux_state_take() else { return }
+        st.dl.cancel = true
+        linux_kill_quiet(st.dl.pid, LINUX_SIGTERM)
+        linux_state_put(box_id, move st)
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_download_poll")
+pub fn linux_download_poll(mut out_words: [u64], mut err_out: [u8]) -> u64 {
+    provide { LinuxShim } {
+        let .Some((box_id, st)) = linux_state_take() else { return 0 }
+        if out_words.len() >= 5 {
+            out_words[0] = st.dl.state
+            out_words[1] = st.dl.job
+            out_words[2] = st.dl.slot
+            out_words[3] = st.dl.done
+            out_words[4] = st.dl.total
+        }
+        let err_n = if st.dl.state == LINUX_DL_FAILED && !st.dl.err.is_empty() {
+            linux_write_utf8(st.dl.err, mut err_out)
+        } else {
+            0u64
+        }
+        let reap = !st.dl.busy && match st.dl_thread {
+            .Some(th) => th.is_finished()
+            .None => false
+        }
+        let done_th: Option<std.sys.Thread<()>> = if reap {
+            std.mem.replace(mut st.dl_thread, .None)
+        } else {
+            .None
+        }
+        linux_state_put(box_id, move st)
+        if move done_th is .Some(th) {
+            std.sys.Thread.join(move th)
+        }
+        err_n
+    }
+}

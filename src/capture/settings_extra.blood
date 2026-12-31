@@ -1,7 +1,7 @@
 /// Rust Hex `screenshots.*` still/export settings: `ScreenshotDestination`,
 /// `ExportSize`, legacy `copy_only`, still `image_1x`, recording
 /// `record_open_editor`, editor `export_size`/`export_folder`, and their
-/// SQLite persistence helpers. Zero `hex_host` imports.
+/// SQLite persistence helpers. Zero `hex.host` imports.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -105,7 +105,7 @@ pub fn ExportSize.from_size_cap(cap: u64) -> Option<ExportSize> {
 }
 
 /// Pushes editor export defaults (preferred resolution cap + folder) to the native host.
-priv fn cap_sync_rec_editor_export_defaults(s: CaptureSettings) needs { hex_host.StatusHost } {
+priv fn cap_sync_rec_editor_export_defaults(s: CaptureSettings) needs { hex.host.StatusHost } {
     let _ = host_rec_editor_set_export_defaults(s.export_size.size_cap(), s.export_folder)
 }
 

@@ -1,6 +1,6 @@
 /// Multiple simultaneous dictation shortcuts (`extra_dictation_hotkeys`, up to 4).
 /// Owns bounded serialization, conflict checks, owner-indexed matching, and wake/swallow helpers.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 priv const EXTRA_DICTATION_HOTKEYS_MAX: u64 = 4

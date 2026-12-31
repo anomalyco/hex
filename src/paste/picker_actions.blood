@@ -45,7 +45,7 @@ priv fn init_live_paste_picker() -> LivePastePickerRuntime needs { std.sys.Env }
     LivePastePickerRuntime { use_blood_ui }
 }
 
-priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.WindowHost, hex.host.StatusHost } {
     rt.gesture.cancel()
     let prev_win = std.mem.replace(mut rt.win, .None)
     let had_blood = if prev_win is .Some(w) {
@@ -101,7 +101,7 @@ priv fn ppa_resolve_picked_row(
     })
 }
 
-priv fn ppa_preserve_clipboard_snapshot(mut app: LiveRuntime) needs { hex_host.PasteHost } {
+priv fn ppa_preserve_clipboard_snapshot(mut app: LiveRuntime) needs { hex.host.PasteHost } {
     let pre_cc = host_paste_change_count()
     if app.pending_snap != 0 && app.paste_gate.should_keep_snapshot(pre_cc) {
         host_paste_drop(app.hud.pre_snap)
@@ -133,7 +133,7 @@ priv fn ppa_enqueue_text(mut app: LiveRuntime, text: str, target_bundle: str, du
     enqueue_pending_paste(mut app.pending_paste, mut app.pending_paste_queue, move queued)
 }
 
-priv fn ppa_paste_file(mut app: LiveRuntime, path: str, now_ns: u64) -> bool needs { hex_host.PasteHost } {
+priv fn ppa_paste_file(mut app: LiveRuntime, path: str, now_ns: u64) -> bool needs { hex.host.PasteHost } {
     if path.len() == 0 { return false }
     if !host_paste_ax_trusted() { return host_pb_write_file(path) }
     ppa_preserve_clipboard_snapshot(mut app)
@@ -152,7 +152,7 @@ priv fn ppa_execute_item_paste(
     item: ResolvedPickerRow,
     target_bundle: str,
     now_ns: u64,
-) -> bool needs { hex_host.PasteHost, std.sys.Fs } {
+) -> bool needs { hex.host.PasteHost, std.sys.Fs } {
     if item.kind == 0 {
         if item.text.len() == 0 { return false }
         let wait = app.paste_gate.wait_ns(now_ns)
@@ -197,7 +197,7 @@ priv fn paste_live_latest_recent(
     app_bundle: str,
     now_ns: u64,
     now_ms: i64,
-) -> bool needs { hex_host.PasteHost, std.sys.Fs } {
+) -> bool needs { hex.host.PasteHost, std.sys.Fs } {
     let transcripts: Vec<TranscriptEntry> = (try history_recent(mut db, 32i64)).ok() ?? []
     let root = capture_root_dir(app.capture)
     let _ = capture_disk_cache_sync(mut app.capture.disk_cache, root)
@@ -237,7 +237,7 @@ priv fn paste_live_latest_recent(
 }
 
 priv fn open_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: i64) -> bool
-    needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !paste_picker_supported() { return false }
     let transcripts: Vec<TranscriptEntry> = (try history_recent(mut db, 32i64)).ok() ?? []
@@ -286,7 +286,7 @@ priv fn open_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
 }
 
 priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, now_ns: u64, now_ms: i64)
-    needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.paste_picker.pending_item is .Some(pi) && now_ns >= pi.due_ns {
         let ready = pi.target_bundle.len() == 0

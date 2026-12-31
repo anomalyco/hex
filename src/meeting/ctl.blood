@@ -1,5 +1,5 @@
 /// Control-socket handlers, provider-policy updates, and calendar/capsule stepping for
-/// Blood Hex Meetings. Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Blood Hex Meetings. Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 /// Syncs `app.meetings.settings` when `ctl set meetings_*` mutates a persisted Meetings key.
@@ -56,7 +56,7 @@ priv fn handle_live_meeting_ctl(
     cmd: CtlCommand,
     now_ns: u64,
     mut db: bsqlite.Database,
-) -> Option<str> needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+) -> Option<str> needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     let now_ms = host_epoch_ms().to_u64()
     match cmd {
         CtlCommand.OpenMeetings => {
@@ -198,7 +198,7 @@ priv fn step_meeting_calendar_and_capsule(
     now_ms: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost } {
+) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost } {
     // 1. Poll EventKit only when Meetings is enabled and access is already authorized (never prompts).
     if app.meetings.settings.enabled && now_ns >= app.meetings.next_calendar_poll_ns {
         app.meetings.next_calendar_poll_ns = now_ns + 15_000_000_000
@@ -354,8 +354,8 @@ priv fn step_meeting_calendar_and_capsule(
     let sys_lv: f32 = 0.0f32
     let rec_mute = MeetingMute { paused: app.meetings.paused, mic_muted: app.meetings.mic_muted }
     if app.meetings.menu_state is .Recording {
-        let sys_rms = if rec_mute.paused || app.meetings.system_pcm.len() == 0 { 0.0f32 } else { hex_dsp.measure_chunk(app.meetings.system_pcm.view_of()).rms }
-        app.meetings.sys_level = if rec_mute.paused { 0.0f32 } else { hex_dsp.f32_max(sys_rms, app.meetings.sys_level * 0.82f32) }
+        let sys_rms = if rec_mute.paused || app.meetings.system_pcm.len() == 0 { 0.0f32 } else { hex.dsp.measure_chunk(app.meetings.system_pcm.view_of()).rms }
+        app.meetings.sys_level = if rec_mute.paused { 0.0f32 } else { hex.dsp.f32_max(sys_rms, app.meetings.sys_level * 0.82f32) }
     }
     if app.meetings.menu_state is .Recording { id: rt_id, title: rt_title, started_at_ms, .. } {
         elapsed_sec = if now_ms >= started_at_ms { (now_ms - started_at_ms) / 1000 } else { 0 }
@@ -432,7 +432,7 @@ priv fn step_meeting_calendar_and_capsule(
 @budget(max_heap_allocs: 0)
 priv fn live_step_mic_level(prev: f32, live_peak: f32, active: bool) -> f32 {
     if !active { return 0.0f32 }
-    hex_dsp.f32_max(live_peak, prev * 0.82f32)
+    hex.dsp.f32_max(live_peak, prev * 0.82f32)
 }
 
 @budget(max_heap_allocs: 0)

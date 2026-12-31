@@ -409,7 +409,7 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
         } else if a == "--level" {
             let v = need_arg(args, mut i, a)?
             match parse_f32_checked(v) {
-                .Some(f) => o.level = hex_dsp.f32_clamp(f, 0.0, 1.0)
+                .Some(f) => o.level = hex.dsp.f32_clamp(f, 0.0, 1.0)
                 .None => return .Err("invalid --level '${v}' (expected float 0.0..1.0)")
             }
         } else if a == "--hotkey" {
@@ -471,8 +471,8 @@ pub fn run_main() -> u8
     needs {
         std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random,
         std.os.Libc, release.Darwin, ui.WindowHost, ui.WaylandHost, CompanionResizeSym,
-        hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.CleanupHost,
-        hex_net.Ctl, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery,
+        hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost,
+        hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery,
     }
 {
     let opts = match parse_cli_args(std.os.args()) {

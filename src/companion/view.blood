@@ -74,22 +74,22 @@ priv fn page_body_rect(w_pt: f32, h_pt: f32) -> ui.Rect {
     ui.Rect.new(
         DS_SIDEBAR_W,
         DS_BODY_TOP,
-        hex_dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET, 0.0),
-        hex_dsp.f32_max(h_pt - DS_BODY_TOP - DS_BODY_INSET, 0.0),
+        hex.dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET, 0.0),
+        hex.dsp.f32_max(h_pt - DS_BODY_TOP - DS_BODY_INSET, 0.0),
     )
 }
 
 /// Width of the page column: the inset body minus its edges, capped so wide windows never stretch rows.
 @budget(max_heap_allocs: 0)
 priv fn pane_content_w(w_pt: f32) -> f32 {
-    hex_dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, DS_MAX_COL_W)
+    hex.dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, DS_MAX_COL_W)
 }
 
 /// Left edge of the page column, centered in the inset body once the column hits its cap.
 @budget(max_heap_allocs: 0)
 priv fn pane_content_x(w_pt: f32) -> f32 {
     let spare = w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0 - pane_content_w(w_pt)
-    DS_SIDEBAR_W + DS_PAGE_PAD + hex_dsp.f32_max(spare * 0.5, 0.0)
+    DS_SIDEBAR_W + DS_PAGE_PAD + hex.dsp.f32_max(spare * 0.5, 0.0)
 }
 
 /// Clip for scrolling page content: the inset body below its header hairline and inside its rim.
@@ -98,8 +98,8 @@ priv fn page_clip(w_pt: f32, h_pt: f32) -> ui.Rect {
     ui.Rect.new(
         DS_SIDEBAR_W + 1.0,
         DS_PAGE_CLIP_Y + 0.5,
-        hex_dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
-        hex_dsp.f32_max(h_pt - DS_PAGE_CLIP_Y - DS_BODY_INSET - 1.5, 0.0),
+        hex.dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
+        hex.dsp.f32_max(h_pt - DS_PAGE_CLIP_Y - DS_BODY_INSET - 1.5, 0.0),
     )
 }
 
@@ -190,7 +190,7 @@ priv fn draw_win_titlebar_brand(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     }
     let brand = if st.app_name.len() > 0 { st.app_name } else { "Blood Hex" }
     let ink = if st.window_active { pal.label_secondary } else { pal.label_tertiary }
-    let max_w = hex_dsp.f32_max(min_f32(DS_SIDEBAR_W - tx - DS_SPACE_2, st.width - 148.0 - tx), 0.0)
+    let max_w = hex.dsp.f32_max(min_f32(DS_SIDEBAR_W - tx - DS_SPACE_2, st.width - 148.0 - tx), 0.0)
     if max_w > 0.0 {
         push_text(mut fb, mut tb, text_line(tx, cy, max_w, DS_FONT_SUB), full, brand, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, ink)
     }
@@ -201,7 +201,7 @@ priv fn draw_win_titlebar_brand(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
 @budget(max_heap_allocs: 0)
 priv fn sidebar_badge_w(label: str, p: KeycapPlatform) -> f32 {
     if p is .Mac { return 22.0 }
-    hex_dsp.f32_max(22.0, std.f32.ceil(approx_text_w(label, DS_FONT_MICRO) * 1.2) + 6.0)
+    hex.dsp.f32_max(22.0, std.f32.ceil(approx_text_w(label, DS_FONT_MICRO) * 1.2) + 6.0)
 }
 
 priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
@@ -281,14 +281,14 @@ priv fn draw_sidebar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
 /// header accessory), capped at 210 pt and never negative in narrow windows.
 @budget(max_heap_allocs: 0)
 priv fn pane_header_title_w(title_x: f32, right_limit: f32) -> f32 {
-    hex_dsp.f32_max(min_f32(210.0, right_limit - title_x - DS_SPACE_2), 0.0)
+    hex.dsp.f32_max(min_f32(210.0, right_limit - title_x - DS_SPACE_2), 0.0)
 }
 
 /// Align the page title with the leading edge of the cards, keep it clear of the header
 /// accessories starting at `right_limit`, and rule the header bar cleanly.
 priv fn draw_pane_header_bounded(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, w_pt: f32, title_x: f32, right_limit: f32, full: ui.Rect, tab: WindowTab, pal: Palette) {
     push_text(mut fb, mut tb, text_line(title_x, DS_HEADER_CY, pane_header_title_w(title_x, right_limit), DS_FONT_TITLE), full, tab.title(), DS_FONT_TITLE, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
-    draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, DS_PAGE_CLIP_Y, hex_dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
+    draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, DS_PAGE_CLIP_Y, hex.dsp.f32_max(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
 }
 
 /// Page title at `title_x`, bounded by the page column's trailing edge.
@@ -305,7 +305,7 @@ priv fn draw_empty_state(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, area: 
     let badge = ui.Rect.new(area.x + (area.w - 48.0) * 0.5, cy - 64.0, 48.0, 48.0)
     fb.quads.push(ui.engine.quad(badge, clip, ui.engine.QUAD_RECT, 0u32, 12.0, 1.0, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
     push_symbol(mut fb, mut tb, ui.Rect.new(badge.x + 13.0, badge.y + 13.0, 22.0, 22.0), clip, symbol, 19.0, ICON_WEIGHT_REGULAR, pal.label_secondary)
-    let text_w = hex_dsp.f32_max(area.w - DS_SPACE_5 * 2.0, 0.0)
+    let text_w = hex.dsp.f32_max(area.w - DS_SPACE_5 * 2.0, 0.0)
     push_text(mut fb, mut tb, ui.Rect.new(area.x + DS_SPACE_5, cy, text_w, 20.0), clip, headline, DS_FONT_EMPTY, ui.FACE_SEMIBOLD, TEXT_ALIGN_CENTER, pal.label_primary)
     push_text(mut fb, mut tb, ui.Rect.new(area.x + DS_SPACE_5, cy + DS_SPACE_6, text_w, 16.0), clip, detail, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_secondary)
 }

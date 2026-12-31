@@ -1,0 +1,546 @@
+/// Honest capability-gated Linux stubs for macOS-only AppKit, CoreML cleanup v3, EventKit, and
+/// floating-overlay surfaces (ported from `libs/hex/host/linux/ui_linux.c`).
+///
+/// Every entry matches `libs/hex/host/host.blood` and is strictly `@target(os: "linux")`.
+namespace hex.host
+
+// ---- Window list & unsupported screen-recorder knobs ----
+
+@target(os: "linux")
+@export("hex_mac_screen_list_windows")
+pub fn linux_screen_list_windows(mut _out: [u8]) -> u64 { 0 }
+
+// ---- Async Vision OCR & prewarm (macOS-only; Linux uses synchronous tesseract in linux_ui.blood) ----
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_start")
+pub fn linux_screen_ocr_start(_display_or_wid: u64, _x: f64, _y: f64, _w: f64, _h: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_image_ocr_start")
+pub fn linux_image_ocr_start(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_poll")
+pub fn linux_screen_ocr_poll(_job_id: u64, mut _out: [u8], mut status: [u64]) -> u64 {
+    if !status.is_empty() { status[0] = 9 }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_cancel")
+pub fn linux_screen_ocr_cancel(_job_id: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_prewarm")
+pub fn linux_screen_ocr_prewarm() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_ocr_is_cold")
+pub fn linux_screen_ocr_is_cold() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_rec_set_audio_mute")
+pub fn linux_screen_rec_set_audio_mute(_mic_muted: u64, _sys_muted: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_rec_set_effects_flags")
+pub fn linux_screen_rec_set_effects_flags(_flags: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_rec_levels")
+pub fn linux_screen_rec_levels(mut _out: [f32]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_rec_set_mic_uid")
+pub fn linux_screen_rec_set_mic_uid(_uid: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_rec_set_quality")
+pub fn linux_screen_rec_set_quality(_quality: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_rec_video_offset_ms")
+pub fn linux_screen_rec_video_offset_ms() -> u64 { 0 }
+
+// ---- Liquid Glass HUD ----
+
+@target(os: "linux")
+@export("hex_mac_hud_set_alpha")
+pub fn linux_hud_set_alpha(_alpha: f32) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hud_set_glass_pills")
+pub fn linux_hud_set_glass_pills(
+    _px: f32, _py: f32, _pw: f32, _ph: f32, _pr: f32, _pa: f32,
+    _cx: f32, _cy: f32, _cw: f32, _ch: f32, _cr: f32, _ca: f32,
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hud_poll_hover")
+pub fn linux_hud_poll_hover(
+    _hx: f32, _hy: f32, _hw: f32, _hh: f32, _end_width: f32, _interactive: u64, mut _out_xy: [f32],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hud_set_glass_style")
+pub fn linux_hud_set_glass_style(_preset: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hud_set_glass_slot")
+pub fn linux_hud_set_glass_slot(
+    _slot: u64, _x: f32, _y: f32, _w: f32, _h: f32, _r: f32, _a: f32,
+    _style_val: u64, _tint_alpha: f32, _border_w: f32, _border_a: f32,
+    _inset_pt: f32, _inset_a: f32, _border_rgb: u64,
+) -> u64 { 0 }
+
+// ---- CoreML cleanup v3 ----
+
+@target(os: "linux")
+@export("hex_mac_cleanup_open")
+pub fn linux_cleanup_open(_folder: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_open_async")
+pub fn linux_cleanup_open_async(_folder: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_poll")
+pub fn linux_cleanup_poll(_loader: u64, mut out_handle: [u64]) -> u64 {
+    if !out_handle.is_empty() { out_handle[0] = 0 }
+    2
+}
+
+@target(os: "linux")
+@export("hex_mac_cleanup_loader_close")
+pub fn linux_cleanup_loader_close(_loader: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_run_v3_until")
+pub fn linux_cleanup_run_v3_until(
+    _handle: u64, _deadline_ns: u64, _ids: [i32],
+    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_submit_v3")
+pub fn linux_cleanup_submit_v3(_handle: u64, _deadline_ns: u64, _ids: [i32]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_job_state_v3")
+pub fn linux_cleanup_job_state_v3(_job_handle: u64) -> u64 { 2 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_poll_v3")
+pub fn linux_cleanup_poll_v3(
+    _job_handle: u64,
+    mut _action: [f32], mut _left: [f32], mut _right: [f32], mut _casing: [f32], mut _span: [f32],
+) -> u64 { 2 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_cancel_v3")
+pub fn linux_cleanup_cancel_v3(_job_handle: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_warm_v3")
+pub fn linux_cleanup_warm_v3() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_close")
+pub fn linux_cleanup_close(_handle: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_cleanup_last_error")
+pub fn linux_cleanup_last_error(mut out: [u8]) -> u64 {
+    linux_write_utf8("CoreML cleanup v3 is macOS-only (not yet supported on Linux)", mut out)
+}
+
+// ---- Browser calls, Slack speakers & EventKit calendar ----
+
+@target(os: "linux")
+@export("hex_mac_browser_call_pages")
+pub fn linux_browser_call_pages(_bundle: [u8], mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_slack_speakers_start")
+pub fn linux_slack_speakers_start() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_slack_speakers_stop")
+pub fn linux_slack_speakers_stop() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_slack_speakers_poll")
+pub fn linux_slack_speakers_poll(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_calendar_auth")
+pub fn linux_calendar_auth() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_calendar_request_access")
+pub fn linux_calendar_request_access() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_calendar_change_count")
+pub fn linux_calendar_change_count() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_calendar_events")
+pub fn linux_calendar_events(_from_ms: i64, _to_ms: i64, mut _out: [u8]) -> u64 { 0 }
+
+// ---- Meeting capsule, screen picker, thumbnail stack & pins ----
+
+@target(os: "linux")
+@export("hex_mac_meeting_capsule_update")
+pub fn linux_meeting_capsule_update(
+    _kind: u64, _corner: u64, _flags: u64, _elapsed_sec: u64, _countdown_sec: u64,
+    _level: f32, _title: [u8], _subtitle: [u8], _url: [u8],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_meeting_capsule_levels")
+pub fn linux_meeting_capsule_levels(_mic: f32, _sys: f32) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_meeting_capsule_poll")
+pub fn linux_meeting_capsule_poll() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_meeting_capsule_close")
+pub fn linux_meeting_capsule_close() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_picker_open")
+pub fn linux_picker_open(_initial_mode: u64, _rec_mic: u64, _rec_sys: u64, _freeze_screen: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_picker_close")
+pub fn linux_picker_close() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_picker_poll")
+pub fn linux_picker_poll(mut _out_words: [u64], mut _out_rect: [f64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_picker_set_options")
+pub fn linux_picker_set_options(_timer_seconds: u64, _flags: u64, _pos_kind: u64, _pos_x: f64, _pos_y: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_picker_poll_options")
+pub fn linux_picker_poll_options(mut _out_words: [u64], mut _out_pos: [f64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_screen_capture_set_style")
+pub fn linux_screen_capture_set_style(_hide_desktop_icons: u64, _window_wallpaper: u64, _window_padding: u64, _window_shadow: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_push")
+pub fn linux_thumb_push(_path: [u8], _kind: u64, _corner: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_poll")
+pub fn linux_thumb_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_clear")
+pub fn linux_thumb_clear() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_dismiss")
+pub fn linux_thumb_dismiss(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_set_auto_close")
+pub fn linux_thumb_set_auto_close(_enabled: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_set_confirm_delete")
+pub fn linux_thumb_set_confirm_delete(_enabled: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_resolve_delete")
+pub fn linux_thumb_resolve_delete(_path: [u8], _deleted: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_set_stack_order")
+pub fn linux_thumb_set_stack_order(_order: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_show_hint")
+pub fn linux_thumb_show_hint(_text: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_set_display")
+pub fn linux_thumb_set_display(_did: u64) -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_thumb_set_editor_open")
+pub fn linux_thumb_set_editor_open(_path: [u8], _open: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_overlays_set_show_in_recordings")
+pub fn linux_overlays_set_show_in_recordings(_show: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_pin_open")
+pub fn linux_pin_open(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_pin_poll")
+pub fn linux_pin_poll(mut _out_action: [u64], mut _out_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_pin_close_all")
+pub fn linux_pin_close_all() -> u64 { 1 }
+
+// ---- Recording HUD & annotation overlay/media ----
+
+@target(os: "linux")
+@export("hex_mac_rec_hud_update")
+pub fn linux_rec_hud_update(
+    _kind: u64, _mode: u64, _flags: u64, _elapsed_ms: u64, _fps: u64,
+    _max_height: u64, _mic_level: f32, _sys_level: f32, _meta_tsv: [u8],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_hud_poll")
+pub fn linux_rec_hud_poll(mut _out_words: [u64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_hud_set_rect")
+pub fn linux_rec_hud_set_rect(_x: f64, _y: f64, _w: f64, _h: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_hud_get_rect")
+pub fn linux_rec_hud_get_rect(mut _out_xywh: [f64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_hud_set_display")
+pub fn linux_rec_hud_set_display(_did: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_hud_close")
+pub fn linux_rec_hud_close() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_annot_overlay_open")
+pub fn linux_annot_overlay_open(_x: f64, _y: f64, _w: f64, _h: f64, _start_passthrough: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_overlay_update")
+pub fn linux_annot_overlay_update(_elapsed_ms: u64, _mic_level: f32) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_overlay_poll_action")
+pub fn linux_annot_overlay_poll_action() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_overlay_drain_strokes_tsv")
+pub fn linux_annot_overlay_drain_strokes_tsv(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_overlay_set_hold_draw")
+pub fn linux_annot_overlay_set_hold_draw(_active: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_capsule_set_result")
+pub fn linux_annot_capsule_set_result(
+    _kind: u64, _title: [u8], _detail: [u8], _thumb_path: [u8], _sessions_tsv: [u8],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_overlay_close")
+pub fn linux_annot_overlay_close() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_annot_render_frame")
+pub fn linux_annot_render_frame(
+    _clean_png: [u8], _out_png: [u8],
+    _crop_x0: f64, _crop_y0: f64, _crop_x1: f64, _crop_y1: f64,
+    _strokes_tsv: [u8], _badges_tsv: [u8],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_render_contact_sheet")
+pub fn linux_annot_render_contact_sheet(
+    _width: u64, _height: u64, _cells_tsv: [u8], _title: [u8], _out_png: [u8],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_batch_submit")
+pub fn linux_annot_batch_submit(
+    _video_path: [u8], _spec_tsv: [u8], _sheet_png: [u8], _title: [u8],
+) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_annot_batch_poll")
+pub fn linux_annot_batch_poll(_token: u64, mut _out: [u8]) -> i64 { -1 }
+
+@target(os: "linux")
+@export("hex_mac_annot_batch_cancel")
+pub fn linux_annot_batch_cancel(_token: u64, _mode: u64) -> u64 { 0 }
+
+// ---- Paste picker, editors, camera PiP & file drop ----
+
+@target(os: "linux")
+@export("hex_mac_paste_picker_open")
+pub fn linux_paste_picker_open(_rows_tsv: [u8], _selected_idx: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_paste_picker_close")
+pub fn linux_paste_picker_close() -> u64 { 1 }
+
+@target(os: "linux")
+@export("hex_mac_paste_picker_is_open")
+pub fn linux_paste_picker_is_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_paste_picker_poll")
+pub fn linux_paste_picker_poll(mut _out_words: [u64]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_open")
+pub fn linux_shot_editor_open(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_is_open")
+pub fn linux_shot_editor_is_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_close")
+pub fn linux_shot_editor_close() {}
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_set_config")
+pub fn linux_shot_editor_set_config(_flags: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_poll")
+pub fn linux_shot_editor_poll(mut out_action: [u64], mut _out_payload: [u8]) -> u64 {
+    if !out_action.is_empty() { out_action[0] = 0 }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_set_sessions")
+pub fn linux_shot_editor_set_sessions(_status: u64, _tsv: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_shot_editor_set_send_state")
+pub fn linux_shot_editor_set_send_state(_status: u64, _msg: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_open")
+pub fn linux_rec_editor_open(_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_is_open")
+pub fn linux_rec_editor_is_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_close")
+pub fn linux_rec_editor_close() {}
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_poll")
+pub fn linux_rec_editor_poll(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_set_sessions")
+pub fn linux_rec_editor_set_sessions(_state: u64, _sessions_tsv: [u8]) {}
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_set_send_status")
+pub fn linux_rec_editor_set_send_status(_kind: u64, _msg: [u8]) {}
+
+@target(os: "linux")
+@export("hex_mac_rec_editor_set_export_defaults")
+pub fn linux_rec_editor_set_export_defaults(_size_cap: u64, _folder: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_open")
+pub fn linux_capture_history_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_is_open")
+pub fn linux_capture_history_is_open() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_close")
+pub fn linux_capture_history_close() {}
+
+@target(os: "linux")
+@export("hex_mac_capture_history_set_config")
+pub fn linux_capture_history_set_config(_flags: u64, _retention_days: u64, _used_bytes: u64, _cap_bytes: u64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_set_items")
+pub fn linux_capture_history_set_items(_json: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_set_state")
+pub fn linux_capture_history_set_state(_kind: u64, _code: u64, _payload: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_capture_history_poll")
+pub fn linux_capture_history_poll(mut out_action: [u64], mut _out_payload: [u8]) -> u64 {
+    if !out_action.is_empty() { out_action[0] = 0 }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_cam_pip_set")
+pub fn linux_cam_pip_set(_visible: u64, _frame_shape: u64, _anchor_x: f64, _anchor_y: f64, _size_pt: f64) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cam_pip_list_tsv")
+pub fn linux_cam_pip_list_tsv(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_cam_pip_set_device_uid")
+pub fn linux_cam_pip_set_device_uid(_uid: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_file_drop_attach")
+pub fn linux_file_drop_attach(_title: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_file_drop_detach")
+pub fn linux_file_drop_detach() {}
+
+@target(os: "linux")
+@export("hex_mac_file_drop_is_hovering")
+pub fn linux_file_drop_is_hovering() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_file_drop_poll")
+pub fn linux_file_drop_poll(mut _out: [u8]) -> u64 { 0 }
+
+// ---- macOS-only symbolic screenshot shortcut replacement ----
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_available")
+pub fn linux_sym_hotkeys_available() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_replace")
+pub fn linux_sym_hotkeys_replace(_backup_path: [u8], _hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_read_backup")
+pub fn linux_sym_hotkeys_read_backup(_backup_path: [u8], mut _out_hex_before: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_sym_hotkeys_restore")
+pub fn linux_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_hotkey_listen_access")
+pub fn linux_hotkey_listen_access() -> u64 {
+    provide { HotkeyHost } { HotkeyHost.trusted() }
+}
+
+@target(os: "linux")
+@export("hex_mac_hotkey_has_key_events")
+pub fn linux_hotkey_has_key_events(handle: u64) -> u64 { if handle != 0 { 1 } else { 0 } }

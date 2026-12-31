@@ -1,6 +1,6 @@
 /// CLI subcommands (`blood-hex --meetings <list|show|search|transcribe-tracks|import|import-hex|speaker|rename|delete|prompt|mcp>`)
 /// and control-socket `meeting ...` formatters.
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv fn format_meetings_list_json(meetings: [LoadedMeeting], limit: u64, now_ms: u64) -> str {
@@ -104,7 +104,7 @@ priv fn format_meeting_search_human(hits: [MeetingSearchHit]) -> str {
 }
 
 /// Moves a meeting folder (and its exported Markdown copy if present) to the macOS Trash.
-priv fn trash_meeting_by_loaded(m: LoadedMeeting) -> Result<str, str> needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn trash_meeting_by_loaded(m: LoadedMeeting) -> Result<str, str> needs { std.sys.Fs, hex.host.PasteHost } {
     let disk = read_meeting_manifest(m.dir)?
     if m.in_progress || m.manifest.status.is_active() || (disk.status.is_active() && meeting_writer_active(m.dir)) {
         return .Err("stop the active recording before deleting it")
@@ -170,7 +170,7 @@ priv fn mcli_write_mcp_line(text: str) -> bool needs { std.sys.Stdio } {
 }
 
 /// Runs the read-only Meetings MCP JSON-RPC 2.0 server over stdio with a live clock per request.
-priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex_host.AsrHost } {
+priv fn cmd_meeting_mcp_stdio(meetings_root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, hex.host.AsrHost } {
     let input = std.bytes.Bytes.new()
     let framer = MmcpLineFramer.new(MMCP_MAX_LINE_BYTES)
     let frames: Vec<MmcpFrame> = []
@@ -352,7 +352,7 @@ priv fn cmd_meetings_cli(
     db_path: str,
     model_path: str,
     flags: MeetingCliFlags,
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost } {
     let use_gpu = flags.use_gpu
     let no_model = flags.no_model
     if sub_args.len() == 0 {

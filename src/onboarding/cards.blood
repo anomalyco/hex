@@ -304,7 +304,7 @@ priv fn draw_entry(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cut: OnbPain
             let left = r.x + if faced { FACE + 7.0 } else { 0.0 }
             let font = OnbFont { line: BUBBLE_LINE, ..ONB_FIELD }
             let words_w: f32 = 0.0
-            for (a, b) in rows { words_w = hex_dsp.f32_max(words_w, onb_text_w(e.text[a..b], font)) }
+            for (a, b) in rows { words_w = hex.dsp.f32_max(words_w, onb_text_w(e.text[a..b], font)) }
             let w = if e.dots { 50.0 } else { words_w + 22.0 }
             let h = if e.dots { 27.0 } else { 10.0 + BUBBLE_LINE * rows.len().to_f32() }
             let foot = bottom - NAME_H * moved(now - e.read, still)
@@ -409,7 +409,7 @@ priv fn draw_onb_banner(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbP
 /// The caret in a field whose line box starts at (`x`, `y`).
 priv fn onb_caret(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, line: f32) {
     let inset = std.f32.floor(line * 0.11 + 0.5)
-    onb_fill(mut fb, p, ui.Rect.new(x, y + inset, hex_dsp.f32_max(line / 12.0, 1.5), line - 2.0 * inset), 0.75, p.c.text_accent)
+    onb_fill(mut fb, p, ui.Rect.new(x, y + inset, hex.dsp.f32_max(line / 12.0, 1.5), line - 2.0 * inset), 0.75, p.c.text_accent)
 }
 
 priv fn draw_draft(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: ui.Rect, draft: OnbDraft) {

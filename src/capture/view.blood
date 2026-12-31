@@ -2,7 +2,7 @@
 /// compact primary capture triggers, an underline filter rail (`All / Screenshots / Recordings /
 /// Annotations`) with quiet secondary triggers and refresh, and spacious 64 pt capture rows with
 /// rounded 64x40 preview tiles, right-aligned relative age, and hover/selection ghost actions.
-/// Semantic `Palette` tokens only; pure views with zero `hex_host` imports.
+/// Semantic `Palette` tokens only; pure views with zero `hex.host` imports.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -171,8 +171,8 @@ priv fn capv_rail_action_spec(k: u64) -> (str, str) {
 }
 
 priv fn capv_header_clip(width: f32) -> ui.Rect {
-    let w = hex_dsp.f32_max(width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0)
-    let h = hex_dsp.f32_max(DS_PAGE_CLIP_Y - DS_BODY_TOP - 1.0, 0.0)
+    let w = hex.dsp.f32_max(width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0)
+    let h = hex.dsp.f32_max(DS_PAGE_CLIP_Y - DS_BODY_TOP - 1.0, 0.0)
     ui.Rect.new(DS_SIDEBAR_W + 1.0, DS_BODY_TOP + 1.0, w, h)
 }
 
@@ -413,8 +413,8 @@ priv fn capv_draw_row(
     let title_right = if confirming { cancel_r.x - DS_SPACE_3 } else if has_age { row.x + row.w - age_w - DS_SPACE_3 } else { row.x + row.w }
     let detail_right = if confirming { cancel_r.x - DS_SPACE_3 } else if show_actions { first_act_x - DS_SPACE_3 } else { row.x + row.w }
     let tx = row.x + capv_thumb_w + capv_thumb_gap
-    let tw = hex_dsp.f32_max(title_right - tx, 40.0)
-    let dw = hex_dsp.f32_max(detail_right - tx, 40.0)
+    let tw = hex.dsp.f32_max(title_right - tx, 40.0)
+    let dw = hex.dsp.f32_max(detail_right - tx, 40.0)
     let top = row.y + (row.h - 38.0) * 0.5
     let title = capv_strip_ext(item.name)
     push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 19.0), clip, meeting_truncate_w(title, tw, 13.5, 1.05), 13.5, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
@@ -588,7 +588,7 @@ priv fn draw_captures_pane_focused(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
         if hy + gh.h < list_clip.y { continue }
         if hy > list_clip.y + list_clip.h { break }
         let ty = text_top(hy, gh.h, DS_FONT_CAPTION)
-        push_text(mut fb, mut tb, ui.Rect.new(area.x, ty, hex_dsp.f32_max(area.w - 48.0, 40.0), 16.0), list_clip, gh.label, DS_FONT_CAPTION, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
+        push_text(mut fb, mut tb, ui.Rect.new(area.x, ty, hex.dsp.f32_max(area.w - 48.0, 40.0), 16.0), list_clip, gh.label, DS_FONT_CAPTION, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
         push_text(mut fb, mut tb, ui.Rect.new(area.x + area.w - 44.0, ty, 44.0, 16.0), list_clip, "${gh.count}", DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.label_tertiary)
     }
     for sl in plan.rows {
@@ -729,9 +729,9 @@ priv fn captures_scroll_for_selection(cs: CapturesUiState, scroll_y: f32, view_h
     let vis_top = scroll_y + DS_PAGE_CLIP_Y
     let vis_bot = scroll_y + view_h - DS_BOTTOM_MARGIN
     if row_top < vis_top {
-        hex_dsp.f32_max(row_top - DS_PAGE_CLIP_Y, 0.0)
+        hex.dsp.f32_max(row_top - DS_PAGE_CLIP_Y, 0.0)
     } else if row_bot > vis_bot {
-        hex_dsp.f32_max(row_bot - (view_h - DS_BOTTOM_MARGIN), 0.0)
+        hex.dsp.f32_max(row_bot - (view_h - DS_BOTTOM_MARGIN), 0.0)
     } else {
         scroll_y
     }

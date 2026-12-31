@@ -2,7 +2,7 @@
 /// state machine (2 s call stability, 20 s unknown browser stability, 2 s dropout grace,
 /// 10 s sleep gap reset, 60 s snooze reset, 3 s call-end + 30 s auto-stop countdown),
 /// and idempotent `plan_meeting_control` (`Hex/src/control/meetings.rs` parity).
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 priv const DETECT_STABLE_CALL_MS: u64 = 2_000

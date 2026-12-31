@@ -214,7 +214,7 @@ priv fn mdv_draw_mode_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card
     let trash = mdv_mode_trash_rect(card)
     let trail_x = if is_global { card.x + card.w - DS_ROW_PX } else { trash.x - DS_SPACE_2 }
     let name_w = approx_text_w(name, DS_FONT_BODY) * 1.07
-    let avail = hex_dsp.f32_max(trail_x - x, 0.0)
+    let avail = hex.dsp.f32_max(trail_x - x, 0.0)
     let max_name = avail * 0.45
     let nw = if name_w < max_name { name_w } else { max_name }
     push_text(mut fb, mut tb, text_line(x, cy, nw + 4.0, DS_FONT_BODY), clip, name, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
@@ -261,16 +261,16 @@ priv fn mdv_draw_command_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, ro
     let cy = row.y + row.h * 0.5
     let x = row.x + DS_ROW_PX
     let trail = tr.x - DS_SPACE_2
-    let avail = hex_dsp.f32_max(trail - x, 0.0)
+    let avail = hex.dsp.f32_max(trail - x, 0.0)
     let arrow_w: f32 = 14.0
-    let text_w = hex_dsp.f32_max((avail - arrow_w - DS_SPACE_2) * 0.4, 0.0)
+    let text_w = hex.dsp.f32_max((avail - arrow_w - DS_SPACE_2) * 0.4, 0.0)
     let trigger = if cmd.trigger.len() > 0 { cmd.trigger.clone() } else { "Trigger" }
     let replacement = if cmd.replacement.len() > 0 { cmd.replacement.clone() } else { "No replacement" }
     push_text(mut fb, mut tb, text_line(x, cy, text_w, DS_FONT_BODY), clip, trigger, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
     let ax = x + text_w + DS_SPACE_2
     push_symbol(mut fb, mut tb, ui.Rect.new(ax, cy - 6.0, 12.0, 12.0), clip, "arrow.right", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
     let rx = ax + arrow_w + DS_SPACE_2
-    let rw = hex_dsp.f32_max(trail - rx, 0.0)
+    let rw = hex.dsp.f32_max(trail - rx, 0.0)
     let rink = if cmd.replacement.len() > 0 { pal.label_primary } else { pal.label_tertiary }
     push_text(mut fb, mut tb, text_line(rx, cy, rw, DS_FONT_BODY), clip, replacement, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, rink)
     draw_icon_action(mut fb, mut tb, tr, clip, "trash", tr_fx, if tr_fx is .Idle { pal.label_tertiary } else { pal.label_secondary }, pal)
@@ -284,7 +284,7 @@ priv fn draw_modes_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: 
     draw_segmented(mut fb, mut tb, seg_r, full, mdv_subtab_labels(), sub_i, Option<u64>.None, seg_hov, pal.control_well, pal)
     mdv_draw_add_bar(mut fb, mut tb, width, height, window_active, blink, pointer, status_note, ms.subtab, ms.left, ms.right, ms.focus_right, pal)
     let lay = modes_add_layout(width)
-    let clip = rect_intersect(page_clip(width, height), ui.Rect.new(lay.add.x - 1.0, lay.list_top - DS_SPACE_1, lay.add.w + 2.0, hex_dsp.f32_max(height - (lay.list_top - DS_SPACE_1), 0.0)))
+    let clip = rect_intersect(page_clip(width, height), ui.Rect.new(lay.add.x - 1.0, lay.list_top - DS_SPACE_1, lay.add.w + 2.0, hex.dsp.f32_max(height - (lay.list_top - DS_SPACE_1), 0.0)))
     let lptr = if pointer.pointer_inside && rect_contains(clip, pointer.hover_x, pointer.hover_y) { pointer } else { Pointer {} }
     let x = pane_content_x(width)
     let w = pane_content_w(width)
@@ -328,7 +328,7 @@ priv fn modes_pane_click(width: f32, height: f32, scroll_y: f32, ms: ModesUiStat
     }
     let lay = modes_add_layout(width)
     if rect_contains(slop(lay.add_btn, 2.0), x, y) { return .Some(ModesUiAction.AddEntry) }
-    let list_clip = rect_intersect(page_clip(width, height), ui.Rect.new(lay.add.x - 1.0, lay.list_top - DS_SPACE_1, lay.add.w + 2.0, hex_dsp.f32_max(height - (lay.list_top - DS_SPACE_1), 0.0)))
+    let list_clip = rect_intersect(page_clip(width, height), ui.Rect.new(lay.add.x - 1.0, lay.list_top - DS_SPACE_1, lay.add.w + 2.0, hex.dsp.f32_max(height - (lay.list_top - DS_SPACE_1), 0.0)))
     if !rect_contains(list_clip, x, y) { return .None }
     let list_x = pane_content_x(width)
     let list_w = pane_content_w(width)

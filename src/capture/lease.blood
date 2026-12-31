@@ -1,5 +1,5 @@
 /// Owner-only temporary file leases for copy-only screenshots shown in Quick Access (Hex #4082, #4319).
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv const THUMB_KIND_FLAG_TEMP_LEASE: u64 = 256u64
@@ -89,7 +89,7 @@ priv fn cap_sweep_still_leases(base_dir: str, now_ms: u64) needs { std.sys.Fs } 
 /// than 24 h, and returns a unique screenshot path. Returns `""` to fall back to clipboard-only
 /// if the directory cannot be safely prepared.
 priv fn cap_prepare_still_lease_path(base_dir: str, fmt: CaptureFormat, local_ms: u64, now_ms: u64) -> str
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     let clean = capture_strip_trailing_slashes(base_dir.trim())
     if clean.len() == 0 || path_is_root(clean) { return "" }
@@ -208,7 +208,7 @@ priv fn cap_discard_still_lease(mut rt: LiveCaptureRuntime, path: str) -> bool n
 
 /// Periodically releases dismissed still leases once the pasteboard moves on.
 /// Does zero host calls when no dismissed lease is waiting on the clipboard.
-priv fn cap_poll_still_leases(mut rt: LiveCaptureRuntime, now_ms: u64) needs { hex_host.PasteHost, std.sys.Fs } {
+priv fn cap_poll_still_leases(mut rt: LiveCaptureRuntime, now_ms: u64) needs { hex.host.PasteHost, std.sys.Fs } {
     let waiting = for i in 0..rt.still_leases.len() {
         let l = rt.still_leases[i]
         if !l.card_open && !l.editor_open && l.clip_cc is .Some {
@@ -226,7 +226,7 @@ priv fn cap_poll_still_leases(mut rt: LiveCaptureRuntime, now_ms: u64) needs { h
 }
 
 priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, leased: bool, display_id: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !ok {
         if leased { let _ = cap_remove_still_lease_file(app.capture.base_dir, out_path) }
@@ -272,7 +272,7 @@ priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, 
 }
 
 priv fn cap_handle_thumb_action(mut app: LiveRuntime, act: u64, path: str)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if act == 1 {
         cap_mark_still_lease_editor(mut app.capture, path)

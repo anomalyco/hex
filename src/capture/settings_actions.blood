@@ -1,6 +1,6 @@
 /// Runtime handling for Captures › Settings actions: sliders, popups, output guards,
 /// recording microphone choice, `Keep for` confirmation, and the panel's extra in-memory sync.
-/// Calls `host_*` wrappers only, with zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only, with zero direct `hex.host.*` calls.
 namespace hex
 
 /// Recomputes inline shortcut conflicts from the cached macOS shortcut backup state.
@@ -106,7 +106,7 @@ priv fn csact_toggle_record_output(mut app: LiveRuntime, act: CaptureSettingActi
 }
 
 /// Turns the recording microphone on with `uid` (empty follows dictation) and syncs the HUD and host.
-priv fn csact_select_record_mic(mut app: LiveRuntime, uid: str, name: str) needs { hex_host.StatusHost } {
+priv fn csact_select_record_mic(mut app: LiveRuntime, uid: str, name: str) needs { hex.host.StatusHost } {
     app.capture.settings.record_mic = true
     app.capture.settings.record_mic_device = uid.clone()
     app.capture.settings.record_mic_name = name.clone()
@@ -117,7 +117,7 @@ priv fn csact_select_record_mic(mut app: LiveRuntime, uid: str, name: str) needs
 }
 
 priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let save_cap = false
     let refresh_router = false
@@ -550,7 +550,7 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
 /// since macOS lists the app in the Microphone pane only after that request. Kept outside
 /// `apply_capture_setting_action` so that function's capabilities stay unchanged.
 priv fn csact_apply_live(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AudioHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AudioHost, hex.host.StatusHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if act is CaptureSettingAction.OpenMicSettings && host_mic_auth() is MicAuth.NotDetermined {
         host_mic_request_auth()

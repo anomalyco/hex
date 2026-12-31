@@ -595,7 +595,7 @@ test "annot batch spec: native batch TSV omits frames-clean, applies video offse
 
 test "annot PR2: quiet 100ms chunk cut, audio clock sync, and padded WAV" {
     // 10 s (160_000 samples) of noisy DC-biased signal with a 100 ms quiet pocket at 7.0..7.1 s
-    // (still carrying a 0.4 DC offset, which hex_dsp.measure_chunk removes).
+    // (still carrying a 0.4 DC offset, which hex.dsp.measure_chunk removes).
     let pcm: Vec<f32> = Vec.with_capacity(160_000)
     for i in 0..160_000u64 {
         let in_quiet = i >= 112_000 && i < 113_600
@@ -734,7 +734,7 @@ test "annot PR2: timed TSV parsing, spread_words fallback, clause alignment, cod
 }
 
 test "annot cli set-dest persists destination to manifest and leaves invalid files intact" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-annot-dest-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -762,7 +762,7 @@ test "annot cli set-dest persists destination to manifest and leaves invalid fil
 
 test "trigger_live_annotate reports unsupported before permission check on Linux" {
     if host_overlays_supported() { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-annot-cap-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

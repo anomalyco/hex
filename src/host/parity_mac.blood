@@ -1,12 +1,12 @@
 /// Thin macOS FFI wrappers for Hex parity features (annotation overlay & media renderer).
 namespace hex
 
-priv fn host_annot_overlay_open_flags(x: f64, y: f64, w: f64, h: f64, flags: u64) -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.annot_overlay_open(x, y, w, h, flags) != 0
+priv fn host_annot_overlay_open_flags(x: f64, y: f64, w: f64, h: f64, flags: u64) -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.annot_overlay_open(x, y, w, h, flags) != 0
 }
 
-priv fn host_annot_overlay_set_hold_draw(active: bool) needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.annot_overlay_set_hold_draw(if active { 1u64 } else { 0u64 })
+priv fn host_annot_overlay_set_hold_draw(active: bool) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.annot_overlay_set_hold_draw(if active { 1u64 } else { 0u64 })
 }
 
 priv struct HostAnnotResult {
@@ -17,37 +17,37 @@ priv struct HostAnnotResult {
     sessions_tsv: str = ""
 }
 
-priv fn host_annot_capsule_set_result(res: HostAnnotResult) needs { hex_host.StatusHost } {
+priv fn host_annot_capsule_set_result(res: HostAnnotResult) needs { hex.host.StatusHost } {
     let tb = std.bytes.of_str(res.title)
     let db = std.bytes.of_str(res.detail)
     let pb = std.bytes.of_str(res.thumb_path)
     let sb = std.bytes.of_str(res.sessions_tsv)
-    let _ = hex_host.StatusHost.annot_capsule_set_result(res.kind, tb.view_of(), db.view_of(), pb.view_of(), sb.view_of())
+    let _ = hex.host.StatusHost.annot_capsule_set_result(res.kind, tb.view_of(), db.view_of(), pb.view_of(), sb.view_of())
 }
 
-priv fn host_annot_overlay_update(elapsed_ms: u64, mic_level: f32) needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.annot_overlay_update(elapsed_ms, mic_level)
+priv fn host_annot_overlay_update(elapsed_ms: u64, mic_level: f32) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.annot_overlay_update(elapsed_ms, mic_level)
 }
 
-priv fn host_annot_overlay_poll_action() -> u64 needs { hex_host.StatusHost } {
-    hex_host.StatusHost.annot_overlay_poll_action()
+priv fn host_annot_overlay_poll_action() -> u64 needs { hex.host.StatusHost } {
+    hex.host.StatusHost.annot_overlay_poll_action()
 }
 
-priv fn host_annot_overlay_drain_strokes_tsv() -> str needs { hex_host.StatusHost } {
+priv fn host_annot_overlay_drain_strokes_tsv() -> str needs { hex.host.StatusHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(65536, 0u8)
-        let raw_n = hex_host.StatusHost.annot_overlay_drain_strokes_tsv(mut buf)
+        let raw_n = hex.host.StatusHost.annot_overlay_drain_strokes_tsv(mut buf)
         let n = if raw_n > buf.len() { buf.len() } else { raw_n }
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_annot_overlay_close() needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.annot_overlay_close()
+priv fn host_annot_overlay_close() needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.annot_overlay_close()
 }
 
-priv fn host_loopback_http(method: str, host: str, port: u64, path: str, auth_header: str, body: str, timeout_ms: u64) -> Option<(u64, str)> needs { hex_net.LoopbackHttp } {
-    hex_net.loopback_http_str(method, host, port, path, auth_header, body, timeout_ms)
+priv fn host_loopback_http(method: str, host: str, port: u64, path: str, auth_header: str, body: str, timeout_ms: u64) -> Option<(u64, str)> needs { hex.net.LoopbackHttp } {
+    hex.net.loopback_http_str(method, host, port, path, auth_header, body, timeout_ms)
 }
 
 /// Outcome of polling a non-blocking loopback HTTP request started with `host_loopback_http_submit`.
@@ -57,17 +57,17 @@ priv enum AsyncHttpPoll {
     Failed
 }
 
-/// Queues a loopback-only HTTP request on `hex_net`'s serial worker ring. Returns `0` on invalid input, else a nonzero token.
-priv fn host_loopback_http_submit(method: str, host: str, port: u64, path: str, auth_header: str, body: str, timeout_ms: u64) -> u64 needs { hex_net.LoopbackHttp } {
-    hex_net.loopback_http_submit_str(method, host, port, path, auth_header, body, timeout_ms)
+/// Queues a loopback-only HTTP request on `hex.net`'s serial worker ring. Returns `0` on invalid input, else a nonzero token.
+priv fn host_loopback_http_submit(method: str, host: str, port: u64, path: str, auth_header: str, body: str, timeout_ms: u64) -> u64 needs { hex.net.LoopbackHttp } {
+    hex.net.loopback_http_submit_str(method, host, port, path, auth_header, body, timeout_ms)
 }
 
 /// Polls a non-blocking loopback HTTP request without allocating a response buffer while pending.
-priv fn host_loopback_http_poll(token: u64) -> AsyncHttpPoll needs { hex_net.LoopbackHttp } {
+priv fn host_loopback_http_poll(token: u64) -> AsyncHttpPoll needs { hex.net.LoopbackHttp } {
     if token == 0 {
         return AsyncHttpPoll.Failed
     }
-    match hex_net.loopback_http_poll_all(token) {
+    match hex.net.loopback_http_poll_all(token) {
         .Pending => AsyncHttpPoll.Pending
         .Failed { .. } => AsyncHttpPoll.Failed
         .Done { status, body } => {
@@ -80,80 +80,80 @@ priv fn host_loopback_http_poll(token: u64) -> AsyncHttpPoll needs { hex_net.Loo
     }
 }
 
-priv fn host_file_stat_dev_ino(path: str) -> Option<(u64, u64)> needs { hex_host.StatusHost } {
+priv fn host_file_stat_dev_ino(path: str) -> Option<(u64, u64)> needs { hex.host.StatusHost } {
     provide { Arena } {
         let pb = std.bytes.of_str(path)
         let words: [u64] = std.slice.new<u64>(2, 0u64)
-        if hex_host.StatusHost.file_stat_dev_ino(pb.view_of(), mut words) == 0 { return .None }
+        if hex.host.StatusHost.file_stat_dev_ino(pb.view_of(), mut words) == 0 { return .None }
         .Some((words[0], words[1]))
     }
 }
 
-priv fn host_chmod_private(path: str, is_dir: bool) -> bool needs { hex_host.StatusHost } {
+priv fn host_chmod_private(path: str, is_dir: bool) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
-    hex_host.StatusHost.chmod_private(pb.view_of(), if is_dir { 1u64 } else { 0u64 }) != 0
+    hex.host.StatusHost.chmod_private(pb.view_of(), if is_dir { 1u64 } else { 0u64 }) != 0
 }
 
 /// Redirects `stderr` to `path` (0600, rotating `> 2 MiB` to `.1`) only when it is `/dev/null` or closed.
 /// Returns the current PID when redirected, or `0` when left untouched.
-priv fn host_redirect_stderr_if_null(path: str) -> u64 needs { hex_host.StatusHost } {
+priv fn host_redirect_stderr_if_null(path: str) -> u64 needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
-    hex_host.StatusHost.redirect_stderr_if_null(pb.view_of())
+    hex.host.StatusHost.redirect_stderr_if_null(pb.view_of())
 }
 
-priv fn host_realpath(path: str) -> Option<str> needs { hex_host.StatusHost } {
+priv fn host_realpath(path: str) -> Option<str> needs { hex.host.StatusHost } {
     provide { Arena } {
         let pb = std.bytes.of_str(path)
         let buf: [u8] = std.slice.new<u8>(4096, 0u8)
-        let raw_n = hex_host.StatusHost.realpath_buf(pb.view_of(), mut buf)
-        hex_host.slice_to_str_exact(buf, raw_n)
+        let raw_n = hex.host.StatusHost.realpath_buf(pb.view_of(), mut buf)
+        hex.host.slice_to_str_exact(buf, raw_n)
     }
 }
 
-priv fn host_random_u64() -> u64 needs { hex_host.StatusHost } {
-    hex_host.StatusHost.random_u64()
+priv fn host_random_u64() -> u64 needs { hex.host.StatusHost } {
+    hex.host.StatusHost.random_u64()
 }
 
-priv fn host_write_file_private(path: str, content: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_write_file_private(path: str, content: str) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let db = std.bytes.of_str(content)
-    hex_host.StatusHost.write_file_private(pb.view_of(), db.view_of()) != 0
+    hex.host.StatusHost.write_file_private(pb.view_of(), db.view_of()) != 0
 }
-priv fn host_paste_picker_open(rows_tsv: str, selected_idx: u64) -> bool needs { hex_host.StatusHost } {
+priv fn host_paste_picker_open(rows_tsv: str, selected_idx: u64) -> bool needs { hex.host.StatusHost } {
     let rb = std.bytes.of_str(rows_tsv)
-    hex_host.StatusHost.paste_picker_open(rb.view_of(), selected_idx) != 0
+    hex.host.StatusHost.paste_picker_open(rb.view_of(), selected_idx) != 0
 }
 
-priv fn host_paste_picker_close() needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.paste_picker_close()
+priv fn host_paste_picker_close() needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.paste_picker_close()
 }
 
-priv fn host_paste_picker_is_open() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.paste_picker_is_open() != 0
+priv fn host_paste_picker_is_open() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.paste_picker_is_open() != 0
 }
 
-priv fn host_paste_picker_poll() -> (u64, u64) needs { hex_host.StatusHost } {
+priv fn host_paste_picker_poll() -> (u64, u64) needs { hex.host.StatusHost } {
     provide { Arena } {
         let words: [u64] = std.slice.new<u64>(2, 0u64)
-        let act = hex_host.StatusHost.paste_picker_poll(mut words)
+        let act = hex.host.StatusHost.paste_picker_poll(mut words)
         (act, words[1])
     }
 }
 
-priv fn host_local_api_start(discovery_path: str) -> u64 needs { hex_net.LocalApi } {
-    hex_net.LocalApi.start(discovery_path)
+priv fn host_local_api_start(discovery_path: str) -> u64 needs { hex.net.LocalApi } {
+    hex.net.LocalApi.start(discovery_path)
 }
 
-priv fn host_local_api_poll() -> Option<(u64, str, str, bool)> needs { hex_net.LocalApi } {
-    hex_net.local_api_poll_utf8()
+priv fn host_local_api_poll() -> Option<(u64, str, str, bool)> needs { hex.net.LocalApi } {
+    hex.net.local_api_poll_utf8()
 }
 
-/// Bounded regular-file read via `hex_net.read_file_small` (refuses symlinks on the immediate
+/// Bounded regular-file read via `hex.net.read_file_small` (refuses symlinks on the immediate
 /// parent directory or leaf, FIFOs, sockets, directories, and files exceeding `max_bytes`).
 /// Returns `.Ok(.None)` when missing, `.Ok(.Some(text))` on success, `.Err(msg)` otherwise.
 priv fn host_read_file_small_utf8(path: str, max_bytes: u64) -> Result<Option<str>, str> needs { std.sys.Fs } {
     let cap = if max_bytes > 1_048_576u64 { 1_048_576u64 } else { max_bytes }
-    match hex_net.read_file_small(path, cap) {
+    match hex.net.read_file_small(path, cap) {
         .NotFound => .Ok(.None)
         .Rejected => .Err("unreadable, symlinked, or oversized file")
         .Ok { bytes } => {
@@ -162,134 +162,134 @@ priv fn host_read_file_small_utf8(path: str, max_bytes: u64) -> Result<Option<st
     }
 }
 
-priv fn host_local_api_respond(req_id: u64, status: u64, content_type: str, body: str) -> bool needs { hex_net.LocalApi } {
-    hex_net.local_api_respond_str(req_id, status, content_type, body)
+priv fn host_local_api_respond(req_id: u64, status: u64, content_type: str, body: str) -> bool needs { hex.net.LocalApi } {
+    hex.net.local_api_respond_str(req_id, status, content_type, body)
 }
 
-priv fn host_local_api_stop() needs { hex_net.LocalApi } {
-    let _ = hex_net.LocalApi.stop()
+priv fn host_local_api_stop() needs { hex.net.LocalApi } {
+    let _ = hex.net.LocalApi.stop()
 }
 
-priv fn host_shot_editor_open(path: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_shot_editor_open(path: str) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
-    hex_host.StatusHost.shot_editor_open(pb.view_of()) != 0
+    hex.host.StatusHost.shot_editor_open(pb.view_of()) != 0
 }
 
-priv fn host_shot_editor_close() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.shot_editor_close()
+priv fn host_shot_editor_close() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.shot_editor_close()
 }
 
-priv fn host_system_is_dark() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.system_is_dark() != 0
+priv fn host_system_is_dark() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.system_is_dark() != 0
 }
 
-priv fn host_system_has_backdrop() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.system_has_backdrop() != 0
+priv fn host_system_has_backdrop() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.system_has_backdrop() != 0
 }
 
-priv fn host_system_reduce_motion() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.system_reduce_motion() != 0
+priv fn host_system_reduce_motion() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.system_reduce_motion() != 0
 }
 
-priv fn host_wayland_focused_output() -> (str, Option<u32>) needs { hex_host.StatusHost } {
+priv fn host_wayland_focused_output() -> (str, Option<u32>) needs { hex.host.StatusHost } {
     provide { Arena } {
         let name_buf: [u8] = std.slice.new<u8>(128u64, 0u8)
         let idx_buf: [u64] = std.slice.new<u64>(1u64, std.u32.MAX.to_u64())
-        let n = hex_host.StatusHost.wayland_focused_output(mut name_buf, mut idx_buf)
-        let conn = hex_host.slice_to_str_exact(name_buf, n) ?? ""
+        let n = hex.host.StatusHost.wayland_focused_output(mut name_buf, mut idx_buf)
+        let conn = hex.host.slice_to_str_exact(name_buf, n) ?? ""
         let raw_idx = idx_buf[0]
         let out: Option<u32> = if raw_idx < std.u32.MAX.to_u64() { .Some(raw_idx.to_u32()) } else { .None }
         (conn, out)
     }
 }
 
-priv fn host_write_file_atomic(path: str, content: str, follow_parent: bool) -> bool needs { hex_host.StatusHost } {
+priv fn host_write_file_atomic(path: str, content: str, follow_parent: bool) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let cb = std.bytes.of_str(content)
     let fp: u64 = if follow_parent { 1u64 } else { 0u64 }
-    hex_host.StatusHost.write_file_atomic(pb.view_of(), cb.view_of(), 16_777_216u64, fp) != 0
+    hex.host.StatusHost.write_file_atomic(pb.view_of(), cb.view_of(), 16_777_216u64, fp) != 0
 }
 
 
-priv fn host_pick_open_file(title: str, exts_csv: str) -> Option<str> needs { hex_host.StatusHost } {
+priv fn host_pick_open_file(title: str, exts_csv: str) -> Option<str> needs { hex.host.StatusHost } {
     let tb = std.bytes.of_str(title)
     let eb = std.bytes.of_str(exts_csv)
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let n = hex_host.StatusHost.pick_open_file(tb.view_of(), eb.view_of(), mut buf)
-        hex_host.slice_to_str_exact(buf, n)
+        let n = hex.host.StatusHost.pick_open_file(tb.view_of(), eb.view_of(), mut buf)
+        hex.host.slice_to_str_exact(buf, n)
     }
 }
 
-priv fn host_pick_folder(title: str) -> Option<str> needs { hex_host.StatusHost } {
+priv fn host_pick_folder(title: str) -> Option<str> needs { hex.host.StatusHost } {
     let tb = std.bytes.of_str(title)
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let n = hex_host.StatusHost.pick_folder(tb.view_of(), mut buf)
-        let .Some(s) = hex_host.slice_to_str_exact(buf, n) else { return .None }
+        let n = hex.host.StatusHost.pick_folder(tb.view_of(), mut buf)
+        let .Some(s) = hex.host.slice_to_str_exact(buf, n) else { return .None }
         if cap_has_nul(s) { return .None }
         .Some(s)
     }
 }
 
-priv fn host_pick_save_file(title: str, default_name: str, exts_csv: str) -> Option<str> needs { hex_host.StatusHost } {
+priv fn host_pick_save_file(title: str, default_name: str, exts_csv: str) -> Option<str> needs { hex.host.StatusHost } {
     let tb = std.bytes.of_str(title)
     let nb = std.bytes.of_str(default_name)
     let eb = std.bytes.of_str(exts_csv)
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let n = hex_host.StatusHost.pick_save_file(tb.view_of(), nb.view_of(), eb.view_of(), mut buf)
-        hex_host.slice_to_str_exact(buf, n)
+        let n = hex.host.StatusHost.pick_save_file(tb.view_of(), nb.view_of(), eb.view_of(), mut buf)
+        hex.host.slice_to_str_exact(buf, n)
     }
 }
 
-priv fn host_show_error_dialog(title: str, body: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_show_error_dialog(title: str, body: str) -> bool needs { hex.host.StatusHost } {
     let tb = std.bytes.of_str(title)
     let bb = std.bytes.of_str(body)
-    hex_host.StatusHost.show_error_dialog(tb.view_of(), bb.view_of()) != 0
+    hex.host.StatusHost.show_error_dialog(tb.view_of(), bb.view_of()) != 0
 }
 
-priv fn host_file_drop_attach(title: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_file_drop_attach(title: str) -> bool needs { hex.host.StatusHost } {
     let tb = std.bytes.of_str(title)
-    hex_host.StatusHost.file_drop_attach(tb.view_of()) != 0
+    hex.host.StatusHost.file_drop_attach(tb.view_of()) != 0
 }
 
-priv fn host_file_drop_detach() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.file_drop_detach()
+priv fn host_file_drop_detach() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.file_drop_detach()
 }
 
-priv fn host_file_drop_is_hovering() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.file_drop_is_hovering() != 0
+priv fn host_file_drop_is_hovering() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.file_drop_is_hovering() != 0
 }
 
-priv fn host_file_drop_poll() -> Option<str> needs { hex_host.StatusHost } {
+priv fn host_file_drop_poll() -> Option<str> needs { hex.host.StatusHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let n = hex_host.StatusHost.file_drop_poll(mut buf)
-        hex_host.slice_to_str_exact(buf, n)
+        let n = hex.host.StatusHost.file_drop_poll(mut buf)
+        hex.host.slice_to_str_exact(buf, n)
     }
 }
 
-priv fn host_audio_decode_start(job_id: u64, in_path: str, out_path: str) -> u64 needs { hex_host.StatusHost } {
+priv fn host_audio_decode_start(job_id: u64, in_path: str, out_path: str) -> u64 needs { hex.host.StatusHost } {
     let ib = std.bytes.of_str(in_path)
     let ob = std.bytes.of_str(out_path)
-    hex_host.StatusHost.audio_decode_start(job_id, ib.view_of(), ob.view_of())
+    hex.host.StatusHost.audio_decode_start(job_id, ib.view_of(), ob.view_of())
 }
 
-priv fn host_audio_decode_cancel() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.audio_decode_cancel()
+priv fn host_audio_decode_cancel() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.audio_decode_cancel()
 }
 
-priv fn host_write_file_excl(path: str, content: str, max_bytes: u64) -> u64 needs { hex_host.StatusHost } {
+priv fn host_write_file_excl(path: str, content: str, max_bytes: u64) -> u64 needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
     let cb = std.bytes.of_str(content)
-    hex_host.StatusHost.write_file_excl(pb.view_of(), cb.view_of(), max_bytes)
+    hex.host.StatusHost.write_file_excl(pb.view_of(), cb.view_of(), max_bytes)
 }
 
-priv fn host_audio_decode_poll() -> (u64, u64) needs { hex_host.StatusHost } {
+priv fn host_audio_decode_poll() -> (u64, u64) needs { hex.host.StatusHost } {
     provide { Arena } {
         let jid: [u64] = std.slice.new<u64>(1u64, 0u64)
-        let st = hex_host.StatusHost.audio_decode_poll(mut jid)
+        let st = hex.host.StatusHost.audio_decode_poll(mut jid)
         (st, jid[0])
     }
 }
@@ -304,8 +304,8 @@ priv fn host_download_start(
     expected_bytes: u64,
     sha256_hex: str,
     user_agent: str,
-) -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.download_start(
+) -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.download_start(
         job_id,
         slot,
         kind,
@@ -318,57 +318,57 @@ priv fn host_download_start(
     ) != 0
 }
 
-priv fn host_download_cancel() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.download_cancel()
+priv fn host_download_cancel() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.download_cancel()
 }
 
 /// Returns `(state, job_id, slot, bytes_done, bytes_total, err_msg)`.
-priv fn host_download_poll() -> (u64, u64, u64, u64, u64, str) needs { hex_host.StatusHost } {
+priv fn host_download_poll() -> (u64, u64, u64, u64, u64, str) needs { hex.host.StatusHost } {
     provide { Arena } {
         let w: [u64] = std.slice.new<u64>(5u64, 0u64)
         let err_buf: [u8] = std.slice.new<u8>(256u64, 0u8)
-        let en = hex_host.StatusHost.download_poll(mut w, mut err_buf)
-        let msg = hex_host.slice_to_str_exact(err_buf, en) ?? ""
+        let en = hex.host.StatusHost.download_poll(mut w, mut err_buf)
+        let msg = hex.host.slice_to_str_exact(err_buf, en) ?? ""
         (w[0], w[1], w[2], w[3], w[4], msg)
     }
 }
 
-priv fn host_bundle_id() -> str needs { hex_host.PasteHost } {
+priv fn host_bundle_id() -> str needs { hex.host.PasteHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(256u64, 0u8)
-        let n = hex_host.PasteHost.bundle_id(mut buf)
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        let n = hex.host.PasteHost.bundle_id(mut buf)
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_bundle_path() -> str needs { hex_host.PasteHost } {
+priv fn host_bundle_path() -> str needs { hex.host.PasteHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let n = hex_host.PasteHost.bundle_path(mut buf)
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        let n = hex.host.PasteHost.bundle_path(mut buf)
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_bundle_executable_path() -> str needs { hex_host.PasteHost } {
+priv fn host_bundle_executable_path() -> str needs { hex.host.PasteHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let n = hex_host.PasteHost.bundle_executable_path(mut buf)
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        let n = hex.host.PasteHost.bundle_executable_path(mut buf)
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_bundle_replaceable(path: str) -> bool needs { hex_host.PasteHost } {
+priv fn host_bundle_replaceable(path: str) -> bool needs { hex.host.PasteHost } {
     if path.len() == 0 { return false }
-    hex_host.PasteHost.bundle_replaceable(path) != 0
+    hex.host.PasteHost.bundle_replaceable(path) != 0
 }
 
-priv fn host_relaunch_bundle(path: str) -> bool needs { hex_host.PasteHost } {
+priv fn host_relaunch_bundle(path: str) -> bool needs { hex.host.PasteHost } {
     if path.len() == 0 { return false }
-    hex_host.PasteHost.relaunch_bundle(path) != 0
+    hex.host.PasteHost.relaunch_bundle(path) != 0
 }
 
-priv fn host_ctl_busy(handle: u64) -> bool needs { hex_net.Ctl } {
-    handle != 0 && hex_net.Ctl.busy(handle)
+priv fn host_ctl_busy(handle: u64) -> bool needs { hex.net.Ctl } {
+    handle != 0 && hex.net.Ctl.busy(handle)
 }
 
 priv struct HostRecHudState {
@@ -383,41 +383,41 @@ priv struct HostRecHudState {
     meta_tsv: str = ""
 }
 
-priv fn host_rec_hud_update(st: HostRecHudState) -> bool needs { hex_host.StatusHost } {
+priv fn host_rec_hud_update(st: HostRecHudState) -> bool needs { hex.host.StatusHost } {
     let mb = std.bytes.of_str(st.meta_tsv)
-    hex_host.StatusHost.rec_hud_update(st.kind, st.mode, st.flags, st.elapsed_ms, st.fps, st.max_height, st.mic_level, st.sys_level, mb.view_of()) != 0
+    hex.host.StatusHost.rec_hud_update(st.kind, st.mode, st.flags, st.elapsed_ms, st.fps, st.max_height, st.mic_level, st.sys_level, mb.view_of()) != 0
 }
 
-priv fn host_rec_hud_poll() -> (u64, u64) needs { hex_host.StatusHost } {
+priv fn host_rec_hud_poll() -> (u64, u64) needs { hex.host.StatusHost } {
     provide { Arena } {
         let w: [u64] = std.slice.new<u64>(2, 0u64)
-        let n = hex_host.StatusHost.rec_hud_poll(mut w)
+        let n = hex.host.StatusHost.rec_hud_poll(mut w)
         if n == 0 { (0u64, 0u64) } else { (w[0], w[1]) }
     }
 }
 
-priv fn host_rec_hud_set_rect(x: f64, y: f64, w: f64, h: f64) -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.rec_hud_set_rect(x, y, w, h) != 0
+priv fn host_rec_hud_set_rect(x: f64, y: f64, w: f64, h: f64) -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.rec_hud_set_rect(x, y, w, h) != 0
 }
 
-priv fn host_rec_hud_get_rect() -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+priv fn host_rec_hud_get_rect() -> (bool, f64, f64, f64, f64) needs { hex.host.StatusHost } {
     provide { Arena } {
         let r: [f64] = std.slice.new<f64>(4, 0.0)
-        let ok = hex_host.StatusHost.rec_hud_get_rect(mut r) != 0
+        let ok = hex.host.StatusHost.rec_hud_get_rect(mut r) != 0
         (ok, r[0], r[1], r[2], r[3])
     }
 }
 
-priv fn host_rec_hud_set_display(did: u64) needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.rec_hud_set_display(did)
+priv fn host_rec_hud_set_display(did: u64) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.rec_hud_set_display(did)
 }
 
-priv fn host_rec_hud_close() needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.rec_hud_close()
+priv fn host_rec_hud_close() needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.rec_hud_close()
 }
 
-priv fn host_opencode_service_json() -> str needs { hex_net.ServiceDiscovery } {
-    hex_net.ServiceDiscovery.opencode_service_json()
+priv fn host_opencode_service_json() -> str needs { hex.net.ServiceDiscovery } {
+    hex.net.ServiceDiscovery.opencode_service_json()
 }
 @derive(Copy)
 priv struct HostRecAudioMute {
@@ -425,93 +425,93 @@ priv struct HostRecAudioMute {
     sys: bool = false
 }
 
-priv fn host_screen_rec_set_audio_mute(mute: HostRecAudioMute) needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.screen_rec_set_audio_mute(if mute.mic { 1u64 } else { 0u64 }, if mute.sys { 1u64 } else { 0u64 })
+priv fn host_screen_rec_set_audio_mute(mute: HostRecAudioMute) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.screen_rec_set_audio_mute(if mute.mic { 1u64 } else { 0u64 }, if mute.sys { 1u64 } else { 0u64 })
 }
 
-priv fn host_screen_rec_set_effects_flags(flags: u64) needs { hex_host.StatusHost } {
-    let _ = hex_host.StatusHost.screen_rec_set_effects_flags(flags)
+priv fn host_screen_rec_set_effects_flags(flags: u64) needs { hex.host.StatusHost } {
+    let _ = hex.host.StatusHost.screen_rec_set_effects_flags(flags)
 }
 
-priv fn host_rec_editor_open(path: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_rec_editor_open(path: str) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
-    hex_host.StatusHost.rec_editor_open(pb.view_of()) != 0
+    hex.host.StatusHost.rec_editor_open(pb.view_of()) != 0
 }
 
-priv fn host_rec_editor_is_open() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.rec_editor_is_open() != 0
+priv fn host_rec_editor_is_open() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.rec_editor_is_open() != 0
 }
 
-priv fn host_rec_editor_close() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.rec_editor_close()
+priv fn host_rec_editor_close() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.rec_editor_close()
 }
 
-priv fn host_rec_editor_poll() -> str needs { hex_host.StatusHost } {
+priv fn host_rec_editor_poll() -> str needs { hex.host.StatusHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(16384, 0u8)
-        let n = hex_host.StatusHost.rec_editor_poll(mut buf)
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        let n = hex.host.StatusHost.rec_editor_poll(mut buf)
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_rec_editor_set_sessions(state: u64, sessions_tsv: str) needs { hex_host.StatusHost } {
+priv fn host_rec_editor_set_sessions(state: u64, sessions_tsv: str) needs { hex.host.StatusHost } {
     let sb = std.bytes.of_str(sessions_tsv)
-    hex_host.StatusHost.rec_editor_set_sessions(state, sb.view_of())
+    hex.host.StatusHost.rec_editor_set_sessions(state, sb.view_of())
 }
 
-priv fn host_rec_editor_set_send_status(kind: u64, msg: str) needs { hex_host.StatusHost } {
+priv fn host_rec_editor_set_send_status(kind: u64, msg: str) needs { hex.host.StatusHost } {
     let mb = std.bytes.of_str(msg)
-    hex_host.StatusHost.rec_editor_set_send_status(kind, mb.view_of())
+    hex.host.StatusHost.rec_editor_set_send_status(kind, mb.view_of())
 }
 
-priv fn host_rec_editor_set_export_defaults(size_cap: u64, folder: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_rec_editor_set_export_defaults(size_cap: u64, folder: str) -> bool needs { hex.host.StatusHost } {
     let fb = std.bytes.of_str(folder)
-    hex_host.StatusHost.rec_editor_set_export_defaults(size_cap, fb.view_of()) != 0
+    hex.host.StatusHost.rec_editor_set_export_defaults(size_cap, fb.view_of()) != 0
 }
 
-priv fn host_browser_call_pages_tsv(bundle: str) -> str needs { hex_host.AudioHost } {
+priv fn host_browser_call_pages_tsv(bundle: str) -> str needs { hex.host.AudioHost } {
     if bundle.len() == 0 { return "" }
     provide { Arena } {
         let bb = std.bytes.of_str(bundle)
         let buf: [u8] = std.slice.new<u8>(4096, 0u8)
-        let n = hex_host.AudioHost.browser_call_pages(bb.view_of(), mut buf)
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        let n = hex.host.AudioHost.browser_call_pages(bb.view_of(), mut buf)
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_slack_speakers_start() -> bool needs { hex_host.AudioHost } {
-    hex_host.AudioHost.slack_speakers_start() != 0
+priv fn host_slack_speakers_start() -> bool needs { hex.host.AudioHost } {
+    hex.host.AudioHost.slack_speakers_start() != 0
 }
 
-priv fn host_slack_speakers_stop() needs { hex_host.AudioHost } {
-    let _ = hex_host.AudioHost.slack_speakers_stop()
+priv fn host_slack_speakers_stop() needs { hex.host.AudioHost } {
+    let _ = hex.host.AudioHost.slack_speakers_stop()
 }
 
-priv fn host_slack_speakers_poll() -> str needs { hex_host.AudioHost } {
+priv fn host_slack_speakers_poll() -> str needs { hex.host.AudioHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(16384, 0u8)
-        let n = hex_host.AudioHost.slack_speakers_poll(mut buf)
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        let n = hex.host.AudioHost.slack_speakers_poll(mut buf)
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_cam_pip_set(visible: bool, frame_shape: u64, anchor_x: f64, anchor_y: f64, size_pt: f64) -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.cam_pip_set(if visible { 1u64 } else { 0u64 }, frame_shape, anchor_x, anchor_y, size_pt) != 0
+priv fn host_cam_pip_set(visible: bool, frame_shape: u64, anchor_x: f64, anchor_y: f64, size_pt: f64) -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.cam_pip_set(if visible { 1u64 } else { 0u64 }, frame_shape, anchor_x, anchor_y, size_pt) != 0
 }
 
-priv fn host_cam_pip_list_tsv() -> str needs { hex_host.StatusHost } {
+priv fn host_cam_pip_list_tsv() -> str needs { hex.host.StatusHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(16384, 0u8)
-        let raw_n = hex_host.StatusHost.cam_pip_list_tsv(mut buf)
+        let raw_n = hex.host.StatusHost.cam_pip_list_tsv(mut buf)
         let n = if raw_n > buf.len() { buf.len() } else { raw_n }
         if n == 0 { return "" }
-        hex_host.slice_to_str_exact(buf, n) ?? ""
+        hex.host.slice_to_str_exact(buf, n) ?? ""
     }
 }
 
-priv fn host_cam_pip_set_device_uid(uid: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_cam_pip_set_device_uid(uid: str) -> bool needs { hex.host.StatusHost } {
     let ub = std.bytes.of_str(uid)
-    hex_host.StatusHost.cam_pip_set_device_uid(ub.view_of()) != 0
+    hex.host.StatusHost.cam_pip_set_device_uid(ub.view_of()) != 0
 }
 
 priv struct HostJscLoadReq {
@@ -527,7 +527,7 @@ priv const HOST_JSC_STATUS_MAX_BYTES: u64 = 4_194_304
 priv const HOST_JSC_OUT_BYTES: u64 = 65_536
 
 priv fn host_jsc_load_bundle(req: HostJscLoadReq) -> (bool, str)
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     let (ok, truncated, inline_st) = provide { Arena } {
         let bb = std.bytes.of_str(req.bundle_json)
@@ -536,9 +536,9 @@ priv fn host_jsc_load_bundle(req: HostJscLoadReq) -> (bool, str)
         let tb = std.bytes.of_str(req.trust_path)
         let buf: [u8] = std.slice.new<u8>(HOST_JSC_STATUS_INIT_BYTES, 0u8)
         let lens: [u64] = std.slice.new<u64>(2, 0u64)
-        let loaded = hex_host.StatusHost.jsc_load_bundle(bb.view_of(), eb.view_of(), db.view_of(), tb.view_of(), req.timeout_ms, mut buf, mut lens) != 0
+        let loaded = hex.host.StatusHost.jsc_load_bundle(bb.view_of(), eb.view_of(), db.view_of(), tb.view_of(), req.timeout_ms, mut buf, mut lens) != 0
         let over = lens[0] > buf.len() || lens[1] > buf.len()
-        let txt = if over { "" } else { hex_host.slice_to_str_exact(buf, lens[0]) ?? "" }
+        let txt = if over { "" } else { hex.host.slice_to_str_exact(buf, lens[0]) ?? "" }
         (loaded, over, txt)
     }
     if truncated {
@@ -547,29 +547,29 @@ priv fn host_jsc_load_bundle(req: HostJscLoadReq) -> (bool, str)
     (ok, inline_st)
 }
 
-priv fn host_jsc_unload() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.jsc_unload()
+priv fn host_jsc_unload() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.jsc_unload()
 }
 
-priv fn host_jsc_set_error(err: str) needs { hex_host.StatusHost } {
+priv fn host_jsc_set_error(err: str) needs { hex.host.StatusHost } {
     let eb = std.bytes.of_str(err)
-    hex_host.StatusHost.jsc_set_error(eb.view_of())
+    hex.host.StatusHost.jsc_set_error(eb.view_of())
 }
 
-priv fn host_jsc_status_json() -> str needs { hex_host.StatusHost } {
+priv fn host_jsc_status_json() -> str needs { hex.host.StatusHost } {
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(HOST_JSC_STATUS_INIT_BYTES, 0u8)
-        let raw_n = hex_host.StatusHost.jsc_status_json(mut buf)
+        let raw_n = hex.host.StatusHost.jsc_status_json(mut buf)
         if raw_n <= buf.len() {
-            return hex_host.slice_to_str_exact(buf, raw_n) ?? ""
+            return hex.host.slice_to_str_exact(buf, raw_n) ?? ""
         }
         if raw_n > HOST_JSC_STATUS_MAX_BYTES {
             return ""
         }
         let big: [u8] = std.slice.new<u8>(raw_n, 0u8)
-        let got = hex_host.StatusHost.jsc_status_json(mut big)
+        let got = hex.host.StatusHost.jsc_status_json(mut big)
         if got > big.len() { return "" }
-        hex_host.slice_to_str_exact(big, got) ?? ""
+        hex.host.slice_to_str_exact(big, got) ?? ""
     }
 }
 
@@ -582,7 +582,7 @@ priv fn host_jsc_decode_result(ok: bool, buf: [u8], copied: u64, required: u64) 
             return .Err("Error: script output (${need} bytes) exceeded ${cap}-byte buffer")
         }
         if copied == 0 { return .Ok("") }
-        return match hex_host.slice_to_str_exact(buf, copied) {
+        return match hex.host.slice_to_str_exact(buf, copied) {
             .Some(s) => .Ok(s)
             .None => .Err("Error: script output was not valid UTF-8")
         }
@@ -591,12 +591,12 @@ priv fn host_jsc_decode_result(ok: bool, buf: [u8], copied: u64, required: u64) 
         return .Err("Error: script output (${required} bytes) exceeded ${cap}-byte buffer")
     }
     let n = if copied > cap { cap } else { copied }
-    let msg = hex_host.slice_to_str_exact(buf, n) ?? ""
+    let msg = hex.host.slice_to_str_exact(buf, n) ?? ""
     if msg.is_empty() { .Err("Error: script call failed") } else { .Err(msg) }
 }
 
 priv fn host_jsc_transform(id: str, text: str, ctx_json: str, timeout_ms: u64) -> Result<str, str>
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     provide { Arena } {
         let ib = std.bytes.of_str(id)
@@ -604,28 +604,28 @@ priv fn host_jsc_transform(id: str, text: str, ctx_json: str, timeout_ms: u64) -
         let cb = std.bytes.of_str(ctx_json)
         let buf: [u8] = std.slice.new<u8>(HOST_JSC_OUT_BYTES, 0u8)
         let lens: [u64] = std.slice.new<u64>(2, 0u64)
-        let ok = hex_host.StatusHost.jsc_transform(ib.view_of(), tb.view_of(), cb.view_of(), timeout_ms, mut buf, mut lens) != 0
+        let ok = hex.host.StatusHost.jsc_transform(ib.view_of(), tb.view_of(), cb.view_of(), timeout_ms, mut buf, mut lens) != 0
         host_jsc_decode_result(ok, buf, lens[0], lens[1])
     }
 }
 
 priv fn host_jsc_match_command(phrase: str, ctx_json: str, timeout_ms: u64) -> Result<str, str>
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     provide { Arena } {
         let pb = std.bytes.of_str(phrase)
         let cb = std.bytes.of_str(ctx_json)
         let buf: [u8] = std.slice.new<u8>(HOST_JSC_OUT_BYTES, 0u8)
         let lens: [u64] = std.slice.new<u64>(2, 0u64)
-        let ok = hex_host.StatusHost.jsc_match_command(pb.view_of(), cb.view_of(), timeout_ms, mut buf, mut lens) != 0
+        let ok = hex.host.StatusHost.jsc_match_command(pb.view_of(), cb.view_of(), timeout_ms, mut buf, mut lens) != 0
         host_jsc_decode_result(ok, buf, lens[0], lens[1])
     }
 }
 
-priv fn host_jsc_dir_fingerprint(dir_path: str) -> u64 needs { hex_host.StatusHost } {
+priv fn host_jsc_dir_fingerprint(dir_path: str) -> u64 needs { hex.host.StatusHost } {
     if dir_path.len() == 0 { return 0 }
     let db = std.bytes.of_str(dir_path)
-    hex_host.StatusHost.jsc_dir_fingerprint(db.view_of())
+    hex.host.StatusHost.jsc_dir_fingerprint(db.view_of())
 }
 
 /// Runs a short system command (2 s timeout), returning stdout or `.None` on failure.

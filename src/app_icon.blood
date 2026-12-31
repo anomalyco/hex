@@ -26,7 +26,7 @@ priv fn app_icon_index(slug: str) -> u64 {
 
 /// Window-local textures: opening History or General only needs the sidebar mark.
 /// Pay for the other four decodes once, when the shelf is actually shown.
-priv fn prepare_app_icons(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn prepare_app_icons(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.WindowHost, hex.host.StatusHost } {
     st.icon_images.clear()
     st.icons_loaded = false
     st.gallery = IconGallery {}
@@ -36,7 +36,7 @@ priv fn prepare_app_icons(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.
     if st.tab is .AppIcon { load_icon_shelf(mut st, mut sh) }
 }
 
-priv fn load_icon_shelf(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn load_icon_shelf(mut st: HistoryUiState, mut sh: ui.Window) needs { ui.WindowHost, hex.host.StatusHost } {
     for i in 0..st.icon_images.len() {
         if st.icon_images[i].is_none() {
             st.icon_images[i] = host_load_app_icon(mut sh, app_icon_slug(i), ICON_PREVIEW_PX)
@@ -185,7 +185,7 @@ priv fn step_gallery(mut st: HistoryUiState, pm: AppearancePillMode, dt: f32) ->
     let tray = icon_tray(st, pm)
     let dx = (st.pointer.hover_x - (tray.x + tray.w * 0.5)) / 132.0
     let dy = (st.pointer.hover_y - icon_center_y(st, pm)) / 132.0
-    let falloff = if st.pointer.pointer_inside { hex_dsp.f32_clamp(1.7 - dx*dx - dy*dy, 0.0, 1.0) } else { 0.0f32 }
+    let falloff = if st.pointer.pointer_inside { hex.dsp.f32_clamp(1.7 - dx*dx - dy*dy, 0.0, 1.0) } else { 0.0f32 }
     let g = st.gallery
     let first = g.shown == APP_ICON_COUNT
     g.shown = next

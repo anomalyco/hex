@@ -1,7 +1,7 @@
 /// Vocabulary: one pair of shared fields edits a new entry or the selected saved row.
 /// Tab switches fields, Return commits, Escape cancels. The inset card holds active word
 /// replacement rules with hover pills and trailing delete buttons, or a calm empty state. Exact
-/// shared geometry for drawing and hit-testing. Zero hex_host imports.
+/// shared geometry for drawing and hit-testing. Zero hex.host imports.
 namespace hex
 
 /// The Vocabulary page: add bar, its fields and button, and the rules card.

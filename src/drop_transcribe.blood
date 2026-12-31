@@ -1,5 +1,5 @@
 /// Drag-and-drop audio transcription state, path helpers, chunking and overlay.
-/// Pure Blood, palette tokens only, zero hex_host calls.
+/// Pure Blood, palette tokens only, zero hex.host calls.
 namespace hex
 
 priv const DROP_AUDIO_EXTS_CSV: str = "wav,mp3,m4a,aac,flac,caf,aiff,aif,mp4,mov"
@@ -548,7 +548,7 @@ priv fn draw_drop_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width
     if width <= 0.0 || height <= 0.0 { return }
     let full = ui.Rect.new(0.0, 0.0, width, height)
     fill_rect(mut fb, full, full, 0.0, color_with_alpha(pal.page_bg, 0.72))
-    let cw = hex_dsp.f32_clamp(width - 80.0, 220.0, 340.0)
+    let cw = hex.dsp.f32_clamp(width - 80.0, 220.0, 340.0)
     let ch = 112.0
     let card = ui.Rect.new((width - cw) * 0.5, (height - ch) * 0.5, cw, ch)
     fb.quads.push(ui.engine.quad(card, full, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 1.5,

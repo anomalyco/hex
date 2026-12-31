@@ -3,7 +3,7 @@
 /// copy/delete affordances on the trailing rail of the selected or hovered row, and a quiet action
 /// bar with counts, a `Keep` retention capsule (Off | 24h | 7d | 30d | Forever) and a two-step Clear.
 /// Supports live FTS5 search, scrolling, resize, discrete `↑`/`↓` selection, Enter/`⌘C` copy,
-/// and `⌘⌫` delete. Zero hex_host imports.
+/// and `⌘⌫` delete. Zero hex.host imports.
 namespace hex
 
 pub fn HistoryUiState.set_entries(mut st: HistoryUiState, move rows: Vec<TranscriptEntry>, total_count: i64, total_words: i64) {
@@ -74,7 +74,7 @@ priv fn history_suggestion_rect(w_pt: f32) -> ui.Rect {
     if hist_is_split(w_pt) {
         let dx = hist_divider_x(w_pt) + DS_SPACE_4
         let right = hist_pane_x(w_pt) + hist_pane_w(w_pt)
-        return ui.Rect.new(dx, DS_HEADER_H, hex_dsp.f32_max(right - dx, 120.0), 36.0)
+        return ui.Rect.new(dx, DS_HEADER_H, hex.dsp.f32_max(right - dx, 120.0), 36.0)
     }
     ui.Rect.new(hist_pane_x(w_pt), DS_HEADER_H, hist_pane_w(w_pt), 36.0)
 }
@@ -106,7 +106,7 @@ priv fn hist_list_bottom(st: HistoryUiState) -> f32 { hist_card_bottom(st) - DS_
 
 @budget(max_heap_allocs: 0)
 priv fn list_viewport_h(st: HistoryUiState) -> f32 {
-    hex_dsp.f32_max(hist_list_bottom(st) - hist_list_top(st), 40.0)
+    hex.dsp.f32_max(hist_list_bottom(st) - hist_list_top(st), 40.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -117,7 +117,7 @@ priv fn max_scroll_y(st: HistoryUiState) -> f32 {
 
 @budget(max_heap_allocs: 0)
 priv fn clamp_history_scroll(mut st: HistoryUiState) {
-    st.scroll_y = hex_dsp.f32_clamp(st.scroll_y, 0.0, max_scroll_y(st))
+    st.scroll_y = hex.dsp.f32_clamp(st.scroll_y, 0.0, max_scroll_y(st))
 }
 
 @budget(max_heap_allocs: 0)
@@ -165,7 +165,7 @@ priv fn history_search_rect(w_pt: f32) -> ui.Rect {
     if hist_is_split(w_pt) {
         return ui.Rect.new(hist_master_x(w_pt), DS_HEADER_H, hist_master_w(w_pt), hist_rail_search_h)
     }
-    let fw = hex_dsp.f32_clamp(hist_pane_w(w_pt) - 226.0, 110.0, DS_SEARCH_W)
+    let fw = hex.dsp.f32_clamp(hist_pane_w(w_pt) - 226.0, 110.0, DS_SEARCH_W)
     ui.Rect.new(hist_pane_x(w_pt) + hist_pane_w(w_pt) - fw, DS_HEADER_CY - DS_FIELD_H * 0.5, fw, DS_FIELD_H)
 }
 
@@ -622,7 +622,7 @@ priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
     let cy = hist_bar_cy(st)
     let x0 = hist_pane_x(st.width)
     if hist_is_split(st.width) {
-        draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, hist_card_bottom(st) + DS_SPACE_2, hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
+        draw_hairline(mut fb, DS_SIDEBAR_W + 0.5, hist_card_bottom(st) + DS_SPACE_2, hex.dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 1.0, 0.0), full, pal.split_divider)
     }
     if st.clear_confirm {
         let cancel = history_confirm_rect(st, 0)
@@ -666,7 +666,7 @@ priv fn draw_history_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hi
     if !is_idle_stats || snap.labs.history_stats_strip {
         let has_cancel = st.drop_status.len() > 0
         let cr = history_drop_cancel_rect(st)
-        let sw = if has_cancel { hex_dsp.f32_max(cr.x - x0 - DS_SPACE_2, 40.0) } else { hist_pane_w(st.width) }
+        let sw = if has_cancel { hex.dsp.f32_max(cr.x - x0 - DS_SPACE_2, 40.0) } else { hist_pane_w(st.width) }
         let stats_rect = text_line(x0, cy - DS_SPACE_6 - DS_SPACE_1, sw, DS_FONT_MICRO)
         push_text(mut fb, mut tb, stats_rect, full, stats, DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.label_secondary)
         if has_cancel { draw_push_button(mut fb, mut tb, cr, full, "", "Cancel", ButtonTone.Plain, st.pointer.on(cr), pal) }
@@ -706,7 +706,7 @@ priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
         let dis_r = history_suggestion_btn_rect(w_pt, 1)
         let cy = sr.y + sr.h * 0.5
         let msg = "Edited “${sug.wrong}” → “${sug.right}” · Add to Vocabulary?"
-        let msg_w = hex_dsp.f32_max(add_r.x - sr.x - DS_ROW_PX - DS_SPACE_2, 40.0)
+        let msg_w = hex.dsp.f32_max(add_r.x - sr.x - DS_ROW_PX - DS_SPACE_2, 40.0)
         push_text(mut fb, mut tb, text_line(sr.x + DS_ROW_PX, cy, msg_w, DS_FONT_SUB), full, meeting_truncate_w(msg, msg_w, DS_FONT_SUB, 1.0), DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
         draw_push_button(mut fb, mut tb, add_r, full, "", "Add", ButtonTone.OnCard, st.pointer.on(add_r), pal)
         draw_push_button(mut fb, mut tb, dis_r, full, "", "Dismiss", ButtonTone.Plain, st.pointer.on(dis_r), pal)

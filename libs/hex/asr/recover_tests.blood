@@ -1,0 +1,678 @@
+/// Deterministic tests for GPU backend error (`TRANSCRIBE_ERR_BACKEND` = 8)
+/// poison tracking, UAF-safe free-before-load reload, and bounded retry.
+namespace hex.asr
+
+priv struct RecGates {
+    wake_sem: std.sync.Semaphore
+    block_free_handle: std.sync.Atomic<u64>
+    free_entered: std.sync.Semaphore
+    free_release: std.sync.Semaphore
+    block_transcribe: std.sync.Atomic<bool>
+    transcribe_entered: std.sync.Semaphore
+    transcribe_release: std.sync.Semaphore
+    block_feed: std.sync.Atomic<bool>
+    feed_entered: std.sync.Semaphore
+    feed_release: std.sync.Semaphore
+}
+
+priv fn new_rec_gates() -> RecGates {
+    RecGates {
+        wake_sem: std.sync.Semaphore.new(0),
+        block_free_handle: std.sync.Atomic.new(0),
+        free_entered: std.sync.Semaphore.new(0),
+        free_release: std.sync.Semaphore.new(0),
+        block_transcribe: std.sync.Atomic.new(false),
+        transcribe_entered: std.sync.Semaphore.new(0),
+        transcribe_release: std.sync.Semaphore.new(0),
+        block_feed: std.sync.Atomic.new(false),
+        feed_entered: std.sync.Semaphore.new(0),
+        feed_release: std.sync.Semaphore.new(0),
+    }
+}
+
+priv struct RecState {
+    next_handle: u64
+    caps: ModelCaps
+    /// Ordered trace: `"load:1"`, `"free:1"`, `"transcribe:1"`, `"begin:1"`, `"feed:1"`, `"finish:1"`.
+    events: Vec<str>
+    /// Handles that have started or finished `free_model`.
+    freed: Vec<u64>
+    double_free: bool
+    abort_on_freed: bool
+    /// Scripted per-call errors (consumed in FIFO order via `*_idx`; `.None` = succeed).
+    load_errs: Vec<Option<str>>
+    load_idx: u64
+    offline_errs: Vec<Option<str>>
+    offline_idx: u64
+    feed_errs: Vec<Option<str>>
+    feed_idx: u64
+    finish_errs: Vec<Option<str>>
+    finish_idx: u64
+    stream_active: bool
+    loaded_threads: Vec<u64>
+    loaded_gpu: Vec<bool>
+    logs: Vec<str>
+}
+
+priv fn new_rec_state(backend: AsrBackend) -> RecState {
+    RecState {
+        next_handle: 1,
+        caps: ModelCaps {
+            supports_streaming: true,
+            max_audio_ms: 30_000,
+            vocab_support: .Parakeet,
+            accepts_parakeet_buffered_stream: true,
+            backend,
+        },
+        events: [],
+        freed: [],
+        double_free: false,
+        abort_on_freed: false,
+        load_errs: [],
+        load_idx: 0,
+        offline_errs: [],
+        offline_idx: 0,
+        feed_errs: [],
+        feed_idx: 0,
+        finish_errs: [],
+        finish_idx: 0,
+        stream_active: false,
+        loaded_threads: [],
+        loaded_gpu: [],
+        logs: [],
+    }
+}
+
+priv fn pop_scripted(items: Vec<Option<str>>, mut idx: u64) -> Option<str> {
+    if idx >= items.len() {
+        return .None
+    }
+    let cur = idx
+    idx += 1
+    items.get_cloned(cur) ?? .None
+}
+
+priv fn vec_has_u64(xs: [u64], target: u64) -> bool {
+    for x in xs {
+        if x == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn release_rec_state(move s: std.sync.Shared<std.sync.Mutex<RecState>>) {
+    std.sync.Shared.release_mutex(move s)
+}
+
+priv fn release_rec_gates(move g: std.sync.Shared<RecGates>) {
+    std.sync.Shared.release(move g)
+}
+
+priv layer RecEngine(
+    move st: std.sync.Shared<std.sync.Mutex<RecState>>,
+    move gates: std.sync.Shared<RecGates>,
+): AsrEngine {
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    fn set_worker_qos(_qos: WorkerQos) {}
+
+    fn load_model(_path: str, use_gpu: bool, n_threads: u64) -> Result<LoadedModel, str> {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.loaded_gpu.push(use_gpu)
+            f.loaded_threads.push(n_threads)
+            let err = pop_scripted(f.load_errs, mut f.load_idx)
+            if err is .Some(msg) {
+                f.events.push("load:err")
+                .Err(msg.clone())
+            } else {
+                let h = f.next_handle
+                f.next_handle += 1
+                f.events.push("load:$h")
+                .Ok(LoadedModel { handle: h, caps: f.caps })
+            }
+        }
+    }
+
+    fn free_model(handle: u64) {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            if vec_has_u64(f.freed.view_of(), handle) {
+                f.double_free = true
+            } else {
+                f.freed.push(handle)
+            }
+            f.events.push("free:$handle")
+            f.stream_active = false
+        }
+        if (gates.with { g => g.block_free_handle.load(.Acquire) }) == handle {
+            gates.with { g =>
+                g.free_entered.release(1)
+                let _ = g.free_release.acquire_timeout(1, std.time.seconds(5))
+            }
+        }
+    }
+
+    fn set_abort(handle: u64, _aborted: bool) {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            if handle == 0 || vec_has_u64(f.freed.view_of(), handle) {
+                f.abort_on_freed = true
+            }
+        }
+    }
+
+    fn transcribe(handle: u64, pcm: [f32], _params: RunParams) -> OfflineOutcome {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.events.push("transcribe:$handle")
+        }
+        if (gates.with { g => g.block_transcribe.load(.Acquire) }) {
+            gates.with { g =>
+                g.block_transcribe.store(false, .Release)
+                g.transcribe_entered.release(1)
+                let _ = g.transcribe_release.acquire_timeout(1, std.time.seconds(5))
+            }
+        }
+        std.sync.Shared.with_mutex(st) { mut f =>
+            let err = pop_scripted(f.offline_errs, mut f.offline_idx)
+            if err is .Some(msg) {
+                .Err(msg.clone())
+            } else {
+                .Ok(OfflineOutput { text: "ok:$handle:${pcm.len()}" })
+            }
+        }
+    }
+
+    fn stream_begin(handle: u64, _params: RunParams, _policy: StreamPolicy) -> Result<(), str> {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.events.push("begin:$handle")
+            f.stream_active = true
+            .Ok(())
+        }
+    }
+
+    fn stream_feed(handle: u64, _pcm: [f32]) -> Result<StreamFeedOutput, str> {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.events.push("feed:$handle")
+        }
+        if (gates.with { g => g.block_feed.load(.Acquire) }) {
+            gates.with { g =>
+                g.block_feed.store(false, .Release)
+                g.feed_entered.release(1)
+                let _ = g.feed_release.acquire_timeout(1, std.time.seconds(5))
+            }
+        }
+        std.sync.Shared.with_mutex(st) { mut f =>
+            let err = pop_scripted(f.feed_errs, mut f.feed_idx)
+            if err is .Some(msg) {
+                .Err(msg.clone())
+            } else {
+                .Ok(StreamFeedOutput { result_changed: true, text: .Some("partial:$handle") })
+            }
+        }
+    }
+
+    fn stream_finish(handle: u64) -> Result<str, str> {
+        std.sync.Shared.with_mutex(st) { mut f =>
+            f.events.push("finish:$handle")
+            let err = pop_scripted(f.finish_errs, mut f.finish_idx)
+            if err is .Some(msg) {
+                .Err(msg.clone())
+            } else {
+                .Ok("final:$handle")
+            }
+        }
+    }
+
+    fn stream_reset(_handle: u64) {
+        std.sync.Shared.with_mutex(st) { mut f => f.stream_active = false }
+    }
+
+    fn stream_is_active(_handle: u64) -> bool {
+        std.sync.Shared.with_mutex(st) { mut f => f.stream_active }
+    }
+
+    fn wake_ui() {
+        gates.with { g => g.wake_sem.release(1) }
+    }
+
+    fn on_log(msg: str) {
+        let owned = msg.clone()
+        std.sync.Shared.with_mutex(st) { mut f => f.logs.push(move owned) }
+    }
+}
+
+priv linear struct RecWorkerArg {
+    st: std.sync.Shared<std.sync.Mutex<RecState>>
+    gates: std.sync.Shared<RecGates>
+    wl: WorkerLoop
+}
+
+priv fn run_rec_worker(move a: RecWorkerArg) needs { std.sys.Clock } {
+    let RecWorkerArg { st, gates, wl } = move a
+    provide { RecEngine(move st, move gates) } {
+        WorkerLoop.run(move wl)
+    }
+}
+
+priv fn open_rec_worker(
+    st: std.sync.Shared<std.sync.Mutex<RecState>>,
+    gates: std.sync.Shared<RecGates>,
+    move cfg: ModelConfig,
+    async_load: bool,
+) -> Result<AsrWorker, str> needs { std.sys.Threads, AsrEngine, std.sys.Clock } {
+    AsrWorker.open_with_spawner(move cfg, async_load) { move wl, opts =>
+        let arg = RecWorkerArg { st: st.share(), gates: gates.share(), wl: move wl }
+        match std.sys.Thread.spawn(move arg, opts, { move a => run_rec_worker(move a) }) {
+            .Ok(th) => .Ok(move th)
+            .Err(err) => {
+                let std.sys.Thread.SpawnError { arg: lost, error } = move err
+                let RecWorkerArg { st: ls, gates: lg, wl: lw } = move lost
+                release_rec_state(move ls)
+                release_rec_gates(move lg)
+                WorkerLoop.discard(move lw)
+                .Err(error)
+            }
+        }
+    }
+}
+
+priv fn rec_wait_poll(w: AsrWorker, gates: std.sync.Shared<RecGates>) -> Option<AsrResult> needs { std.sys.Clock } {
+    for _ in 0..200u64 {
+        if w.poll() is .Some(r) {
+            return .Some(move r)
+        }
+        let _ = gates.with { g => g.wake_sem.acquire_timeout(1, std.time.millis(25)) }
+    }
+    w.poll()
+}
+
+priv fn rec_events_joined(st: std.sync.Shared<std.sync.Mutex<RecState>>) -> str {
+    std.sync.Shared.with_mutex(st) { mut f => std.text.join(f.events, ",") }
+}
+
+priv fn rec_assert_clean(st: std.sync.Shared<std.sync.Mutex<RecState>>) {
+    let (df, aof) = std.sync.Shared.with_mutex(st) { mut f => (f.double_free, f.abort_on_freed) }
+    assert !df
+    assert !aof
+}
+
+test "recover: is_backend_error matches exact TRANSCRIBE_ERR_BACKEND formatting" {
+    assert is_backend_error("backend error (8)")
+    assert is_backend_error("transcribe_run: backend error (8)")
+    assert is_backend_error("transcribe_stream_feed: backend error (8)")
+    assert !is_backend_error("")
+    assert !is_backend_error("invalid arg (1)")
+    assert !is_backend_error("backend error (80)")
+    assert !is_backend_error("other backend error (8)")
+    assert !is_backend_error("backend error (8): trailing")
+}
+
+test "recover: Metal offline backend error frees before load with active_handle cleared and retries once" {
+    let init = new_rec_state(.Metal)
+    init.offline_errs = [.Some("backend error (8)"), .None, .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf", n_threads: 4 }, false) else {
+            assert false
+            return
+        }
+        gates.with { g => g.block_free_handle.store(1, .Release) }
+        assert w.submit_offline(1, [0.1f32, 0.2, 0.3])
+
+        // While free_model(1) is running, active_handle MUST be 0 and load:2 MUST NOT have started.
+        assert gates.with { g => g.free_entered.acquire_timeout(1, std.time.seconds(5)) }
+        let (ah, aj, ap) = std.sync.Shared.with_mutex(w.state) { mut s =>
+            (s.active_handle, s.active_job_id, s.active_is_prewarm)
+        }
+        assert ah == 0 && aj == 0 && !ap
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1"
+        gates.with { g =>
+            g.block_free_handle.store(0, .Release)
+            g.free_release.release(1)
+        }
+
+        let .Some(r1) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.job_id == 1 && r1.kind is .OfflineFinal && r1.text == "ok:2:3"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
+
+        // Subsequent job reuses handle 2 with no extra reload.
+        assert w.submit_offline(2, [0.4f32, 0.5])
+        let .Some(r2) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:2"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2,transcribe:2"
+
+        let (threads_ok, logged_ok) = std.sync.Shared.with_mutex(st) { mut f =>
+            let tok = f.loaded_threads.len() == 2 && f.loaded_threads[0] == 4 && f.loaded_threads[1] == 4
+            let lok = f.logs.len() == 1 && f.logs[0].contains("reloaded backend=metal")
+            (tok, lok)
+        }
+        assert threads_ok && logged_ok
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: concurrent cancel during free_model never calls set_abort on freed handle" {
+    let init = new_rec_state(.Metal)
+    init.offline_errs = [.Some("backend error (8)"), .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        gates.with { g => g.block_free_handle.store(1, .Release) }
+        assert w.submit_offline(1, [0.1f32])
+        assert gates.with { g => g.free_entered.acquire_timeout(1, std.time.seconds(5)) }
+        w.cancel(1)
+        gates.with { g =>
+            g.block_free_handle.store(0, .Release)
+            g.free_release.release(1)
+        }
+        // Next job runs directly on the freshly reloaded handle 2; job 1 never publishes.
+        assert w.submit_offline(2, [0.2f32, 0.3])
+        let .Some(r2) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:2"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: GPU StreamFeed backend error poisons without mid-stream reload; next Offline reloads first" {
+    let init = new_rec_state(.Metal)
+    init.feed_errs = [.Some("backend error (8)")]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.submit_stream_begin(1)
+        assert w.submit_stream_feed(1, [0.1f32, 0.2])
+        let .Some(se) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert se.job_id == 1 && se.kind is .StreamError && se.text == "backend error (8)"
+        assert rec_events_joined(st) == "load:1,begin:1,feed:1"
+
+        // Offline fallback reloads BEFORE transcribing; handle 1 is never transcribed.
+        assert w.submit_offline(1, [0.1f32, 0.2, 0.3, 0.4])
+        let .Some(rf) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert rf.job_id == 1 && rf.kind is .OfflineFinal && rf.text == "ok:2:4"
+        assert rec_events_joined(st) == "load:1,begin:1,feed:1,free:1,load:2,transcribe:2"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: cancelled StreamFeed hitting backend error still poisons for next StreamBegin" {
+    let init = new_rec_state(.Metal)
+    init.feed_errs = [.Some("backend error (8)"), .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        gates.with { g => g.block_feed.store(true, .Release) }
+        assert w.submit_stream_begin(1)
+        assert w.submit_stream_feed(1, [0.1f32])
+        assert gates.with { g => g.feed_entered.acquire_timeout(1, std.time.seconds(5)) }
+        w.cancel_stream(1)
+        gates.with { g => g.feed_release.release(1) }
+
+        assert w.submit_stream_begin(2)
+        assert w.submit_stream_feed(2, [0.2f32])
+        let .Some(p) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert p.job_id == 2 && p.kind is .StreamPartial && p.text == "partial:2"
+        assert rec_events_joined(st) == "load:1,begin:1,feed:1,free:1,load:2,begin:2,feed:2"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: repeated GPU offline backend error stops after 1 reload and stays poisoned" {
+    let init = new_rec_state(.Metal)
+    init.offline_errs = [.Some("backend error (8)"), .Some("backend error (8)"), .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.submit_offline(1, [0.1f32])
+        let .Some(r1) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.job_id == 1 && r1.kind is .OfflineError && r1.text == "backend error (8)"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
+
+        // Next job gets a fresh reload onto handle 3 and succeeds.
+        assert w.submit_offline(2, [0.2f32])
+        let .Some(r2) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:3:1"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2,free:2,load:3,transcribe:3"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: CPU backend and non-backend GPU errors never trigger reload" {
+    // 1. CPU backend with backend error (8).
+    let cpu_init = new_rec_state(.Cpu)
+    cpu_init.offline_errs = [.Some("backend error (8)"), .None]
+    let cst = std.sync.Shared.new_mutex(move cpu_init)
+    let cg = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move cst)
+    defer release_rec_gates(move cg)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(cst.share(), cg.share()) } {
+        let .Ok(w) = open_rec_worker(cst, cg, ModelConfig { path: "m.gguf", use_gpu: false }, false) else {
+            assert false
+            return
+        }
+        assert w.submit_offline(1, [0.1f32])
+        let .Some(r1) = rec_wait_poll(w, cg) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.kind is .OfflineError && r1.text == "backend error (8)"
+        assert rec_events_joined(cst) == "load:1,transcribe:1"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(cst)
+
+    // 2. GPU backend with non-backend errors ("invalid arg (1)" and "").
+    let gpu_init = new_rec_state(.Metal)
+    gpu_init.offline_errs = [.Some("invalid arg (1)"), .Some("")]
+    let gst = std.sync.Shared.new_mutex(move gpu_init)
+    let gg = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move gst)
+    defer release_rec_gates(move gg)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(gst.share(), gg.share()) } {
+        let .Ok(w) = open_rec_worker(gst, gg, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.submit_offline(1, [0.1f32])
+        let .Some(r1) = rec_wait_poll(w, gg) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.kind is .OfflineError && r1.text == "invalid arg (1)"
+
+        assert w.submit_offline(2, [0.1f32])
+        let .Some(r2) = rec_wait_poll(w, gg) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.kind is .OfflineError && r2.text == "offline failed"
+        assert rec_events_joined(gst) == "load:1,transcribe:1,transcribe:1"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(gst)
+}
+
+test "recover: failed reload emits OfflineError with no double-free and later job can recover" {
+    let init = new_rec_state(.Metal)
+    init.load_errs = [.None, .Some("out of memory"), .None]
+    init.offline_errs = [.Some("backend error (8)"), .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        assert w.submit_offline(1, [0.1f32])
+        let .Some(r1) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.job_id == 1 && r1.kind is .OfflineError && r1.text == "out of memory"
+        assert w.last_error() == "out of memory"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:err"
+
+        // A later job while slot.handle == 0 && backend_poisoned retries the reload cleanly.
+        assert w.submit_offline(2, [0.2f32])
+        let .Some(r2) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:1"
+        assert w.last_error() == ""
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:err,load:2,transcribe:2"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: cancelled offline job hitting backend error skips retry and leaves slot poisoned" {
+    let init = new_rec_state(.Metal)
+    init.offline_errs = [.Some("backend error (8)"), .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "m.gguf" }, false) else {
+            assert false
+            return
+        }
+        gates.with { g => g.block_transcribe.store(true, .Release) }
+        assert w.submit_offline(1, [0.1f32])
+        assert gates.with { g => g.transcribe_entered.acquire_timeout(1, std.time.seconds(5)) }
+        w.cancel(1)
+        gates.with { g => g.transcribe_release.release(1) }
+
+        assert wait_until_parked(w)
+        assert w.poll() is .None
+        assert rec_events_joined(st) == "load:1,transcribe:1"
+
+        // Next job sees the poisoned slot and reloads before transcribing.
+        assert w.submit_offline(2, [0.2f32, 0.3])
+        let .Some(r2) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:2:2"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}
+
+test "recover: Vulkan prewarm hitting backend error marks poisoned so first real job reloads" {
+    let init = new_rec_state(.Vulkan)
+    init.offline_errs = [.Some("backend error (8)"), .None]
+    let st = std.sync.Shared.new_mutex(move init)
+    let gates = std.sync.Shared.new(new_rec_gates())
+    defer release_rec_state(move st)
+    defer release_rec_gates(move gates)
+
+    provide { std.sys.Host, std.sys.Threads.Live, RecEngine(st.share(), gates.share()) } {
+        let .Ok(w) = open_rec_worker(st, gates, ModelConfig { path: "vk.gguf", prewarm: true }, true) else {
+            assert false
+            return
+        }
+        let .Some(ready) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert ready.kind is .ModelReady && w.last_error() == ""
+        // Prewarm stopped after pass 1.
+        assert rec_events_joined(st) == "load:1,transcribe:1"
+
+        assert w.submit_offline(1, [0.5f32])
+        let .Some(r1) = rec_wait_poll(w, gates) else {
+            AsrWorker.close(move w)
+            assert false
+            return
+        }
+        assert r1.job_id == 1 && r1.kind is .OfflineFinal && r1.text == "ok:2:1"
+        assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2"
+        AsrWorker.close(move w)
+    }
+    rec_assert_clean(st)
+}

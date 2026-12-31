@@ -189,5 +189,5 @@ priv fn OnbStage.run(mut g: OnbStage, until: f32, fetching: bool, twist: OnbTwis
         let voice = if plays { g.game.rehearse(g.now(), twist is .Keep) } else { 0.0 }
         let _ = g.step(dt, fetching, voice)
     }
-    let _ = g.step(hex_dsp.f32_max(until - g.now(), 0.0), fetching, 0.0)
+    let _ = g.step(hex.dsp.f32_max(until - g.now(), 0.0), fetching, 0.0)
 }

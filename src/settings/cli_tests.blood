@@ -511,7 +511,7 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
     assert !default_live_preview(true, "")
     assert !default_live_preview(true, "parakeet-unified-en-0.6b-Q8_0.gguf")
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rim-cfg-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -541,7 +541,7 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
 }
 
 test "ctl get/set capture_timer_seconds validates, persists, and live-applies" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-timer-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -586,7 +586,7 @@ priv fn test_hk_mods(mask: u32, t_ms: u64) -> PolledHotkeyEvent {
 }
 
 test "drain_hotkeys cancels capture countdown on bare Esc without stealing dictation Esc" {
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
@@ -638,7 +638,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
 }
 
 test "drain_hotkeys suppresses only new bare-Option Start while capture picker is open" {
-    provide { hex_host.HotkeyHost, hex_host.PasteHost } {
+    provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
@@ -743,7 +743,7 @@ test "Linux ctl capture, onboarding keyboard, demo history copy, and header/foot
     // On Linux, interactive ctl capture/annotate return an honest unsupported error,
     // while paste-picker opens and closes via the pure-Blood pkg/ui picker.
     if std.os.linux() {
-        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
             let db = history_open_memory()?
             defer { bsqlite.Database.close(move db) }
             let app = guide_app(mut db)

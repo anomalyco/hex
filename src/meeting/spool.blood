@@ -1,6 +1,6 @@
 /// Bounded-RAM live chunk spooling, O(1) rolling NDJSON append, chronological line insertion,
 /// and windowed WAV track streaming for multi-hour Blood Hex Meetings.
-/// Zero `hex_host` imports; operates purely over `std.sys.Fs` (`SystemFs` and `MemFs`).
+/// Zero `hex.host` imports; operates purely over `std.sys.Fs` (`SystemFs` and `MemFs`).
 namespace hex
 
 /// Maximum pending live chunks whose PCM stays resident in RAM; overflow spools to `.spool/`.
@@ -127,7 +127,7 @@ priv fn meeting_spool_write(dir: str, seq: u64, samples: [f32]) -> Result<str, s
     let path = "${spool_dir}/chunk-${seq}.pcm"
     let bytes = Vec.with_capacity<u8>(samples.len() * 4)
     for i in 0..samples.len() {
-        let bits = std.f32.to_bits(hex_dsp.f32_sanitize(samples[i]))
+        let bits = std.f32.to_bits(hex.dsp.f32_sanitize(samples[i]))
         bytes.push((bits & 0xffu32).to_u8())
         bytes.push(((bits >> 8) & 0xffu32).to_u8())
         bytes.push(((bits >> 16) & 0xffu32).to_u8())
@@ -166,7 +166,7 @@ priv fn meeting_spool_read(path: str) -> Result<Vec<f32>, str> needs { std.sys.F
             | (raw[off + 1].to_u32() << 8)
             | (raw[off + 2].to_u32() << 16)
             | (raw[off + 3].to_u32() << 24)
-        out.push(hex_dsp.f32_sanitize(std.f32.from_bits(bits)))
+        out.push(hex.dsp.f32_sanitize(std.f32.from_bits(bits)))
     }
     .Ok(out)
 }
@@ -335,12 +335,12 @@ priv fn finalize_live_meeting_publication(mut rt: LiveMeetingRuntime, now_ms: u6
 /// `ClipResampler16k`, which removes the filter delay and flushes the tail, so they stay aligned
 /// with 16 kHz tracks. Other rates have no fixed delay and use `MeetingResampler16k`.
 priv struct MeetingTrackResampler {
-    clip: hex_dsp.ClipResampler16k = hex_dsp.ClipResampler16k.for_rate(0u32)
+    clip: hex.dsp.ClipResampler16k = hex.dsp.ClipResampler16k.for_rate(0u32)
     other: MeetingResampler16k = MeetingResampler16k.new()
 }
 
 priv fn MeetingTrackResampler.for_rate(rate: u32) -> MeetingTrackResampler {
-    MeetingTrackResampler { clip: hex_dsp.ClipResampler16k.for_rate(rate) }
+    MeetingTrackResampler { clip: hex.dsp.ClipResampler16k.for_rate(rate) }
 }
 
 priv fn MeetingTrackResampler.push(mut r: MeetingTrackResampler, input: [f32], rate: u32) -> Vec<f32> {

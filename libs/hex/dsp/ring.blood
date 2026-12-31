@@ -1,0 +1,148 @@
+/// Fixed-capacity power-of-two audio ring buffer for pre-roll (`opening_head`) and live
+/// capture staging. Allocates once in `AudioRing.new`; push and drain paths use split-span
+/// mask-free loops so LLVM lowers them cleanly to SIMD / `memcpy` with zero allocations.
+namespace hex.dsp
+
+/// Round `n` up to a power of two (minimum 1).
+@budget(max_heap_allocs: 0)
+priv fn next_pow2(n: u64) -> u64 {
+    if n <= 1 { return 1 }
+    let p: u64 = 1
+    while p < n && p < 0x8000_0000_0000_0000 {
+        p = p * 2
+    }
+    p
+}
+
+/// Fixed-capacity ring buffer over mono `f32` PCM samples.
+pub struct AudioRing {
+    priv buf: Vec<f32>
+    priv mask: u64
+    priv head: u64
+    priv count: u64
+    priv dropped: u64
+}
+
+/// Allocates a ring buffer rounded up to the next power of two (at least `min_cap` samples).
+pub fn AudioRing.new(min_cap: u64) -> AudioRing {
+    let cap = next_pow2(min_cap)
+    let buf: Vec<f32> = Vec.with_capacity(cap)
+    for _ in 0..cap {
+        buf.push(0.0)
+    }
+    AudioRing { buf, mask: cap - 1, head: 0, count: 0, dropped: 0 }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.capacity(r: AudioRing) -> u64 { r.mask + 1 }
+
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.len(r: AudioRing) -> u64 { r.count }
+
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.available(r: AudioRing) -> u64 { (r.mask + 1) - r.count }
+
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.is_empty(r: AudioRing) -> bool { r.count == 0 }
+
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.clear(mut r: AudioRing) {
+    r.head = 0
+    r.count = 0
+    r.dropped = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn write_split(mut r: AudioRing, start: u64, src: [f32], take: u64) {
+    if take == 0 { return }
+    let cap = r.mask + 1
+    let idx = start & r.mask
+    let first = cap - idx
+    let n1 = if first < take { first } else { take }
+    for i in 0..n1 {
+        r.buf[idx + i] = src[i]
+    }
+    let n2 = take - n1
+    for i in 0..n2 {
+        r.buf[i] = src[n1 + i]
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_split(r: AudioRing, start: u64, mut dst: [f32], take: u64) {
+    if take == 0 { return }
+    let cap = r.mask + 1
+    let idx = start & r.mask
+    let first = cap - idx
+    let n1 = if first < take { first } else { take }
+    for i in 0..n1 {
+        dst[i] = r.buf[idx + i]
+    }
+    let n2 = take - n1
+    for i in 0..n2 {
+        dst[n1 + i] = r.buf[i]
+    }
+}
+
+/// Pushes up to `available()` samples without overwriting unread audio. Returns how many
+/// samples were written; overflow increments `r.dropped`.
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.push_bounded(mut r: AudioRing, samples: [f32]) -> u64 {
+    let cap = r.mask + 1
+    let avail = cap - r.count
+    let take = if samples.len() < avail { samples.len() } else { avail }
+    write_split(mut r, r.head + r.count, samples, take)
+    r.count += take
+    if samples.len() > take {
+        r.dropped += samples.len() - take
+    }
+    take
+}
+
+/// Appends every sample, overwriting the oldest samples when full (ideal for always-warm
+/// pre-roll `opening_head` buffers). Increments `r.dropped` for overwritten samples.
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.push_overwrite(mut r: AudioRing, samples: [f32]) {
+    let cap = r.mask + 1
+    let mask = r.mask
+    if samples.len() >= cap {
+        let skip = samples.len() - cap
+        r.dropped += r.count + skip
+        for i in 0..cap {
+            r.buf[i] = samples[skip + i]
+        }
+        r.head = 0
+        r.count = cap
+        return
+    }
+    write_split(mut r, r.head + r.count, samples, samples.len())
+    let total = r.count + samples.len()
+    if total > cap {
+        let over = total - cap
+        r.head = (r.head + over) & mask
+        r.count = cap
+        r.dropped += over
+    } else {
+        r.count = total
+    }
+}
+
+/// Copies up to `out.len` oldest unread samples into `out` and advances the read cursor.
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.drain_into(mut r: AudioRing, mut out: [f32]) -> u64 {
+    let take = if r.count < out.len() { r.count } else { out.len() }
+    read_split(r, r.head, mut out, take)
+    r.head = (r.head + take) & r.mask
+    r.count -= take
+    take
+}
+
+/// Copies up to the newest `want` samples (capped by `r.len()` and `out.len`) in oldest-to-newest
+/// order without consuming them — grabs the pre-roll window right as the hotkey activates.
+@budget(max_heap_allocs: 0)
+pub fn AudioRing.snapshot_tail(r: AudioRing, want: u64, mut out: [f32]) -> u64 {
+    let capped = if want < r.count { want } else { r.count }
+    let take = if capped < out.len() { capped } else { out.len() }
+    read_split(r, r.head + (r.count - take), mut out, take)
+    take
+}

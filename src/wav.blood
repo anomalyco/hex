@@ -1,6 +1,6 @@
 /// Pure-Blood, zero-dependency RIFF/WAVE reader (PCM 8/16/24/32-bit + IEEE float 32-bit +
 /// `WAVE_FORMAT_EXTENSIBLE` GUID validation) with automatic mono downmix and anti-aliased
-/// 16 kHz conversion via `hex_dsp`.
+/// 16 kHz conversion via `hex.dsp`.
 namespace hex
 
 priv const WAV_FMT_PCM: u16 = 1
@@ -77,7 +77,7 @@ priv fn pcm16_sample(lo: u8, hi: u8) -> f32 {
 @budget(max_heap_allocs: 0)
 priv fn decode_sample(b: [u8], off: u64, fmt_tag: u16, bits: u16) -> f32 {
     if fmt_tag == WAV_FMT_IEEE_FLOAT && bits == 32 {
-        return hex_dsp.f32_sanitize(std.f32.from_bits(rd_u32(b, off)))
+        return hex.dsp.f32_sanitize(std.f32.from_bits(rd_u32(b, off)))
     }
     if bits == 16 {
         return pcm16_sample(b[off], b[off + 1])
@@ -477,12 +477,12 @@ priv fn wav_to_16k(move clip: WavClip) -> Vec<f32> {
     let n = clip.samples.len()
     if n == 0 { return [] }
     if clip.sample_rate == 48_000 || clip.sample_rate == 44_100 {
-        return hex_dsp.resample_clip_to_16k(clip.samples.view_of(), clip.sample_rate) ?? []
+        return hex.dsp.resample_clip_to_16k(clip.samples.view_of(), clip.sample_rate) ?? []
     }
     let est = (n.to_f64() * 16_000.0 / clip.sample_rate.to_f64()).to_u64() + 32
     let out: Vec<f32> = Vec.with_capacity(est)
-    let lpf = hex_dsp.BiquadLowpass.for_resample(clip.sample_rate, 16_000)
-    let rs = hex_dsp.LinearResampler.new(clip.sample_rate, 16_000)
+    let lpf = hex.dsp.BiquadLowpass.for_resample(clip.sample_rate, 16_000)
+    let rs = hex.dsp.LinearResampler.new(clip.sample_rate, 16_000)
     provide { Arena } {
         let filtered: [f32] = std.slice.new<f32>(n, 0.0)
         for i in 0..n { filtered[i] = clip.samples[i] }
@@ -531,7 +531,7 @@ priv fn wav_encode_pcm16(samples: [f32], sample_rate: u32) -> Vec<u8> {
     out.push('a')
     wr_u32(mut out, data_bytes)
     for i in 0..count {
-        let c = hex_dsp.f32_clamp(hex_dsp.f32_sanitize(samples[i]), -1.0, 1.0)
+        let c = hex.dsp.f32_clamp(hex.dsp.f32_sanitize(samples[i]), -1.0, 1.0)
         let scaled = std.f32.round(c * 32_767.0).to_i32()
         let u = if scaled < 0 { (scaled + 65_536).to_u16() } else { scaled.to_u16() }
         wr_u16(mut out, u)

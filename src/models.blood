@@ -1,5 +1,5 @@
 /// Speech model discovery (`~/Library/Application Support/hex/models/*.gguf`) and CoreAudio input
-/// device metadata parsing. Pure Blood over `std.sys.Fs`; zero `hex_host` imports.
+/// device metadata parsing. Pure Blood over `std.sys.Fs`; zero `hex.host` imports.
 namespace hex
 
 /// Discovered local GGUF speech recognition model.

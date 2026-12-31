@@ -88,8 +88,8 @@ priv fn place_hud(d: DisplayMetrics, anchor: HudAnchor, pill_w: f32, pill_h: f32
     let min_y = if anchor is .Notch && notch { d.frame_y } else { d.vis_y }
     let max_x = d.vis_x + d.vis_w - pill_w
     let max_y = d.vis_y + d.vis_h - pill_h
-    let x = std.f32.round(hex_dsp.f32_clamp(raw_x, d.vis_x, if max_x > d.vis_x { max_x } else { d.vis_x }))
-    let y = std.f32.round(hex_dsp.f32_clamp(raw_y, min_y, if max_y > min_y { max_y } else { min_y }))
+    let x = std.f32.round(hex.dsp.f32_clamp(raw_x, d.vis_x, if max_x > d.vis_x { max_x } else { d.vis_x }))
+    let y = std.f32.round(hex.dsp.f32_clamp(raw_y, min_y, if max_y > min_y { max_y } else { min_y }))
     HudOrigin { x, y, display_id: d.display_id, has_notch: if notch { 1 } else { 0 } }
 }
 
@@ -174,16 +174,16 @@ priv fn resolve_hud_placement(
     // in visibleFrame. Don't charge a visible Dock for that space twice.
     let vis_bottom = d.vis_y + d.vis_h
     let reserved = d.frame_y + d.frame_h - vis_bottom
-    let dock_extra = hex_dsp.f32_max(0.0, dock_tile - reserved)
-    let clamped_gap = hex_dsp.f32_clamp(bottom_gap_pt, 0.0, HUD_BOTTOM_GAP_MAX.to_f32())
-    let top_limit = if notch { hex_dsp.f32_max(d.vis_y, d.frame_y + d.safe_top) } else { d.vis_y }
-    let max_gap = hex_dsp.f32_max(0.0, vis_bottom - top_limit - pill_h_pt)
-    let eff_gap = hex_dsp.f32_clamp(clamped_gap + dock_extra, 0.0, max_gap)
+    let dock_extra = hex.dsp.f32_max(0.0, dock_tile - reserved)
+    let clamped_gap = hex.dsp.f32_clamp(bottom_gap_pt, 0.0, HUD_BOTTOM_GAP_MAX.to_f32())
+    let top_limit = if notch { hex.dsp.f32_max(d.vis_y, d.frame_y + d.safe_top) } else { d.vis_y }
+    let max_gap = hex.dsp.f32_max(0.0, vis_bottom - top_limit - pill_h_pt)
+    let eff_gap = hex.dsp.f32_clamp(clamped_gap + dock_extra, 0.0, max_gap)
     let win_margin = eff_gap - HUD_PILL_EDGE_INSET_PT
     let origin = place_hud(d, anchor, win_w, win_h, win_margin)
     let win_bottom_gap = vis_bottom - (origin.y + win_h)
-    let max_inset = hex_dsp.f32_max(0.0, win_h - pill_h_pt)
-    let pill_bottom_inset_pt = hex_dsp.f32_clamp(eff_gap - win_bottom_gap, 0.0, max_inset)
+    let max_inset = hex.dsp.f32_max(0.0, win_h - pill_h_pt)
+    let pill_bottom_inset_pt = hex.dsp.f32_clamp(eff_gap - win_bottom_gap, 0.0, max_inset)
     HudPlacement { anchor, caption_above, origin, scale: d.scale, pill_bottom_inset_pt }
 }
 
