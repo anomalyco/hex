@@ -271,7 +271,7 @@ priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs
     patched.push("\nstatic bool glass_attached(void) { return hud_glass[0].view != nil; }\n")
     write_text(target_path, patched)?
 
-    let ver = std.sys.Env.var_non_empty("BLOOD_VER") ?? "0.0.26"
+    let ver = std.sys.Env.var_non_empty("BLOOD_VER") ?? "0.0.28"
     let default_blood = std.path.join(root, ".toolchain/blood-${ver}")
     let blood = std.sys.Env.var_non_empty("BLOOD_HEX_BLOOD") ?? default_blood
     let out_bin = std.path.join(bundle, name)
