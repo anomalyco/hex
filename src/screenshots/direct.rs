@@ -288,11 +288,12 @@ mod tests {
 
     #[test]
     fn direct_display_is_immediate_unless_a_picker_timer_was_armed() {
-        let configured = ScreenshotSettings::default().timer_seconds;
         assert_eq!(
-            configured, 2,
-            "the default configured duration must not activate a direct display timer"
+            ScreenshotSettings::default().timer_seconds,
+            0,
+            "new screenshots default to no timer"
         );
+        let configured = 2;
         let mut front = Front::new();
         assert_eq!(front.armed_timer_delay(), None);
         let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
