@@ -502,15 +502,7 @@ test "Microphone row clamps long device names so the 3-bar meter clears the labe
     }
 }
 
-test "startup settings default live_words_rim to Sanguine and live_preview on for fresh installs" {
-    assert default_live_preview(false, "")
-    assert default_live_preview(false, "parakeet-unified-en-0.6b-Q8_0.gguf")
-    assert !default_live_preview(false, "cohere-transcribe-2.0-Q8_0.gguf")
-    assert !default_live_preview(false, "fluid-speech-pro-Q8_0.gguf")
-    assert !default_live_preview(false, "parakeet-tdt-0.6b-v3-Q8_0.gguf")
-    assert !default_live_preview(true, "")
-    assert !default_live_preview(true, "parakeet-unified-en-0.6b-Q8_0.gguf")
-
+test "startup settings default live_words_rim to Sanguine and live_preview off for fresh installs" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rim-cfg-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -520,18 +512,18 @@ test "startup settings default live_words_rim to Sanguine and live_preview on fo
         defer { bsqlite.Database.close(move db) }
 
         let fresh_flags = LiveStartupFlags { model_pinned: true, no_model: false, shader_pending: false, cleanup_available: false }
-        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", fresh_flags)
+        let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
         assert ls_fresh.live_words_rim == .Sanguine && hs_fresh.live_words_rim == .Sanguine
-        assert ls_fresh.live_preview
+        assert !ls_fresh.live_preview
 
         let no_model_flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
         let (_, ls_nomod, _) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
         assert !ls_nomod.live_preview
 
-        history_set_setting(mut db, "live_preview", "0")?
+        history_set_setting(mut db, "live_preview", "1")?
         history_set_setting(mut db, "live_words_rim", "garnet")?
         let (_, ls_saved, hs_saved) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
-        assert !ls_saved.live_preview
+        assert ls_saved.live_preview
         assert ls_saved.live_words_rim == .Garnet && hs_saved.live_words_rim == .Garnet
 
         history_set_setting(mut db, "live_words_rim", "bogus")?

@@ -51,7 +51,6 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
         SwapOutcome.Idle => ()
         SwapOutcome.Promoted { old_handle } => {
             if old_handle != 0 { host_asr_free(old_handle) }
-            let first_model = app.settings.model_path.len() == 0
             let asr = app.models.active_handle
             app.settings.model_path = app.models.active_path.clone()
             app.settings.model_label = path_basename(app.settings.model_path)
@@ -61,9 +60,6 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             app.models.active_streams = caps.supports_streaming
             app.settings.asr_max_audio_ms = caps.max_audio_ms
             let _ = host_asr_set_language(asr, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
-            if first_model && load_text_setting(mut db, "live_preview") is .None {
-                app.settings.live_preview = caps.supports_streaming
-            }
             sync_live_preview_mode(mut app)
             save_setting_quiet(mut db, "model_path", app.settings.model_path)
             app.history.models = discover_models_in(app.settings.model_path, live_hex_models_dir(app.settings), app.settings.blood_hex_home)
