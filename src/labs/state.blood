@@ -258,31 +258,31 @@ priv fn labs_default_value(k: str) -> Option<str> {
 
 /// Reads a single Labs setting by canonical key in wire format (`"1"`/`"0"`, decimal minutes, or text).
 priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str> {
-    if key == "keep_on_clipboard" { return .Some(labs_bool_str(l.keep_on_clipboard)) }
-    if key == "copy_only" { return .Some(labs_bool_str(l.copy_only)) }
-    if key == "return_to_app" { return .Some(labs_bool_str(l.return_to_app)) }
-    if key == "toggle_stop_immediately" { return .Some(labs_bool_str(l.toggle_stop_immediately)) }
-    if key == "cancel_any_mode" { return .Some(labs_bool_str(l.cancel_any_mode)) }
-    if key == "keep_cancelled_words" { return .Some(labs_bool_str(l.keep_cancelled_words)) }
-    if key == "unload_idle" { return .Some(labs_bool_str(l.unload_idle)) }
+    if key == "keep_on_clipboard" { return .Some(bool_setting_val(l.keep_on_clipboard)) }
+    if key == "copy_only" { return .Some(bool_setting_val(l.copy_only)) }
+    if key == "return_to_app" { return .Some(bool_setting_val(l.return_to_app)) }
+    if key == "toggle_stop_immediately" { return .Some(bool_setting_val(l.toggle_stop_immediately)) }
+    if key == "cancel_any_mode" { return .Some(bool_setting_val(l.cancel_any_mode)) }
+    if key == "keep_cancelled_words" { return .Some(bool_setting_val(l.keep_cancelled_words)) }
+    if key == "unload_idle" { return .Some(bool_setting_val(l.unload_idle)) }
     if key == "unload_idle_minutes" { return .Some("${l.unload_idle_minutes}") }
-    if key == "spoken_formatting_enabled" { return .Some(labs_bool_str(l.spoken_formatting_enabled)) }
-    if key == "filler_words_enabled" { return .Some(labs_bool_str(l.filler_words_enabled)) }
-    if key == "tech_words_enabled" { return .Some(labs_bool_str(l.tech_words_enabled)) }
-    if key == "strip_trailing_period" { return .Some(labs_bool_str(l.strip_trailing_period)) }
-    if key == "signature_enabled" { return .Some(labs_bool_str(l.signature_enabled)) }
-    if key == "signature_same_line" { return .Some(labs_bool_str(l.signature_same_line)) }
+    if key == "spoken_formatting_enabled" { return .Some(bool_setting_val(l.spoken_formatting_enabled)) }
+    if key == "filler_words_enabled" { return .Some(bool_setting_val(l.filler_words_enabled)) }
+    if key == "tech_words_enabled" { return .Some(bool_setting_val(l.tech_words_enabled)) }
+    if key == "strip_trailing_period" { return .Some(bool_setting_val(l.strip_trailing_period)) }
+    if key == "signature_enabled" { return .Some(bool_setting_val(l.signature_enabled)) }
+    if key == "signature_same_line" { return .Some(bool_setting_val(l.signature_same_line)) }
     if key == "signature_text" { return .Some(t.signature_text.clone()) }
-    if key == "clipboard_phrase_enabled" { return .Some(labs_bool_str(l.clipboard_phrase_enabled)) }
+    if key == "clipboard_phrase_enabled" { return .Some(bool_setting_val(l.clipboard_phrase_enabled)) }
     if key == "clipboard_phrase_text" { return .Some(t.clipboard_phrase_text.clone()) }
-    if key == "history_stats_strip" { return .Some(labs_bool_str(l.history_stats_strip)) }
-    if key == "meeting_exclude_dictation" { return .Some(labs_bool_str(l.meeting_exclude_dictation)) }
-    if key == "hide_meeting_menu_bar_timer" { return .Some(labs_bool_str(l.hide_meeting_menu_bar_timer)) }
-    if key == "confirm_quick_access_delete" { return .Some(labs_bool_str(l.confirm_quick_access_delete)) }
-    if key == "hide_menu_bar_icon" { return .Some(labs_bool_str(l.hide_menu_bar_icon)) }
-    if key == "labs_hud_height" { return .Some(labs_bool_str(l.hud_height)) }
+    if key == "history_stats_strip" { return .Some(bool_setting_val(l.history_stats_strip)) }
+    if key == "meeting_exclude_dictation" { return .Some(bool_setting_val(l.meeting_exclude_dictation)) }
+    if key == "hide_meeting_menu_bar_timer" { return .Some(bool_setting_val(l.hide_meeting_menu_bar_timer)) }
+    if key == "confirm_quick_access_delete" { return .Some(bool_setting_val(l.confirm_quick_access_delete)) }
+    if key == "hide_menu_bar_icon" { return .Some(bool_setting_val(l.hide_menu_bar_icon)) }
+    if key == "labs_hud_height" { return .Some(bool_setting_val(l.hud_height)) }
     if key == "labs_hud_bottom_gap" { return .Some("${clamp_hud_bottom_gap(l.hud_bottom_gap)}") }
-    if key == "share_dictation_shortcut" { return .Some(labs_bool_str(l.share_dictation_shortcut)) }
+    if key == "share_dictation_shortcut" { return .Some(bool_setting_val(l.share_dictation_shortcut)) }
     .None
 }
 
@@ -439,8 +439,6 @@ priv fn labs_validate_extra_kv(k: str, v: str) -> Option<Result<str, str>> {
     }
     .None
 }
-
-priv fn labs_bool_str(b: bool) -> str { if b { "1" } else { "0" } }
 
 /// Returns a leading-comma JSON object fragment appended inside `format_settings_json`.
 priv fn labs_format_json_fragment(l: LabsSettings, sig_text: str, clip_phrase: str) -> str {

@@ -122,9 +122,6 @@ pub fn OnboardingEnv.model_here(e: OnboardingEnv) -> bool {
     e.no_model || (e.model_installed && !(e.model_state is .Failed))
 }
 
-/// Every permission is given.
-@budget(max_heap_allocs: 0)
-pub fn OnboardingEnv.granted(e: OnboardingEnv) -> bool { e.perms.mic_ok && e.perms.ax_ok }
 
 /// One row of the list of speech models.
 pub struct OnboardingModelOption {

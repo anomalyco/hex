@@ -317,11 +317,6 @@ priv fn collect_model_search_dirs_in(hex_models_dir: str, blood_hex_home: str, a
     dirs
 }
 
-/// Builds the deduplicated ordered list of model directories (Hex, Blood Hex home, active parent).
-priv fn collect_model_search_dirs(home_dir: str, blood_hex_home: str, active_path: str) -> Vec<ModelDirSpec> {
-    let hex_models = if home_dir.len() > 0 { shared_models_dir(home_dir) } else { "" }
-    collect_model_search_dirs_in(hex_models, blood_hex_home, active_path)
-}
 
 /// Shared low-level scanner for non-auxiliary `.gguf` files meeting `MODEL_MIN_BYTES`.
 priv fn scan_gguf_models_in_dir(dir: str, mut out: Vec<ScannedModel>) needs { std.sys.Fs } {

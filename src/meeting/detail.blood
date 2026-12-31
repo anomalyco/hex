@@ -431,9 +431,6 @@ priv fn meeting_draw_status_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>
     pw
 }
 
-priv fn meeting_detail_meta_line(m: LoadedMeeting, now_ms: i64, now_tz_offset_secs: i64) -> str {
-    meeting_detail_meta_fit(m, now_ms, now_tz_offset_secs, 1.0e9)
-}
 
 /// Pinned-bar metadata that fits `avail` by dropping whole trailing facts instead of clipping
 /// mid-phrase (`Slack huddles · Today…`): a live recording drops its length first (the header
