@@ -548,11 +548,11 @@ priv fn ract_on_picker_deliver(
             if on_captures && app.hud.haptics_enabled {
                 let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT)
             }
-            if is_capsule { aact_on_capsule_delivered(mut app, rdir, rec_in, ctx, remember, resp_body) }
+            if is_capsule { aact_on_capsule_delivered(mut app, rdir, picker_bundle_dir, rec_in, ctx, remember, resp_body) }
         }
         .Err(e) => {
             sync_captures_panel_data(mut app)
-            if is_capsule { aact_on_capsule_failed(mut app, e) }
+            if is_capsule { aact_on_capsule_failed(mut app, picker_bundle_dir, e) }
             ract_apply_picker_deliver_note(mut app.history, e)
         }
     }

@@ -40,10 +40,12 @@ priv struct AnnotSentState {
     saved_dest_idx: u64 = 0
     saved_kind: RouterScopeKind = RouterScopeKind.App
     saved_pattern: str = ""
-    // 0 = idle, 1 = interrupt, 2 = revert/stage, 3 = revert/commit, 4 = revert/unstage
-    undo_stage: u64 = 0
+    undo_stage: AnnotUndoStage = AnnotUndoStage.Idle
     undo_tok: u64 = 0
 }
+
+@derive(Copy, Eq, Show)
+priv enum AnnotUndoStage { Idle, Interrupt, Stage, Commit, Unstage }
 
 priv struct CapsuleDeliverTarget {
     rdir: str
@@ -267,15 +269,25 @@ priv fn aact_deliver_capsule(
     }
 }
 
+/// Rejects late delivery callbacks once a newer annotation has started, replaced the
+/// result bundle, or the user dismissed the capsule.
+@budget(max_heap_allocs: 0)
+priv fn aact_accepts_delivery(rt: LiveAnnotRuntime, bundle_dir: str) -> bool {
+    rt.phase is .Idle && rt.result_open
+        && (rt.result_bundle_dir.len() == 0 || bundle_dir.len() == 0 || rt.result_bundle_dir == bundle_dir)
+}
+
 /// Called by `ract_on_picker_deliver` when a capsule-initiated send succeeds.
 priv fn aact_on_capsule_delivered(
     mut app: LiveRuntime,
     rdir: str,
+    bundle_dir: str,
     rec: RouterDeliveryRecord,
     ctx: RouteInput,
     remember: bool,
     resp_body: str,
 ) needs { hex.host.StatusHost } {
+    if !aact_accepts_delivery(app.annot, bundle_dir) { return }
     let prev = std.mem.replace(mut app.annot.sent, AnnotSentState {})
     let saved = remember || prev.always_saved
     let undo_ms = if rec.undo_until_ms > rec.sent_at_ms { rec.undo_until_ms - rec.sent_at_ms } else { 0u64 }
@@ -302,7 +314,8 @@ priv fn aact_on_capsule_delivered(
 }
 
 /// Called by `ract_on_picker_deliver` when a capsule-initiated send fails.
-priv fn aact_on_capsule_failed(mut app: LiveRuntime, err: str) needs { hex.host.StatusHost } {
+priv fn aact_on_capsule_failed(mut app: LiveRuntime, bundle_dir: str, err: str) needs { hex.host.StatusHost } {
+    if !aact_accepts_delivery(app.annot, bundle_dir) { return }
     host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: err.clone() })
     aact_clear_result(mut app.annot)
 }
@@ -482,7 +495,7 @@ priv fn annot_undo_click_ms(now_ms: u64, until_ms: u64) -> u64 {
 priv fn aact_begin_capsule_undo(mut app: LiveRuntime, now_ms: u64)
     needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
-    if !app.annot.sent.active || app.annot.sent.undo_stage != 0 { return }
+    if !app.annot.sent.active || !(app.annot.sent.undo_stage is .Idle) { return }
     let rdir = app.annot.sent.rdir.clone()
     let cid = app.annot.sent.capture_id.clone()
     let sess = app.annot.sent.session.clone()
@@ -515,7 +528,7 @@ priv fn aact_begin_capsule_undo(mut app: LiveRuntime, now_ms: u64)
         aact_finish_undo(mut app, 5u64, "Couldn't undo (OpenCode unreachable)", "undo_failed", "submit", now_ms)
         return
     }
-    app.annot.sent.undo_stage = 1u64
+    app.annot.sent.undo_stage = .Interrupt
     app.annot.sent.undo_tok = tok
     host_annot_capsule_set_result(HostAnnotResult { kind: 3u64, title: "Taking back…" })
 }
@@ -539,63 +552,63 @@ priv fn aact_step_capsule_undo(mut app: LiveRuntime, now_ms: u64)
     let ep = router_discover_endpoint()
     let chost = std.text.lower(ep.host.trim())
 
-    if stage == 1u64 {
-        if status == 404 {
-            aact_reopen_after_undo(mut app, "undo_gone", "session 404", now_ms)
-            return
-        }
-        if status < 200 || status >= 300 {
-            aact_finish_undo(mut app, 5u64, "Couldn't undo (OpenCode unreachable)", "undo_failed", "interrupt ${status}", now_ms)
-            return
-        }
-        if msg_id.len() == 0 {
-            aact_finish_undo(mut app, 4u64, "Interrupted ${title} (message kept)", "undo_interrupted", "no message id", now_ms)
-            return
-        }
-        let body = "{\"messageID\":\"${msg_id}\"}"
-        let ntok = host_loopback_http_submit("POST", chost, ep.port, "/api/session/${sess}/revert/stage", ep.auth, body, 1500)
-        if ntok == 0 {
-            aact_finish_undo(mut app, 4u64, "Interrupted ${title} (message kept)", "undo_interrupted", "stage submit", now_ms)
-            return
-        }
-        app.annot.sent.undo_stage = 2u64
-        app.annot.sent.undo_tok = ntok
-        return
-    }
-    if stage == 2u64 {
-        if status == 404 {
-            aact_reopen_after_undo(mut app, "undo_gone", "stage 404", now_ms)
-            return
-        }
-        if status < 200 || status >= 300 {
-            aact_finish_undo(mut app, 5u64, "Couldn't revert — already started in ${title}", "undo_too_late", "stage ${status}", now_ms)
-            return
-        }
-        let ntok = host_loopback_http_submit("POST", chost, ep.port, "/api/session/${sess}/revert/commit", ep.auth, "{}", 1500)
-        if ntok == 0 {
-            let _ = host_loopback_http_submit("DELETE", chost, ep.port, "/api/session/${sess}/revert", ep.auth, "", 1000)
-            aact_finish_undo(mut app, 5u64, "Couldn't finish revert in ${title}", "undo_failed", "commit submit", now_ms)
-            return
-        }
-        app.annot.sent.undo_stage = 3u64
-        app.annot.sent.undo_tok = ntok
-        return
-    }
-    if stage == 3u64 {
-        if (status >= 200 && status < 300) || status == 404 {
-            aact_reopen_after_undo(mut app, "undo_reverted", msg_id, now_ms)
-            return
-        }
-        let ntok = host_loopback_http_submit("DELETE", chost, ep.port, "/api/session/${sess}/revert", ep.auth, "", 1000)
-        if ntok != 0 {
-            app.annot.sent.undo_stage = 4u64
+    match stage {
+        .Idle => ()
+        .Interrupt => {
+            if status == 404 {
+                aact_reopen_after_undo(mut app, "undo_gone", "session 404", now_ms)
+                return
+            }
+            if status < 200 || status >= 300 {
+                aact_finish_undo(mut app, 5u64, "Couldn't undo (OpenCode unreachable)", "undo_failed", "interrupt ${status}", now_ms)
+                return
+            }
+            if msg_id.len() == 0 {
+                aact_finish_undo(mut app, 4u64, "Interrupted ${title} (message kept)", "undo_interrupted", "no message id", now_ms)
+                return
+            }
+            let body = "{\"messageID\":\"${msg_id}\"}"
+            let ntok = host_loopback_http_submit("POST", chost, ep.port, "/api/session/${sess}/revert/stage", ep.auth, body, 1500)
+            if ntok == 0 {
+                aact_finish_undo(mut app, 4u64, "Interrupted ${title} (message kept)", "undo_interrupted", "stage submit", now_ms)
+                return
+            }
+            app.annot.sent.undo_stage = .Stage
             app.annot.sent.undo_tok = ntok
-            return
         }
-        aact_finish_undo(mut app, 5u64, "Couldn't finish revert in ${title}", "undo_failed", "commit ${status}", now_ms)
-        return
+        .Stage => {
+            if status == 404 {
+                aact_reopen_after_undo(mut app, "undo_gone", "stage 404", now_ms)
+                return
+            }
+            if status < 200 || status >= 300 {
+                aact_finish_undo(mut app, 5u64, "Couldn't revert — already started in ${title}", "undo_too_late", "stage ${status}", now_ms)
+                return
+            }
+            let ntok = host_loopback_http_submit("POST", chost, ep.port, "/api/session/${sess}/revert/commit", ep.auth, "{}", 1500)
+            if ntok == 0 {
+                let _ = host_loopback_http_submit("DELETE", chost, ep.port, "/api/session/${sess}/revert", ep.auth, "", 1000)
+                aact_finish_undo(mut app, 5u64, "Couldn't finish revert in ${title}", "undo_failed", "commit submit", now_ms)
+                return
+            }
+            app.annot.sent.undo_stage = .Commit
+            app.annot.sent.undo_tok = ntok
+        }
+        .Commit => {
+            if (status >= 200 && status < 300) || status == 404 {
+                aact_reopen_after_undo(mut app, "undo_reverted", msg_id, now_ms)
+                return
+            }
+            let ntok = host_loopback_http_submit("DELETE", chost, ep.port, "/api/session/${sess}/revert", ep.auth, "", 1000)
+            if ntok != 0 {
+                app.annot.sent.undo_stage = .Unstage
+                app.annot.sent.undo_tok = ntok
+                return
+            }
+            aact_finish_undo(mut app, 5u64, "Couldn't finish revert in ${title}", "undo_failed", "commit ${status}", now_ms)
+        }
+        .Unstage => aact_finish_undo(mut app, 5u64, "Couldn't revert — message kept in ${title}", "undo_unstaged", "cleared staged revert", now_ms)
     }
-    aact_finish_undo(mut app, 5u64, "Couldn't revert — message kept in ${title}", "undo_unstaged", "cleared staged revert", now_ms)
 }
 
 priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
@@ -716,7 +729,7 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
         }
     }
     // Safety expiry so a dismissed/hidden post-send capsule never keeps the live loop fast forever.
-    if app.annot.result_open && app.annot.sent.active && app.annot.sent.undo_stage == 0 {
+    if app.annot.result_open && app.annot.sent.active && app.annot.sent.undo_stage is .Idle {
         let exp = app.annot.sent.expires_at_ms
         let until = app.annot.sent.undo_until_ms
         let cap_ms = if exp > 0 { exp } else if until > 0 { until + ANNOT_SENT_SAFETY_MS } else { 0u64 }
@@ -749,12 +762,18 @@ test "Undo repick keeps the saved capture and blocks auto-resend" {
         result_probe_tok: 7,
         result_fetch_tok: 8,
         result_reveal_at_ms: 1_234,
-        sent: AnnotSentState { active: true, session: "ses_1", undo_stage: 3 },
+        sent: AnnotSentState { active: true, session: "ses_1", undo_stage: .Commit },
     }
+    assert aact_accepts_delivery(rt, "/tmp/cap.hexannotation")
+    assert !aact_accepts_delivery(rt, "/tmp/other.hexannotation")
+    rt.phase = .Recording
+    assert !aact_accepts_delivery(rt, "/tmp/cap.hexannotation")
+    rt.phase = .Idle
     assert aact_prepare_repick(mut rt)
-    assert rt.result_open && rt.result_skip_auto && !rt.sent.active && rt.sent.undo_stage == 0
+    assert rt.result_open && rt.result_skip_auto && !rt.sent.active && rt.sent.undo_stage is .Idle
     assert rt.result_probe_tok == 0 && rt.result_fetch_tok == 0 && rt.result_reveal_at_ms == 0
     assert rt.result_bundle_dir == "/tmp/cap.hexannotation" && rt.result_sessions.len() == 1
     let empty = LiveAnnotRuntime {}
+    assert !aact_accepts_delivery(empty, "/tmp/cap.hexannotation")
     assert !aact_prepare_repick(mut empty)
 }
