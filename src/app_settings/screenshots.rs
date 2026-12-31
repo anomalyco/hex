@@ -59,8 +59,8 @@ impl ScreenshotFormat {
 /// 5, or 10.
 pub const SCREENSHOT_TIMER_SECONDS: [u32; 5] = [0, 2, 3, 5, 10];
 
-/// The timer delay new screenshots start with, in seconds.
-pub const DEFAULT_SCREENSHOT_TIMER_SECONDS: u32 = 2;
+/// The timer delay new screenshots start with, in seconds (0 is Off).
+pub const DEFAULT_SCREENSHOT_TIMER_SECONDS: u32 = 0;
 
 /// Where screenshots and screen recordings save, and the shortcuts that open
 /// the capture toolbar or capture directly.
@@ -216,7 +216,7 @@ pub struct ScreenshotSettings {
 }
 
 /// A saved timer delay must be one of [`SCREENSHOT_TIMER_SECONDS`]; a stale
-/// value saved by an older build falls back to the 2-second default. An
+/// value saved by an older build falls back to the default (0, Off). An
 /// explicit 0 is Off and stays Off.
 fn deserialize_timer_seconds<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
@@ -246,7 +246,7 @@ where
     Ok(normalize_record_camera_frame(&frame))
 }
 
-/// `seconds` when it is an offered timer delay, else the 2-second default.
+/// `seconds` when it is an offered timer delay, else the default (0, Off).
 fn normalize_timer_seconds(seconds: u32) -> u32 {
     if SCREENSHOT_TIMER_SECONDS.contains(&seconds) {
         seconds
@@ -734,9 +734,8 @@ impl AppSettings {
             self.migrations.push(SCREENSHOT_FREEZE_MIGRATION.into());
         }
         if cfg!(target_os = "macos") && !self.has_migration(SCREENSHOT_TIMER_DEFAULT_MIGRATION) {
-            if self.screenshots.timer_seconds == 0 {
-                self.screenshots.timer_seconds = DEFAULT_SCREENSHOT_TIMER_SECONDS;
-            }
+            // Keep recording the retired migration ID so older profiles stay marked
+            // without moving 0 (Off) to a nonzero delay.
             self.migrations
                 .push(SCREENSHOT_TIMER_DEFAULT_MIGRATION.into());
         }
@@ -1292,7 +1291,7 @@ mod tests {
         assert_eq!(defaults.format, ScreenshotFormat::Png);
         assert_eq!(defaults.jpeg_quality, 90);
         assert!(defaults.freeze_screen);
-        assert_eq!(defaults.timer_seconds, 2);
+        assert_eq!(defaults.timer_seconds, 0);
         assert!(!defaults.window_wallpaper);
         assert_eq!(defaults.window_padding, 0);
         assert!(!defaults.window_shadow);
@@ -1302,7 +1301,7 @@ mod tests {
         // A file saved before these options could be chosen loads their
         // defaults and keeps what it had.
         let saved: ScreenshotSettings = serde_json::from_str(r#"{"quality":"low"}"#).unwrap();
-        assert_eq!(saved.timer_seconds, 2);
+        assert_eq!(saved.timer_seconds, 0);
         assert_eq!(saved.quality, RecordingQuality::Low);
         assert_eq!(saved.format, ScreenshotFormat::Png);
         assert_eq!(saved.jpeg_quality, 90);
@@ -1347,15 +1346,15 @@ mod tests {
                 serde_json::from_str(&format!(r#"{{"timer_seconds":{seconds}}}"#)).unwrap();
             assert_eq!(saved.timer_seconds, seconds);
         }
-        // Stale delays from an older build fall back to the 2-second default,
-        // and a file without the field takes the new default too.
+        // Stale delays from an older build fall back to the default (0, Off),
+        // and a file without the field takes the default too.
         for stale in [1, 4, 6, 7, 20, 30, 60, 61] {
             let saved: ScreenshotSettings =
                 serde_json::from_str(&format!(r#"{{"timer_seconds":{stale}}}"#)).unwrap();
-            assert_eq!(saved.timer_seconds, 2, "{stale}");
+            assert_eq!(saved.timer_seconds, 0, "{stale}");
         }
         let missing: ScreenshotSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.timer_seconds, 2);
+        assert_eq!(missing.timer_seconds, 0);
     }
 
     #[test]
@@ -1413,7 +1412,7 @@ mod tests {
         };
         assert_eq!(
             stale.for_still().timer_seconds,
-            2,
+            0,
             "a stale delay takes the default"
         );
     }
