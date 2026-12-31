@@ -23,6 +23,7 @@ static const GUID kHxSc_IID_IPersistFile = {
 #ifdef HEX_WIN_STATUS_TEST
 static wchar_t g_test_shortcut_dir[MAX_PATH] = { 0 };
 static int g_test_shortcut_notifies = 0;
+static int g_test_shortcut_assoc_notifies = 0;
 #else
 static const GUID kHxSc_FOLDERID_RoamingAppData = {
     0x3EB685DB, 0x65F9, 0x4CF6, { 0xA0, 0x3A, 0xE3, 0xEF, 0x65, 0x72, 0x9F, 0x3D }
@@ -192,10 +193,11 @@ static void hx_sync_pinned_shortcut_icons(const wchar_t *ico_path, bool is_defau
     if (FAILED(co) && co != RPC_E_CHANGED_MODE) return;
 
     unsigned scanned = 0u;
+    uint32_t updated = 0u;
 #ifdef HEX_WIN_STATUS_TEST
     if (g_test_shortcut_dir[0])
-        (void)hx_sc_sync_dir(g_test_shortcut_dir, self_full, ico_full, ico_dir,
-                             is_default, 1u, &scanned);
+        updated += hx_sc_sync_dir(g_test_shortcut_dir, self_full, ico_full, ico_dir,
+                                  is_default, 1u, &scanned);
 #else
     PWSTR appdata = NULL;
     if (SUCCEEDED(SHGetKnownFolderPath(&kHxSc_FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY,
@@ -208,12 +210,21 @@ static void hx_sync_pinned_shortcut_icons(const wchar_t *ico_path, bool is_defau
         for (size_t i = 0; i < 3u; i++) {
             wchar_t dir[MAX_PATH];
             if (hx_sc_join(appdata, k_roots[i].rel, dir))
-                (void)hx_sc_sync_dir(dir, self_full, ico_full, ico_dir,
-                                     is_default, k_roots[i].depth, &scanned);
+                updated += hx_sc_sync_dir(dir, self_full, ico_full, ico_dir,
+                                          is_default, k_roots[i].depth, &scanned);
         }
         CoTaskMemFree(appdata);
     }
 #endif
+    if (updated > 0u) {
+#ifdef HEX_WIN_STATUS_TEST
+        g_test_shortcut_assoc_notifies++;
+#else
+        // Windows 11's taskbar can keep a cached pinned-shortcut icon after SHCNE_UPDATEITEM
+        // alone; send one non-blocking shell icon-cache refresh once all shortcut writes finish.
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, NULL, NULL);
+#endif
+    }
     if (uninit) CoUninitialize();
 }
 
