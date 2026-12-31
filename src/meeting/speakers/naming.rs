@@ -35,6 +35,7 @@ use super::Speakers;
 use super::calibrate::{
     Calibration, CalibrationReading, LIVE_SETTLE_HORIZON_MS, Timing, calibrate, calibrate_settled,
 };
+use super::diarize::FinalPass;
 use super::diarize::fuse::{self, FuseEvidence};
 #[cfg(test)]
 use super::evidence::Evidence;
@@ -483,7 +484,8 @@ fn named_timed_with_holds(
 }
 
 /// Names a meeting's final transcript and sets the manifest's speaker
-/// table to match it. The caller publishes both.
+/// table to match it, adding a warning when time ran out before every line
+/// was scored. The caller publishes both.
 pub(in crate::meeting) fn name_transcript_timed(
     directory: &Path,
     manifest: &mut MeetingManifest,
@@ -620,7 +622,7 @@ pub(super) fn name_transcript_fused(
         None => (named.entries, None),
     };
     let fresh = fuse::fresh_ids(&before, &known);
-    let (diarized, ran) = super::diarize::diarize_final(
+    let (diarized, pass) = super::diarize::diarize_final(
         directory,
         &manifest.id,
         to_diarize,
@@ -631,8 +633,13 @@ pub(super) fn name_transcript_fused(
         live.voice_history,
         model_override,
     );
-    if ran {
+    if pass != FinalPass::Unavailable {
         manifest.diarizer_version = Some(super::diarize::DIARIZER_VERSION);
+    }
+    if pass == FinalPass::CutShort {
+        manifest
+            .warnings
+            .push(super::diarize::CUT_SHORT_WARNING.into());
     }
     let result = match (named, originals) {
         (Some(named), Some(originals)) => {

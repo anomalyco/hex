@@ -44,8 +44,19 @@ const LIVE_RECLUSTER_MS: u64 = 20_000;
 const LIVE_RECLUSTER_NEW_SEEDS: usize = 8;
 /// Bounded wall-clock budget for a live incremental diarization pass.
 const LIVE_BUDGET: Duration = Duration::from_secs(4);
-/// Hard cancellable wall-clock budget for the final post-meeting diarization pass.
-const FINAL_BUDGET: Duration = Duration::from_secs(42);
+/// Shortest cancellable wall-clock budget for the final post-meeting
+/// diarization pass; [`final_budget`] extends it for longer recordings.
+const MIN_FINAL_BUDGET: Duration = Duration::from_secs(42);
+/// The final pass may take up to one part in this many of the recording's
+/// length. An idle M1 needs roughly a fourteenth (#4989), so a busy or slower
+/// computer still reaches the last line.
+const FINAL_BUDGET_DIVISOR: u64 = 4;
+/// Longest final budget: the finished transcript and its Markdown copy wait
+/// for this pass. At the M1's rate it still covers a three-hour recording.
+const MAX_FINAL_BUDGET: Duration = Duration::from_secs(15 * 60);
+/// Recorded in `MeetingManifest::warnings` when the budget cut the pass short.
+pub(in crate::meeting::speakers) const CUT_SHORT_WARNING: &str =
+    "speaker labelling ran out of time, so some lines may have no speaker";
 /// Share of the final budget for retrying abstained entries as multi-turn
 /// exchanges, spent only after every entry got its ordinary scoring. Live
 /// passes skip multi-turn splitting entirely.
@@ -220,7 +231,7 @@ impl LiveDiarizer {
 
         let deadline = Instant::now() + LIVE_BUDGET;
         if should_recluster {
-            let seeds = extract_seeds(
+            let (seeds, _) = extract_seeds(
                 &entries,
                 floor_holds,
                 &embedder,
@@ -265,10 +276,32 @@ impl LiveDiarizer {
     }
 }
 
+/// How far [`diarize_final`] got.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::meeting::speakers) enum FinalPass {
+    /// The model or audio track was absent, so the lines are unchanged.
+    Unavailable,
+    /// The whole recording was evaluated, even if `k <= 1` abstained cleanly.
+    Finished,
+    /// The budget ran out first, so later lines were never scored.
+    CutShort,
+}
+
+impl FinalPass {
+    fn ran(meeting: &str, budget: Duration, cut_short: bool) -> Self {
+        if !cut_short {
+            return Self::Finished;
+        }
+        tracing::warn!(
+            meeting,
+            budget_ms = budget.as_millis() as u64,
+            "meeting speaker diarization ran out of time"
+        );
+        Self::CutShort
+    }
+}
+
 /// Runs full post-meeting audio diarization on `<directory>/system.wav`.
-/// Returns `(Named, true)` when `CampPlus` and `system.wav` were available and
-/// evaluated (even if `k <= 1` abstained cleanly), or `(unchanged, false)` when
-/// the model or audio track was absent.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::meeting::speakers) fn diarize_final(
     directory: &Path,
@@ -280,7 +313,7 @@ pub(in crate::meeting::speakers) fn diarize_final(
     voice_cache: &mut SessionVoiceCache,
     carried_history: Option<VoiceSpanHistory>,
     model_override: Option<&Path>,
-) -> (Named, bool) {
+) -> (Named, FinalPass) {
     voice_cache.reset_for(directory);
     let Some((embedder, mut wav)) = open_embedder_and_wav(directory, model_override) else {
         return (
@@ -288,12 +321,13 @@ pub(in crate::meeting::speakers) fn diarize_final(
                 speakers: Speakers::default(),
                 entries,
             },
-            false,
+            FinalPass::Unavailable,
         );
     };
 
-    let deadline = Instant::now() + FINAL_BUDGET;
-    let seeds = extract_seeds(
+    let budget = final_budget(&entries);
+    let deadline = Instant::now() + budget;
+    let (seeds, seeds_cut_short) = extract_seeds(
         &entries,
         floor_holds,
         &embedder,
@@ -309,7 +343,7 @@ pub(in crate::meeting::speakers) fn diarize_final(
             entries,
         };
         log_diarization(meeting_id, "final", seed_count, &named);
-        return (named, true);
+        return (named, FinalPass::ran(meeting_id, budget, seeds_cut_short));
     }
 
     let reseg = resegment_entries(
@@ -322,10 +356,28 @@ pub(in crate::meeting::speakers) fn diarize_final(
         deadline,
         Some(MULTI_TURN_BUDGET),
     );
+    let cut_short = seeds_cut_short || reseg.cut_short;
     let mut history = carried_history.unwrap_or_default();
     let named = apply_resegmentation(reseg, voices.profiles.len(), &mut history, known);
     log_diarization(meeting_id, "final", seed_count, &named);
-    (named, true)
+    (named, FinalPass::ran(meeting_id, budget, cut_short))
+}
+
+/// The final pass's wall-clock budget: its work grows with the recording, so
+/// a fixed budget would leave the end of a long one without speakers.
+fn final_budget(entries: &[TranscriptEntry]) -> Duration {
+    #[cfg(test)]
+    if let Some(budget) = budget_tests::FORCED_BUDGET.get() {
+        return budget;
+    }
+    let remote_end_ms = entries
+        .iter()
+        .filter(|e| e.source == MeetingSource::System)
+        .map(|e| e.end_ms)
+        .max()
+        .unwrap_or(0);
+    Duration::from_millis(remote_end_ms / FINAL_BUDGET_DIVISOR)
+        .clamp(MIN_FINAL_BUDGET, MAX_FINAL_BUDGET)
 }
 
 /// Extracts calibrated unambiguous solo floor holds from `PreparedEvidence`,
@@ -462,6 +514,9 @@ fn log_diarization(meeting: &str, pass: &'static str, seeds: usize, named: &Name
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod budget_tests;
 
 #[cfg(test)]
 mod multiturn_tests;

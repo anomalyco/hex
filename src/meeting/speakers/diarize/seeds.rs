@@ -62,7 +62,8 @@ pub(super) fn count_candidate_windows(entries: &[TranscriptEntry]) -> usize {
     candidate_windows(entries).len()
 }
 
-/// Extracts purity-verified [`Seed`]s from `<meeting>/system.wav`.
+/// Extracts purity-verified [`Seed`]s from `<meeting>/system.wav`, and whether
+/// `deadline` passed before every window was tried.
 pub(super) fn extract_seeds(
     entries: &[TranscriptEntry],
     floor_holds: &[SoloFloorHold],
@@ -70,16 +71,21 @@ pub(super) fn extract_seeds(
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
     deadline: Instant,
-) -> Vec<Seed> {
+) -> (Vec<Seed>, bool) {
     let windows = candidate_windows(entries);
     if windows.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let take = windows.len().min(MAX_CANDIDATE_WINDOWS);
     let mut seeds = Vec::with_capacity(take);
+    let mut cut_short = false;
 
     for step in 0..take {
-        if Instant::now() >= deadline || crate::desktop::process_exit::quitting() {
+        if crate::desktop::process_exit::quitting() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            cut_short = true;
             break;
         }
         let idx = if take == 1 {
@@ -117,7 +123,7 @@ pub(super) fn extract_seeds(
             floor_holder,
         });
     }
-    seeds
+    (seeds, cut_short)
 }
 
 fn embed_half(

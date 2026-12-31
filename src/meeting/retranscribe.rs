@@ -387,6 +387,8 @@ fn run(
     }
     let mut manifest = read_manifest(directory)?;
     let mut named = manifest.clone();
+    // Naming adds its own warning to the new transcript's.
+    named.warnings = fresh.warnings;
     let entries = super::speakers::name_transcript_timed(
         directory,
         &mut named,
@@ -397,7 +399,7 @@ fn run(
     if manifest.status == MeetingStatus::Failed {
         manifest.transcript_language = language;
         manifest.speakers = named.speakers;
-        manifest.warnings = fresh.warnings;
+        manifest.warnings = named.warnings;
         manifest.echo_suppressed_utterances = fresh.echo_suppressed;
         recover(directory, &mut manifest, &entries)?;
         return Ok(manifest);
@@ -406,7 +408,7 @@ fn run(
         language,
         speakers: named.speakers,
         diarizer_version: named.diarizer_version,
-        warnings: fresh.warnings,
+        warnings: named.warnings,
         echo_suppressed_utterances: fresh.echo_suppressed,
         ..TranscriptState::default()
     };

@@ -44,7 +44,7 @@ fn resegment(
     let mut wav = WavSpanReader::open(&dir.join("system.wav")).unwrap();
     let mut cache = SessionVoiceCache::default();
     let deadline = Instant::now() + Duration::from_secs(120);
-    let seeds = extract_seeds(clean, &[], &embedder, &mut wav, &mut cache, deadline);
+    let (seeds, _) = extract_seeds(clean, &[], &embedder, &mut wav, &mut cache, deadline);
     let voices: ClusteredVoices = cluster_seeds(&seeds);
     assert_eq!(voices.profiles.len(), 2);
 
