@@ -44,6 +44,7 @@ priv struct SessionSlot {
     caps: ModelCaps
     config: ModelConfig
     eff_threads: u64
+    backend_poisoned: bool = false
 }
 
 priv enum TakeStep {
@@ -69,6 +70,7 @@ pub linear struct WorkerLoop {
 pub linear struct AsrSyncHandle {
     priv state: std.sync.Shared<std.sync.Mutex<SharedState>>
     priv session: std.sync.Shared<std.sync.Mutex<SessionSlot>>
+    priv sig: std.sync.Shared<WorkerSignals>
 }
 
 /// Owned handle to one loaded (or loading) ASR model and its dedicated OS thread.
@@ -253,9 +255,10 @@ priv fn begin_prewarm(
 
 priv fn run_prewarm_pass(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
-    handle: u64,
+    mut slot: SessionSlot,
     n_samples: u64,
 ) -> bool needs { AsrEngine } {
+    let handle = slot.handle
     if !begin_prewarm(state, handle) {
         return false
     }
@@ -270,6 +273,9 @@ priv fn run_prewarm_pass(
     }
     AsrEngine.stream_reset(handle)
     let outcome = AsrEngine.transcribe(handle, silence.view_of(), params)
+    if outcome is .Err(err) {
+        let _ = note_backend_error(mut slot, err)
+    }
     AsrEngine.stream_reset(handle)
     std.sync.Shared.with_mutex(state) { mut st =>
         st.active_job_id = 0
@@ -287,17 +293,17 @@ priv fn run_prewarm_pass(
 /// a transcript event; stops early on abort, error, or a queued user job.
 priv fn run_vulkan_prewarm(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
-    handle: u64,
+    mut slot: SessionSlot,
     max_audio_ms: u64,
 ) needs { AsrEngine } {
     if max_audio_ms > 0 && max_audio_ms < VULKAN_PREWARM_SHORT_MS {
         return
     }
-    if !run_prewarm_pass(state, handle, VULKAN_PREWARM_SHORT_SAMPLES) {
+    if !run_prewarm_pass(state, mut slot, VULKAN_PREWARM_SHORT_SAMPLES) {
         return
     }
     if max_audio_ms == 0 || max_audio_ms >= VULKAN_PREWARM_LONG_MS {
-        let _ = run_prewarm_pass(state, handle, VULKAN_PREWARM_LONG_SAMPLES)
+        let _ = run_prewarm_pass(state, mut slot, VULKAN_PREWARM_LONG_SAMPLES)
     }
 }
 
@@ -318,8 +324,13 @@ priv fn begin_stream_with_policy(
             right_ms: geom.right_ms,
         }
         let first = AsrEngine.stream_begin(handle, params, policy)
-        if first is .Ok {
-            return .Ok(())
+        match move first {
+            .Ok(()) => { return .Ok(()) }
+            .Err(err) => {
+                if is_backend_error(err) {
+                    return .Err(move err)
+                }
+            }
         }
         // Fall back once to model-default geometry (e.g. non-80 ms frame rate).
         AsrEngine.stream_reset(handle)
@@ -377,8 +388,9 @@ priv fn run_load_job(
             } else {
                 slot.handle = loaded.handle
                 slot.caps = loaded.caps
+                slot.backend_poisoned = false
                 if slot.config.prewarm && loaded.caps.backend is .Vulkan {
-                    run_vulkan_prewarm(state, loaded.handle, loaded.caps.max_audio_ms)
+                    run_vulkan_prewarm(state, mut slot, loaded.caps.max_audio_ms)
                     let stopped = std.sync.Shared.with_mutex(state) { mut st => st.queue.is_stopped() }
                     if stopped {
                         return
@@ -402,60 +414,31 @@ priv fn run_load_job(
 priv fn run_active_job(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     sig: std.sync.Shared<WorkerSignals>,
-    slot: SessionSlot,
+    mut slot: SessionSlot,
     job: AsrJob,
     t0: u64,
 ) -> bool needs { AsrEngine, std.sys.Clock } {
+    match job.kind {
+        .Offline | .OfflineTimed => { return run_offline_job(state, sig, mut slot, job, t0) }
+        .StreamBegin => { return run_stream_begin_job(state, sig, mut slot, job.job_id) }
+        .StreamFeed | .StreamFinalize | .LoadModel => {}
+    }
     let handle = slot.handle
     let is_stream = job.kind.is_stream()
     if !begin_active_job(state, handle, is_stream, job.job_id) {
         return false
     }
     match job.kind {
-        .Offline | .OfflineTimed => {
-            let timed = job.kind is .OfflineTimed
-            AsrEngine.stream_reset(handle)
-            let params = snapshot_run_params(state, slot.caps.vocab_support, false, timed)
-            let outcome = AsrEngine.transcribe(handle, job.pcm.view_of(), params)
-            let us = elapsed_us_between(t0, std.sys.Clock.now())
-            if !job_cancelled_sig(sig, false, job.job_id) {
-                match move outcome {
-                    .Ok(out) => {
-                        let OfflineOutput { text, timings } = move out
-                        let tsv: Option<str> = if timed {
-                            match move timings {
-                                .Some(tm) => tm.to_tsv()
-                                .None => .None
-                            }
-                        } else {
-                            .None
-                        }
-                        publish_and_wake(state, sig, job.job_id, .OfflineFinal, us, move text, move tsv)
-                    }
-                    .Aborted => {}
-                    .Err(err) => {
-                        let msg = if err.is_empty() { "offline failed" } else { move err }
-                        publish_and_wake(state, sig, job.job_id, .OfflineError, us, move msg, .None)
-                    }
-                }
-            }
-        }
-        .StreamBegin => {
-            AsrEngine.stream_reset(handle)
-            let params = snapshot_run_params(state, slot.caps.vocab_support, true, false)
-            let res = begin_stream_with_policy(handle, slot.caps, slot.config.stream_geometry, params)
-            if res is .Err(err) {
-                if !job_cancelled_sig(sig, true, job.job_id) {
-                    let msg = if err.is_empty() { "stream begin failed" } else { err.clone() }
-                    publish_and_wake(state, sig, job.job_id, .StreamError, 0, move msg, .None)
-                }
-            }
-        }
         .StreamFeed => {
             // A feed while inactive is stale (cancelled, finalized, or begin failed).
             // Finalize publishes "stream inactive"; avoid duplicating errors here.
             if AsrEngine.stream_is_active(handle) {
                 let res = AsrEngine.stream_feed(handle, job.pcm.view_of())
+                // Poison before checking cancellation so a cancelled in-flight
+                // GPU failure still triggers a reload on the next dictation.
+                if res is .Err(err) {
+                    let _ = note_backend_error(mut slot, err)
+                }
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
                     match move res {
@@ -472,6 +455,8 @@ priv fn run_active_job(
                             publish_and_wake(state, sig, job.job_id, .StreamError, us, move msg, .None)
                         }
                     }
+                } else if res is .Err {
+                    AsrEngine.stream_reset(handle)
                 }
             }
         }
@@ -482,6 +467,9 @@ priv fn run_active_job(
                 }
             } else {
                 let res = AsrEngine.stream_finish(handle)
+                if res is .Err(err) {
+                    let _ = note_backend_error(mut slot, err)
+                }
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
                     match move res {
@@ -495,7 +483,7 @@ priv fn run_active_job(
                 AsrEngine.stream_reset(handle)
             }
         }
-        .LoadModel => {}
+        .Offline | .OfflineTimed | .StreamBegin | .LoadModel => {}
     }
     end_active_job(state)
     true
@@ -526,7 +514,7 @@ pub fn WorkerLoop.run(move wl: WorkerLoop) needs { AsrEngine, std.sys.Clock } {
             if is_load {
                 run_load_job(wl.state, wl.sig, mut slot, t0)
                 false
-            } else if slot.handle == 0 {
+            } else if slot.handle == 0 && !(slot.backend_poisoned && can_recover_gpu(slot) && can_start_recovery(job.kind)) {
                 let is_stream = job.kind.is_stream()
                 if !job_cancelled_sig(wl.sig, is_stream, job.job_id) {
                     let ek = if is_stream { AsrResultKind.StreamError } else { AsrResultKind.OfflineError }
@@ -534,7 +522,7 @@ pub fn WorkerLoop.run(move wl: WorkerLoop) needs { AsrEngine, std.sys.Clock } {
                 }
                 false
             } else {
-                run_active_job(wl.state, wl.sig, slot, job, t0)
+                run_active_job(wl.state, wl.sig, mut slot, job, t0)
             }
         }
         if report_timing && job.enqueued_ns > 0 {

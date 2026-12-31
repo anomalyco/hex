@@ -166,6 +166,15 @@ pub fn AsrBackend.from_u64(raw: u64) -> AsrBackend {
     }
 }
 
+/// Lowercase diagnostic label for `AsrBackend`.
+pub fn AsrBackend.slug(b: AsrBackend) -> str {
+    match b {
+        .Cpu => "cpu"
+        .Metal => "metal"
+        .Vulkan => "vulkan"
+    }
+}
+
 /// Capabilities reported by a loaded model.
 @derive(Copy, Eq, Show)
 pub struct ModelCaps {
@@ -282,4 +291,6 @@ pub shareable service AsrEngine {
     fn wake_ui()
     /// Optional hook for `StreamFinalize` and slow-job timing telemetry.
     fn on_job_timing(_timing: JobTiming) {}
+    /// Optional hook for concise diagnostic lines (e.g. GPU backend recovery).
+    fn on_log(_msg: str) {}
 }
