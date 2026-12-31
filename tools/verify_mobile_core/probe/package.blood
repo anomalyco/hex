@@ -1,0 +1,9 @@
+/// Verification-only export root over `hex.core`, built by `scripts/verify-mobile-core.sh`.
+Package {
+    name: "mobile_probe"
+    caps: []
+    ffi: Ffi { symbols: ["hex_probe_*"] }
+    deps: [
+        Dep { name: "hex.core" }
+    ]
+}

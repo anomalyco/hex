@@ -62,7 +62,7 @@ else
 fi
 
 LINT_RC=0
-LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex/core/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
+LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex/core/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ tools/verify_mobile_core/probe/ 2>&1)" || LINT_RC=$?
 printf '%s\n' "$LINT_OUT"
 if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   echo "test.sh: expected 0 lint findings in src/, libs/, and tools/ (rc=$LINT_RC)" >&2

@@ -1,0 +1,316 @@
+/// Verification-only C ABI over `hex.core`. `scripts/verify-mobile-core.sh` builds it as a
+/// static library, so the binary gates and the replay runner exercise the same code a mobile
+/// host would link. Every operation is reachable from `hex_probe_call` with input chosen at
+/// run time, so dead stripping cannot drop any part of the core. It is not a shipping interface.
+namespace mobile_probe
+
+priv const ERR_UTF8: i64 = -2
+priv const ERR_INPUT: i64 = -3
+
+@derive(std.Json)
+priv struct Request {
+    op: str
+    text: str = ""
+    lang: str = ""
+    model: str = ""
+    states: Vec<u64> = []
+    spans: Vec<u64> = []
+    itn: bool = true
+    asr: str = "apple"
+    tokenizer: str = ""
+    config: str = ""
+    max_tokens: u64 = 16
+    overlap: u64 = 2
+    vocabulary: Vec<TermIn> = []
+    replacements: Vec<ReplacementIn> = []
+}
+
+@derive(std.Json)
+priv struct TermIn {
+    term: str
+    sounds_like: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct ReplacementIn {
+    heard: str
+    write: str
+    learned: bool = false
+}
+
+priv fn write_out(s: str, mut out: [u8]) -> i64 {
+    let n = s.len()
+    let m = if n < out.len() { n } else { out.len() }
+    for i in 0..m { out[i] = s.byte(i) }
+    n.to_i64()
+}
+
+priv fn quote(s: str) -> str { std.json.encode<str>(s) }
+
+priv fn refusal(why: str) -> str { "{\"error\":${quote(why)}}" }
+
+priv fn fits(req: Request, n: u64) -> bool {
+    (req.states.len() == 0 || req.states.len() == n) && (req.spans.len() == 0 || req.spans.len() == n)
+}
+
+priv fn pick(list: [u64], i: u64) -> u64 { if list.len() == 0 { 0 } else { list[i] } }
+
+/// Writes one-hot logits for atom `i` at row `row`. False when a state is out of range.
+priv fn force(req: Request, i: u64, row: u64, mut action: Vec<f32>, mut span: Vec<f32>, mut casing: Vec<f32>) -> bool {
+    let s = pick(req.states, i)
+    let p = pick(req.spans, i)
+    if s >= 15 || p >= 11 { return false }
+    action[row * 15 + s] = 20.0f32
+    span[row * 11 + p] = 20.0f32
+    casing[row * 4] = 20.0f32
+    true
+}
+
+priv fn blank_logits(n: u64) -> hex.core.CleanupLogits {
+    hex.core.CleanupLogits {
+        n_words: n,
+        action: Vec.filled(n * 15, 0.0f32),
+        left: Vec.filled(n * 64, 0.0f32),
+        right: Vec.filled(n * 64, 0.0f32),
+        casing: Vec.filled(n * 4, 0.0f32),
+        span: Vec.filled(n * 11, 0.0f32),
+    }
+}
+
+/// Decodes with one-hot logits that force `states[i]` and `spans[i]` for each atom. An empty
+/// list means 0 for every atom.
+priv fn decode(req: Request) -> Option<str> {
+    let atoms = hex.core.CleanupAtoms.split(req.text)
+    let n = atoms.len()
+    if !fits(req, n) { return .None }
+    let logits = blank_logits(n)
+    for i in 0..n {
+        if !force(req, i, i, mut logits.action, mut logits.span, mut logits.casing) { return .None }
+    }
+    let bias: Vec<f32> = Vec.filled(9, 0.0f32)
+    bias[0] = 20.0f32
+    let dec = hex.core.CleanupDecodeConfig { use_itn: req.itn }
+    let cfg = hex.core.CleanupConfig {
+        max_seq_len: 512,
+        prefix_tokens: false,
+        crf_start: Vec.filled(15, 0.0),
+        crf_end: Vec.filled(15, 0.0),
+        crf_trans: Vec.filled(225, 0.0),
+        pair_weight: Vec.filled(9 * 131, 0.0f32),
+        pair_bias: move bias,
+        decode_parakeet: dec,
+        decode_qwen3: dec,
+        decode_apple: dec,
+    }
+    match hex.core.cleanup_v3_decode(atoms, logits, cfg, hex.core.CleanupAsr.Apple) {
+        .Ok(s) => .Some(quote(s))
+        .Err(_) => .None
+    }
+}
+
+priv fn tokenizer_source(req: Request) -> str {
+    if req.tokenizer.len() == 0 { fixture_tokenizer() } else { req.tokenizer.clone() }
+}
+
+/// Loads a tokenizer the way a host does: parse the JSON, write the cache, and read it back.
+priv fn load_tokenizer(source: str) -> Result<hex.core.CleanupBpe, str> {
+    let bpe = match hex.core.CleanupBpe.from_json(source) {
+        .Ok(b) => b
+        .Err(e) => return .Err(e)
+    }
+    let n = source.len()
+    let sig = hex.core.bpe_source_sig_str("probe", source)
+    let bytes = std.bytes.of_str(source)
+    let take = if n < hex.core.BTOK_SAMPLE_BYTES { n } else { hex.core.BTOK_SAMPLE_BYTES }
+    let mid = (n - take) / 2
+    let view = bytes.view_of()
+    let chunked = hex.core.bpe_source_sig_chunks("probe", n, view[0..take], view[mid..(mid + take)], view[(n - take)..n])
+    if chunked != sig { return .Err("tokenizer signatures differ") }
+    let cached = bpe.to_btok_bytes(n, sig)
+    hex.core.CleanupBpe.from_btok_bytes(cached, n, chunked)
+}
+
+priv fn load_config(req: Request) -> Result<hex.core.CleanupConfig, str> {
+    if req.config.len() == 0 {
+        hex.core.CleanupConfig.from_json(fixture_config(req.max_tokens, req.itn))
+    } else {
+        hex.core.CleanupConfig.from_json(req.config)
+    }
+}
+
+/// The token ids of each model word.
+priv fn tokenize(req: Request) -> str {
+    let bpe = match load_tokenizer(tokenizer_source(req)) {
+        .Ok(b) => b
+        .Err(e) => return refusal(e)
+    }
+    let out: Vec<Vec<u32>> = []
+    for word in hex.core.CleanupAtoms.split(req.text).model_words() {
+        out.push(bpe.encode_word(word))
+    }
+    std.json.encode<Vec<Vec<u32>>>(out)
+}
+
+@derive(Copy, std.Json)
+priv struct DecodeOut {
+    keep_bias: f64
+    min_span_prob: f64
+    min_punct_edit_prob: f64
+    min_nonseam_punct_edit_prob: f64
+    min_case_edit_prob: f64
+    delete_openers: bool
+    use_itn: bool
+}
+
+@derive(std.Json)
+priv struct ConfigOut {
+    max_seq_len: u64
+    prefix_tokens: bool
+    crf_sum: f64
+    pair_sum: f64
+    parakeet: DecodeOut
+    qwen3: DecodeOut
+    apple: DecodeOut
+}
+
+priv fn decode_out(d: hex.core.CleanupDecodeConfig) -> DecodeOut {
+    DecodeOut {
+        keep_bias: d.keep_bias,
+        min_span_prob: d.min_span_prob,
+        min_punct_edit_prob: d.min_punct_edit_prob,
+        min_nonseam_punct_edit_prob: d.min_nonseam_punct_edit_prob,
+        min_case_edit_prob: d.min_case_edit_prob,
+        delete_openers: d.delete_openers,
+        use_itn: d.use_itn,
+    }
+}
+
+priv fn config(req: Request) -> str {
+    let cfg = match load_config(req) {
+        .Ok(c) => c
+        .Err(e) => return refusal(e)
+    }
+    let crf_sum: f64 = 0.0
+    for x in cfg.crf_start { crf_sum += x }
+    for x in cfg.crf_end { crf_sum += x }
+    for x in cfg.crf_trans { crf_sum += x }
+    let pair_sum: f64 = 0.0
+    for x in cfg.pair_weight { pair_sum += x.to_f64() }
+    for x in cfg.pair_bias { pair_sum += x.to_f64() }
+    std.json.encode<ConfigOut>(ConfigOut {
+        max_seq_len: cfg.max_seq_len,
+        prefix_tokens: cfg.prefix_tokens,
+        crf_sum,
+        pair_sum,
+        parakeet: decode_out(cfg.decode_parakeet),
+        qwen3: decode_out(cfg.decode_qwen3),
+        apple: decode_out(cfg.decode_apple),
+    })
+}
+
+priv fn asr_named(name: str) -> Option<hex.core.CleanupAsr> {
+    match name {
+        "parakeet" => .Some(hex.core.CleanupAsr.Parakeet)
+        "qwen3" => .Some(hex.core.CleanupAsr.Qwen3)
+        "apple" => .Some(hex.core.CleanupAsr.Apple)
+        _ => .None
+    }
+}
+
+@derive(std.Json)
+priv struct WindowsOut {
+    windows: Vec<Vec<u64>>
+    tokens: Vec<u64>
+    margins: Vec<u64>
+    text: str
+}
+
+/// The whole cleanup path of a host: load the config and tokenizer, split the text into
+/// overlapping windows, stitch their logits, and decode.
+priv fn windows(req: Request) -> Option<str> {
+    let .Some(asr) = asr_named(req.asr) else { return .None }
+    let atoms = hex.core.CleanupAtoms.split(req.text)
+    let n = atoms.len()
+    if !fits(req, n) { return .None }
+    let cfg = match load_config(req) {
+        .Ok(c) => c
+        .Err(e) => return .Some(refusal(e))
+    }
+    let bpe = match load_tokenizer(tokenizer_source(req)) {
+        .Ok(b) => b
+        .Err(e) => return .Some(refusal(e))
+    }
+    let prefix: Vec<i32> = []
+    if cfg.prefix_tokens {
+        let .Some(a) = bpe.prefix_id("<asr:${asr.name()}>") else { return .Some(refusal("missing asr prefix")) }
+        let .Some(s) = bpe.prefix_id("<style:prose>") else { return .Some(refusal("missing style prefix")) }
+        prefix.push(a)
+        prefix.push(s)
+    }
+    let wins = bpe.overlapping(atoms.model_words(), cfg.max_seq_len, prefix, req.overlap)
+    let margins: Vec<u64> = Vec.filled(n, 0)
+    let all = blank_logits(n)
+    let ranges: Vec<Vec<u64>> = []
+    let tokens: Vec<u64> = []
+    for w in wins {
+        let t = w.input_ids.len()
+        let part = blank_logits(t)
+        for k in 0..w.first.len() {
+            if !force(req, w.word_start + k, w.first[k], mut part.action, mut part.span, mut part.casing) { return .None }
+        }
+        hex.core.cleanup_merge_window(
+            w, part.action, part.left, part.right, part.casing, part.span,
+            mut margins, mut all.action, mut all.left, mut all.right, mut all.casing, mut all.span,
+        )
+        ranges.push([w.word_start, w.word_end])
+        tokens.push(t)
+    }
+    match hex.core.cleanup_v3_decode(atoms, all, cfg, asr) {
+        .Ok(text) => .Some(std.json.encode<WindowsOut>(WindowsOut { windows: move ranges, tokens: move tokens, margins: move margins, text }))
+        .Err(e) => .Some(refusal(e))
+    }
+}
+
+priv fn answer(req: Request) -> Option<str> {
+    match req.op {
+        "atoms" => .Some("${hex.core.CleanupAtoms.split(req.text).len()}")
+        "numbers_only" => .Some("${hex.core.cleanup_numbers_only(req.text)}")
+        "is_english" => .Some("${hex.core.cleanup_is_english(req.lang, req.model)}")
+        "draft_matches" => .Some("${hex.core.draft_matches_language(req.model, req.lang)}")
+        "decode" => decode(req)
+        "tokenize" => .Some(tokenize(req))
+        "config" => .Some(config(req))
+        "windows" => windows(req)
+        "hexwords_read" => .Some(hexwords_read(req.text))
+        "hexwords_write" => .Some(hexwords_write(req))
+        _ => .None
+    }
+}
+@export("hex_probe_abi_version")
+pub fn probe_abi_version() -> u32 { 1u32 }
+
+/// Runs one JSON request and writes one JSON value. Returns the full length of the value, which
+/// may exceed `out`, or a negative error code.
+@export("hex_probe_call")
+pub fn probe_call(request: [u8], mut out: [u8]) -> i64 {
+    if !std.bytes.is_valid_utf8(request) { return ERR_UTF8 }
+    let req = try { std.json.decode_bytes<Request>(request)? } catch {
+        std.json.Bad { .. } => return ERR_INPUT
+    }
+    match answer(req) {
+        .Some(s) => write_out(s, mut out)
+        .None => ERR_INPUT
+    }
+}
+
+/// Allocates about `mib` MiB in small buffers, touches them, and frees them.
+@export("hex_probe_alloc_burst")
+pub fn probe_alloc_burst(mib: u64) -> u64 {
+    if mib > 1024 { return 0 }
+    let n = mib * 16384
+    let keep: Vec<Vec<u8>> = Vec.with_capacity(n)
+    for i in 0..n { keep.push(Vec.filled(48, (i & 0xff).to_u8())) }
+    let acc: u64 = 1
+    for i in 0..n { acc += keep[i][47].to_u64() }
+    acc
+}
