@@ -275,25 +275,6 @@ priv fn decode_utf8_at(s: str, i: u64) -> (u32, u64) {
     (if cp < 0x10000u32 || cp > 0x10ffffu32 { 0xfffdu32 } else { cp }, i + 4)
 }
 
-/// Encodes one Unicode scalar into UTF-8 bytes appended to `out`.
-priv fn push_utf8_scalar(mut out: Vec<u8>, cp: u32) {
-    if cp < 0x80u32 {
-        out.push(cp.to_u8())
-    } else if cp < 0x800u32 {
-        out.push((0xc0u32 | (cp >> 6u32)).to_u8())
-        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
-    } else if cp < 0x10000u32 {
-        out.push((0xe0u32 | (cp >> 12u32)).to_u8())
-        out.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
-        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
-    } else {
-        out.push((0xf0u32 | (cp >> 18u32)).to_u8())
-        out.push((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
-        out.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
-        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
-    }
-}
-
 @budget(max_heap_allocs: 0)
 priv fn is_invisible_cp(cp: u32) -> bool {
     cp <= 0x1fu32
