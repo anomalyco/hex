@@ -8,6 +8,7 @@ struct HEXMobileApp: App {
     @State private var openedFromKeyboard = Self.initialOpenedFromKeyboard
     @State private var showSetup = SettingsSnapshotFixture.showsSetupSheet
     @State private var openPage: SettingsPage?
+    @State private var meetings = Self.meetingsController
     /// Counts the keyboard's Open Hex taps from the Hex key menu: each one shows Home.
     @State private var homeRequests = 0
 
@@ -25,10 +26,21 @@ struct HEXMobileApp: App {
         WhileDictatingAudioSettings().applyLaunchArguments()
         MultilingualParakeetSettings().applyLaunchArguments()
         KeyboardParakeetSettings().applyLaunchArguments()
+        MeetingSettings().applyLaunchArguments()
         SettingsSnapshotFixture.applyDefaults()
         #endif
         KeyboardParakeetSettings().forgetUnavailableWithoutReason()
         HexInbox.sweep()
+    }
+
+    private static var meetingsController: MeetingsController {
+        #if DEBUG
+        if let scene = MeetingsFixture.controller {
+            scene.go(to: MeetingsFixture.path)
+            return scene
+        }
+        #endif
+        return .shared
     }
 
     private static var initialOpenedFromKeyboard: Bool {
@@ -93,13 +105,27 @@ struct HEXMobileApp: App {
             openedFromKeyboard: $openedFromKeyboard,
             showSetup: $showSetup,
             openPage: $openPage,
-            homeRequests: homeRequests
+            homeRequests: homeRequests,
+            meetings: meetings
         )
+        #if DEBUG
+        .overlay { MeetingsDemoTouch() }
+        .task { await MeetingsDirector.shared.play(meetings) }
+        #endif
         .onOpenURL { url in
             // What's new waits for an open that no link asked for.
             WhatsNew.openedByLink = true
             // A Hex words file from AirDrop, Files or Open in Hex: its review sheet.
             if HexInbox.open(url) { return }
+            // The meeting's Live Activity.
+            if url.scheme == HexMeetingActivityAttributes.url.scheme,
+               url.host() == HexMeetingActivityAttributes.url.host() {
+                guard MeetingSettings().isEnabled || meetings.activeID != nil else { return }
+                openedFromKeyboard = false
+                meetings.open()
+                meetings.openFromLink()
+                return
+            }
             guard let request = KeyboardLaunchRequest(url: url) else { return }
             if case .setup = request {
                 openedFromKeyboard = false
@@ -130,8 +156,16 @@ struct HEXMobileApp: App {
                 // The next open counts as plain again unless a link comes with it.
                 WhatsNew.openedByLink = false
                 openedFromKeyboard = false
+                meetings.saveNow()
                 dictation.appMovedToBackground()
             } else if phase == .active {
+                // Labs › Meetings: gives back what a crash left, and tries the sync folder again.
+                if MeetingSettings().isEnabled {
+                    meetings.open()
+                    meetings.syncAll()
+                } else if meetings.activeID == nil {
+                    meetings.endStaleActivity()
+                }
                 dictation.endStaleLiveActivities()
                 dictation.appBecameActive()
                 // Settings › Dictation › Speech model in keyboard: picks its download up.

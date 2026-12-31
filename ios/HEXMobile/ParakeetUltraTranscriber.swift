@@ -136,17 +136,28 @@ actor ParakeetUltraTranscriber: LocalTranscribing {
     }
 
     func transcribe(_ audioURL: URL) async throws -> String {
+        let text = try await runASR(audioURL).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw TranscriberError.emptyTranscript
+        }
+        return text
+    }
+
+    func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript {
+        let transcript = TimedTranscript(try await runASR(audioURL))
+        guard !transcript.text.isEmpty else {
+            throw TranscriberError.emptyTranscript
+        }
+        return transcript
+    }
+
+    private func runASR(_ audioURL: URL) async throws -> ASRResult {
         guard let manager else {
             throw TranscriberError.notPrepared
         }
         let decoderLayers = await manager.decoderLayerCount
         var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
-        let result = try await manager.transcribe(audioURL, decoderState: &decoderState)
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            throw TranscriberError.emptyTranscript
-        }
-        return text
+        return try await manager.transcribe(audioURL, decoderState: &decoderState)
     }
 }
 

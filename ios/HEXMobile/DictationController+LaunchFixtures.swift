@@ -19,7 +19,7 @@ extension DictationController {
         controller.isModelReady = true
 
         switch scene {
-        case "setup", "setup-sheet", "setup-sheet-microphone", "setup-sheet-noaccess", "paste-setting", _ where scene.hasPrefix("onboarding-") || scene.hasPrefix("settings-") || scene.hasPrefix("model-card-"):
+        case "setup", "setup-sheet", "setup-sheet-microphone", "setup-sheet-noaccess", "paste-setting", _ where scene.hasPrefix("onboarding-") || scene.hasPrefix("settings-") || scene.hasPrefix("model-card-") || scene.hasPrefix("meetings-"):
             controller.applyFixturePhase(.ready)
             controller.warmDuration = .fifteenMinutes
             controller.setWarmSession(.cold)

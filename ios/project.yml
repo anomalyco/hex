@@ -9,9 +9,10 @@ packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
     exactVersion: 0.18.5
-    # ASR/VAD only: omit FluidAudio's TTS (and its GPL/CC-BY-SA G2P bundle), Diarizer and
-    # NemoTextProcessing binary target so HEX and HEXKeyboard stay lean.
-    traits: []
+    # Speech recognition, and the diarizer behind Labs › Meetings' speaker labels (pure Swift, no
+    # models in the app). FluidAudio's TTS (and its GPL/CC-BY-SA G2P bundle) and its
+    # NemoTextProcessing binary target stay out so HEX and HEXKeyboard stay lean.
+    traits: [Diarizer]
 settings:
   base:
     DEVELOPMENT_TEAM: 5NZ4Q7NXJ4
@@ -71,7 +72,7 @@ targets:
                 - hexwords
               public.mime-type:
                 - application/vnd.anomaly.hex-words+json
-        NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.
+        NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Dictation audio never leaves it and is deleted once it's transcribed.
         NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
         NSSupportsLiveActivities: true
         ITSAppUsesNonExemptEncryption: false
@@ -256,7 +257,7 @@ targets:
                 - hexwords
               public.mime-type:
                 - application/vnd.anomaly.hex-words+json
-        NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.
+        NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Dictation audio never leaves it and is deleted once it's transcribed.
         NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
         NSSupportsLiveActivities: true
         ITSAppUsesNonExemptEncryption: false

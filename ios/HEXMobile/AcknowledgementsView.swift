@@ -220,12 +220,25 @@ struct AcknowledgementsView: View {
             """
         ),
         Entry(
+            title: "Speaker labels",
+            body: """
+            Settings › Labs › Meetings can download pyannote's Community-1 speaker diarization \
+            pipeline (huggingface.co/pyannote/speaker-diarization-community-1), licensed under \
+            Creative Commons Attribution 4.0 International \
+            (creativecommons.org/licenses/by/4.0), with speaker embeddings from WeSpeaker and \
+            PLDA parameters by Brno University of Technology / BUT Speech@FIT (CC BY 4.0). \
+            Modified Core ML conversion by FluidInference (huggingface.co/FluidInference/\
+            speaker-diarization-coreml, CC BY 4.0: fixed and enumerated shapes, mixed precision, \
+            and separated FBank); Hex uses those converted files unchanged.
+            """
+        ),
+        Entry(
             title: "FluidAudio and fastcluster",
             body: """
-            On-device Parakeet speech recognition runs through FluidAudio by FluidInference \
-            (github.com/FluidInference/FluidAudio), licensed under the Apache License, Version 2.0 \
-            (apache.org/licenses/LICENSE-2.0), built with its TTS, G2P, diarizer and text-processing \
-            traits disabled. FluidAudio compiles FastClusterWrapper, derived from fastcluster:
+            On-device Parakeet speech recognition and Meetings' speaker labels run through \
+            FluidAudio by FluidInference (github.com/FluidInference/FluidAudio), licensed under the \
+            Apache License, Version 2.0 (apache.org/licenses/LICENSE-2.0), built with its TTS, G2P \
+            and text-processing traits disabled. FluidAudio compiles FastClusterWrapper, derived from fastcluster:
 
             Copyright: until package version 1.1.23 © 2011 Daniel Müllner (danifold.net); all \
             changes from version 1.1.24 on © Google Inc. (google.com). All rights reserved.

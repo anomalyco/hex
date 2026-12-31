@@ -24,6 +24,12 @@ private struct AppWarmRemainingLabel: View {
     }
 }
 
+/// What Home pushes: a settings page, or a screen of Labs › Meetings.
+enum HomeRoute: Hashable {
+    case settings(SettingsPage)
+    case meetings(MeetingRoute)
+}
+
 struct ContentView: View {
     private enum AppStageMode: Equatable {
         case idle
@@ -47,10 +53,11 @@ struct ContentView: View {
     /// Goes up by one at each Open Hex from the keyboard's Hex key menu
     /// (`KeyboardLaunchRequest.home`): Settings closes back to Home.
     var homeRequests = 0
+    let meetings: MeetingsController
     @State private var setupMonitor = KeyboardSetupMonitor()
     @State private var keyboardSpeech = KeyboardSpeechPreparation()
     @State private var onboardingPage = OnboardingProgress.launchPage
-    @State private var settingsPath = SettingsSnapshotFixture.initialPath
+    @State private var settingsPath = SettingsSnapshotFixture.initialPath.map(HomeRoute.settings)
     /// Settings › Dictation opened from the speech model card: it starts at that card's row.
     @State private var dictationOpensAtSpeechModel = false
     @State private var showAcknowledgements = false
@@ -181,13 +188,21 @@ struct ContentView: View {
             homeView
                 .navigationTitle("Hex")
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: SettingsPage.self) { page in
-                    settingsPage(page)
+                .navigationDestination(for: HomeRoute.self) { route in
+                    switch route {
+                    case .settings(let page): settingsPage(page)
+                    case .meetings(let route): MeetingsDestination(route: route, controller: meetings)
+                    }
                 }
+        }
+        .onChange(of: meetings.requestedPath, initial: true) { _, path in
+            guard let path else { return }
+            settingsPath = path.map(HomeRoute.meetings)
+            meetings.go(to: nil)
         }
         .onChange(of: openPage.wrappedValue, initial: true) { _, page in
             guard let page else { return }
-            settingsPath = [page]
+            settingsPath = [.settings(page)]
             openPage.wrappedValue = nil
         }
         .onChange(of: homeRequests) { _, _ in
@@ -352,7 +367,7 @@ struct ContentView: View {
 
             SpeechModelHomeCard(download: KeyboardParakeetDownload.shared, open: {
                 dictationOpensAtSpeechModel = true
-                settingsPath = [.dictation]
+                settingsPath = [.settings(.dictation)]
             })
 
             if setupMonitor.needsAllowPasteSetting {
@@ -372,12 +387,17 @@ struct ContentView: View {
     /// A wide window's other column: the four pages and the links below them.
     private var homeLinksColumn: some View {
         VStack(alignment: .leading, spacing: 16) {
+            // Labs › Meetings; one under way stays in reach with the switch off.
+            if MeetingSettings().isEnabled || meetings.activeID != nil {
+                MeetingsHomeCard(controller: meetings)
+            }
+
             SettingsCard {
                 ForEach(Array(SettingsPage.allCases.enumerated()), id: \.element) { index, page in
                     if index > 0 {
                         SettingsDivider(leading: 50)
                     }
-                    NavigationLink(value: page) {
+                    NavigationLink(value: HomeRoute.settings(page)) {
                         SettingsLinkLabel(title: page.title, icon: page.icon)
                     }
                     .buttonStyle(.plain)
@@ -515,7 +535,10 @@ struct ContentView: View {
                 SetupStatusRow(stepsLeft: setupStepsLeft) {
                     showSetup = true
                 }
-                .hexTrayReveal(showSetupStatus, reduceMotion: reduceMotion, offsetY: 2)
+                .hexTrayReveal(showSetupStatus && meetings.activeID == nil, reduceMotion: reduceMotion, offsetY: 2)
+
+                MeetingHomeStatus(recorder: meetings.recorder)
+                    .hexTrayReveal(showSetupStatus && meetings.activeID != nil, reduceMotion: reduceMotion, offsetY: 2)
 
                 HStack(spacing: 6) {
                     HexStatusDot(color: HexTheme.danger, size: 6.5)
@@ -1022,6 +1045,7 @@ struct ContentView: View {
     ContentView(
         dictation: DictationController.shared,
         openedFromKeyboard: .constant(false),
-        showSetup: .constant(false)
+        showSetup: .constant(false),
+        meetings: .shared
     )
 }

@@ -16,7 +16,7 @@ extension DictationController {
     }
 
     func automaticallyKeepsMicWarm(isSnapshot: Bool = OnboardingFixture.isSnapshot) -> Bool {
-        hasActiveScene && !isSnapshot && isModelReady
+        hasActiveScene && !isSnapshot && isModelReady && !MeetingMicrophoneHold.isHeld
             && keyboardBridge.hasExplicitWarmDuration && !suppressedAutomaticWarmUntilForeground
             && audio.recordPermission == .granted
     }

@@ -1,4 +1,5 @@
 import AVFAudio
+import CoreMedia
 import Foundation
 import Speech
 
@@ -187,14 +188,51 @@ nonisolated enum AppleSpeechModule {
     case speech(SpeechTranscriber)
     case dictation(DictationTranscriber)
 
-    init(_ language: SpeechLanguage) {
+    /// `wordTimes`: results say when each stretch of text was heard (`finalRuns`), for Meetings.
+    init(_ language: SpeechLanguage, wordTimes: Bool = false) {
         switch language.module {
         case .speech:
-            self = .speech(SpeechTranscriber(locale: language.locale, preset: .transcription))
+            var preset = SpeechTranscriber.Preset.transcription
+            if wordTimes { preset.attributeOptions.insert(.audioTimeRange) }
+            self = .speech(SpeechTranscriber(locale: language.locale, preset: preset))
         case .dictation:
             // Punctuated, without the short-form hint: dictations run up to a minute.
-            self = .dictation(DictationTranscriber(locale: language.locale, preset: .longDictation))
+            var preset = DictationTranscriber.Preset.longDictation
+            if wordTimes { preset.attributeOptions.insert(.audioTimeRange) }
+            self = .dictation(DictationTranscriber(locale: language.locale, preset: preset))
         }
+    }
+
+    /// A stretch of the final text and when it was heard, in seconds.
+    struct TimedRun: Sendable {
+        var text: String
+        var start: Double
+        var end: Double
+    }
+
+    /// The final results with their times, from a module made with `wordTimes`.
+    func finalRuns() async throws -> [TimedRun] {
+        var runs: [TimedRun] = []
+        func add(_ text: AttributedString, _ range: CMTimeRange) {
+            for run in text.runs {
+                let time = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self]
+                let words = String(text[run.range].characters)
+                // Punctuation can come without a time of its own.
+                if time == nil, !runs.isEmpty {
+                    runs[runs.count - 1].text += words
+                } else {
+                    let heard = (time?.start.isNumeric == true ? time : nil) ?? range
+                    runs.append(TimedRun(text: words, start: heard.start.seconds, end: heard.end.seconds))
+                }
+            }
+        }
+        switch self {
+        case .speech(let transcriber):
+            for try await result in transcriber.results where result.isFinal { add(result.text, result.range) }
+        case .dictation(let transcriber):
+            for try await result in transcriber.results where result.isFinal { add(result.text, result.range) }
+        }
+        return runs
     }
 
     var module: any SpeechModule {

@@ -110,10 +110,20 @@ The app shows these under Settings › Acknowledgements (`HEXMobile/Acknowledgem
   as FluidInference's [Core ML conversion](https://huggingface.co/FluidInference/parakeet-ultra-coreml)
   (CC BY 4.0: 8-bit integer encoder weights, decoder and joint re-exported), used
   unchanged.
-- **FluidAudio and fastcluster:** On-device Parakeet speech recognition runs through
-  [FluidAudio](https://github.com/FluidInference/FluidAudio) by FluidInference (Apache License
-  2.0, compiled with `traits: []` so TTS, G2P, diarization and `NemoTextProcessing` are omitted),
-  which builds `FastClusterWrapper` from fastcluster (2-clause BSD, © 2011 Daniel Müllner,
+- **Speaker labels:** Settings › Labs › Meetings can download pyannote's
+  [Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) speaker
+  diarization pipeline, licensed under
+  [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/),
+  with speaker embeddings from [WeSpeaker](https://github.com/wenet-e2e/wespeaker) and PLDA
+  parameters by Brno University of Technology / BUT Speech@FIT (CC BY 4.0), as FluidInference's
+  modified
+  [Core ML conversion](https://huggingface.co/FluidInference/speaker-diarization-coreml)
+  (CC BY 4.0: fixed and enumerated shapes, mixed precision, and separated FBank), used
+  unchanged.
+- **FluidAudio and fastcluster:** On-device Parakeet speech recognition and Meetings' speaker
+  labels run through [FluidAudio](https://github.com/FluidInference/FluidAudio) by
+  FluidInference (Apache License 2.0, compiled with `traits: [Diarizer]` so TTS, G2P and
+  `NemoTextProcessing` are omitted), which builds `FastClusterWrapper` from fastcluster (2-clause BSD, © 2011 Daniel Müllner,
   © Google Inc.; full notice reproduced in the app).
 - **FineWeb, OpenAssistant and Aya:** Settings › Labs › Smart context autocorrect downloads
   a typing model that Hex trained from scratch on text from
