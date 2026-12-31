@@ -162,7 +162,6 @@ priv fn load_text_setting(mut db: bsqlite.Database, key: str) -> Option<str> nee
     (try history_get_setting(mut db, key)).ok() ?? .None
 }
 
-/// Loads persisted auto-submit apps (defaults to OpenCode Rune ON when unset).
 priv fn load_hud_motion(mut db: bsqlite.Database) -> HudMotionPreset needs { std.sys.Fs } {
     match load_text_setting(mut db, "hud_motion") {
         .Some(s) => HudMotionPreset.from_slug(s) ?? HudMotionPreset.GlassSonar
@@ -207,6 +206,7 @@ priv fn load_typing_wpm(mut db: bsqlite.Database) -> u32 needs { std.sys.Fs } {
     }
 }
 
+/// Loads persisted auto-submit apps (defaults to off when unset).
 priv fn load_auto_submit_apps(mut db: bsqlite.Database) -> (u32, Vec<str>) needs { std.sys.Fs } {
     match load_text_setting(mut db, "auto_submit_apps") {
         .Some(raw) => auto_submit_decode(raw)

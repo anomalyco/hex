@@ -178,27 +178,31 @@ test "truncate_utf8_ellipsis trims trailing spaces and never splits multi-byte c
     assert truncate_utf8_ellipsis("short", 20) == "short"
 }
 
-test "auto_submit enables OpenCode Rune by default, encodes/decodes cleanly, and honors Escape & app switch" {
+test "auto_submit is off by default, matches opted-in apps, encodes/decodes cleanly, and honors Escape & app switch" {
     let empty: Vec<str> = []
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "anomaly.opencode-rune")
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "com.kitlangton.opencode-rune")
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "ai.opencode.desktop")
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "ai.opencode.desktop.dev")
-    assert auto_submit_bundle_bit("AI.OpenCode.Desktop.Dev") == AUTO_APP_OPENCODE_RUNE
+    assert AUTO_SUBMIT_DEFAULT_MASK == 0u32
+    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "anomaly.opencode-rune")
+    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "ai.opencode.desktop.dev")
+    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "opencode.exe")
     assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "com.apple.Safari")
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "opencode.exe")
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "OpenCode-Desktop.EXE")
-    assert auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "opencode-rune.exe")
+    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "msedge.exe")
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "anomaly.opencode-rune")
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "com.kitlangton.opencode-rune")
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "ai.opencode.desktop")
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "ai.opencode.desktop.dev")
+    assert auto_submit_bundle_bit("AI.OpenCode.Desktop.Dev") == AUTO_APP_OPENCODE_RUNE
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "opencode.exe")
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "OpenCode-Desktop.EXE")
+    assert auto_submit_matches(AUTO_APP_OPENCODE_RUNE, empty.view_of(), "opencode-rune.exe")
     assert auto_submit_matches(AUTO_APP_CLAUDE, empty.view_of(), "Claude.exe")
     assert auto_submit_matches(AUTO_APP_SLACK, empty.view_of(), "slack.exe")
     assert auto_submit_matches(AUTO_APP_TERMINAL, empty.view_of(), "WindowsTerminal.exe")
     assert auto_submit_matches(AUTO_APP_TERMINAL, empty.view_of(), "pwsh.exe")
     assert auto_submit_matches(AUTO_APP_TERMINAL, empty.view_of(), "cmd.exe")
-    assert !auto_submit_matches(AUTO_SUBMIT_DEFAULT_MASK, empty.view_of(), "msedge.exe")
     let win_extra: Vec<str> = ["Discord.exe"]
     assert auto_submit_matches(0u32, win_extra.view_of(), "discord.exe")
-    assert auto_submit_summary(AUTO_SUBMIT_DEFAULT_MASK, 0) == "OpenCode Rune"
-    assert auto_submit_summary(0u32, 0) == "Off"
+    assert auto_submit_summary(AUTO_SUBMIT_DEFAULT_MASK, 0) == "Off"
+    assert auto_submit_summary(AUTO_APP_OPENCODE_RUNE, 0) == "OpenCode Rune"
     let custom: Vec<str> = ["com.custom.chat"]
     let enc = auto_submit_encode(AUTO_APP_OPENCODE_RUNE | AUTO_APP_SLACK, custom.view_of())
     let (dm, de) = auto_submit_decode(enc)

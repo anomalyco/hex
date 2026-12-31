@@ -22,8 +22,8 @@ priv const AUTO_APP_GHOSTTY: u32 = 16u32
 priv const AUTO_APP_TERMINAL: u32 = 32u32
 
 priv const AUTO_SUBMIT_APP_COUNT: u64 = 6
-/// OpenCode Rune is enabled out of the box.
-priv const AUTO_SUBMIT_DEFAULT_MASK: u32 = AUTO_APP_OPENCODE_RUNE
+/// Opt-in: no apps are enabled by default (matches Hex 3's `labs.yolo_mode = false`).
+priv const AUTO_SUBMIT_DEFAULT_MASK: u32 = 0u32
 
 @budget(max_heap_allocs: 0)
 priv fn auto_submit_app_bit(i: u64) -> u32 {
