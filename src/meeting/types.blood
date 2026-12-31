@@ -249,28 +249,49 @@ priv fn utf8_seq_len(b0: u8) -> u64 {
     else { 1 }
 }
 
-/// Decodes one UTF-8 scalar at `i` (or `0xfffd` on malformed sequence) and returns `(cp, next_i)`.
+/// Decodes one UTF-8 scalar at `i` (or `0xfffd` on malformed, overlong, or surrogate sequence)
+/// and returns `(cp, next_i)`.
 @budget(max_heap_allocs: 0)
 priv fn decode_utf8_at(s: str, i: u64) -> (u32, u64) {
     let b0 = s.byte(i)
     if b0 < 0x80u8 { return (b0.to_u32(), i + 1) }
     let n = utf8_seq_len(b0)
-    if i + n > s.len() { return (0xfffdu32, i + 1) }
+    if n == 1 || i + n > s.len() { return (0xfffdu32, i + 1) }
     if n == 2 {
         let cp = ((b0 & 0x1fu8).to_u32() << 6) | (s.byte(i + 1) & 0x3fu8).to_u32()
-        return (cp, i + 2)
+        return (if cp < 0x80u32 { 0xfffdu32 } else { cp }, i + 2)
     }
     if n == 3 {
         let cp = ((b0 & 0x0fu8).to_u32() << 12)
             | ((s.byte(i + 1) & 0x3fu8).to_u32() << 6)
             | (s.byte(i + 2) & 0x3fu8).to_u32()
-        return (cp, i + 3)
+        let bad = cp < 0x800u32 || (cp >= 0xd800u32 && cp <= 0xdfffu32)
+        return (if bad { 0xfffdu32 } else { cp }, i + 3)
     }
     let cp = ((b0 & 0x07u8).to_u32() << 18)
         | ((s.byte(i + 1) & 0x3fu8).to_u32() << 12)
         | ((s.byte(i + 2) & 0x3fu8).to_u32() << 6)
         | (s.byte(i + 3) & 0x3fu8).to_u32()
-    (cp, i + 4)
+    (if cp < 0x10000u32 || cp > 0x10ffffu32 { 0xfffdu32 } else { cp }, i + 4)
+}
+
+/// Encodes one Unicode scalar into UTF-8 bytes appended to `out`.
+priv fn push_utf8_scalar(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80u32 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push((0xc0u32 | (cp >> 6u32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push((0xe0u32 | (cp >> 12u32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    } else {
+        out.push((0xf0u32 | (cp >> 18u32)).to_u8())
+        out.push((0x80u32 | ((cp >> 12u32) & 0x3fu32)).to_u8())
+        out.push((0x80u32 | ((cp >> 6u32) & 0x3fu32)).to_u8())
+        out.push((0x80u32 | (cp & 0x3fu32)).to_u8())
+    }
 }
 
 @budget(max_heap_allocs: 0)
