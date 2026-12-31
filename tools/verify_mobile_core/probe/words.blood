@@ -1,0 +1,80 @@
+/// Probe operations over the `.hexwords` reader and writer.
+namespace mobile_probe
+
+@derive(std.Json)
+priv struct SkipOut {
+    path: str
+    reason: str
+}
+
+@derive(std.Json)
+priv struct WordsOut {
+    /// Text, because a version can exceed what a JSON number holds exactly.
+    version: str
+    newer: bool
+    app: str
+    app_version: str
+    vocabulary: Vec<TermIn>
+    keys: Vec<str>
+    replacements: Vec<ReplacementIn>
+    skipped: Vec<SkipOut>
+}
+
+@derive(std.Json)
+priv struct WrittenOut {
+    text: str
+    terms: u64
+    replacements: u64
+    not_exported: Vec<SkipOut>
+}
+
+priv fn skips_out(skipped: [hex.core.HexWordsSkip]) -> Vec<SkipOut> {
+    let out: Vec<SkipOut> = []
+    for s in skipped { out.push(SkipOut { path: s.path.clone(), reason: s.reason.name() }) }
+    out
+}
+
+priv fn hexwords_read(text: str) -> str {
+    let f = match hex.core.hexwords_read(text) {
+        .Ok(f) => f
+        .Err(r) => return "{\"refused\":${quote(r.name())}}"
+    }
+    let vocabulary: Vec<TermIn> = []
+    let keys: Vec<str> = []
+    for t in f.vocabulary {
+        vocabulary.push(TermIn { term: t.term.clone(), sounds_like: t.sounds_like.clone() })
+        keys.push(hex.core.hexwords_key(t.term))
+    }
+    let replacements: Vec<ReplacementIn> = []
+    for r in f.replacements {
+        replacements.push(ReplacementIn { heard: r.heard.clone(), write: r.write.clone(), learned: r.learned })
+    }
+    std.json.encode<WordsOut>(WordsOut {
+        version: "${f.version}",
+        newer: f.is_newer_version(),
+        app: f.made_by_app ?? "",
+        app_version: f.made_by_version ?? "",
+        vocabulary: move vocabulary,
+        keys: move keys,
+        replacements: move replacements,
+        skipped: skips_out(f.skipped),
+    })
+}
+
+priv fn hexwords_write(req: Request) -> str {
+    let vocabulary: Vec<hex.core.HexWordsTerm> = []
+    for t in req.vocabulary {
+        vocabulary.push(hex.core.HexWordsTerm { term: t.term.clone(), sounds_like: t.sounds_like.clone() })
+    }
+    let replacements: Vec<hex.core.HexWordsReplacement> = []
+    for r in req.replacements {
+        replacements.push(hex.core.HexWordsReplacement { heard: r.heard.clone(), write: r.write.clone(), learned: r.learned })
+    }
+    let out = hex.core.hexwords_write("Hex for iPhone", "1.0", vocabulary, replacements)
+    std.json.encode<WrittenOut>(WrittenOut {
+        text: out.text,
+        terms: out.terms,
+        replacements: out.replacements,
+        not_exported: skips_out(out.not_exported),
+    })
+}

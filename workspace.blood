@@ -32,5 +32,6 @@ Workspace {
         "tools/hot_dev",
         "tools/hud_bench",
         "tools/icon",
+        "tools/verify_mobile_core/probe",
     ]
 }

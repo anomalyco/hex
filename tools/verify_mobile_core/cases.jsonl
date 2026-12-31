@@ -1,0 +1,99 @@
+{"id":"post-001","split":"public","input":{"op":"decode","text":"at 2.30"},"expected":"at 2:30"}
+{"id":"post-002","split":"public","input":{"op":"decode","text":"Let's meet on Thursday at 2.30."},"expected":"Let's meet on Thursday at 2:30."}
+{"id":"post-003","split":"public","input":{"op":"decode","text":"Lunch is 12.30 pm"},"expected":"Lunch is 12:30 pm"}
+{"id":"post-004","split":"public","input":{"op":"decode","text":"(2.30pm)"},"expected":"(2:30pm)"}
+{"id":"post-005","split":"public","input":{"op":"decode","text":"7.05PM"},"expected":"7:05PM"}
+{"id":"post-006","split":"public","input":{"op":"decode","text":"at 0000"},"expected":"at 00:00"}
+{"id":"post-007","split":"public","input":{"op":"decode","text":"2030 your time"},"expected":"20:30 your time"}
+{"id":"post-008","split":"public","input":{"op":"decode","text":"from 09 to\t08,  30"},"expected":"from 09:00 to\t08:30"}
+{"id":"post-009","split":"public","input":{"op":"decode","text":"from 18 to 20, 30"},"expected":"from 18:00 to 20:30"}
+{"id":"post-010","split":"public","input":{"op":"decode","text":"version 2.30"},"expected":"version 2.30"}
+{"id":"post-011","split":"public","input":{"op":"decode","text":"Upgrade to version 2.30 today"},"expected":"Upgrade to version 2.30 today"}
+{"id":"post-012","split":"public","input":{"op":"decode","text":"2.30 meters"},"expected":"2.30 meters"}
+{"id":"post-013","split":"public","input":{"op":"decode","text":"The pole is at 2.30 meters"},"expected":"The pole is at 2.30 meters"}
+{"id":"post-014","split":"public","input":{"op":"decode","text":"Memory peaked at 2.30 GB"},"expected":"Memory peaked at 2.30 GB"}
+{"id":"post-015","split":"public","input":{"op":"decode","text":"Shares trading at 2.30 today"},"expected":"Shares trading at 2.30 today"}
+{"id":"post-016","split":"public","input":{"op":"decode","text":"in 2026 and port 1800"},"expected":"in 2026 and port 1800"}
+{"id":"post-017","split":"public","input":{"op":"decode","text":"alex.smith at example.com"},"expected":"alex.smith@example.com"}
+{"id":"post-018","split":"public","input":{"op":"decode","text":"Copy (alex.j.smith at mail.company.co.uk), please."},"expected":"Copy (alex.j.smith@mail.company.co.uk), please."}
+{"id":"post-019","split":"public","input":{"op":"decode","text":"Email first.last at example dot co dot uk."},"expected":"Email first.last@example.co.uk."}
+{"id":"post-020","split":"public","input":{"op":"decode","text":"Check billing.ts at github.com"},"expected":"Check billing.ts at github.com"}
+{"id":"post-021","split":"public","input":{"op":"decode","text":"Upgrade v2.1 at example.com"},"expected":"Upgrade v2.1 at example.com"}
+{"id":"post-022","split":"public","input":{"op":"decode","text":"Hi Elena Morales, email Elena.morals at example.com."},"expected":"Hi Elena Morales, email elena.morales@example.com."}
+{"id":"post-023","split":"public","input":{"op":"decode","text":"Ship (V twenty four dot zero dot one) in main dot rs and types dot d dot ts."},"expected":"Ship (V24.0.1) in main.rs and types.d.ts."}
+{"id":"post-024","split":"public","input":{"op":"decode","text":"put a dot on it and section two dot one"},"expected":"put a dot on it and section two dot one"}
+{"id":"post-026","split":"public","input":{"op":"decode","text":"alex.smith at example 🚀 now"},"expected":"alex.smith at example 🚀 now"}
+{"id":"post-027","split":"public","input":{"op":"decode","text":"alex.smith at example d中文"},"expected":"alex.smith at example d中文"}
+{"id":"post-029","split":"public","input":{"op":"decode","text":"Elena Morales 🚀 café elena.morals@example.com"},"expected":"Elena Morales 🚀 café elena.morales@example.com"}
+{"id":"itn-001","split":"public","input":{"op":"decode","text":"eight eight four one","spans":[1,2,2,2]},"expected":"8841"}
+{"id":"itn-002","split":"public","input":{"op":"decode","text":"four oh one seven","spans":[1,2,2,2]},"expected":"4017"}
+{"id":"itn-003","split":"public","input":{"op":"decode","text":"twenty four hundred","spans":[1,2,2]},"expected":"2400"}
+{"id":"itn-004","split":"public","input":{"op":"decode","text":"two hundred fifty","spans":[1,2,2]},"expected":"250"}
+{"id":"itn-005","split":"public","input":{"op":"decode","text":"one thousand two hundred","spans":[1,2,2,2]},"expected":"1200"}
+{"id":"itn-006","split":"public","input":{"op":"decode","text":"forty two","spans":[1,2]},"expected":"42"}
+{"id":"itn-007","split":"public","input":{"op":"decode","text":"three point one four","spans":[1,2,2,2]},"expected":"3.14"}
+{"id":"itn-008","split":"public","input":{"op":"decode","text":"three point five","spans":[1,2,2]},"expected":"3.5"}
+{"id":"itn-009","split":"public","input":{"op":"decode","text":"zero point zero five","spans":[1,2,2,2]},"expected":"0.05"}
+{"id":"itn-010","split":"public","input":{"op":"decode","text":"eighteen hundred and fifty dollars","spans":[1,2,2,2,2]},"expected":"$1,850"}
+{"id":"itn-011","split":"public","input":{"op":"decode","text":"twenty four hundred dollars","spans":[1,2,2,2]},"expected":"$2,400"}
+{"id":"itn-012","split":"public","input":{"op":"decode","text":"five hundred dollars","spans":[1,2,2]},"expected":"$500"}
+{"id":"itn-013","split":"public","input":{"op":"decode","text":"forty two dollars and fifty cents","spans":[1,2,2,2,2,2]},"expected":"$42.50"}
+{"id":"itn-014","split":"public","input":{"op":"decode","text":"twenty euros","spans":[1,2]},"expected":"€20"}
+{"id":"itn-015","split":"public","input":{"op":"decode","text":"eighty pounds","spans":[1,2]},"expected":"£80"}
+{"id":"itn-016","split":"public","input":{"op":"decode","text":"twenty percent","spans":[1,2]},"expected":"20%"}
+{"id":"itn-017","split":"public","input":{"op":"decode","text":"three point five percent","spans":[1,2,2,2]},"expected":"3.5%"}
+{"id":"itn-018","split":"public","input":{"op":"decode","text":"seven thirty","spans":[1,2]},"expected":"7:30"}
+{"id":"itn-019","split":"public","input":{"op":"decode","text":"seven thirty pm","spans":[1,2,2]},"expected":"7:30 pm"}
+{"id":"itn-020","split":"public","input":{"op":"decode","text":"seven oh five am","spans":[1,2,2,2]},"expected":"7:05 am"}
+{"id":"itn-021","split":"public","input":{"op":"decode","text":"nine o'clock","spans":[1,2]},"expected":"9:00"}
+{"id":"itn-022","split":"public","input":{"op":"decode","text":"twenty thirty hours","spans":[1,2,2]},"expected":"20:30"}
+{"id":"itn-023","split":"public","input":{"op":"decode","text":"twenty three thirty","spans":[1,2,2]},"expected":"23:30"}
+{"id":"itn-024","split":"public","input":{"op":"decode","text":"twenty first","spans":[1,2]},"expected":"21st"}
+{"id":"itn-025","split":"public","input":{"op":"decode","text":"one foot","spans":[9,10]},"expected":"1 ft"}
+{"id":"itn-026","split":"public","input":{"op":"decode","text":"six inches","spans":[9,10]},"expected":"6 in"}
+{"id":"itn-027","split":"public","input":{"op":"decode","text":"two hundred fifty milliseconds","spans":[9,10,10,10]},"expected":"250 milliseconds"}
+{"id":"itn-028","split":"public","input":{"op":"decode","text":"fifty megabytes","spans":[9,10]},"expected":"50 MB"}
+{"id":"itn-029","split":"public","input":{"op":"decode","text":"fifty megs","spans":[9,10]},"expected":"50 MB"}
+{"id":"itn-030","split":"public","input":{"op":"decode","text":"four gigabytes","spans":[9,10]},"expected":"4 GB"}
+{"id":"itn-031","split":"public","input":{"op":"decode","text":"two terabytes","spans":[9,10]},"expected":"2 TB"}
+{"id":"itn-032","split":"public","input":{"op":"decode","text":"sixteen kilobytes","spans":[9,10]},"expected":"16 KB"}
+{"id":"itn-033","split":"public","input":{"op":"decode","text":"john at foo dot com","spans":[3,4,4,4,4]},"expected":"john@foo.com"}
+{"id":"itn-034","split":"public","input":{"op":"decode","text":"priya dot raman at northwind dot io","spans":[3,4,4,4,4,4,4]},"expected":"priya.raman@northwind.io"}
+{"id":"itn-035","split":"public","input":{"op":"decode","text":"alice underscore chen at example dot org","spans":[3,4,4,4,4,4,4]},"expected":"alice_chen@example.org"}
+{"id":"itn-036","split":"public","input":{"op":"decode","text":"foo dot com slash docs","spans":[5,6,6,6,6]},"expected":"foo.com/docs"}
+{"id":"itn-037","split":"public","input":{"op":"decode","text":"w w w dot example dot org","spans":[5,6,6,6,6,6,6]},"expected":"www.example.org"}
+{"id":"itn-038","split":"public","input":{"op":"decode","text":"foo underscore bar","spans":[7,8,8]},"expected":"foo_bar"}
+{"id":"itn-039","split":"public","input":{"op":"decode","text":"billing dot t s","spans":[7,8,8,8]},"expected":"billing.ts"}
+{"id":"itn-040","split":"public","input":{"op":"decode","text":"src slash main dot r s","spans":[7,8,8,8,8,8]},"expected":"src/main.rs"}
+{"id":"itn-041","split":"public","input":{"op":"decode","text":"dash dash dry dash run","spans":[7,8,8,8,8]},"expected":"--dry-run"}
+{"id":"itn-042","split":"public","input":{"op":"decode","text":"use state","spans":[7,8]},"expected":"useState"}
+{"id":"itn-043","split":"public","input":{"op":"decode","text":"get user by id","spans":[7,8,8,8]},"expected":"getUserById"}
+{"id":"itn-044","split":"public","input":{"op":"decode","text":"at slash components","spans":[7,8,8]},"expected":"@/components"}
+{"id":"itn-045","split":"public","input":{"op":"decode","text":"tilde slash","spans":[7,8]},"expected":"~/"}
+{"id":"numbers-001","split":"public","input":{"op":"numbers_only","text":"One, two, three, four, five, six, seven, eight, nine, ten."},"expected":true}
+{"id":"numbers-002","split":"public","input":{"op":"numbers_only","text":"1355"},"expected":true}
+{"id":"numbers-003","split":"public","input":{"op":"numbers_only","text":"Twenty-one point five."},"expected":true}
+{"id":"numbers-004","split":"public","input":{"op":"numbers_only","text":"one hundred and forty two"},"expected":true}
+{"id":"numbers-005","split":"public","input":{"op":"numbers_only","text":"minus 4,200.50"},"expected":true}
+{"id":"numbers-006","split":"public","input":{"op":"numbers_only","text":"“123”"},"expected":true}
+{"id":"numbers-007","split":"public","input":{"op":"numbers_only","text":"one two"},"expected":true}
+{"id":"numbers-008","split":"public","input":{"op":"numbers_only","text":""},"expected":false}
+{"id":"numbers-009","split":"public","input":{"op":"numbers_only","text":"And."},"expected":false}
+{"id":"numbers-010","split":"public","input":{"op":"numbers_only","text":"Point one, the dataset has 1355 evaluation windows."},"expected":false}
+{"id":"numbers-011","split":"public","input":{"op":"numbers_only","text":"Call me at five."},"expected":false}
+{"id":"english-001","split":"public","input":{"op":"is_english","lang":"en","model":"Qwen3-ASR-1.7B-Q8_0.gguf"},"expected":true}
+{"id":"english-002","split":"public","input":{"op":"is_english","lang":"EN-us","model":"cohere-transcribe-2.0-Q8_0.gguf"},"expected":true}
+{"id":"english-003","split":"public","input":{"op":"is_english","lang":"en_GB","model":"cohere-transcribe-2.0-Q8_0.gguf"},"expected":true}
+{"id":"english-004","split":"public","input":{"op":"is_english","lang":"fr","model":"parakeet-unified-en-0.6b-Q8_0.gguf"},"expected":false}
+{"id":"english-005","split":"public","input":{"op":"is_english","lang":"auto","model":"parakeet-unified-en-0.6b-Q8_0.gguf"},"expected":true}
+{"id":"english-006","split":"public","input":{"op":"is_english","lang":"auto","model":"parakeet-tdt-0.6b-v2.gguf"},"expected":true}
+{"id":"english-007","split":"public","input":{"op":"is_english","lang":"auto","model":"ggml-base.en.bin"},"expected":true}
+{"id":"english-008","split":"public","input":{"op":"is_english","lang":"auto","model":"parakeet-tdt-0.6b-v3.gguf"},"expected":false}
+{"id":"english-009","split":"public","input":{"op":"is_english","lang":"auto","model":"cohere-transcribe-2.0-Q8_0.gguf"},"expected":false}
+{"id":"english-010","split":"public","input":{"op":"is_english","lang":"auto","model":"Qwen3-ASR-1.7B-Q8_0.gguf"},"expected":false}
+{"id":"atoms-002","split":"public","input":{"op":"atoms","text":"Hey Tim, are you there?"},"expected":5}
+{"id":"decode-001","split":"public","input":{"op":"decode","text":"I think um we should go","states":[0,0,3,0,0,0]},"expected":"I think we should go"}
+{"id":"decode-002","split":"public","input":{"op":"decode","text":"We paid two hundred fifty dollars today","spans":[0,0,1,2,2,2,0]},"expected":"We paid $250 today"}
+{"id":"decode-003","split":"public","input":{"op":"decode","text":"We paid two hundred fifty dollars today","spans":[0,0,1,2,2,2,0],"itn":false},"expected":"We paid two hundred fifty dollars today"}
+{"id":"decode-004","split":"public","input":{"op":"decode","text":"Please do not remove this","states":[0,0,3,0,0]},"expected":"Please do not remove this"}
+{"id":"atoms-003","split":"public","input":{"op":"atoms","text":"So--um--the"},"expected":3}

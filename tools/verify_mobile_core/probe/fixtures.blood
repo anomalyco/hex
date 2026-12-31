@@ -1,0 +1,43 @@
+/// Small stand-ins for the Cleanup v3 model files, so the probe can drive the real loaders
+/// without shipping a model.
+namespace mobile_probe
+
+/// The code point a byte-level BPE vocabulary uses for `byte`.
+priv fn byte_scalar(byte: u32) -> u32 {
+    let printable = (byte >= 33 && byte <= 126) || (byte >= 161 && byte <= 172) || (byte >= 174 && byte <= 255)
+    if printable { return byte }
+    let next: u32 = 256
+    for b in 0..byte {
+        if !((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)) { next += 1 }
+    }
+    next
+}
+
+/// A `tokenizer.json` where each byte's id is its value and a few merges follow.
+priv fn fixture_tokenizer() -> str {
+    let out = r#"{"added_tokens":[{"id":300,"content":"[CLS]"},{"id":301,"content":"[SEP]"},{"id":302,"content":"<asr:parakeet>"},{"id":303,"content":"<asr:qwen3>"},{"id":304,"content":"<asr:apple>"},{"id":305,"content":"<style:prose>"}],"model":{"type":"BPE","vocab":{"#
+    for b in 0..256u32 {
+        let ch = ""
+        ch.push_scalar(byte_scalar(b))
+        out.push("${std.json.encode<str>(ch)}:${b},")
+    }
+    out.push(r#""th":256,"the":257,"in":258,"ing":259,"er":260,"'t":261},"merges":[["t","h"],["th","e"],"i n","in g",["e","r"],["'","t"]]}}"#)
+    out
+}
+
+priv fn json_list(item: str, n: u64) -> str {
+    let items: Vec<str> = Vec.filled(n, item.clone())
+    "[${std.text.join(items, ",")}]"
+}
+
+/// A `runtime.json` with no learned transitions that always keeps the punctuation it was given.
+priv fn fixture_config(max_seq_len: u64, use_itn: bool) -> str {
+    let crf = json_list("0", 15)
+    let trans = json_list(crf, 15)
+    let weight = json_list(json_list("0", 131), 9)
+    let out = "{\"schema_version\":3,\"max_seq_len\":${max_seq_len},\"prefix_tokens\":true,"
+    out.push("\"action_crf\":{\"start\":${crf},\"end\":${crf},\"trans\":${trans}},")
+    out.push("\"punct_pair\":{\"weight\":${weight},\"bias\":[20,0,0,0,0,0,0,0,0]},")
+    out.push("\"decode\":{\"use_itn\":${use_itn}}}")
+    out
+}
