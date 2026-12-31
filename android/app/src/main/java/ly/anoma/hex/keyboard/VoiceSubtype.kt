@@ -23,7 +23,8 @@ internal object VoiceOnly {
     fun shows(lab: Boolean, subtypeMode: String?) = lab && subtypeMode == MODE
 
     /** Labs › Keyboard › Voice bar from the Hex menu: the keys stay collapsed into the bar while the lab is on and the
-     * menu's Voice only collapsed them, except in a password field, which always gets its keys. */
+     * menu's Voice only collapsed them, except in a password field, which always gets its keys. The same for Voice bar
+     * from the keyboard switcher ([SwitcherBar]). */
     fun collapses(lab: Boolean, collapsed: Boolean, secure: Boolean) = lab && collapsed && !secure
 
     /** Labs › Keyboard › Open as the voice bar: a new showing starts collapsed only with it and Voice bar from the Hex
@@ -100,6 +101,11 @@ internal object VoiceOnly {
         .setIsAuxiliary(true)
         .setIsAsciiCapable(false)
         .build()
+
+    /** Whether Hex is the keyboard Android has picked now. */
+    fun isPicked(context: Context): Boolean = Settings.Secure.getString(context.contentResolver,
+        Settings.Secure.DEFAULT_INPUT_METHOD)?.let(ComponentName::unflattenFromString) ==
+        ComponentName(context, HexKeyboard::class.java)
 
     /** The IME's id as the system names it: `ly.anoma.hex/.keyboard.HexKeyboard`. */
     private fun imeId(context: Context) = ComponentName(context, HexKeyboard::class.java).flattenToShortString()
