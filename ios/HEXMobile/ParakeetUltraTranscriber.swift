@@ -136,17 +136,20 @@ actor ParakeetUltraTranscriber: LocalTranscribing {
     }
 
     func transcribe(_ audioURL: URL) async throws -> String {
+        try await transcribeTimed(audioURL).text
+    }
+
+    func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript {
         guard let manager else {
             throw TranscriberError.notPrepared
         }
         let decoderLayers = await manager.decoderLayerCount
         var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
-        let result = try await manager.transcribe(audioURL, decoderState: &decoderState)
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
+        let transcript = TimedTranscript(try await manager.transcribe(audioURL, decoderState: &decoderState))
+        guard !transcript.text.isEmpty else {
             throw TranscriberError.emptyTranscript
         }
-        return text
+        return transcript
     }
 }
 

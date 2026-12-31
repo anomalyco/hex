@@ -5,6 +5,7 @@ import WidgetKit
 struct HEXWidgetsBundle: WidgetBundle {
     var body: some Widget {
         HexDictationLiveActivity()
+        HexMeetingLiveActivity()
         if #available(iOS 18.0, *) {
             HexDictationControl()
         }

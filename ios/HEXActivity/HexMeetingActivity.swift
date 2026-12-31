@@ -1,0 +1,61 @@
+import ActivityKit
+import AppIntents
+import Foundation
+
+/// The Live Activity of a meeting being recorded (Labs › Meetings).
+nonisolated struct HexMeetingActivityAttributes: ActivityAttributes {
+    nonisolated struct ContentState: Codable, Hashable, Sendable {
+        /// When the clock would have started without its pauses; nil while paused.
+        var runningSince: Date?
+        /// What the clock says while it stands still.
+        var elapsed: TimeInterval
+    }
+
+    var title: String
+
+    /// Opens the meeting in Hex.
+    static let url = URL(string: "hex-dictation://meeting")!
+}
+
+nonisolated enum HexMeetingCommand: Sendable {
+    case pause, stop
+}
+
+/// Carries the activity's buttons to the app's `MeetingsController`.
+actor HexMeetingCommandBus {
+    static let shared = HexMeetingCommandBus()
+
+    private var handler: (@MainActor @Sendable (HexMeetingCommand) async -> Void)?
+
+    func register(_ handler: @escaping @MainActor @Sendable (HexMeetingCommand) async -> Void) {
+        self.handler = handler
+    }
+
+    func dispatch(_ command: HexMeetingCommand) async {
+        await handler?(command)
+    }
+}
+
+nonisolated struct PauseHexMeetingIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Pause meeting"
+    static let isDiscoverable = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        await HexMeetingCommandBus.shared.dispatch(.pause)
+        return .result()
+    }
+}
+
+nonisolated struct StopHexMeetingIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Stop and transcribe"
+    static let isDiscoverable = false
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        await HexMeetingCommandBus.shared.dispatch(.stop)
+        return .result()
+    }
+}

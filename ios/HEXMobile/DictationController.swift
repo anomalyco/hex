@@ -613,6 +613,15 @@ final class DictationController {
         if let keyboardJobID, keyboardJobID == capture.keyboardJobID {
             return
         }
+        // One microphone: a meeting keeps it until it ends (Labs › Meetings).
+        guard !MeetingMicrophoneHold.isHeld else {
+            pendingHandoff = nil
+            let message = MeetingMicrophoneHold.message
+            setKeyboardMessage(keyboardJobID != nil ? message : nil)
+            transition(capture: .failed(message: TimedMessage(text: message, at: now()), retryableWithModelReady: isModelReady))
+            publishKeyboardSnapshot()
+            return
+        }
         if keyboardJobID != nil {
             setKeyboardMessage(nil)
         }

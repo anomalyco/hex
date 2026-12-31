@@ -35,6 +35,13 @@ enum HexTheme {
         return String(format: "%d:%02d", clamped / 60, clamped % 60)
     }
 
+    /// `4:07`, and `1:04:07` past the hour: a meeting's clock.
+    static func formatLongClock(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, Int(seconds))
+        guard clamped >= 3600 else { return formatClock(seconds) }
+        return String(format: "%d:%02d:%02d", clamped / 3600, clamped / 60 % 60, clamped % 60)
+    }
+
     static func formatRemaining(_ seconds: TimeInterval) -> String {
         let clamped = max(0, Int(ceil(seconds)))
         if clamped >= 3600 {

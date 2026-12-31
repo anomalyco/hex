@@ -161,6 +161,8 @@ final class SystemAudioManager: AudioManaging {
     private var suppressedAlertInterruptions = false
     private var activeCaptureToken: UInt64 = 0
     private var sessionActive = false
+    /// The session a meeting records with (`SystemMeetingMicrophone`), rather than dictation's.
+    var isForMeeting = false
     var delegatesLowerAudioToKeyboard = false
     var appDucksOtherAudio: Bool {
         sessionActive && (session.categoryOptions.contains(.duckOthers)
@@ -273,6 +275,8 @@ final class SystemAudioManager: AudioManaging {
     }
 
     func deactivateSession() {
+        // The session is the app's: dictation letting go of it must not end a meeting's recording.
+        guard isForMeeting || !MeetingMicrophoneHold.isHeld else { return }
         activeCaptureToken &+= 1
         stopKeepalive()
         lastHighQualityBluetoothInputUID = nil

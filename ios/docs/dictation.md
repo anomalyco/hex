@@ -571,8 +571,8 @@ model, a new process reloaded it in 0.3 s, and Ultra peaked at 66 MB (607 MB on 
 Neural Engine). A probe keyboard
 put 60 s of audio at 0.25–0.5 s; on the CPU, four chunks at once passed the limit
 there, so the keyboard never runs that. On 0.15.5, linking FluidAudio into the keyboard grew its binary from
-5.9 to 12.6 MB (`project.yml` passes `traits: []` on 0.18.5 so TTS, G2P, diarizer and
-`NemoTextProcessing` stay out) and, with the switch off, its footprint at launch by about 0.2 MB
+5.9 to 12.6 MB (`project.yml` passes `traits: [Diarizer]` on 0.18.5, for
+[Meetings](meetings.md), so TTS, G2P and `NemoTextProcessing` stay out) and, with the switch off, its footprint at launch by about 0.2 MB
 (writable data dyld fixes up), with no change to its first frame.
 
 ## Clean up what I say (Settings › Dictation › Clean up what I say)

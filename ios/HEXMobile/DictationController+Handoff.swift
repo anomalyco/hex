@@ -88,6 +88,7 @@ extension DictationController {
     }
 
     func requestWarmSession() {
+        guard !MeetingMicrophoneHold.isHeld else { return }
         pendingHandoff = PendingKeyboardHandoff(
             jobID: nil,
             style: style,
@@ -100,6 +101,11 @@ extension DictationController {
         guard phase == .ready else { return }
         let handoff = pendingHandoff
         pendingHandoff = nil
+        guard !MeetingMicrophoneHold.isHeld else {
+            // Says why there is no dictation now, and leaves the meeting's audio session alone.
+            if let jobID = handoff?.jobID { startRecording(keyboardJobID: jobID) }
+            return
+        }
 
         // If a one-shot recording was requested (`warmDuration == .off` and a jobID is present),
         // go straight into recording and release the mic as soon as capture finishes.

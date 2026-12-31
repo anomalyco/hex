@@ -23,6 +23,9 @@ protocol LocalTranscribing: Actor {
 
     func transcribe(_ audioURL: URL) async throws -> String
     func transcribe(_ audioURL: URL, vocabulary: [String]) async throws -> String
+    /// The transcript with each word's time in the audio, for Meetings. Engines without word
+    /// times return the text alone.
+    func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript
 }
 
 extension LocalTranscribing {
@@ -36,6 +39,26 @@ extension LocalTranscribing {
     /// Engines without a recognition hint ignore the list and transcribe exactly as before.
     nonisolated func transcribe(_ audioURL: URL, vocabulary: [String]) async throws -> String {
         try await transcribe(audioURL)
+    }
+
+    func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript {
+        TimedTranscript(text: try await transcribe(audioURL))
+    }
+}
+
+extension TimedTranscript {
+    /// Parakeet's: its tokens carry the frame they were heard in.
+    nonisolated init(_ result: ASRResult) {
+        self.init(
+            text: result.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            words: buildWordTimings(from: result.tokenTimings ?? []).map { word in
+                MeetingWord(
+                    text: word.word,
+                    startMS: Int64((word.startTime * 1000).rounded()),
+                    endMS: Int64((word.endTime * 1000).rounded())
+                )
+            }
+        )
     }
 }
 
@@ -204,21 +227,24 @@ actor ParakeetTranscriber: LocalTranscribing {
     }
 
     func transcribe(_ audioURL: URL) async throws -> String {
+        try await transcribeTimed(audioURL).text
+    }
+
+    func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript {
         guard let manager else {
             throw TranscriberError.notPrepared
         }
 
         let decoderLayers = await manager.decoderLayerCount
         var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
-        let result = try await manager.transcribe(
+        let transcript = TimedTranscript(try await manager.transcribe(
             audioURL,
             decoderState: &decoderState
-        )
-        let text = result.text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
-        guard !text.isEmpty else {
+        ))
+        guard !transcript.text.isEmpty else {
             throw TranscriberError.emptyTranscript
         }
-        return text
+        return transcript
     }
 }
 

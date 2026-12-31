@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings › Labs: unfinished features grouped by domain (Dictation, Output, Languages,
+/// Settings › Labs: unfinished features, Meetings first, then grouped by domain (Dictation, Output, Languages,
 /// Keyboard layout, Typing), off until turned on, except Adaptive touch, Shift key targets,
 /// Smart context autocorrect, Swipe typing in more languages, Trackpad haptics, and Steadier
 /// key haptics, which are on until turned off. They live in the App Group so the keyboard reads
@@ -73,6 +73,7 @@ struct ExperimentsSettingsPage: View {
 
     var body: some View {
         SettingsPageScaffold(title: "Labs") {
+            meetingsSection
             dictationSection
             outputSection
             languagesSection
@@ -97,6 +98,22 @@ struct ExperimentsSettingsPage: View {
             cleanupAvailability = AppleIntelligenceCleanupAvailability.current
             refreshAdaptiveTouchStatus()
             revision += 1
+        }
+    }
+
+    private var meetingsSection: some View {
+        SettingsCard {
+            SettingsToggleRow(
+                title: String(localized: "Meetings"),
+                detail: String(localized: "Record in-person meetings from Home: transcripts and speaker labels made on this iPhone, copied to a folder you pick"),
+                isOn: toggleBinding(
+                    { MeetingSettings().isEnabled },
+                    { enabled in
+                        MeetingSettings().isEnabled = enabled
+                        if enabled { MeetingsController.shared.open() }
+                    }
+                )
+            )
         }
     }
 

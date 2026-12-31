@@ -353,6 +353,28 @@ actor AppleSpeechTranscriber: LocalTranscribing {
         return text
     }
 
+    /// Meetings: the same model, asked for word times too. Two-language dictation is for one
+    /// person's dictation and stays out of it.
+    func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript {
+        guard isPrepared else {
+            throw TranscriberError.unavailable
+        }
+        let speech = AppleSpeechModule(language, wordTimes: true)
+        let analyzer = makeAnalyzer(module: speech)
+        try await analyzer.start(inputAudioFile: AVAudioFile(forReading: audioURL), finishAfterFile: true)
+        let runs = try await speech.finalRuns()
+        let text = SpeechSegments.joined(runs.map(\.text))
+        guard !text.isEmpty else {
+            throw TranscriberError.emptyTranscript
+        }
+        return TimedTranscript(text: text, words: runs.flatMap { run in
+            MeetingWordTiming.spread(
+                run.text,
+                over: Int64((run.start * 1000).rounded()) ... Int64((max(run.start, run.end) * 1000).rounded())
+            )
+        })
+    }
+
     private func makeAnalyzer(module: AppleSpeechModule) -> SpeechAnalyzer {
         SpeechAnalyzer(
             modules: [module.module],
