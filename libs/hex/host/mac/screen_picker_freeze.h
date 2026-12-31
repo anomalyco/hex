@@ -86,9 +86,10 @@ static inline NSDictionary<NSNumber *, HexFrozenImage *> *hex_picker_capture_fro
     }
     if (!content || content.displays.count == 0 || !is_current(seq)) return nil;
     pid_t self_pid = getpid();
+    NSSet<NSNumber *> *allowed_self = ssf_capturable_self_window_ids();
     dispatch_group_t group = dispatch_group_create();
     for (SCDisplay *display in content.displays) {
-        SCContentFilter *filter = hex_sc_display_filter(content, display, self_pid, hide_desktop_icons);
+        SCContentFilter *filter = hex_sc_display_filter_with_self(content, display, self_pid, hide_desktop_icons, allowed_self);
         if (!filter) continue;
         CGDirectDisplayID did = display.displayID;
         CGRect dbounds = display.frame;

@@ -273,6 +273,61 @@ static void test_encode_rejects_null_inputs(void) {
     CGImageRelease(img);
 }
 
+static void test_frozen_crop_negative_origin_portrait_retina(void) {
+    // Secondary 2x portrait display at global CG (2560, -911, 100, 200) -> 200x400 px.
+    // Top half (CG y in [-911, -811)) is red; bottom half (CG y in [-811, -711)) is blue.
+    size_t pw = 200u, ph = 400u, stride = pw * 4u;
+    uint8_t *buf = (uint8_t *)calloc(ph, stride);
+    assert(buf != NULL);
+    for (size_t y = 0; y < ph; y++) {
+        uint8_t r = (y < ph / 2u) ? 255u : 0u;
+        uint8_t b = (y < ph / 2u) ? 0u : 255u;
+        for (size_t x = 0; x < pw; x++) {
+            size_t o = y * stride + x * 4u;
+            buf[o + 0u] = r; buf[o + 1u] = 0u; buf[o + 2u] = b; buf[o + 3u] = 255u;
+        }
+    }
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(buf, pw, ph, 8u, stride, srgb,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGImageRef sec = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(srgb);
+    free(buf);
+    assert(sec != NULL);
+
+    CGImageRef main_img = make_p3_solid_image(20u, 20u, 0u, 255u, 0u, 255u);
+    CGRect sec_bounds = CGRectMake(2560.0, -911.0, 100.0, 200.0);
+    HexFrozenEntry entries[2] = {
+        { 2u, main_img, CGRectMake(0.0, 0.0, 2560.0, 1440.0) },
+        { 4u, sec, sec_bounds },
+    };
+    CGRect top_sel = CGRectMake(2570.0, -901.0, 40.0, 30.0);
+    assert(hex_picker_select_frozen(entries, 2u, 2u, 4u, top_sel) == 1u);
+    assert(hex_picker_select_frozen(entries, 2u, 2u, 0u, top_sel) == 1u);
+
+    CGImageRef crop2x = hex_picker_crop_scale_image(CGImageRetain(sec), sec_bounds, 2u, top_sel, 0u);
+    assert(crop2x != NULL && CGImageGetWidth(crop2x) == 80u && CGImageGetHeight(crop2x) == 60u);
+    uint8_t px[4] = { 0, 0, 0, 0 };
+    read_raw_pixel(crop2x, 10u, 10u, px);
+    assert(px[0] == 255u && px[1] == 0u && px[2] == 0u && px[3] == 255u);
+    CGImageRelease(crop2x);
+
+    CGRect bot_sel = CGRectMake(2570.0, -780.0, 40.0, 30.0);
+    CGImageRef crop1x = hex_picker_crop_scale_image(CGImageRetain(sec), sec_bounds, 2u, bot_sel, 1u);
+    assert(crop1x != NULL && CGImageGetWidth(crop1x) == 40u && CGImageGetHeight(crop1x) == 30u);
+    CGImageRelease(crop1x);
+
+    CGImageRef crop_bot = hex_picker_crop_scale_image(CGImageRetain(sec), sec_bounds, 2u, bot_sel, 0u);
+    assert(crop_bot != NULL);
+    read_raw_pixel(crop_bot, 10u, 10u, px);
+    assert(px[0] == 0u && px[1] == 0u && px[2] == 255u && px[3] == 255u);
+    CGImageRelease(crop_bot);
+
+    CGImageRelease(main_img);
+    CGImageRelease(sec);
+}
+
 int main(void) {
     @autoreleasepool {
         test_p3_to_srgb_png_and_icc();
@@ -280,6 +335,7 @@ int main(void) {
         test_p3_to_srgb_jpeg_and_white_flatten();
         test_write_atomic_stamps_screen_capture_xattr_and_refuses_symlinks();
         test_encode_rejects_null_inputs();
+        test_frozen_crop_negative_origin_portrait_retina();
         printf("screen_capture_tests: ok\n");
     }
     return 0;

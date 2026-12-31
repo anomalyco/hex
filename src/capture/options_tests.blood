@@ -152,12 +152,22 @@ test "capture picker options: per-shot timer override does not overwrite sticky 
         assert step_live_capture_countdown_with(mut app, 3_000, mut picker)
         assert picker.shots.len() == 1
 
-        // Sticky 5 s + per-shot Off (0 s) shoots immediately and keeps sticky 5 s.
+        // Saved 5 s + per-shot Off (0 s) or unarmed (.None) shoots immediately and keeps saved 5 s.
         app.capture.settings.timer_seconds = 5
         let shot0 = CaptureShotTarget { mode: .Screen, target_id: 2, x: 0.0, y: 0.0, w: 800.0, h: 600.0, timer_override: .Some(0) }
         assert cap_commit_still_with(mut app, shot0, 5_000, mut picker)
         assert app.capture.phase == .Idle
         assert app.capture.settings.timer_seconds == 5
         assert picker.shots.len() == 2
+
+        let unarmed = CaptureShotTarget { mode: .Area, target_id: 2, x: 0.0, y: 0.0, w: 100.0, h: 80.0, timer_override: .None }
+        assert cap_commit_still_with(mut app, unarmed, 6_000, mut picker)
+        if capture_picker_has_timer_toggle(std.os.macos()) {
+            assert app.capture.phase == .Idle && picker.shots.len() == 3
+        } else {
+            assert app.capture.phase == .Countdown { due_ms: 11_000, mode: .Area, target_id: 2 }
+            assert cancel_live_capture_with(mut app, mut picker) && app.capture.phase == .Idle
+        }
+        assert app.capture.settings.timer_seconds == 5
     }
 }

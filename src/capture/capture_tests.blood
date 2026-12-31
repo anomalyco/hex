@@ -363,11 +363,27 @@ test "capture countdown: picker opens immediately, timer counts down post-select
 
     let frz_off_timer = CaptureSettings { freeze_screen: true, timer_seconds: 0 }
     let frz_on_timer = CaptureSettings { freeze_screen: true, timer_seconds: 2 }
-    assert capture_should_freeze_picker(frz_off_timer, .Area)
-    assert !capture_should_freeze_picker(frz_on_timer, .Area)
-    assert !capture_should_freeze_picker(frz_on_timer, .Window)
-    assert !capture_should_freeze_picker(frz_on_timer, .Screen)
-    assert capture_should_freeze_picker(frz_on_timer, .OcrText)
+    let frz_disabled = CaptureSettings { freeze_screen: false, timer_seconds: 0 }
+    assert capture_picker_has_timer_toggle(true) && !capture_picker_has_timer_toggle(false)
+    // macOS (explicit timer toggle): saved timer_seconds never disables opening freeze or delays unarmed picks.
+    assert capture_should_freeze_picker_for(frz_off_timer, .Area, true)
+    assert capture_should_freeze_picker_for(frz_on_timer, .Area, true)
+    assert capture_should_freeze_picker_for(frz_on_timer, .Window, true)
+    assert capture_should_freeze_picker_for(frz_on_timer, .Screen, true)
+    assert capture_should_freeze_picker_for(frz_on_timer, .OcrText, true)
+    assert !capture_should_freeze_picker_for(frz_disabled, .Area, true)
+    assert capture_effective_timer_seconds(.None, 2, true, false) == 0
+    assert capture_effective_timer_seconds(.Some(2), 2, true, false) == 2
+    assert capture_effective_timer_seconds(.Some(5), 2, true, true) == 0
+    // Windows/non-macOS (no in-bar timer toggle yet): preserves saved timer fallback and live still preview.
+    assert capture_should_freeze_picker_for(frz_off_timer, .Area, false)
+    assert !capture_should_freeze_picker_for(frz_on_timer, .Area, false)
+    assert !capture_should_freeze_picker_for(frz_on_timer, .Window, false)
+    assert !capture_should_freeze_picker_for(frz_on_timer, .Screen, false)
+    assert capture_should_freeze_picker_for(frz_on_timer, .OcrText, false)
+    assert capture_effective_timer_seconds(.None, 2, false, false) == 2
+    assert capture_effective_timer_seconds(.Some(0), 2, false, false) == 0
+    assert capture_effective_timer_seconds(.None, 2, false, true) == 0
 
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-cd-")?
@@ -390,23 +406,42 @@ test "capture countdown: picker opens immediately, timer counts down post-select
         assert cap_commit_still_with(mut app, area_shot, 2_000, mut picker)
         assert app.capture.phase == .Idle && picker.shots.len() == 1 && picker.shots[0].target_id == 42
 
-        // Nonzero timer STILL opens the picker immediately (0 ms) for every interactive mode,
-        // keeping still modes live so a delayed shot never previews a stale frozen frame.
+        // A saved nonzero timer_seconds is opt-in per session when the picker has a timer toggle
+        // (macOS, matching Hex 3), and falls back to a live countdown where no toggle exists yet.
+        let opt_in = capture_picker_has_timer_toggle(std.os.macos())
         app.capture.settings.timer_seconds = 3
         for m in [CaptureMode.Area, CaptureMode.Window, CaptureMode.Screen, CaptureMode.OcrText, CaptureMode.Record] {
             assert trigger_live_capture_with(mut app, m, mut picker)
             assert app.capture.phase == .Picking
             let last_idx = picker.opened.len() - 1
             assert picker.opened[last_idx] == m
-            assert picker.opened_freeze[last_idx] == !capture_mode_is_still(m)
+            assert picker.opened_freeze[last_idx] == (opt_in || !capture_mode_is_still(m))
             assert trigger_live_capture_with(mut app, m, mut picker)
             assert app.capture.phase == .Idle
         }
+        if opt_in {
+            assert cap_commit_still_with(mut app, area_shot, 5_000, mut picker)
+            assert app.capture.phase == .Idle && picker.shots.len() == 2 && picker.pill_titles.len() == 0
+            app.capture.phase = .Picking
+            assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 42u64, 10.0, 20.0, 300.0, 200.0, 0u64, 0u64), 6_000, mut picker)
+            assert app.capture.phase == .Idle && picker.shots.len() == 3 && picker.pill_titles.len() == 0
+        } else {
+            assert cap_commit_still_with(mut app, area_shot, 5_000, mut picker)
+            assert app.capture.phase == .Countdown { due_ms: 8_000, mode: .Area, target_id: 42 }
+            assert cancel_live_capture_with(mut app, mut picker) && app.capture.phase == .Idle
+            picker.pill_titles.clear()
+            picker.pill_hides = 0
+            let off_shot = CaptureShotTarget { mode: .Area, target_id: 42, x: 10.0, y: 20.0, w: 300.0, h: 200.0, timer_override: .Some(0) }
+            assert cap_commit_still_with(mut app, off_shot, 5_500, mut picker)
+            app.capture.phase = .Picking
+            assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 42u64, 10.0, 20.0, 300.0, 200.0, 0u64, 1u64), 6_000, mut picker)
+            assert app.capture.phase == .Idle && picker.shots.len() == 3 && picker.pill_titles.len() == 0
+        }
 
-        // Committing a still target with timer_seconds = 3 discards any staged frozen frame,
+        // Explicitly arming a 3 s per-shot timer discards any staged frozen frame,
         // shows the live countdown pill per whole second, and fires the saved target at due_ms.
         let closes_before = picker.closes
-        let scr_shot = CaptureShotTarget { mode: .Screen, target_id: 9, x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+        let scr_shot = CaptureShotTarget { mode: .Screen, target_id: 9, x: 0.0, y: 0.0, w: 1440.0, h: 900.0, timer_override: .Some(3) }
         assert cap_commit_still_with(mut app, scr_shot, 10_000, mut picker)
         assert picker.closes == closes_before + 1
         assert app.capture.phase == .Countdown { due_ms: 13_000, mode: .Screen, target_id: 9 }
@@ -418,27 +453,28 @@ test "capture countdown: picker opens immediately, timer counts down post-select
         assert picker.pill_titles.len() == 2 && picker.pill_titles[1] == "Capturing in 2s"
         assert !step_live_capture_countdown_with(mut app, 12_999, mut picker)
         assert picker.pill_titles.len() == 3 && picker.pill_titles[2] == "Capturing in 1s"
-        assert picker.shots.len() == 1 && picker.pill_hides == 0
+        assert picker.shots.len() == 3 && picker.pill_hides == 0
         assert step_live_capture_countdown_with(mut app, 13_000, mut picker)
         assert app.capture.phase == .Idle && app.capture.pending_shot is .None
-        assert picker.pill_hides == 1 && picker.shots.len() == 2
-        assert picker.shots[1].mode == .Screen && picker.shots[1].target_id == 9 && picker.shots[1].w == 1440.0
+        assert picker.pill_hides == 1 && picker.shots.len() == 4
+        assert picker.shots[3].mode == .Screen && picker.shots[3].target_id == 9 && picker.shots[3].w == 1440.0
 
         // Neither save nor copy enabled fails immediately without starting a countdown.
+        let armed_area = CaptureShotTarget { mode: .Area, target_id: 42, x: 10.0, y: 20.0, w: 300.0, h: 200.0, timer_override: .Some(3) }
         app.capture.settings.save_file = false
         app.capture.settings.copy_file = false
-        assert !cap_commit_still_with(mut app, area_shot, 15_000, mut picker)
+        assert !cap_commit_still_with(mut app, armed_area, 15_000, mut picker)
         assert app.capture.phase == .Idle && app.capture.last_error.len() > 0
         app.capture.settings.save_file = true
         app.capture.settings.copy_file = true
 
         // Explicit cancel and re-trigger both abort Countdown, hide the pill, and never shoot.
-        let win_shot = CaptureShotTarget { mode: .Window, target_id: 77, x: 5.0, y: 6.0, w: 400.0, h: 300.0 }
+        let win_shot = CaptureShotTarget { mode: .Window, target_id: 77, x: 5.0, y: 6.0, w: 400.0, h: 300.0, timer_override: .Some(3) }
         assert cap_commit_still_with(mut app, win_shot, 20_000, mut picker)
         assert app.capture.phase is .Countdown
         assert cancel_live_capture(mut app) && app.capture.phase == .Idle
         assert app.capture.pending_shot is .None && app.capture.countdown_shown_sec == 0
-        assert !step_live_capture_countdown_with(mut app, 25_000, mut picker) && picker.shots.len() == 2
+        assert !step_live_capture_countdown_with(mut app, 25_000, mut picker) && picker.shots.len() == 4
 
         let hides_before = picker.pill_hides
         assert cap_commit_still_with(mut app, win_shot, 30_000, mut picker)
@@ -446,13 +482,13 @@ test "capture countdown: picker opens immediately, timer counts down post-select
         assert trigger_live_capture_with(mut app, .Window, mut picker)
         assert app.capture.phase == .Idle && app.capture.pending_shot is .None
         assert picker.closes == closes_cd && picker.pill_hides == hides_before + 1
-        assert !step_live_capture_countdown_with(mut app, 35_000, mut picker) && picker.shots.len() == 2
+        assert !step_live_capture_countdown_with(mut app, 35_000, mut picker) && picker.shots.len() == 4
 
         // Deferred quit suppresses shooting when a countdown expires; step_live_capture also advances it.
-        assert cap_commit_still_with(mut app, area_shot, 40_000, mut picker)
+        assert cap_commit_still_with(mut app, armed_area, 40_000, mut picker)
         app.quit_requested = true
         assert !step_live_capture_countdown_with(mut app, 43_000, mut picker)
-        assert app.capture.phase == .Idle && app.capture.pending_shot is .None && picker.shots.len() == 2
+        assert app.capture.phase == .Idle && app.capture.pending_shot is .None && picker.shots.len() == 4
         // Keep quit_requested set on the due tick so step_live_capture never captures or opens UI in tests.
         app.capture.phase = .Countdown { due_ms: 53_000, mode: .Area, target_id: 42 }
         app.capture.pending_shot = .Some(area_shot)
@@ -586,8 +622,8 @@ test "still capture and OCR work during active screen recording and annotate" {
         assert picker.closes == closes_scr + 1
         assert picker.shots.len() == 1 && picker.shots[0].mode == .Screen && picker.shots[0].target_id == 55
 
-        // cap_commit_still_with skips Countdown during Recording even with timer_seconds = 5.
-        let area_shot = CaptureShotTarget { mode: .Area, target_id: 12, x: 1.0, y: 2.0, w: 100.0, h: 80.0 }
+        // cap_commit_still_with skips Countdown during Recording even when a 5 s timer is armed.
+        let area_shot = CaptureShotTarget { mode: .Area, target_id: 12, x: 1.0, y: 2.0, w: 100.0, h: 80.0, timer_override: .Some(5) }
         assert cap_commit_still_with(mut app, area_shot, 3_000, mut picker)
         assert app.capture.phase == .Recording && app.capture.pending_shot is .None
         assert picker.pill_titles.len() == 0 && picker.shots.len() == 2
@@ -667,5 +703,29 @@ test "still capture and OCR work during active screen recording and annotate" {
         assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 5_300, mut picker)
         assert app.capture.phase == .Idle && app.capture.last_error == "Could not open screen picker."
         assert !app.capture.delivery_error_cue && cap_take_error_log(mut app.capture) == .Some("Could not open screen picker.")
+    }
+}
+
+test "rec setup window re-pick: plain Window result stays a still shot on macOS" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-recwin-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.enabled = true
+        app.capture.phase = .Picking
+        app.capture.rec_hud.pick_for_setup = true
+        let picker = CapturePicker { in_memory: true, cursor_display_id: 2 }
+        let armed_2s = 1u64 | (2u64 << 1u64)
+        let polled = (1u64, CaptureMode.Window.code(), 88u64, 5.0f64, 6.0f64, 400.0f64, 300.0f64, 0u64, armed_2s)
+        assert !cap_apply_picker_result_with(mut app, polled, 1_000, mut picker)
+        assert !app.capture.rec_hud.pick_for_setup
+        if std.os.macos() {
+            assert app.capture.phase == .Countdown { due_ms: 3_000, mode: .Window, target_id: 88 }
+            assert picker.pill_titles.len() == 1 && picker.pill_titles[0] == "Capturing in 2s"
+        } else {
+            assert app.capture.phase == .RecSetup && app.capture.rec_hud.window_id == 88
+        }
     }
 }

@@ -128,11 +128,38 @@ priv fn csv_window_padding_label(p: u64) -> str {
 }
 
 /// Decodes the per-shot timer word emitted in `picker_poll` `out_words[3]`.
-/// `0` means no override (use sticky `CaptureSettings.timer_seconds`);
-/// otherwise bit 0 is set and `word >> 1` holds the chosen delay (including `0` for Off).
+/// `0` means unarmed (no per-shot timer); otherwise bit 0 is set and `word >> 1`
+/// holds the chosen delay for this shot (including `0` for Off).
 @budget(max_heap_allocs: 0)
 priv fn cap_shot_timer_override(word: u64) -> Option<u64> {
     if (word & 1u64) == 0 { .None } else { .Some(cap_normalize_timer_seconds(word >> 1u64)) }
+}
+
+/// Whether the platform's interactive picker exposes an explicit per-shot timer toggle.
+/// macOS matches Hex 3 (opt-in per session); Windows has no in-bar toggle yet, so its saved
+/// `timer_seconds` remains active until the Windows picker adds explicit arming.
+@budget(max_heap_allocs: 0)
+priv fn capture_picker_has_timer_toggle(is_macos: bool) -> bool {
+    is_macos
+}
+
+/// Resolves whether opening the picker should freeze the screen for `mode`.
+/// Pickers with an explicit timer toggle always open unarmed and follow `freeze_screen`;
+/// pickers without one stay live for still modes while a saved `timer_seconds` is active.
+@budget(max_heap_allocs: 0)
+priv fn capture_should_freeze_picker_for(s: CaptureSettings, mode: CaptureMode, has_timer_toggle: bool) -> bool {
+    if has_timer_toggle { return s.freeze_screen }
+    s.freeze_screen && !(capture_mode_is_still(mode) && s.timer_seconds > 0)
+}
+
+/// Resolves the post-selection countdown delay in seconds for a committed still shot.
+@budget(max_heap_allocs: 0)
+priv fn capture_effective_timer_seconds(timer_override: Option<u64>, saved_timer: u64, has_timer_toggle: bool, busy: bool) -> u64 {
+    if busy { return 0u64 }
+    match timer_override {
+        .Some(s) => s
+        .None => if has_timer_toggle { 0u64 } else { saved_timer }
+    }
 }
 
 @budget(max_heap_allocs: 0)
