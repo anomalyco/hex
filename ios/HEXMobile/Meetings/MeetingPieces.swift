@@ -28,11 +28,18 @@ enum MeetingFormat {
         let units: Set<Duration.UnitsFormatStyle.Unit> = whole < 60 ? [.seconds] : [.hours, .minutes]
         return Duration.seconds(whole < 60 ? whole : whole / 60 * 60)
             .formatted(.units(allowed: units, width: .abbreviated).locale(.hexInterface))
+            .replacingOccurrences(of: ", ", with: " ")
     }
 
     static func time(_ date: Date) -> String {
         date.formatted(.dateTime.hour().minute().locale(.hexInterface))
     }
+
+    /// `Today, 9:30 AM`.
+    static func when(_ date: Date) -> String { "\(day(date)), \(time(date))" }
+
+    /// `0:02`, `12:40`, `1:04:12`: a moment in the recording, as its own clock reads.
+    static func moment(_ ms: Int64) -> String { HexTheme.formatLongClock(TimeInterval(ms / 1000)) }
 
     /// `Today`, `Yesterday`, a weekday within the week, or the date.
     static func day(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
@@ -66,49 +73,59 @@ enum MeetingFormat {
     static func speakers(_ count: Int) -> String {
         count == 1 ? String(localized: "1 speaker") : String(localized: "\(count) speakers")
     }
+
+    static func turns(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 turn") : String(localized: "\(count) turns")
+    }
+
+    /// The people with names, as `You, Maya +1`; without any, how many voices there are.
+    static func people(_ speakers: [MeetingSpeaker]) -> String? {
+        guard !speakers.isEmpty else { return nil }
+        let named = speakers.filter { $0.from != .voice }.map(\.name)
+        guard !named.isEmpty else { return Self.speakers(speakers.count) }
+        let shown = named.prefix(2)
+        let more = speakers.count - shown.count
+        return shown.joined(separator: ", ") + (more > 0 ? " +\(more)" : "")
+    }
 }
 
-/// A quiet colour for each voice, the same everywhere the voice shows.
+/// A quiet colour for each voice, the same everywhere the voice shows. They share one lightness
+/// and differ in hue, so nobody is louder than anybody else. You are the colour of your own
+/// voice in Hex's dictation: warm pearl.
 enum MeetingPalette {
     private static let colors: [Color] = [
-        Color(red: 0.61, green: 0.78, blue: 0.96), // sky
-        Color(red: 0.94, green: 0.78, blue: 0.52), // straw
-        Color(red: 0.66, green: 0.84, blue: 0.64), // sage
-        Color(red: 0.95, green: 0.67, blue: 0.68), // rose
-        Color(red: 0.78, green: 0.71, blue: 0.95), // lilac
-        Color(red: 0.54, green: 0.84, blue: 0.80), // teal
-        Color(red: 0.88, green: 0.69, blue: 0.57), // clay
+        Color(.displayP3, red: 0.874, green: 0.748, blue: 0.530), // sand
+        Color(.displayP3, red: 0.637, green: 0.763, blue: 0.875), // ice
+        Color(.displayP3, red: 0.649, green: 0.794, blue: 0.657), // sage
+        Color(.displayP3, red: 0.862, green: 0.611, blue: 0.611), // rose
+        Color(.displayP3, red: 0.678, green: 0.645, blue: 0.867), // iris
+        Color(.displayP3, red: 0.641, green: 0.830, blue: 0.816), // seafoam
+        Color(.displayP3, red: 0.818, green: 0.613, blue: 0.494), // clay
+        Color(.displayP3, red: 0.785, green: 0.633, blue: 0.761), // mauve
     ]
 
     static func color(_ speaker: MeetingSpeaker) -> Color {
+        if speaker.isYou { return Color(.displayP3, red: 0.965, green: 0.945, blue: 0.898) }
         let number = speaker.voice ?? Int(speaker.id.dropFirst()) ?? 1
         return colors[(max(1, number) - 1) % colors.count]
     }
 }
 
-/// Overlapping dots, one a voice.
+/// A dot for each voice, evenly spaced.
 struct MeetingSpeakerDots: View {
     let speakers: [MeetingSpeaker]
-    var limit = 4
+    var size: CGFloat = 6
+    var limit = 5
 
     var body: some View {
-        HStack(spacing: -4) {
+        HStack(spacing: size * 0.6) {
             ForEach(speakers.prefix(limit)) { speaker in
                 Circle()
                     .fill(MeetingPalette.color(speaker))
-                    .frame(width: 11, height: 11)
-                    .padding(1.5)
-                    .background(HexTheme.bgBase, in: Circle())
-            }
-            if speakers.count > limit {
-                Text(verbatim: "+\(speakers.count - limit)")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(HexTheme.textMuted)
-                    .padding(.leading, 7)
+                    .frame(width: size, height: size)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(MeetingFormat.speakers(speakers.count))
+        .accessibilityHidden(true)
     }
 }
 
@@ -120,179 +137,5 @@ extension MeetingsController.Stage {
         case .transcribing: String(localized: "Transcribing…")
         case .labeling: String(localized: "Labeling speakers…")
         }
-    }
-}
-
-/// A progress line as thin as a divider, that never jumps.
-struct MeetingProgressBar: View {
-    let fraction: Double
-    var height: CGFloat = 4
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        GeometryReader { geo in
-            Capsule()
-                .fill(Color.white.opacity(0.09))
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(HexTheme.warmPearl)
-                        .frame(width: max(height, geo.size.width * min(1, max(0, fraction))))
-                }
-        }
-        .frame(height: height)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.45), value: fraction)
-        .accessibilityElement()
-        .accessibilityLabel("Progress")
-        .accessibilityValue(Text(min(1, max(0, fraction)), format: .percent.precision(.fractionLength(0))))
-    }
-}
-
-/// A capsule the size of a finger, filled or quiet.
-struct MeetingCapsuleStyle: ButtonStyle {
-    var prominent = false
-    var height: CGFloat = 52
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .foregroundStyle(prominent ? HexTheme.textContrast : HexTheme.textBase)
-            .frame(minHeight: height)
-            .background(prominent ? HexTheme.bgContrast : Color.white.opacity(0.10), in: Capsule())
-            .contentShape(Capsule())
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
-    }
-}
-
-/// The small capsule buttons inside cards.
-struct MeetingChipStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(HexTheme.textBase)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 32)
-            .background(Color.white.opacity(configuration.isPressed ? 0.16 : 0.09), in: Capsule())
-            .contentShape(Capsule())
-    }
-}
-
-/// Something that didn't work, with what to do about it in reach.
-struct MeetingProblemCard<Action: View>: View {
-    let message: String
-    @ViewBuilder var action: Action
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(HexTheme.danger)
-            Text(message)
-                .font(.subheadline)
-                .foregroundStyle(HexTheme.textBase)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            action
-        }
-        .padding(14)
-        .background(HexTheme.dangerSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-}
-
-/// Home's way in: the Meetings row, and above it the meeting under way.
-struct MeetingsHomeCard: View {
-    let controller: MeetingsController
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        SettingsCard {
-            if let active = controller.active {
-                NavigationLink(value: HomeRoute.meetings(.meeting(active.id))) {
-                    MeetingActiveRow(title: active.manifest.title, recorder: controller.recorder)
-                }
-                .buttonStyle(.plain)
-                SettingsDivider(leading: 50)
-            } else if let working = controller.processing, let stage = controller.stage(working.id) {
-                NavigationLink(value: HomeRoute.meetings(.meeting(working.id))) {
-                    MeetingWorkingRow(title: working.manifest.title, stage: stage)
-                }
-                .buttonStyle(.plain)
-                SettingsDivider(leading: 50)
-            }
-            NavigationLink(value: HomeRoute.meetings(.list)) {
-                SettingsLinkLabel(title: String(localized: "Meetings"), icon: "person.2.wave.2")
-            }
-            .buttonStyle(.plain)
-            .meetingDemoTarget("home-meetings")
-        }
-        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: controller.activeID)
-        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: controller.processing?.id)
-    }
-}
-
-/// The meeting being recorded, and its clock.
-struct MeetingActiveRow: View {
-    let title: String
-    let recorder: MeetingRecorder
-
-    var body: some View {
-        HStack(spacing: 12) {
-            HexStatusDot(color: recorder.state == .recording ? HexTheme.danger : HexTheme.textFaint, size: 9)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.body)
-                    .foregroundStyle(HexTheme.textBase)
-                    .lineLimit(1)
-                Text(recorder.state == .recording ? "Recording" : "Paused")
-                    .font(.footnote)
-                    .foregroundStyle(HexTheme.textMuted)
-            }
-            Spacer(minLength: 8)
-            Text(HexTheme.formatLongClock(TimeInterval(recorder.seconds)))
-                .font(.body.weight(.medium))
-                .monospacedDigit()
-                .foregroundStyle(HexTheme.textBase)
-            Image(systemName: "chevron.right")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(HexTheme.textMuted)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 62)
-        .contentShape(Rectangle())
-    }
-}
-
-/// A meeting being transcribed, on Home.
-private struct MeetingWorkingRow: View {
-    let title: String
-    let stage: MeetingsController.Stage
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "waveform")
-                .font(.body)
-                .foregroundStyle(HexTheme.textMuted)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(title)
-                        .font(.body)
-                        .foregroundStyle(HexTheme.textBase)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(stage.title)
-                        .font(.footnote)
-                        .foregroundStyle(HexTheme.textMuted)
-                        .lineLimit(1)
-                }
-                MeetingProgressBar(fraction: stage.fraction, height: 3)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
     }
 }

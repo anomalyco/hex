@@ -9,9 +9,10 @@ nonisolated struct HexMeetingActivityAttributes: ActivityAttributes {
         var runningSince: Date?
         /// What the clock says while it stands still.
         var elapsed: TimeInterval
+        var title: String
+        /// How loud the last minute was, 0...255 for every second of it, the oldest first.
+        var levels: [UInt8] = []
     }
-
-    var title: String
 
     /// Opens the meeting in Hex.
     static let url = URL(string: "hex-dictation://meeting")!

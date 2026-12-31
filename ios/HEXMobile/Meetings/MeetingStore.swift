@@ -16,6 +16,9 @@ nonisolated struct Meeting: Identifiable, Equatable, Sendable {
     /// Ended before its transcript was done, with audio to make one from.
     var canRecover: Bool { hasAudio && lines.isEmpty && (manifest.status == .interrupted || manifest.status == .failed) }
 
+    /// A line to know it by: the first note, or how it began.
+    var preview: String? { MeetingMarks.preview(of: notes) ?? lines.first?.text }
+
     var markdown: String { MeetingMarkdown.render(manifest, lines: lines, notes: notes) }
 
     /// Whether every word of `query` is in the title, notes, speakers or transcript.

@@ -22,10 +22,16 @@ recording and it goes on by itself afterwards, unless you had paused it; a new r
 microphone. The clock counts recorded samples, so pauses are left out of it.
 
 The WAV header is brought up to date every two seconds and at each pause. After a crash the next
-launch fits the header to the bytes on disk and shows the meeting as **Interrupted — tap to
-transcribe**. The Live Activity (`HexMeetingActivityAttributes`) is separate from dictation's: a
-clock, Pause and Stop. Going on after a pause needs Hex in front, because iOS doesn't let an app
-start the microphone from the background.
+launch fits the header to the bytes on disk and shows the meeting as **Recording interrupted**,
+with **Transcribe** beside it. The Live Activity (`HexMeetingActivityAttributes`) is separate from
+dictation's: a clock, the last minute's loudness (brought up to date every 15 seconds), Pause and
+Stop. Going on after a pause needs Hex in front, because iOS doesn't let an app start the
+microphone from the background.
+
+`MeetingScope` keeps the loudness of every 50 ms, in the recording's own time, and
+`MeetingWave.metal` draws it wherever a meeting has a waveform. **Mark** puts the clock on a line of
+its own in the notes, as plain `[8:52]` text that survives a copy (`MeetingMarks`). At rest the
+notes show it as a chip; once there is a recording to go back to, pressing it plays from there.
 
 ## Transcript
 
@@ -45,7 +51,15 @@ A 21.6 MB download on request, never in the app: pyannote's Community-1 pipeline
 (`MeetingDiarizerModel`, to `Application Support/models/`), with no fixed number of speakers.
 It runs on the CPU and Neural Engine, not the GPU, which iOS takes from an app in the background.
 Without it a transcript is one unlabelled speaker, and **Label speakers** stays on offer while
-the audio is there. Tapping a name renames that person on every line.
+the audio is there. Tapping a name renames that person on every line. The strip over the
+transcript is who spoke when, and the shares are of the talking, not of the recording
+(`MeetingTalk`).
+
+## Listening back
+
+`MeetingPlayer` plays the kept recording from the bar under the transcript, a line's time, a mark or
+the strip. It opens nothing and leaves the audio session alone until Play is pressed, never plays
+while a meeting has the microphone, and pauses for a call or unplugged headphones.
 
 ## Files and sync
 
@@ -63,12 +77,13 @@ the iPhone leaves its copy. Hex has no server in this.
 ## Simulator scenes
 
 `--snap-state meetings-<name>`: `home`, `home-recording`, `home-working`, `list`, `empty`,
-`recording`, `recording-notes`, `paused`, `transcribing`, `labeling`, `detail`, `unlabeled`,
-`interrupted`, `rename`, `settings`, `settings-download`, `settings-folder`, and `island` (records,
-so the Live Activity is up once Hex leaves the screen). `-wide` at the end turns the iPhone on its
-side. `meetings-demo` plays a meeting from Record to its synced transcript. The people, the
-microphone, the transcript and the voices in them are scripted (`MeetingsFixture`); recording,
-alignment, renaming and saving are the app's own code.
+`recording`, `recording-notes`, `recording-paused`, `transcribing`, `labeling`, `detail`,
+`detail-notes`, `detail-find`, `unlabeled`, `interrupted`, `rename`, `settings`,
+`settings-download`, `settings-folder`, and `island` (records, so the Live Activity is up once Hex
+leaves the screen). `-wide` at the end turns the iPhone on its side. `meetings-demo` plays a
+meeting from Record to its synced transcript (`MeetingsDirector`). The people, the microphone, the
+transcript and the voices in them are scripted (`MeetingsFixtureScript`); recording, alignment,
+renaming and saving are the app's own code.
 
 `MeetingTests/testRealMeeting` runs the real downloads, speech model and speaker labels over a
 recording:

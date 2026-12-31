@@ -50,7 +50,8 @@ final class MeetingRecorder {
     @ObservationIgnored var onStateChange: (() -> Void)?
     @ObservationIgnored private let microphone: any MeetingMicrophone
     @ObservationIgnored private var writer: MeetingWAVWriter?
-    @ObservationIgnored private let level = MeetingLevel()
+    /// What was heard and when, for the waveform.
+    @ObservationIgnored let scope = MeetingScope()
     @ObservationIgnored private var clock: Task<Void, Never>?
 
     init(microphone: any MeetingMicrophone) {
@@ -58,8 +59,6 @@ final class MeetingRecorder {
         microphone.onEvent = { [weak self] in self?.handle($0) }
     }
 
-    /// The loudness now, in dB, for the waveform.
-    var loudnessDB: Float { state == .recording ? level.value : -120 }
     var isActive: Bool { state != .idle }
     var elapsed: TimeInterval { Double(writer?.samples ?? 0) / Double(MeetingWAV.sampleRate) }
 
@@ -69,6 +68,7 @@ final class MeetingRecorder {
         guard !isActive else { return }
         let writer = try MeetingWAVWriter(url: url)
         self.writer = writer
+        scope.reset()
         do {
             try open()
         } catch {
@@ -104,7 +104,6 @@ final class MeetingRecorder {
         let samples = writer.close()
         self.writer = nil
         microphone.release()
-        level.value = -120
         enter(.idle)
         return samples
     }
@@ -114,17 +113,16 @@ final class MeetingRecorder {
         microphone.stop()
         // On disk before iOS may suspend Hex.
         writer?.flush()
-        level.value = -120
         tick()
         enter(.paused(reason))
     }
 
     private func open() throws {
         guard let writer else { return }
-        let level = level
+        let scope = scope
         try microphone.start { samples in
             writer.append(samples)
-            level.add(samples)
+            scope.add(samples)
         }
     }
 
@@ -173,24 +171,9 @@ final class MeetingRecorder {
     func show(fixture state: State, seconds: Int) {
         self.state = state
         self.seconds = seconds
+        scope.show(fixture: { Float(MeetingsFixtureScript.loudness($0 + 159)) }, seconds: Double(seconds))
     }
     #endif
-}
-
-/// The latest loudness, written on the audio thread and read by the waveform.
-nonisolated final class MeetingLevel: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Float = -120
-
-    var value: Float {
-        get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
-    }
-
-    func add(_ samples: UnsafeBufferPointer<Int16>) {
-        let rms = MeetingWAV.rms(Array(samples)[...])
-        value = rms > 0 ? max(-120, 20 * log10(rms)) : -120
-    }
 }
 
 /// The iPhone's microphone for a meeting, on dictation's own audio session rules

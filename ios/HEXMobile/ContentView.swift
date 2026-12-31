@@ -535,7 +535,10 @@ struct ContentView: View {
                 SetupStatusRow(stepsLeft: setupStepsLeft) {
                     showSetup = true
                 }
-                .hexTrayReveal(showSetupStatus, reduceMotion: reduceMotion, offsetY: 2)
+                .hexTrayReveal(showSetupStatus && meetings.activeID == nil, reduceMotion: reduceMotion, offsetY: 2)
+
+                MeetingHomeStatus(recorder: meetings.recorder)
+                    .hexTrayReveal(showSetupStatus && meetings.activeID != nil, reduceMotion: reduceMotion, offsetY: 2)
 
                 HStack(spacing: 6) {
                     HexStatusDot(color: HexTheme.danger, size: 6.5)

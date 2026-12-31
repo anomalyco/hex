@@ -1,6 +1,6 @@
+#if DEBUG
 import SwiftUI
 
-#if DEBUG
 /// Simulator scenes for Meetings (`--snap-state meetings-<name>`), and `meetings-demo`, which
 /// plays a meeting from Record to its synced transcript. Nothing in them is real: the people are
 /// made up, the microphone is a script, and so are the speech model and the speaker labels.
@@ -84,19 +84,20 @@ enum MeetingsFixture {
             // Recording for real, so its Live Activity is up once Hex leaves the screen.
             controller.show(fixture: past)
             Task {
-                ScriptedMicrophone.shared.speed = 700
-                await controller.start()
+                ScriptedMicrophone.shared.speed = 125
+                if let id = await controller.start() { controller.setTitle("Product sync", id) }
                 try? await Task.sleep(for: .seconds(2))
                 ScriptedMicrophone.shared.speed = 1
                 controller.recorder.pause()
                 controller.resume()
             }
-        case "recording", "home-recording", "paused", "recording-notes":
+        case "recording", "home-recording", "recording-paused", "recording-notes":
             current.manifest.status = .recording
             current.lines = []
-            if scene != "recording-notes" { current.notes = "" }
+            current.notes = scene == "recording-notes"
+                ? "Ship Thursday if the export fix lands today\n[4:10] Search is first after Thursday" : ""
             controller.show(fixture: [current] + past, active: id)
-            controller.recorder.show(fixture: scene == "paused" ? .paused(.user) : .recording, seconds: 24 * 60 + 18)
+            controller.recorder.show(fixture: scene == "recording-paused" ? .paused(.user) : .recording, seconds: 4 * 60 + 12)
         case "transcribing", "labeling", "home-working":
             current.manifest.status = .transcribing
             current.lines = []
@@ -109,9 +110,11 @@ enum MeetingsFixture {
             controller.show(fixture: [current] + past)
         case "unlabeled":
             current.manifest.speakers = []
-            current.lines = MeetingAlignment.align(words, turns: []).lines
+            current.lines = MeetingAlignment.align(MeetingsFixtureScript.words, turns: []).lines
             controller.show(fixture: [current] + past)
         case "rename":
+            // Nobody has a name yet but the first.
+            current.manifest.speakers[1] = .voice(2)
             controller.show(fixture: [current] + past)
             Task {
                 try? await Task.sleep(for: .seconds(1.2))
@@ -125,53 +128,36 @@ enum MeetingsFixture {
         }
     }
 
+    /// The recording being read in a scene that has none on disk. The demo reads its own.
+    static var wave: [Float]? {
+        guard let scene, scene != "demo" else { return nil }
+        return (0 ..< MeetingReadingWave.columns).map { column in
+            Float(0.16 + 0.84 * MeetingsFixtureScript.loudness(Double(column) * 0.31 + 40))
+        }
+    }
+
     // MARK: Made-up meetings
-
-    private static let script: [(voice: String, at: Double, text: String)] = [
-        ("b", 2.1, "Okay, I think that's everyone. Two things today: the onboarding copy, and whether we ship on Thursday."),
-        ("a", 10.4, "I rewrote the first screen last night. It's down to one sentence and a button."),
-        ("b", 17.2, "Good. Does it still say what happens to your data?"),
-        ("a", 21.6, "It does, on the second screen. Right where people start to wonder about it."),
-        ("c", 28.3, "That tested well. Four out of five people read it this time, and nobody asked where the recordings go."),
-        ("b", 37.9, "Then let's keep it. What's left before Thursday?"),
-        ("c", 42.5, "Just the export bug. Long titles get cut off in the shared file. I have a fix, and it needs a second pair of eyes."),
-        ("a", 53.0, "Send it over, I'll look after lunch."),
-        ("b", 57.4, "Great. If that lands today we ship on Thursday. If it doesn't, we say so tomorrow morning and move to Monday."),
-        ("c", 68.8, "Works for me."),
-    ]
-
-    static let words: [MeetingWord] = script.flatMap { line in
-        MeetingWordTiming.spread(line.text, over: Int64(line.at * 1000) ... Int64((line.at + Double(line.text.count) * 0.062) * 1000))
-    }
-
-    private static let turns: [MeetingVoiceTurn] = script.map { line in
-        MeetingVoiceTurn(
-            voice: line.voice,
-            startMS: Int64(line.at * 1000) - 80,
-            endMS: Int64((line.at + Double(line.text.count) * 0.062) * 1000) + 120
-        )
-    }
 
     private static let engines = MeetingsController.Engines(
         transcribe: { _, _, progress in
-            for step in 1 ... 32 {
+            for step in 1 ... 34 {
                 try await Task.sleep(for: .milliseconds(50))
-                progress(Double(step) / 32)
+                progress(Double(step) / 34)
             }
-            return (MeetingTranscriber.Output(words: words, warnings: []), "en-US")
+            return (MeetingTranscriber.Output(words: MeetingsFixtureScript.words, warnings: []), "en-US")
         },
         label: { _, progress in
-            for step in 1 ... 28 {
+            for step in 1 ... 26 {
                 try await Task.sleep(for: .milliseconds(50))
-                progress(Double(step) / 28)
+                progress(Double(step) / 26)
             }
-            return await turns
+            return await MeetingsFixtureScript.turns
         }
     )
 
     private static func meeting(
         _ title: String, daysAgo: Int, hour: Int, minute: Int, minutes: Double, names: [String],
-        lines: [MeetingLine] = [MeetingLine(startMS: 0, endMS: 1000, text: "Thanks for making the time.", speaker: "s1")]
+        said: String = "", lines: [MeetingLine]? = nil
     ) -> Meeting {
         let calendar = Calendar.current
         let day = calendar.date(byAdding: .day, value: -daysAgo, to: calendar.startOfDay(for: Date()))!
@@ -184,185 +170,39 @@ enum MeetingsFixture {
         manifest.finish(samples: Int(minutes * 60) * MeetingWAV.sampleRate, at: date)
         manifest.speakers = names.enumerated().map { index, name in MeetingSpeaker.voice(index + 1).renamed(name) }
         return Meeting(
-            manifest: manifest, lines: lines, audioBytes: Int64(minutes * 60 * 32_000),
+            manifest: manifest, lines: lines ?? [MeetingLine(startMS: 1_200, endMS: 6_000, text: said, speaker: "s1")],
+            audioBytes: Int64(minutes * 60 * 32_000),
             synced: MeetingSyncRecord(at: date, digest: "")
         )
     }
 
     static let sync: Meeting = {
-        let aligned = MeetingAlignment.align(words, turns: turns)
-        var meeting = Self.meeting("Product sync", daysAgo: 0, hour: 9, minute: 30, minutes: 24.3, names: ["You", "", ""], lines: aligned.lines)
-        meeting.notes = "Ship Thursday if the export fix lands today\nMaya reviews after lunch"
+        let aligned = MeetingAlignment.align(MeetingsFixtureScript.words, turns: MeetingsFixtureScript.turns)
+        var meeting = Self.meeting(
+            "Product sync", daysAgo: 0, hour: 9, minute: 12, minutes: MeetingsFixtureScript.seconds / 60,
+            names: ["Maya", "You", ""], lines: aligned.lines
+        )
+        meeting.notes = "Ship Thursday if the export fix lands today\n[1:08] New button labels, check German\n[4:12] Search is first after Thursday"
         return meeting
     }()
 
-    private static let coffee = meeting("Coffee with Maya", daysAgo: 1, hour: 15, minute: 45, minutes: 38, names: ["You", "Maya"])
-    private static let review = meeting("Design review", daysAgo: 1, hour: 11, minute: 0, minutes: 52, names: ["Maya", "You", "Theo", "Ines"])
-    private static let standup = meeting("Planning the workshop", daysAgo: 4, hour: 10, minute: 15, minutes: 67, names: ["You", "Ines", "Theo"])
+    private static let coffee = meeting(
+        "Coffee with Maya", daysAgo: 1, hour: 15, minute: 45, minutes: 38, names: ["You", "Maya"],
+        said: "So how was the first month? You look like you've slept, which is more than I managed."
+    )
+    private static let review = meeting(
+        "Design review", daysAgo: 1, hour: 11, minute: 0, minutes: 52, names: ["Maya", "You", "Theo", "Ines"],
+        said: "Let's start with the settings screens, because that's where most of the comments are."
+    )
+    private static let standup = meeting(
+        "Planning the workshop", daysAgo: 4, hour: 10, minute: 15, minutes: 67, names: ["You", "Ines", "Theo"],
+        said: "We have the room from ten to four, and I'd like everyone to leave with something they made."
+    )
     private static let interrupted: Meeting = {
-        var meeting = Self.meeting("Studio visit", daysAgo: 5, hour: 16, minute: 20, minutes: 19, names: [], lines: [])
+        var meeting = Self.meeting("Studio visit", daysAgo: 4, hour: 9, minute: 5, minutes: 14, names: [], lines: [])
         meeting.manifest.status = .interrupted
         meeting.synced = nil
         return meeting
     }()
 }
-
-/// A microphone with nobody in front of it: a voice-like hum, at real time or faster.
-@MainActor
-final class ScriptedMicrophone: MeetingMicrophone {
-    static let shared = ScriptedMicrophone()
-    var onEvent: ((AudioSystemEvent) -> Void)?
-    /// How many seconds of meeting pass in one.
-    var speed = 1.0
-    private var task: Task<Void, Never>?
-
-    func requestPermission() async -> Bool { true }
-
-    func start(_ sink: @escaping @Sendable (UnsafeBufferPointer<Int16>) -> Void) throws {
-        stop()
-        task = Task { [weak self] in
-            var last = ContinuousClock.now
-            var owed = 0.0
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(33))
-                guard let self else { return }
-                let now = ContinuousClock.now
-                owed += Double((now - last).components.attoseconds) / 1e18 * self.speed * Double(MeetingWAV.sampleRate)
-                last = now
-                let samples = [Int16](repeating: 900, count: Int(owed))
-                owed -= Double(samples.count)
-                samples.withUnsafeBufferPointer(sink)
-            }
-        }
-    }
-
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
-    func release() { stop() }
-}
-
-/// Plays `meetings-demo`: presses what a person would, where they would, and shows the touch.
-@MainActor
-@Observable
-final class MeetingsDirector {
-    static let shared = MeetingsDirector()
-    /// The speaker whose rename sheet is open, by the script's hand.
-    var renaming: String?
-    var typed = ""
-    private(set) var touch: CGPoint?
-    @ObservationIgnored fileprivate var targets: [String: NSHashTable<UIView>] = [:]
-    @ObservationIgnored private var started = false
-
-    func play(_ controller: MeetingsController) async {
-        MeetingsFixture.turnIfWide()
-        guard MeetingsFixture.scene == "demo", !started else { return }
-        started = true
-        await rest(1.6)
-        await tap("record")
-        guard let id = await controller.start() else { return }
-        controller.go(to: [.list, .meeting(id)])
-        await rest(2.2)
-        // Twenty-odd minutes pass.
-        ScriptedMicrophone.shared.speed = 1_430
-        await rest(1)
-        ScriptedMicrophone.shared.speed = 1
-        controller.setTitle("Product sync", id)
-        await rest(0.8)
-        await tap("notes")
-        for index in "Ship Thursday if the export fix lands".indices {
-            controller.setNotes(String("Ship Thursday if the export fix lands"[...index]), id)
-            await rest(0.035)
-        }
-        await rest(0.9)
-        await tap("stop")
-        controller.stop()
-        while controller.stage(id) != nil { await rest(0.1) }
-        await rest(1.8)
-        for (speaker, name) in [("s1", "Maya"), ("s2", "You")] {
-            await tap("speaker-\(speaker)")
-            typed = ""
-            renaming = speaker
-            await rest(0.7)
-            for index in name.indices {
-                typed = String(name[...index])
-                await rest(0.11)
-            }
-            await rest(0.5)
-            renaming = nil
-            await rest(1.1)
-        }
-        await rest(0.6)
-        controller.go(to: [.list])
-        await rest(1.3)
-        controller.go(to: [.list, .settings])
-    }
-
-    private func tap(_ target: String) async {
-        // The topmost one on screen: a speaker's name is on every line they said.
-        let frames = targets[target]?.allObjects.filter { $0.window != nil }.map { $0.convert($0.bounds, to: nil) } ?? []
-        if let frame = frames.filter({ $0.minY > 60 }).min(by: { $0.minY < $1.minY }) {
-            withAnimation(.easeOut(duration: 0.16)) { touch = CGPoint(x: frame.midX, y: frame.midY) }
-            await rest(0.32)
-            withAnimation(.easeIn(duration: 0.2)) { touch = nil }
-        }
-        await rest(0.08)
-    }
-
-    private func rest(_ seconds: Double) async {
-        try? await Task.sleep(for: .seconds(seconds))
-    }
-}
-
-/// Marks a control's place for the demo's fingertip.
-private struct MeetingDemoProbe: UIViewRepresentable {
-    let name: String
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        let director = MeetingsDirector.shared
-        let views = director.targets[name] ?? .weakObjects()
-        views.add(view)
-        director.targets[name] = views
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {}
-}
-
-/// The demo's fingertip, over everything.
-struct MeetingsDemoTouch: View {
-    var body: some View {
-        GeometryReader { geo in
-            if let touch = MeetingsDirector.shared.touch {
-                Circle()
-                    .fill(Color(white: 0.55).opacity(0.5))
-                    .stroke(Color.white.opacity(0.7), lineWidth: 1.5)
-                    .frame(width: 46, height: 46)
-                    .position(x: touch.x - geo.frame(in: .global).minX, y: touch.y - geo.frame(in: .global).minY)
-                    .transition(.opacity)
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
-}
 #endif
-
-extension View {
-    /// Where `meetings-demo` touches; nothing outside debug builds.
-    @ViewBuilder
-    func meetingDemoTarget(_ name: String) -> some View {
-        #if DEBUG
-        if MeetingsFixture.scene == "demo" {
-            background { MeetingDemoProbe(name: name).allowsHitTesting(false) }
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-}

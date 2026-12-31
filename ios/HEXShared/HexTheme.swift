@@ -22,6 +22,11 @@ enum HexTheme {
     static let warmMic = Color(red: 0xFF / 255.0, green: 0x95 / 255.0, blue: 0x00 / 255.0)
     static let success = Color(red: 0x34 / 255.0, green: 0xC7 / 255.0, blue: 0x59 / 255.0)
 
+    /// A meeting being recorded, in Hex and in its Live Activity.
+    static let meetingLive = Color(.displayP3, red: 0.930, green: 0.318, blue: 0.290)
+    /// One paused, interrupted or not done yet.
+    static let meetingHold = Color(.displayP3, red: 0.921, green: 0.730, blue: 0.416)
+
     static let warmPearl = Color(red: 0.96, green: 0.94, blue: 0.89)
     static let agentBlue = Color(red: 0.78, green: 0.86, blue: 0.97)
 

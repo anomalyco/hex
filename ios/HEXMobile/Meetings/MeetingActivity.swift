@@ -9,14 +9,14 @@ final class MeetingActivity {
     /// Changes go out one after another, so an old one never lands last.
     private var last: Task<Void, Never>?
 
-    func show(_ state: HexMeetingActivityAttributes.ContentState, title: String) {
+    func show(_ state: HexMeetingActivityAttributes.ContentState) {
         if let id {
             send { await Self.update(id, state) }
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         id = try? Activity.request(
-            attributes: HexMeetingActivityAttributes(title: title),
+            attributes: HexMeetingActivityAttributes(),
             content: ActivityContent(state: state, staleDate: nil),
             pushType: nil
         ).id

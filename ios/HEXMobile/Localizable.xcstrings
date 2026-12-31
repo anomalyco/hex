@@ -8357,16 +8357,6 @@
         }
       }
     },
-    "Recordings on this iPhone: %@" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这台 iPhone 上的录音：%@"
-          }
-        }
-      }
-    },
     "Recordings" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8413,16 +8403,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "说话人标记"
-          }
-        }
-      }
-    },
-    "Tells voices apart on this iPhone. %@." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在这台 iPhone 上区分不同的声音。%@。"
           }
         }
       }
@@ -8547,16 +8527,6 @@
         }
       }
     },
-    "Lets you label speakers or transcribe again. Off, it's deleted once the transcript is done." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "可用于重新标记说话人或重新转录。关闭后，转录完成即删除。"
-          }
-        }
-      }
-    },
     "Hex can't use that folder. Pick another." : {
       "localizations" : {
         "zh-Hans" : {
@@ -8603,16 +8573,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "尚未转录"
-          }
-        }
-      }
-    },
-    "The recording is safe on this iPhone." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "录音已安全保存在这台 iPhone 上。"
           }
         }
       }
@@ -8757,36 +8717,6 @@
         }
       }
     },
-    "Tell the voices apart, on this iPhone" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在这台 iPhone 上区分不同的声音"
-          }
-        }
-      }
-    },
-    "A %@ download tells the voices apart" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下载 %@ 即可区分不同的声音"
-          }
-        }
-      }
-    },
-    "Label" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标记"
-          }
-        }
-      }
-    },
     "Get" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8847,16 +8777,6 @@
         }
       }
     },
-    "Who is this?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这是谁？"
-          }
-        }
-      }
-    },
     "Title" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8883,26 +8803,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已录制"
-          }
-        }
-      }
-    },
-    "Paused: another app has the microphone" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已暂停：麦克风正被其他 App 使用"
-          }
-        }
-      }
-    },
-    "On-device · safe to lock your phone" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设备端处理 · 可放心锁屏"
           }
         }
       }
@@ -8967,16 +8867,6 @@
         }
       }
     },
-    "You can leave this screen. If iOS pauses Hex in the background, it goes on when you're back." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "你可以离开此屏幕。如果 iOS 在后台暂停了 Hex，回来后会继续。"
-          }
-        }
-      }
-    },
     "Recording stopped: Hex couldn't write to this iPhone's storage." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9037,42 +8927,12 @@
         }
       }
     },
-    "No meetings match “%@”." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有与“%@”匹配的会议。"
-          }
-        }
-      }
-    },
     "Copy transcript" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "拷贝转录"
-          }
-        }
-      }
-    },
-    "Write down who said what" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "记下谁说了什么"
-          }
-        }
-      }
-    },
-    "Put your iPhone on the table and record. The transcript is made on this iPhone." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "把 iPhone 放在桌上开始录制。转录在这台 iPhone 上完成。"
           }
         }
       }
@@ -9117,22 +8977,342 @@
         }
       }
     },
-    "Not transcribed — tap to try again" : {
+    "Find in transcript" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未转录 — 轻点以重试"
+            "value" : "在转录中查找"
           }
         }
       }
     },
-    "Interrupted — tap to transcribe" : {
+    "Previous match" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已中断 — 轻点以转录"
+            "value" : "上一个匹配项"
+          }
+        }
+      }
+    },
+    "Next match" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个匹配项"
+          }
+        }
+      }
+    },
+    "1 turn" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发言 1 次"
+          }
+        }
+      }
+    },
+    "%lld turns" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发言 %lld 次"
+          }
+        }
+      }
+    },
+    "Name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "姓名"
+          }
+        }
+      }
+    },
+    "Recording interrupted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录音已中断"
+          }
+        }
+      }
+    },
+    "Stop the meeting you're recording to listen to this one." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先停止正在录制的会议，再收听这段录音。"
+          }
+        }
+      }
+    },
+    "Safe to leave this screen. If iOS pauses Hex, it picks up where it left off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可以放心离开此屏幕。如果 iOS 暂停了 Hex，它会从中断处继续。"
+          }
+        }
+      }
+    },
+    "No results for “%@”" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有“%@”的搜索结果"
+          }
+        }
+      }
+    },
+    "Search looks through titles, notes, names and every word that was said." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索会查找标题、笔记、姓名和说过的每一句话。"
+          }
+        }
+      }
+    },
+    "No meetings yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有会议"
+          }
+        }
+      }
+    },
+    "Set your iPhone on the table and record. Everything is transcribed right here on your phone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "把 iPhone 放在桌上开始录制。所有内容都在这部手机上完成转录。"
+          }
+        }
+      }
+    },
+    "Speaker labels and sync" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说话人标记与同步"
+          }
+        }
+      }
+    },
+    "Search meetings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索会议"
+          }
+        }
+      }
+    },
+    "Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
+          }
+        }
+      }
+    },
+    "Play from %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 %@ 开始播放"
+          }
+        }
+      }
+    },
+    "Record" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录制"
+          }
+        }
+      }
+    },
+    "Play" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "播放"
+          }
+        }
+      }
+    },
+    "Position" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "播放位置"
+          }
+        }
+      }
+    },
+    "In a meeting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会议中"
+          }
+        }
+      }
+    },
+    "The audio is safe on this iPhone." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音频已安全保存在这台 iPhone 上。"
+          }
+        }
+      }
+    },
+    "See who said what" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看谁说了什么"
+          }
+        }
+      }
+    },
+    "Tells the voices apart, on this iPhone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在这台 iPhone 上区分不同的声音"
+          }
+        }
+      }
+    },
+    "Speaker labels · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说话人标记 · %@"
+          }
+        }
+      }
+    },
+    "Hex couldn't play this recording." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hex 无法播放此录音。"
+          }
+        }
+      }
+    },
+    "Another app has the microphone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麦克风正被其他 App 使用"
+          }
+        }
+      }
+    },
+    "On-device · Safe to lock your phone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备端处理 · 可放心锁屏"
+          }
+        }
+      }
+    },
+    "Mark" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标记"
+          }
+        }
+      }
+    },
+    "Adds the time to your notes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将当前时间添加到笔记"
+          }
+        }
+      }
+    },
+    "Tells voices apart, up to 12 in one meeting. It runs on this iPhone, like the transcript." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "区分不同的声音，每场会议最多 12 位。与转录一样，在这台 iPhone 上运行。"
+          }
+        }
+      }
+    },
+    "Lets you listen back, label speakers or transcribe again. Off, a recording is deleted once its transcript is done." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用于回听、重新标记说话人或重新转录。关闭后，转录完成即删除录音。"
+          }
+        }
+      }
+    },
+    "%@ · On-device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 设备端处理"
+          }
+        }
+      }
+    },
+    "%@ on this iPhone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 iPhone 上有 %@"
           }
         }
       }

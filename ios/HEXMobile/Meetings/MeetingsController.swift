@@ -49,6 +49,8 @@ final class MeetingsController {
     @ObservationIgnored private var working: (id: String, task: Task<Void, Never>)?
     @ObservationIgnored private var saves: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var syncing: Task<Void, Never>?
+    /// Brings the Live Activity the latest minute.
+    @ObservationIgnored private var listening: Task<Void, Never>?
 
     init(
         dictation: DictationController?,
@@ -176,6 +178,12 @@ final class MeetingsController {
         }
     }
 
+    /// Keeps this moment: its time on a line of its own in the notes.
+    func mark(_ id: String) {
+        guard id == activeID, let meeting = meeting(id) else { return }
+        setNotes(MeetingMarks.adding(recorder.seconds, to: meeting.notes), id)
+    }
+
     /// Ends the recording and transcribes it.
     func stop(problem: String? = nil) {
         guard let id = activeID else { return }
@@ -193,12 +201,47 @@ final class MeetingsController {
     }
 
     private func showActivity() {
+        listening?.cancel()
         guard let active, recorder.isActive else { return }
         let elapsed = recorder.elapsed
-        activity.show(
-            .init(runningSince: recorder.state == .recording ? now().addingTimeInterval(-elapsed) : nil, elapsed: elapsed),
-            title: active.manifest.title
-        )
+        activity.show(.init(
+            runningSince: recorder.state == .recording ? now().addingTimeInterval(-elapsed) : nil,
+            elapsed: elapsed,
+            title: active.manifest.title,
+            levels: recorder.scope.levels(endingAt: elapsed, step: 1, count: 60).map { UInt8($0 * 255) }
+        ))
+        guard recorder.state == .recording else { return }
+        // Its waveform moves on by itself, as often as a glance needs.
+        listening = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled { self?.showActivity() }
+        }
+    }
+
+    // MARK: - Listening back
+
+    /// Whether a recording may play now. Not over one being made, nor over a dictation.
+    func canListen(_ id: String) -> Bool {
+        problems[id] = nil
+        if activeID != nil {
+            problems[id] = String(localized: "Stop the meeting you're recording to listen to this one.")
+        } else if !(dictation?.yieldsMicrophoneToMeeting() ?? true) {
+            problems[id] = String(localized: "Finish your dictation first.")
+        }
+        return problems[id] == nil
+    }
+
+    func report(_ problem: String, _ id: String) { problems[id] = problem }
+
+    /// A recording's shape from end to end, for the wave that shows it being read.
+    func wave(_ id: String) async -> [Float] {
+        #if DEBUG
+        if let made = MeetingsFixture.wave { return made }
+        #endif
+        let audio = folder.audio(id)
+        return await Task.detached(priority: .userInitiated) {
+            MeetingScope.overview((try? MeetingWAV.envelope(audio)) ?? [], count: MeetingReadingWave.columns)
+        }.value
     }
 
     // MARK: - Transcript and speakers
@@ -375,6 +418,7 @@ final class MeetingsController {
             meeting.manifest.title = typed.isEmpty ? MeetingManifest.defaultTitle(at: meeting.manifest.createdAt) : typed
             meeting.manifest.titleSource = typed.isEmpty ? .default : .user
         }
+        if id == activeID { showActivity() }
     }
 
     func setNotes(_ notes: String, _ id: String) {
