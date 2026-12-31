@@ -55,10 +55,14 @@ test "ctl protocol parses json/get/set/models/stats/diff/undo/retranscribe & esc
     assert parse_ctl_command("state --json") is .StateJson
     assert parse_ctl_command("permissions") is .Permissions
     assert parse_ctl_command("bogus") is .Invalid { message } && message.contains("permissions")
-    assert ctl_hotkey_tap_tag(0, false) == "none"
-    assert ctl_hotkey_tap_tag(1, false) == "listen_only"
-    assert ctl_hotkey_tap_tag(1, true) == "active"
+    assert ctl_hotkey_tap_tag(0, false, false) == "none"
+    assert ctl_hotkey_tap_tag(0, true, true) == "none"
+    assert ctl_hotkey_tap_tag(1, false, true) == "listen_only"
+    assert ctl_hotkey_tap_tag(1, false, false) == "listen_only_no_keys"
+    assert ctl_hotkey_tap_tag(1, true, true) == "active"
+    assert ctl_hotkey_tap_tag(1, true, false) == "active_no_keys"
     assert ctl_render_permissions_line(.Authorized, true, false, true, "listen_only", false) == "mic=authorized ax=true listen=false screen=true hotkey_tap=listen_only secure_input=false\n"
+    assert ctl_render_permissions_line(.Authorized, true, false, true, "active_no_keys", false) == "mic=authorized ax=true listen=false screen=true hotkey_tap=active_no_keys secure_input=false\n"
     assert parse_ctl_command("settings --json") is .SettingsJson
     assert parse_ctl_command("get sfx_preset") is .GetSetting { key: "sfx_preset" }
     assert parse_ctl_command("set sfx_preset thock") is .SetSetting { key: "sfx_preset", val: "thock" }

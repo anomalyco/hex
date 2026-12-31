@@ -229,6 +229,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     hs.layer_conn = move init_wl_conn
     if init_layer_shell { hs.caption_above = !hs.layer_top }
 
+    let hk_init_listen = std.os.macos() && host_hotkey_listen_access()
     let hk = host_hotkey_start()
     if hk == 0 {
         let hk_hint = if std.os.macos() {
@@ -369,6 +370,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
     let loop_st = LiveLoopState.new(mut app.panel)
     let last_t_ns = host_now_ns()
     let last_hk_active = false
+    app.settings.hk_open_listen = hk != 0 && hk_init_listen
     let _ = refresh_perms(mut app.settings, 1)
     let first_launch = is_first_launch(mut db)
     let launch_policy = LaunchWindowPolicy { open_settings, first_launch, no_model, has_model: app.models.active_handle != 0, perms: app.settings.perms }
@@ -391,6 +393,13 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         hk = hts.handle
         app.hotkey_handle = hk
         last_hk_active = hts.swallow_active
+        if std.os.macos() {
+            let (warn_hk, next_warned) = step_hotkey_missing_keys_warn(hk, app.settings.hk_missing_keys, app.settings.hk_missing_keys_warned, app.history.onboarding.active || !(app.annot.phase is .Idle))
+            app.settings.hk_missing_keys_warned = next_warned
+            if warn_hk {
+                host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: "Key shortcuts need Input Monitoring in System Settings." })
+            }
+        }
         if app.hud.preview_sync_pending && !is_act {
             app.hud.preview_sync_pending = false
             sync_live_preview_mode(mut app)

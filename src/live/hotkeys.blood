@@ -34,6 +34,85 @@ priv struct HotkeyTapState {
     swallow_active: bool
 }
 
+/// True when a running tap lacking keyDown/keyUp should be recreated once because
+/// Input Monitoring flipped from denied (when the tap opened) to granted.
+@budget(max_heap_allocs: 0)
+priv fn should_reopen_hotkey_for_keys(missing_keys: bool, listen_now: bool, open_listen: bool) -> bool {
+    missing_keys && listen_now && !open_listen
+}
+
+/// Advances the one-time warning latch for a tap missing keyDown/keyUp.
+/// Returns `(show_now, next_warned)`. Suppresses while `handle == 0` or `suppressed`
+/// (e.g. onboarding or active annotation), and clears once key events recover.
+@budget(max_heap_allocs: 0)
+priv fn step_hotkey_missing_keys_warn(
+    handle: u64,
+    missing_keys: bool,
+    warned: bool,
+    suppressed: bool,
+) -> (bool, bool) {
+    if handle == 0 || !missing_keys { return (false, false) }
+    if warned || suppressed { return (false, warned) }
+    (true, true)
+}
+
+priv fn hk_reset_after_open(mut ls: LiveSettings, listen_now: bool) {
+    ls.held_keys.clear()
+    ls.aux.reset_transient()
+    ls.aux.synced_mask = 0xFFu8
+    ls.hk_wake.valid = false
+    ls.hk_swallow.valid = false
+    ls.perms_checked_ns = 0
+    ls.hk_open_listen = listen_now
+}
+
+/// Probes the macOS tap's effective event mask on `ensure_hotkey_running`'s throttled
+/// cadence and logs once when entering the stripped-keys state.
+priv fn hk_sync_key_events(handle: u64, mut ls: LiveSettings, listen_now: bool)
+    needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio }
+{
+    if !std.os.macos() || handle == 0 {
+        if ls.hk_missing_keys {
+            ls.hk_missing_keys = false
+            ls.perms_checked_ns = 0
+        }
+        return
+    }
+    let missing = !host_hotkey_has_key_events(handle)
+    if missing != ls.hk_missing_keys {
+        ls.hk_missing_keys = missing
+        ls.perms_checked_ns = 0
+        if missing {
+            let ax = host_paste_ax_trusted()
+            std.sys.Stdio.eprintln("[blood-hex] hotkey_tap: missing keyDown/keyUp in effective mask (ax=${ax} listen=${listen_now}); grant Input Monitoring for key shortcuts")
+        }
+    }
+}
+
+priv fn hk_maybe_reopen_for_keys(
+    state: HotkeyTapState,
+    was_active: bool,
+    mut ls: LiveSettings,
+    listen_now: bool,
+) -> HotkeyTapState needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio } {
+    if !std.os.macos() { return state }
+    hk_sync_key_events(state.handle, mut ls, listen_now)
+    if !should_reopen_hotkey_for_keys(ls.hk_missing_keys, listen_now, ls.hk_open_listen) {
+        return state
+    }
+    let next = host_hotkey_start()
+    if next != 0 && (!was_active || host_hotkey_is_active(next)) {
+        host_hotkey_stop(state.handle)
+        hk_reset_after_open(mut ls, listen_now)
+        std.sys.Stdio.eprintln("[blood-hex] global hotkey listener reopened after Input Monitoring grant")
+        hk_sync_key_events(next, mut ls, listen_now)
+        return HotkeyTapState { handle: next, swallow_active: false }
+    }
+    if next != 0 { host_hotkey_stop(next) }
+    ls.hk_open_listen = listen_now
+    state
+}
+
 priv fn ensure_hotkey_running(
     state: HotkeyTapState,
     mut ls: LiveSettings,
@@ -41,46 +120,45 @@ priv fn ensure_hotkey_running(
     dictation_active: bool,
 ) -> HotkeyTapState needs { hex_host.HotkeyHost, hex_host.PasteHost, std.sys.Stdio } {
     if dictation_active { return state }
-    if ls.next_hotkey_retry_ns != 0 && now_ns < ls.next_hotkey_retry_ns { return state }
+    let first_check = ls.next_hotkey_retry_ns == 0
+    if !first_check && now_ns < ls.next_hotkey_retry_ns { return state }
     if state.handle == 0 {
         ls.next_hotkey_retry_ns = now_ns + 1_500_000_000
+        hk_sync_key_events(0, mut ls, false)
         if !host_hotkey_trusted() { return HotkeyTapState { handle: 0, swallow_active: false } }
+        let listen_now = if std.os.macos() { host_hotkey_listen_access() } else { true }
         let next = host_hotkey_start()
         if next != 0 {
-            ls.held_keys.clear()
-            ls.aux.reset_transient()
-            ls.aux.synced_mask = 0xFFu8
-            ls.hk_wake.valid = false
-            ls.hk_swallow.valid = false
-            ls.perms_checked_ns = 0
+            hk_reset_after_open(mut ls, listen_now)
             std.sys.Stdio.eprintln("[blood-hex] global hotkey listener started")
+            hk_sync_key_events(next, mut ls, listen_now)
             return HotkeyTapState { handle: next, swallow_active: false }
         }
         return HotkeyTapState { handle: 0, swallow_active: false }
     }
+    let listen_now = if std.os.macos() { host_hotkey_listen_access() } else { true }
+    if !listen_now { ls.hk_open_listen = false }
     if host_hotkey_is_active(state.handle) {
-        ls.next_hotkey_retry_ns = now_ns + 30_000_000_000
-        return state
+        let cur = hk_maybe_reopen_for_keys(state, true, mut ls, listen_now)
+        let fast_recheck = ls.hk_missing_keys || (std.os.macos() && first_check && !listen_now)
+        ls.next_hotkey_retry_ns = now_ns + (if fast_recheck { 1_500_000_000 } else { 30_000_000_000 })
+        return cur
     }
     if (std.os.linux() || host_paste_ax_trusted()) && host_hotkey_trusted() {
         ls.next_hotkey_retry_ns = now_ns + 500_000_000
         let next = host_hotkey_start()
         if next != 0 && host_hotkey_is_active(next) {
             host_hotkey_stop(state.handle)
-            ls.held_keys.clear()
-            ls.aux.reset_transient()
-            ls.aux.synced_mask = 0xFFu8
-            ls.hk_wake.valid = false
-            ls.hk_swallow.valid = false
-            ls.perms_checked_ns = 0
+            hk_reset_after_open(mut ls, listen_now)
             std.sys.Stdio.eprintln("[blood-hex] global hotkey listener upgraded to active tap")
+            hk_sync_key_events(next, mut ls, listen_now)
             return HotkeyTapState { handle: next, swallow_active: false }
         }
         if next != 0 { host_hotkey_stop(next) }
     } else {
         ls.next_hotkey_retry_ns = now_ns + (if std.os.linux() { 5_000_000_000 } else { 500_000_000 })
     }
-    state
+    hk_maybe_reopen_for_keys(state, false, mut ls, listen_now)
 }
 
 priv fn aux_take_state(active: bool, capturing: bool, is_tap_mode: bool, matcher: HotkeyMatcher) -> AuxTakeState {

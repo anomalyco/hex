@@ -540,3 +540,7 @@ pub fn linux_sym_hotkeys_restore(_backup_path: [u8]) -> u64 { 0 }
 pub fn linux_hotkey_listen_access() -> u64 {
     provide { HotkeyHost } { HotkeyHost.trusted() }
 }
+
+@target(os: "linux")
+@export("hex_mac_hotkey_has_key_events")
+pub fn linux_hotkey_has_key_events(handle: u64) -> u64 { if handle != 0 { 1 } else { 0 } }

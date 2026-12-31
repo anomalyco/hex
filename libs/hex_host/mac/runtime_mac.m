@@ -230,6 +230,53 @@ uint64_t hex_mac_redirect_stderr_if_null(const uint8_t *path, uint64_t path_len)
 uint64_t hex_mac_hotkey_listen_access(void) {
     return CGPreflightListenEventAccess() ? 1u : 0u;
 }
+
+// Pure filter over CGGetEventTapList entries (also called by updater_host_tests.m).
+// Returns 0 only when at least one enabled session hotkey tap owned by self_pid is
+// visible and none includes both keyDown and keyUp in its effective event mask.
+// Returns 1 when healthy, or conservatively when no matching tap is visible yet.
+uint64_t hx_tap_list_has_key_events(const CGEventTapInformation *taps, uint32_t count, pid_t self_pid);
+uint64_t hx_tap_list_has_key_events(const CGEventTapInformation *taps, uint32_t count, pid_t self_pid) {
+    if (!taps || count == 0u) return 1u;
+    const CGEventMask want = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+    const CGEventMask ident = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventLeftMouseDown);
+    bool saw_self = false;
+    for (uint32_t i = 0u; i < count; i++) {
+        if (taps[i].tappingProcess != self_pid) continue;
+        if (taps[i].tapPoint != kCGSessionEventTap) continue;
+        if (!taps[i].enabled) continue;
+        if ((taps[i].eventsOfInterest & ident) == 0u) continue;
+        saw_self = true;
+        if ((taps[i].eventsOfInterest & want) == want) return 1u;
+    }
+    return saw_self ? 0u : 1u;
+}
+
+// Strictly non-prompting probe of whether our running hotkey CGEventTap actually
+// receives keyDown and keyUp (macOS 27.3+ can strip them when Input Monitoring is
+// denied even though Accessibility is granted and CGEventTapCreate succeeds).
+uint64_t hex_mac_hotkey_has_key_events(uint64_t handle) {
+    if (handle == 0u) return 0u;
+    uint32_t count = 0u;
+    if (CGGetEventTapList(0u, NULL, &count) != kCGErrorSuccess || count == 0u) return 1u;
+    uint32_t cap = count > 1024u ? 1024u : count;
+    if (cap <= 1016u) cap += 8u;
+    CGEventTapInformation stack_buf[64];
+    CGEventTapInformation *buf = stack_buf;
+    if (cap > 64u) {
+        buf = (CGEventTapInformation *)calloc(cap, sizeof(*buf));
+        if (!buf) return 1u;
+    }
+    uint32_t got = 0u;
+    CGError err = CGGetEventTapList(cap, buf, &got);
+    uint64_t ok = 1u;
+    if (err == kCGErrorSuccess) {
+        if (got > cap) got = cap;
+        ok = hx_tap_list_has_key_events(buf, got, getpid());
+    }
+    if (buf != stack_buf) free(buf);
+    return ok;
+}
 uint64_t hex_mac_realpath(const uint8_t *path, uint64_t path_len, uint8_t *out, uint64_t out_cap) {
     if (!out || !out_cap) return 0;
     char *p = c_path(path, path_len); if (!p) return 0;

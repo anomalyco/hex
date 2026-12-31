@@ -55,6 +55,12 @@ priv struct LiveSettings {
     perms: PermissionsSnap = PermissionsSnap {}
     perms_checked_ns: u64 = 0
     next_hotkey_retry_ns: u64 = 0
+    /// True when the running macOS hotkey tap's effective mask lacks keyDown or keyUp.
+    hk_missing_keys: bool = false
+    /// Raw Input Monitoring preflight observed when the current hotkey tap was opened.
+    hk_open_listen: bool = false
+    /// True after showing the one-time missing-key-events toast for the current outage.
+    hk_missing_keys_warned: bool = false
     /// Smoothed input peak for the Microphone row meter, and the bar count last drawn.
     mic_level: f32 = 0.0
     mic_bars_drawn: u64 = 0

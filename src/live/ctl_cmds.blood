@@ -23,8 +23,16 @@ priv fn ctl_mic_auth_tag(m: MicAuth) -> str {
     }
 }
 
-priv fn ctl_hotkey_tap_tag(handle: u64, active: bool) -> str {
-    if handle == 0 { "none" } else if active { "active" } else { "listen_only" }
+priv fn ctl_hotkey_tap_tag(handle: u64, active: bool, has_keys: bool) -> str {
+    if handle == 0 {
+        "none"
+    } else if active {
+        if has_keys { "active" } else { "active_no_keys" }
+    } else if has_keys {
+        "listen_only"
+    } else {
+        "listen_only_no_keys"
+    }
 }
 
 priv fn ctl_render_permissions_line(mic: MicAuth, ax: bool, listen: bool, screen: bool, tap: str, secure_input: bool) -> str {
@@ -36,7 +44,7 @@ priv fn ctl_format_permissions_line(app: LiveRuntime) -> str
     needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost }
 {
     let hk = app.hotkey_handle
-    let tap = ctl_hotkey_tap_tag(hk, host_hotkey_is_active(hk))
+    let tap = ctl_hotkey_tap_tag(hk, host_hotkey_is_active(hk), host_hotkey_has_key_events(hk))
     ctl_render_permissions_line(
         host_mic_auth(),
         host_paste_ax_trusted(),
