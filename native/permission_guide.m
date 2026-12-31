@@ -232,17 +232,55 @@ static void drawTile(NSRect bounds, NSImage *icon, NSString *name, BOOL dark) {
 
 @end
 
-static CGRect currentSettingsFrame(void) {
+static BOOL settingsOwned(NSDictionary *window) {
+    NSString *owner = window[(id)kCGWindowOwnerName];
+    return [owner isEqualToString:@"System Settings"] ||
+           [owner isEqualToString:@"System Preferences"];
+}
+
+/// Whether a sheet or dialog is open over the System Settings window at
+/// `settingsIndex` of `windows`, which lists windows front to back. Another
+/// process may draw the sheet for System Settings, so with System Settings
+/// frontmost, any other app's window in front of it counts too.
+static BOOL settingsSheetOpen(NSArray *windows, NSUInteger settingsIndex, CGRect settings) {
+    pid_t own = NSProcessInfo.processInfo.processIdentifier;
+    for (NSUInteger index = 0; index < windows.count; index++) {
+        NSDictionary *window = windows[index];
+        if (index == settingsIndex ||
+            [window[(id)kCGWindowLayer] integerValue] != 0 ||
+            [window[(id)kCGWindowAlpha] doubleValue] <= 0 ||
+            [window[(id)kCGWindowOwnerPID] intValue] == own) {
+            continue;
+        }
+        // A sheet can be larger than the window it belongs to, and then
+        // `settingsIndex` is the sheet with its window behind it.
+        if (index > settingsIndex && !settingsOwned(window)) {
+            continue;
+        }
+        CGRect frame;
+        if (CGRectMakeWithDictionaryRepresentation(
+                (__bridge CFDictionaryRef)window[(id)kCGWindowBounds], &frame) &&
+            frame.size.width >= 200 && frame.size.height >= 100 &&
+            CGRectIntersectsRect(frame, settings)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+/// The largest System Settings window on screen, or `CGRectNull`, with
+/// `sheetOpen` set to whether a sheet or dialog is open over it.
+static CGRect currentSettingsFrame(BOOL *sheetOpen) {
     CFArrayRef windowInfo = CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID
     );
     NSArray *windows = CFBridgingRelease(windowInfo);
     CGRect best = CGRectNull;
-    for (NSDictionary *window in windows) {
-        NSString *owner = window[(id)kCGWindowOwnerName];
-        if (![owner isEqualToString:@"System Settings"] &&
-            ![owner isEqualToString:@"System Preferences"]) {
+    NSUInteger bestIndex = 0;
+    for (NSUInteger index = 0; index < windows.count; index++) {
+        NSDictionary *window = windows[index];
+        if (!settingsOwned(window)) {
             continue;
         }
         if ([window[(id)kCGWindowLayer] integerValue] != 0) {
@@ -259,8 +297,10 @@ static CGRect currentSettingsFrame(void) {
         if (CGRectIsNull(best) || frame.size.width * frame.size.height >
                                       best.size.width * best.size.height) {
             best = frame;
+            bestIndex = index;
         }
     }
+    *sheetOpen = !CGRectIsNull(best) && settingsSheetOpen(windows, bestIndex, best);
     return best;
 }
 
@@ -633,7 +673,8 @@ static void updateGuidePosition(void) {
         closeGuide();
         return;
     }
-    CGRect quartzFrame = currentSettingsFrame();
+    BOOL sheetOpen = NO;
+    CGRect quartzFrame = currentSettingsFrame(&sheetOpen);
     if (CGRectIsNull(quartzFrame)) {
         if (!sawSettingsWindow) {
             return;
@@ -659,6 +700,12 @@ static void updateGuidePosition(void) {
         // Another app is in front of System Settings: the guide points at
         // nothing from there, and must not float over what the person is
         // doing. It comes back when System Settings does.
+        [guidePanel orderOut:nil];
+        return;
+    }
+    if (sheetOpen && activePermission == HexPermissionAccessibility && accessibilityProtected()) {
+        // macOS 27.3 confirms the grant in a sheet that hangs below the
+        // window, where the bar sits. It comes back if the sheet is cancelled.
         [guidePanel orderOut:nil];
         return;
     }
@@ -781,6 +828,9 @@ void hex_show_permission_guide(int permission) {
     guidePanel.opaque = NO;
     guidePanel.backgroundColor = NSColor.clearColor;
     guidePanel.hasShadow = YES;
+    // Without a tile to drag there is nothing to click, so the bar never
+    // takes a click meant for System Settings.
+    guidePanel.ignoresMouseEvents = !draggable;
     guidePanel.hidesOnDeactivate = NO;
     guidePanel.releasedWhenClosed = NO;
 
