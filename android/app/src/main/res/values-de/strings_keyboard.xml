@@ -100,6 +100,11 @@
     <string name="keyboard_clipboard_delete">Löschen</string>
     <string name="keyboard_clipboard_cancel">Abbrechen</string>
     <string name="keyboard_clipboard_clear">Leeren</string>
+    <string name="keyboard_clipboard_delete_all">Alle löschen</string>
+    <plurals name="keyboard_clipboard_delete_all_confirm">
+        <item quantity="one">%d kopierten Text löschen, auch wenn angepinnt?</item>
+        <item quantity="other">Alle %d kopierten Texte löschen, auch angepinnte?</item>
+    </plurals>
     <string name="keyboard_menu_automatic">Automatisch</string>
     <string name="keyboard_paste_english">Auf Englisch einfügen</string>
     <string name="keyboard_paste_spoken">Wie gesprochen einfügen</string>

@@ -66,6 +66,9 @@ internal object ClipboardRules {
     /** Clear: every unpinned text goes, pinned ones stay. */
     fun clear(items: List<CopiedText>) = items.filter { it.pinned }
 
+    /** Labs › Keyboard › Delete all copied texts: offered only while a text is pinned, since Clear deletes the rest. */
+    fun canDeleteAll(enabled: Boolean, items: List<CopiedText>) = enabled && items.any { it.pinned }
+
     /** How a kept text reads in the panel: its own lines, each trimmed, without the blank ones. */
     fun preview(text: String) = text.lines().map(String::trim).filter(String::isNotEmpty).joinToString("\n")
 }
@@ -224,6 +227,8 @@ internal object ClipboardHistory {
         update(context, ClipboardRules.pin(items(context), text, on))
     @Synchronized fun delete(context: Context, text: String) = update(context, ClipboardRules.delete(items(context), text))
     @Synchronized fun clearUnpinned(context: Context) = update(context, ClipboardRules.clear(items(context)))
+    /** Delete all on the Clipboard page: every text goes, pinned ones too, and the lab stays on. */
+    @Synchronized fun clearAll(context: Context) = update(context, emptyList())
     /** The lab turned off: every text goes, from memory and from the phone. */
     @Synchronized fun deleteAll(context: Context) {
         loaded = emptyList(); seen = 0L; offered = 0L

@@ -285,6 +285,10 @@
     <string name="clipboard_history_detail">Kopyaladıklarınızı okur ve son 20 metni bu telefonda, sabitlemediğiniz sürece her birini bir saat tutar. Bir uygulamanın hassas olarak işaretlediği metinleri atlar. Kapatmak bunları siler.</string>
     <string name="offer_copied">Az önce kopyaladığımı öner</string>
     <string name="offer_copied_detail">Pano geçmişi ve Klavye araçları açıkken, son 2 dakikada kopyalanan metin boş bir alanda şeritte bir kez görünür. Yazmak için dokunun, gizlemek için ✕.</string>
+    <string name="offer_copied_parts">Bağlantı, e-posta ve kodları öner</string>
+    <string name="offer_copied_parts_detail">Az önce kopyaladığımı öner açıkken, kopyalanan metindeki doğrulama kodu, bağlantı veya e-posta adresi tüm metinden önce ayrı bir düğme olarak görünür. Bu telefonda bulunur.</string>
+    <string name="clipboard_delete_all">Kopyalanan tüm metinleri sil</string>
+    <string name="clipboard_delete_all_detail">Sabitlenmiş bir metin varken Pano sayfasının sonuna Tümünü sil ekler. Önce sorar, sonra sabitlenenleri de siler. Temizle onları yine bırakır.</string>
     <string name="clipboard_keys">Pano tuşları</string>
     <string name="clipboard_keys_detail">Hex tuşunun yanında kopyala, yapıştır ve pano simgeleri. Kopyala seçili metni, hiçbir şey seçili değilse tüm alanı alır. Pano, Pano geçmişi açıkken görünür. Parola alanlarında asla görünmez.</string>
     <string name="password_manager_suggestions">Parola yöneticisi önerileri</string>

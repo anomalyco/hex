@@ -217,6 +217,16 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var offerCopied: Boolean
         get() = prefs.getBoolean(OFFER_COPIED, false)
         set(value) { prefs.edit().putBoolean(OFFER_COPIED, value).apply() }
+    /** Labs › Keyboard › Offer links, emails and codes: Offer what I just copied also offers the code, link or email
+     * address in the copy by itself ([ly.anoma.hex.keyboard.CopiedParts], #4980). Off by default. */
+    var offerCopiedParts: Boolean
+        get() = prefs.getBoolean(OFFER_COPIED_PARTS, false)
+        set(value) { prefs.edit().putBoolean(OFFER_COPIED_PARTS, value).apply() }
+    /** Labs › Keyboard › Delete all copied texts: the Clipboard page can delete every text at once, pinned ones too
+     * ([ly.anoma.hex.keyboard.ClipboardPage], #4980). Off by default. */
+    var clipboardDeleteAll: Boolean
+        get() = prefs.getBoolean(CLIPBOARD_DELETE_ALL, false)
+        set(value) { prefs.edit().putBoolean(CLIPBOARD_DELETE_ALL, value).apply() }
     /** Labs › Keyboard › Clipboard keys: Copy, Paste and Clipboard icons beside the Hex key while the strip is idle
      * ([ly.anoma.hex.keyboard.ClipboardKeys], #4353). Off by default. */
     var clipboardKeys: Boolean
@@ -425,6 +435,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val PASSWORD_MANAGER_SUGGESTIONS = "passwordManagerSuggestions"
         const val CLIPBOARD_HISTORY = "clipboardHistory"
         const val OFFER_COPIED = "offerCopied"
+        const val OFFER_COPIED_PARTS = "offerCopiedParts"
+        const val CLIPBOARD_DELETE_ALL = "clipboardDeleteAll"
         const val CLIPBOARD_KEYS = "clipboardKeys"
         const val VOICE_ONLY = "voiceOnly"
         const val VOICE_BAR_FROM_MENU = "voiceBarFromMenu"
