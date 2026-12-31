@@ -18,7 +18,7 @@ priv fn make_test_speech_chunk(idx: u64, samples_len: u64) -> MeetingChunk {
 }
 
 test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and cleans up" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         let dir = "/m/backlog"
         std.sys.Fs.make_dir_all(dir)?
         let m = MeetingManifest { id: "backlog", title: "Long Call", created_at_ms: 1_000, status: .Recording }
@@ -88,7 +88,7 @@ test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and clea
 }
 
 test "meetings: single-chunk failure retries once, skips only that chunk, and publishes remaining lines" {
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         let dir = "/m/partial"
         std.sys.Fs.make_dir_all(dir)?
         let m = MeetingManifest { id: "partial", title: "Partial Call", created_at_ms: 2_000, status: .Transcribing }

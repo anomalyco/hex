@@ -262,7 +262,7 @@ priv fn queue_live_chunk(mut rt: LiveMeetingRuntime, src: MeetingSource, ch: Mee
 
 /// Finalizes a live meeting, always publishing `transcript.ndjson` / `transcript.md` whenever at
 /// least one line was transcribed (recording any skipped-segment note in `live_transcription_error`).
-priv fn finalize_live_meeting_publication(mut rt: LiveMeetingRuntime, now_ms: u64) needs { std.sys.Fs } {
+priv fn finalize_live_meeting_publication(mut rt: LiveMeetingRuntime, now_ms: u64) needs { std.sys.Fs, std.os.Libc } {
     defer rt.release_writer()
     let .Some(m) = rt.active_manifest.clone() else {
         rt.menu_state = .Idle

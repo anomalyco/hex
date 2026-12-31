@@ -637,7 +637,7 @@ priv fn sync_live_status_menu(
 }
 
 /// Drains all queued `NSStatusItem` menu clicks cleanly.
-priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     loop {
         if !app.running { break }
         let tag = host_status_poll_raw(app.status)

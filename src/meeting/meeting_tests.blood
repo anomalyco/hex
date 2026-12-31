@@ -429,7 +429,7 @@ test "meetings: call detector stability/snooze/auto-stop, control planner, preem
     lrt.pending_chunks.push(PendingMeetingChunk { source: .System, start_ms: 0, end_ms: 1000, overlapped: false, samples: [0.1] })
     lrt.pending_chunks.push(PendingMeetingChunk { source: .Microphone, start_ms: 1000, end_ms: 2000, overlapped: false, samples: [0.2] })
     let generation = 8u64
-    provide { std.sys.Fs = std.sys.MemFs, hex.host.AsrHost } {
+    provide { std.sys.Fs = std.sys.MemFs, hex.host.AsrHost, std.os.Libc } {
         drive_meeting_asr(mut lrt, 0, true, mut generation, 1, 1)
         assert generation == 8 && lrt.in_flight is .None
         lrt.in_flight = .Some(9)
@@ -520,7 +520,7 @@ test "meetings: the microphone is live with the dictation hotkey up; hotkeys nev
 }
 
 test "meetings: a live WAV opens before Stop, survives a dropout and flushes the last fraction on quit" {
-    provide { std.sys.Fs = std.sys.MemFs, hex.host.AudioHost } {
+    provide { std.sys.Fs = std.sys.MemFs, hex.host.AudioHost, std.os.Libc } {
         std.sys.Fs.make_dir_all("/m/42")?
         let m = MeetingManifest { id: "42", title: "Call", created_at_ms: 42, status: .Recording }
         assert write_meeting_manifest("/m/42", m) is .Ok
@@ -585,7 +585,7 @@ test "meetings: leading silence must not put a reply before the question on two 
     for x in ask { system.push(x) }
     for _ in 0..80_000u64 { system.push(0.0) }
     let rt = LiveMeetingRuntime {}
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         queue_live_chunk(mut rt, .Microphone, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: mic })
         queue_live_chunk(mut rt, .System, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: system })
         let rules: Vec<Replacement> = []
@@ -625,7 +625,7 @@ test "meetings: pre-midnight creation offset matches across auto-export, rewrite
     assert default_meeting_title_offset(.Some("Zoom"), ts, pst) == expected_title
     assert format_meeting_date_iso_offset(ts, utc) == "2026-12-21"
 
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         let root = "/mem/premid/meetings"
         let exp = "/mem/premid/exports"
         let dir = "${root}/m-premid"
@@ -764,7 +764,7 @@ test "meetings: open detail syncs live ASR lines and rebuilds turns while record
     st.meetings.set_items([active, other])
     assert meeting_detail_visible(st) && st.meetings.items[0].lines.len() == 0
     let rules: Vec<Replacement> = []
-    provide { std.sys.Fs = std.sys.MemFs } {
+    provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         ensure_visible_meeting_lines(mut st)
         let rev0 = st.meetings.items_rev
         queue_live_chunk(mut rt, .System, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: synth_speech_wave(8_000, 0.25, 390.0, 1.0) })

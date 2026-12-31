@@ -163,7 +163,7 @@ priv fn run_ui_import_from_hex(mut app: LiveRuntime, mut db: bsqlite.Database)
     }
 }
 
-priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let active = app.machine.is_active()
     let tick = app.hud.haptics_enabled
     if app.history.tab is .AppIcon && !app.history.icons_loaded { load_icon_shelf(mut app.history, mut app.companion) }

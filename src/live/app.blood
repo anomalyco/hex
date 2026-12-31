@@ -160,7 +160,7 @@ priv fn router_deliver_pending(rt: RouterRuntime) -> bool {
 
 /// Runs the live menu-bar dictation application until `Quit`.
 priv fn run_live_app(launch: LiveLaunchOptions) -> u8
-    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random }
+    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random, std.os.Libc }
 {
     let db_path = launch.db_path
     let sock_path = launch.sock_path

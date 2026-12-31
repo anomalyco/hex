@@ -102,12 +102,12 @@ pub fn ResultHandoff.accept(mut h: ResultHandoff, waited_us: u64, poll_end: u64,
     h.poll_us = after_ready_us(h.poll_ns, poll_end, ready)
 }
 
-priv fn drain_asr_events(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database) needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
+priv fn drain_asr_events(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database) needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let poller = asr_poller_host()
     drain_asr_events_with(mut app, now_ns, mut events, mut db, mut poller)
 }
 
-priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database, mut poller: AsrPoller) needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
+priv fn drain_asr_events_with(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>, mut db: bsqlite.Database, mut poller: AsrPoller) needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let asr = app.models.active_handle
     if app.retranscribe is .Some(job) && (app.machine.gen != job.job_id || now_ns >= job.deadline_ns) {
         host_asr_cancel_all(asr, job.job_id)

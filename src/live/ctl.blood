@@ -29,7 +29,7 @@ priv fn acquire_live_ctl_socket(sock_path: Option<str>) -> Result<u64, u8> needs
     .Ok(0)
 }
 
-priv fn handle_live_ctl(mut app: LiveRuntime, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.Ctl, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex.host.StatusHost } {
+priv fn handle_live_ctl(mut app: LiveRuntime, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.Ctl, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost } {
     if !app.running { return }
     // The socket holds one request; polling again would close a deferred ASR reply.
     if app.retranscribe is .Some(job) && job.ctl != 0 { return }
@@ -231,7 +231,7 @@ priv fn eval_live_ctl_outcome(
     mut db: bsqlite.Database,
     mut events: Vec<Event>,
 ) -> Option<(bool, str)>
-    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex.host.StatusHost }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost }
 {
     let asr = app.models.active_handle
     let audio_sr = app.audio.sample_rate
@@ -376,7 +376,7 @@ priv fn eval_live_ctl_outcome(
     .Some((is_err, resp))
 }
 
-priv fn eval_live_ctl_raw(mut app: LiveRuntime, raw_req: str, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) -> Option<str> needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex.host.StatusHost } {
+priv fn eval_live_ctl_raw(mut app: LiveRuntime, raw_req: str, ctl: u64, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>) -> Option<str> needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost } {
     let (framed, unwrapped_req) = ctl_unwrap_framed(raw_req)
     match eval_live_ctl_outcome(mut app, unwrapped_req, ctl, now_ns, mut db, mut events) {
         .Some((is_err, body)) => .Some(ctl_frame_reply(framed, is_err, body))
