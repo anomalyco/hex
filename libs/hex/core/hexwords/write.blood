@@ -1,0 +1,60 @@
+/// Writer for version 1 of the Hex words file. It applies the reader's own rules, so it never
+/// writes a file the reader would skip anything in.
+namespace hex.core
+
+/// The written file and every entry that was left out, with paths into the caller's lists.
+@derive(Eq, Show)
+pub struct HexWordsOutput {
+    text: str
+    terms: u64
+    replacements: u64
+    not_exported: Vec<HexWordsSkip>
+}
+
+/// Writes `vocabulary` and `replacements` in the given order. A `madeBy` field that breaks the
+/// rules is left out and is not reported in `not_exported`.
+pub fn hexwords_write(app: str, app_version: str, vocabulary: [HexWordsTerm], replacements: [HexWordsReplacement]) -> HexWordsOutput {
+    let draft = hw_encode(hw_made_by_field(app, HW_MAX_APP_LEN), hw_made_by_field(app_version, HW_MAX_APP_VERSION_LEN), vocabulary, replacements)
+    // The draft skips the size check: entries left out may push it past 8 MiB.
+    let root = try { std.json.decode<std.json.Value>(draft)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+    let f = match hw_read_root(root) {
+        .Ok(read) => read
+        .Err(_) => HexWordsFile {}
+    }
+    HexWordsOutput {
+        text: hw_encode(f.made_by_app, f.made_by_version, f.vocabulary, f.replacements),
+        terms: f.vocabulary.len(),
+        replacements: f.replacements.len(),
+        not_exported: f.skipped,
+    }
+}
+
+priv fn hw_quote(s: str) -> str { std.json.encode<str>(s) }
+
+priv fn hw_encode(app: Option<str>, app_version: Option<str>, vocabulary: [HexWordsTerm], replacements: [HexWordsReplacement]) -> str {
+    let made_by: Vec<str> = []
+    if app is .Some(a) { made_by.push("\"app\": ${hw_quote(a)}") }
+    if app_version is .Some(v) { made_by.push("\"version\": ${hw_quote(v)}") }
+
+    let terms: Vec<str> = Vec.with_capacity(vocabulary.len())
+    for t in vocabulary {
+        if t.sounds_like.len() == 0 {
+            terms.push("    {\"term\": ${hw_quote(t.term)}}")
+        } else {
+            let sounds: Vec<str> = Vec.with_capacity(t.sounds_like.len())
+            for s in t.sounds_like { sounds.push(hw_quote(s)) }
+            terms.push("    {\"term\": ${hw_quote(t.term)}, \"soundsLike\": [${std.text.join(sounds, ", ")}]}")
+        }
+    }
+    let reps: Vec<str> = Vec.with_capacity(replacements.len())
+    for r in replacements {
+        let learned = if r.learned { ", \"learned\": true" } else { "" }
+        reps.push("    {\"heard\": ${hw_quote(r.heard)}, \"write\": ${hw_quote(r.write)}${learned}}")
+    }
+    "{\n  \"format\": \"${HEXWORDS_FORMAT}\",\n  \"version\": ${HEXWORDS_VERSION},\n  \"madeBy\": {${std.text.join(made_by, ", ")}},\n  \"vocabulary\": ${hw_list(terms)},\n  \"replacements\": ${hw_list(reps)}\n}\n"
+}
+
+priv fn hw_list(items: Vec<str>) -> str {
+    if items.len() == 0 { return "[]" }
+    "[\n${std.text.join(items, ",\n")}\n  ]"
+}

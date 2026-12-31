@@ -1,0 +1,198 @@
+/// The check pass of the Hex words file reader: one walk over the bytes before any value is
+/// built. It refuses for the first problem met, and stops at the ninth nesting level, so a
+/// hostile file cannot exhaust the stack.
+namespace hex.core
+
+priv const HW_MAX_DEPTH: u64 = 8
+
+@derive(Copy, Eq)
+priv enum HwExpect {
+    Value
+    ValueOrClose
+    Key
+    KeyOrClose
+    Colon
+    CommaOrClose
+    End
+}
+
+priv struct HwLevel {
+    is_object: bool
+    keys: Set<str>
+}
+
+priv fn hw_digits_end(bytes: [u8], from: u64) -> u64 {
+    let i = from
+    while i < bytes.len() && std.text.is_ascii_digit(bytes[i]) { i += 1 }
+    i
+}
+
+/// End of the RFC 8259 number at `from`, or 0 when it is malformed or no 64-bit float holds it.
+priv fn hw_number_end(bytes: [u8], from: u64) -> u64 {
+    let n = bytes.len()
+    let i = from
+    if bytes[i] == '-' { i += 1 }
+    if i >= n || !std.text.is_ascii_digit(bytes[i]) { return 0 }
+    if bytes[i] == '0' { i += 1 } else { i = hw_digits_end(bytes, i) }
+    if i < n && bytes[i] == '.' {
+        let end = hw_digits_end(bytes, i + 1)
+        if end == i + 1 { return 0 }
+        i = end
+    }
+    if i < n && (bytes[i] == 'e' || bytes[i] == 'E') {
+        i += 1
+        if i < n && (bytes[i] == '+' || bytes[i] == '-') { i += 1 }
+        let end = hw_digits_end(bytes, i)
+        if end == i { return 0 }
+        i = end
+    }
+    let v = try { std.num.parse_f64_bytes(bytes[from..i])? } catch { std.Malformed { .. } => return 0 }
+    if std.f64.is_finite(v) { i } else { 0 }
+}
+
+priv fn hw_literal_end(bytes: [u8], from: u64, word: str) -> u64 {
+    if from + word.len() > bytes.len() { return 0 }
+    for k in 0..word.len() {
+        if bytes[from + k] != word.byte(k) { return 0 }
+    }
+    from + word.len()
+}
+
+/// End of the string whose opening quote is at `from`, or 0 when it is malformed or holds an
+/// escaped lone surrogate. With `keep`, appends the decoded text to `out`.
+priv fn hw_string_end(bytes: [u8], from: u64, keep: bool, mut out: str) -> u64 {
+    let n = bytes.len()
+    let i = from + 1
+    let run = i
+    while i < n {
+        let b = bytes[i]
+        if b < 0x20 { return 0 }
+        if b != '"' && b != '\\' {
+            i += 1
+            continue
+        }
+        if keep && i > run {
+            out.push(std.bytes.to_str(bytes[run..i]) ?? "")
+        }
+        if b == '"' { return i + 1 }
+        if i + 1 >= n { return 0 }
+        let e = bytes[i + 1]
+        i += 2
+        let cp: u32 = 0
+        if e == '"' || e == '\\' || e == '/' {
+            cp = e.to_u32()
+        } else if e == 'b' {
+            cp = 0x08
+        } else if e == 'f' {
+            cp = 0x0c
+        } else if e == 'n' {
+            cp = 0x0a
+        } else if e == 'r' {
+            cp = 0x0d
+        } else if e == 't' {
+            cp = 0x09
+        } else if e == 'u' {
+            let .Some(hi) = std.json.decode_hex4(bytes, i) else { return 0 }
+            i += 4
+            cp = hi
+            if hi >= 0xdc00 && hi <= 0xdfff { return 0 }
+            if hi >= 0xd800 && hi <= 0xdbff {
+                if i + 1 >= n || bytes[i] != '\\' || bytes[i + 1] != 'u' { return 0 }
+                let .Some(lo) = std.json.decode_hex4(bytes, i + 2) else { return 0 }
+                if lo < 0xdc00 || lo > 0xdfff { return 0 }
+                i += 6
+                cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)
+            }
+        } else {
+            return 0
+        }
+        if keep { out.push_scalar(cp) }
+        run = i
+    }
+    0
+}
+
+/// The first problem in `bytes`, which is valid UTF-8 without a byte order mark.
+priv fn hw_check(bytes: [u8]) -> Option<HexWordsRefusal> {
+    let stack: Vec<HwLevel> = []
+    let expect: HwExpect = .Value
+    let i: u64 = 0
+    loop {
+        i = std.json.skip_ws(bytes, i)
+        if i >= bytes.len() {
+            if expect == .End { return .None }
+            return .Some(.NotJson)
+        }
+        let b = bytes[i]
+        let depth = stack.len()
+        let done = false
+        match expect {
+            .Value | .ValueOrClose => {
+                if b == ']' && expect == .ValueOrClose {
+                    stack.truncate(depth - 1)
+                    i += 1
+                    done = true
+                } else if b == '{' || b == '[' {
+                    if depth >= HW_MAX_DEPTH { return .Some(.TooDeep) }
+                    stack.push(HwLevel { is_object: b == '{', keys: Set.new() })
+                    i += 1
+                    expect = if b == '{' { .KeyOrClose } else { .ValueOrClose }
+                } else {
+                    let scratch = ""
+                    let end = if b == '"' {
+                        hw_string_end(bytes, i, false, mut scratch)
+                    } else if b == 't' {
+                        hw_literal_end(bytes, i, "true")
+                    } else if b == 'f' {
+                        hw_literal_end(bytes, i, "false")
+                    } else if b == 'n' {
+                        hw_literal_end(bytes, i, "null")
+                    } else if b == '-' || std.text.is_ascii_digit(b) {
+                        hw_number_end(bytes, i)
+                    } else {
+                        0
+                    }
+                    if end == 0 { return .Some(.NotJson) }
+                    i = end
+                    done = true
+                }
+            }
+            .Key | .KeyOrClose => {
+                if b == '}' && expect == .KeyOrClose {
+                    stack.truncate(depth - 1)
+                    i += 1
+                    done = true
+                } else {
+                    if b != '"' { return .Some(.NotJson) }
+                    let key = ""
+                    let end = hw_string_end(bytes, i, true, mut key)
+                    if end == 0 { return .Some(.NotJson) }
+                    if !stack[depth - 1].keys.insert(move key) { return .Some(.DuplicateKey) }
+                    i = end
+                    expect = .Colon
+                }
+            }
+            .Colon => {
+                if b != ':' { return .Some(.NotJson) }
+                i += 1
+                expect = .Value
+            }
+            .CommaOrClose => {
+                let is_object = stack[depth - 1].is_object
+                if b == ',' {
+                    expect = if is_object { .Key } else { .Value }
+                } else if (is_object && b == '}') || (!is_object && b == ']') {
+                    stack.truncate(depth - 1)
+                    done = true
+                } else {
+                    return .Some(.NotJson)
+                }
+                i += 1
+            }
+            .End => return .Some(.NotJson)
+        }
+        if done {
+            expect = if stack.len() == 0 { .End } else { .CommaOrClose }
+        }
+    }
+}

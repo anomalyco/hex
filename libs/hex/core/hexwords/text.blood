@@ -1,0 +1,155 @@
+/// Text rules of the Hex words file (`docs/specs/hex-words.md` on `dev`, "Cleaning text").
+/// Every step works on Unicode scalars and on the spec's own character sets.
+namespace hex.core
+
+/// Scalars with the `Alphabetic` property outside general categories L and N (combining vowel
+/// signs and enclosed letters), packed as `(first << 8) | (last - first)` and sorted.
+priv const HW_NON_LETTER_ALPHABETIC: [u32; 255] = [
+    0x34500, 0x3630c, 0x5b00d, 0x5bf00, 0x5c101, 0x5c401, 0x5c700, 0x6100a, 0x64b0c, 0x65906,
+    0x67000, 0x6d606, 0x6e103, 0x6e701, 0x6ed00, 0x71100, 0x7300f, 0x7a60a, 0x81601, 0x81b08,
+    0x82502, 0x82903, 0x89700, 0x8d40b, 0x8e306, 0x8f013, 0x93a01, 0x93e0e, 0x94e01, 0x95502,
+    0x96201, 0x98102, 0x9be06, 0x9c701, 0x9cb01, 0x9d700, 0x9e201, 0xa0102, 0xa3e04, 0xa4701,
+    0xa4b01, 0xa5100, 0xa7001, 0xa7500, 0xa8102, 0xabe07, 0xac702, 0xacb01, 0xae201, 0xafa02,
+    0xb0102, 0xb3e06, 0xb4701, 0xb4b01, 0xb5601, 0xb6201, 0xb8200, 0xbbe04, 0xbc602, 0xbca02,
+    0xbd700, 0xc0004, 0xc3e06, 0xc4602, 0xc4a02, 0xc5501, 0xc6201, 0xc8102, 0xcbe06, 0xcc602,
+    0xcca02, 0xcd501, 0xce201, 0xcf300, 0xd0003, 0xd3e06, 0xd4602, 0xd4a02, 0xd5700, 0xd6201,
+    0xd8102, 0xdcf05, 0xdd600, 0xdd807, 0xdf201, 0xe3100, 0xe3406, 0xe4d00, 0xeb100, 0xeb405,
+    0xebb01, 0xecd00, 0xf7112, 0xf8d0a, 0xf9923, 0x102b0b, 0x103800, 0x103b03, 0x105603, 0x105e02,
+    0x106202, 0x106706, 0x107103, 0x10820b, 0x108f00, 0x109a03, 0x171201, 0x173201, 0x175201, 0x177201,
+    0x17b612, 0x188501, 0x18a900, 0x19200b, 0x193008, 0x1a1704, 0x1a5509, 0x1a6113, 0x1abf01, 0x1acc02,
+    0x1b0004, 0x1b350e, 0x1b8002, 0x1ba108, 0x1bac01, 0x1be70a, 0x1c2412, 0x1dd321, 0x24b633, 0x2de01f,
+    0xa67407, 0xa69e01, 0xa80200, 0xa80b00, 0xa82304, 0xa88001, 0xa8b40f, 0xa8c500, 0xa8ff00, 0xa92604,
+    0xa9470b, 0xa98003, 0xa9b40b, 0xa9e500, 0xaa290d, 0xaa4300, 0xaa4c01, 0xaa7b02, 0xaab000, 0xaab202,
+    0xaab701, 0xaabe00, 0xaaeb04, 0xaaf500, 0xabe307, 0xfb1e00, 0x1037604, 0x10a0102, 0x10a0501, 0x10a0c03,
+    0x10d2403, 0x10d6900, 0x10eab01, 0x10efa02, 0x1100002, 0x110380d, 0x1107301, 0x1108002, 0x110b008, 0x110c200,
+    0x1110002, 0x111270b, 0x1114501, 0x1118002, 0x111b30c, 0x111ce01, 0x1122c08, 0x1123700, 0x1123e00, 0x1124100,
+    0x112df09, 0x1130003, 0x1133e06, 0x1134701, 0x1134b01, 0x1135700, 0x1136201, 0x113b808, 0x113c200, 0x113c500,
+    0x113c703, 0x113cc01, 0x114350c, 0x1144302, 0x114b011, 0x115af06, 0x115b806, 0x115dc01, 0x116300e, 0x1164000,
+    0x116ab0a, 0x1171d0d, 0x1182c0c, 0x1193005, 0x1193701, 0x1193b01, 0x1194000, 0x1194200, 0x119d106, 0x119da05,
+    0x119e400, 0x11a0109, 0x11a3504, 0x11a3b03, 0x11a510a, 0x11a8a0d, 0x11b6007, 0x11c2f07, 0x11c3806, 0x11c9215,
+    0x11ca90d, 0x11d3105, 0x11d3a00, 0x11d3c01, 0x11d3f02, 0x11d4300, 0x11d4700, 0x11d8a04, 0x11d9001, 0x11d9303,
+    0x11ef303, 0x11f0001, 0x11f0300, 0x11f3406, 0x11f3e02, 0x1611e10, 0x16f4f00, 0x16f5136, 0x16f8f03, 0x16ff001,
+    0x1bc9e00, 0x1e00006, 0x1e00810, 0x1e01b06, 0x1e02301, 0x1e02604, 0x1e08f00, 0x1e6e300, 0x1e6e600, 0x1e6ee01,
+    0x1e6f500, 0x1e94700, 0x1f13019, 0x1f15019, 0x1f17019,
+]
+
+/// Exactly the Unicode White_Space set the spec lists.
+priv fn hw_is_space(cp: u32) -> bool {
+    (cp >= 0x09 && cp <= 0x0d) || cp == 0x20 || cp == 0x85 || cp == 0xa0 || cp == 0x1680
+        || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 || cp == 0x202f
+        || cp == 0x205f || cp == 0x3000
+}
+
+/// Characters an entry may not hold after cleaning. An output may keep LF and TAB.
+priv fn hw_is_hidden(cp: u32, in_write: bool) -> bool {
+    if cp == 0x09 || cp == 0x0a { return !in_write }
+    cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)
+        || cp == 0xad || cp == 0x61c || cp == 0x180e || cp == 0x200b || cp == 0x200e || cp == 0x200f
+        || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2064)
+        || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff || (cp >= 0xfff9 && cp <= 0xfffb)
+}
+
+priv fn hw_has_hidden(text: str, in_write: bool) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if hw_is_hidden(std.text.scalar_at(text, i), in_write) { return true }
+        i += std.text.scalar_len(text.byte(i))
+    }
+    false
+}
+
+priv fn hw_is_non_letter_alphabetic(cp: u32) -> bool {
+    if cp < 0x345 { return false }
+    let lo: u64 = 0
+    let hi: u64 = 255
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let row = HW_NON_LETTER_ALPHABETIC[mid]
+        let first = row >> 8
+        if cp < first {
+            hi = mid
+        } else if cp > first + (row & 0xff) {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// General category L or N.
+priv fn hw_has_letter(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if std.text.is_alphanumeric(d.c) && !hw_is_non_letter_alphabetic(d.c) {
+            return true
+        }
+        i += d.len
+    }
+    false
+}
+
+/// Every run of whitespace becomes one space, with none at either end.
+priv fn hw_clean_line(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let pending = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if hw_is_space(d.c) {
+            pending = out.len() > 0
+        } else {
+            if pending { out.push(" ") }
+            pending = false
+            out.push_char(d.c)
+        }
+        i += d.len
+    }
+    out
+}
+
+/// CR LF and a lone CR become LF. Nothing else changes.
+priv fn hw_clean_write(text: str) -> str {
+    if !text.contains("\r") { return text.clone() }
+    let out = std.text.with_capacity(text.len())
+    let after_cr = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let cp: u32 = d.c
+        if cp == 0x0d {
+            out.push("\n")
+        } else if !(cp == 0x0a && after_cr) {
+            out.push_char(d.c)
+        }
+        after_cr = cp == 0x0d
+        i += d.len
+    }
+    out
+}
+
+priv fn hw_word_count(cleaned: str) -> u64 {
+    if cleaned.len() == 0 { return 0 }
+    std.text.count(cleaned, " ") + 1
+}
+
+/// The comparison key of cleaned text: full lowercase mapping, then final sigma as sigma.
+/// U+0130 is the only scalar whose unconditional full lowercase mapping is longer than one scalar.
+pub fn hexwords_key(cleaned: str) -> str {
+    if std.text.is_ascii(cleaned) { return std.text.ascii_lower_str(cleaned) }
+    let out = std.text.with_capacity(cleaned.len())
+    let i: u64 = 0
+    while i < cleaned.len() {
+        let d = std.text.decode_char(cleaned, i)
+        let cp: u32 = d.c
+        if cp == 0x130 {
+            out.push("i\u{307}")
+        } else {
+            let low = std.text.lower_char(d.c)
+            if low == 0x3c2 { out.push("\u{3c3}") } else { out.push_char(low) }
+        }
+        i += d.len
+    }
+    out
+}
