@@ -18,12 +18,15 @@ import kotlin.math.roundToInt
 /** The Hex menu's Clipboard page (Labs › Keyboard › Clipboard history): a line saying what a tap and a hold do, with
  * Clear set apart at its end, then each kept text on a key-coloured tile, pinned first. A tap types the text and
  * closes the menu; a hold keeps the text in view and adds Pin, Delete and Cancel under it. Clear asks first and says
- * that pinned texts stay. The tiles take the system's key colour, as the emoji panel does, whatever the key colours. */
+ * that pinned texts stay. With Labs › Keyboard › Delete all copied texts, a line under the tiles deletes pinned texts
+ * too, and asks first as well. The tiles take the system's key colour, as the emoji panel does, whatever the key colours. */
 internal class ClipboardPage(private val context: Context, private val body: LinearLayout,
-                             private val paste: (String) -> Unit, private val redraw: () -> Unit) {
-    /** The text held for Pin and Delete, and whether Clear is asking. Both reset when the page opens. */
+                             private val paste: (String) -> Unit, private val redraw: () -> Unit,
+                             private val deleteAll: () -> Boolean) {
+    /** The text held for Pin and Delete, and whether Clear or Delete all is asking. All reset when the page opens. */
     var holding: String? = null
     var clearing = false
+    var deletingAll = false
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Float) = (density * n).roundToInt()
     private fun s(id: Int) = context.getString(id)
@@ -39,6 +42,7 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
         }
         header(items.count { !it.pinned })
         items.forEach(::tile)
+        if (ClipboardRules.canDeleteAll(deleteAll(), items)) deleteAllLine(items.size)
         body.addView(View(context), LinearLayout.LayoutParams(-1, dp(KeyboardMetrics.GAP)))
     }
 
@@ -57,8 +61,26 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
         } else {
             line.addView(text(s(R.string.keyboard_clipboard_hint), 13f, 450, R.color.quiet).apply { maxLines = 2 },
                 LinearLayout.LayoutParams(0, -2, 1f))
-            if (unpinned > 0) line.addView(action(R.string.keyboard_clipboard_clear) { clearing = true; holding = null; redraw() })
+            if (unpinned > 0) line.addView(action(R.string.keyboard_clipboard_clear) { clearing = true; deletingAll = false; holding = null; redraw() })
         }
+        body.addView(line, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** The line under the tiles, away from Clear: Delete all, and once tapped its question with Cancel in its place. */
+    private fun deleteAllLine(count: Int) {
+        val line = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END; minimumHeight = dp(44f); setPadding(dp(16f), 0, dp(4f), 0)
+        }
+        if (deletingAll) {
+            line.addView(text(context.resources.getQuantityString(R.plurals.keyboard_clipboard_delete_all_confirm, count, count),
+                13f, 500, R.color.ink).apply { maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
+            line.addView(action(R.string.keyboard_clipboard_cancel) { deletingAll = false; redraw() })
+            line.addView(action(R.string.keyboard_clipboard_delete) {
+                ClipboardHistory.clearAll(context); deletingAll = false; redraw()
+            })
+        } else line.addView(action(R.string.keyboard_clipboard_delete_all) {
+            deletingAll = true; clearing = false; holding = null; redraw()
+        })
         body.addView(line, LinearLayout.LayoutParams(-1, -2))
     }
 
@@ -72,8 +94,8 @@ internal class ClipboardPage(private val context: Context, private val body: Lin
             gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12f), dp(10f), dp(12f), dp(10f)); minimumHeight = dp(44f)
             isFocusable = true; contentDescription = item.text +
                 if (item.pinned) ", " + s(R.string.keyboard_clipboard_pinned) else ""
-            setOnClickListener { holding = null; clearing = false; paste(item.text) }
-            setOnLongClickListener { holding = if (held) null else item.text; clearing = false; redraw(); true }
+            setOnClickListener { holding = null; clearing = false; deletingAll = false; paste(item.text) }
+            setOnLongClickListener { holding = if (held) null else item.text; clearing = false; deletingAll = false; redraw(); true }
             // TalkBack's actions in place of the hold.
             ViewCompat.addAccessibilityAction(this, s(if (item.pinned) R.string.keyboard_clipboard_unpin else R.string.keyboard_clipboard_pin)) { _, _ ->
                 ClipboardHistory.pin(context, item.text, !item.pinned); redraw(); true

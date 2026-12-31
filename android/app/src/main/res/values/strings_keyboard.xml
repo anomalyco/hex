@@ -130,6 +130,11 @@
     <string name="keyboard_clipboard_delete">Delete</string>
     <string name="keyboard_clipboard_cancel">Cancel</string>
     <string name="keyboard_clipboard_clear">Clear</string>
+    <string name="keyboard_clipboard_delete_all">Delete all</string>
+    <plurals name="keyboard_clipboard_delete_all_confirm">
+        <item quantity="one">Delete %d copied text, pinned included?</item>
+        <item quantity="other">Delete all %d copied texts, pinned ones too?</item>
+    </plurals>
     <string name="keyboard_menu_automatic">Automatic</string>
     <string name="keyboard_paste_english">Paste in English</string>
     <string name="keyboard_paste_spoken">Paste as spoken</string>

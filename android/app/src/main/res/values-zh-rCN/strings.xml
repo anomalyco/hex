@@ -280,6 +280,10 @@
     <string name="clipboard_history_detail">读取你复制的内容，并在这台手机上保留最近 20 条文字，未固定的保留一小时。跳过应用标记为敏感的内容。关闭后会全部删除。</string>
     <string name="offer_copied">提供刚复制的内容</string>
     <string name="offer_copied_detail">开启剪贴板历史记录和键盘工具后，2 分钟内复制的文字会在空白输入框的工具栏中显示一次。点按即可输入，点 ✕ 隐藏。</string>
+    <string name="offer_copied_parts">提供链接、邮箱和验证码</string>
+    <string name="offer_copied_parts_detail">开启“提供刚复制的内容”后，复制的文字中的验证码、链接或邮箱地址会单独显示在全文之前。仅在这台手机上识别。</string>
+    <string name="clipboard_delete_all">删除所有复制的文字</string>
+    <string name="clipboard_delete_all_detail">有已固定的文字时，在剪贴板页面底部显示“全部删除”。会先询问，然后连同已固定的一起删除。“清除”仍会保留已固定的文字。</string>
     <string name="clipboard_keys">剪贴板按键</string>
     <string name="clipboard_keys_detail">在 Hex 键旁显示复制、粘贴和剪贴板图标。复制会复制所选文字，未选择时复制整个输入框。开启剪贴板历史记录后显示剪贴板图标。密码输入框中从不显示。</string>
     <string name="password_manager_suggestions">密码管理器建议</string>

@@ -168,6 +168,14 @@ class ClipboardHistoryTest {
         assertEquals(listOf(CopiedText("p", 1, pinned = true)), ClipboardRules.clear(items))
     }
 
+    @Test fun deleteAllIsOfferedOnlyWithItsLabOnAndATextPinned() {
+        val pinned = CopiedText("p", 1, pinned = true)
+        assertTrue(ClipboardRules.canDeleteAll(true, listOf(pinned)))
+        assertTrue(ClipboardRules.canDeleteAll(true, listOf(pinned, CopiedText("a", 3))))
+        assertFalse(ClipboardRules.canDeleteAll(true, listOf(CopiedText("a", 3))))
+        assertFalse(ClipboardRules.canDeleteAll(false, listOf(pinned)))
+    }
+
     @Test fun thePanelShowsATextsOwnLinesWithoutBlankOnes() {
         assertEquals("first\nsecond\nthird", ClipboardRules.preview("  first\n\n\n  second\nthird \n"))
     }

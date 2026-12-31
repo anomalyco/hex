@@ -209,6 +209,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val toolsBetweenWords = remember(revision) { typing.toolsBetweenWords }
     val clipboardHistory = remember(revision) { typing.clipboardHistory }
     val offerCopied = remember(revision) { typing.offerCopied }
+    val offerCopiedParts = remember(revision) { typing.offerCopiedParts }
+    val clipboardDeleteAll = remember(revision) { typing.clipboardDeleteAll }
     val clipboardKeys = remember(revision) { typing.clipboardKeys }
     val smartQuotes = remember(revision) { typing.smartQuotes }
     val swipeDeleteLetters = remember(revision) { typing.swipeDeleteLetters }
@@ -786,6 +788,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // Labs › Keyboard › Offer what I just copied: reads only what Clipboard history keeps.
                                 Toggle(stringResource(R.string.offer_copied), stringResource(R.string.offer_copied_detail),
                                     offerCopied, noteLines = Int.MAX_VALUE) { typing.offerCopied = it }
+                                Rule()
+                                // Labs › Keyboard › Offer links, emails and codes: reads only the copy the chip above offers.
+                                Toggle(stringResource(R.string.offer_copied_parts), stringResource(R.string.offer_copied_parts_detail),
+                                    offerCopiedParts, noteLines = Int.MAX_VALUE) { typing.offerCopiedParts = it }
+                                Rule()
+                                // Labs › Keyboard › Delete all copied texts: off, the Clipboard page has Clear alone.
+                                Toggle(stringResource(R.string.clipboard_delete_all), stringResource(R.string.clipboard_delete_all_detail),
+                                    clipboardDeleteAll, noteLines = Int.MAX_VALUE) { typing.clipboardDeleteAll = it }
                                 Rule()
                                 // Labs › Keyboard › Clipboard keys: off, the strip is as before; it never turns Clipboard history on.
                                 Toggle(stringResource(R.string.clipboard_keys), stringResource(R.string.clipboard_keys_detail),

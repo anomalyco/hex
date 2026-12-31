@@ -100,6 +100,10 @@
     <string name="keyboard_clipboard_delete">删除</string>
     <string name="keyboard_clipboard_cancel">取消</string>
     <string name="keyboard_clipboard_clear">清除</string>
+    <string name="keyboard_clipboard_delete_all">全部删除</string>
+    <plurals name="keyboard_clipboard_delete_all_confirm">
+        <item quantity="other">要删除全部 %d 条复制的文字吗？包括已固定的。</item>
+    </plurals>
     <string name="keyboard_menu_automatic">自动</string>
     <string name="keyboard_paste_english">以英语粘贴</string>
     <string name="keyboard_paste_spoken">按原话粘贴</string>
