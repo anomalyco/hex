@@ -287,6 +287,12 @@ pub layer AsrEngineLive: hex_asr.AsrEngine needs { AsrShim } {
             AsrShim.log_stderr(msg)
         }
     }
+
+    fn on_log(msg: str) {
+        if !msg.is_empty() {
+            AsrShim.log_stderr(msg)
+        }
+    }
 }
 
 // ---- Lossless C-ABI retry stash for `poll_result` (-2) and `take_timings` (-need) ----
