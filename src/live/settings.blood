@@ -176,20 +176,6 @@ priv fn load_live_words_rim(mut db: bsqlite.Database) -> LiveWordsRim needs { st
     }
 }
 
-/// Default `live_preview` when unset in SQLite: on for a fresh install (before a model is
-/// downloaded) and for streaming-capable models; off for `--no-model` or offline-only models.
-priv fn default_live_preview(no_model: bool, model_path: str) -> bool {
-    !no_model && (model_path.len() == 0 || model_name_streams(model_path))
-}
-
-/// Same as `default_live_preview`, consulting GGUF `stt.capability.streaming` when `model_path`
-/// exists on disk before falling back to `model_name_streams`.
-priv fn default_live_preview_for_file(no_model: bool, model_path: str) -> bool needs { std.sys.Fs } {
-    if no_model { return false }
-    if model_path.len() == 0 { return true }
-    let meta = read_gguf_model_meta(model_path)
-    model_streams_from_meta(meta, model_path)
-}
 
 priv fn load_hud_height(mut db: bsqlite.Database) -> f32 needs { std.sys.Fs } {
     match load_text_setting(mut db, "hud_height") {
@@ -321,7 +307,7 @@ priv fn load_live_startup_settings(
         extra_hotkeys: ExtraHotkeyBank.from_bindings(extras.view_of()),
         recorder: HotkeyRecorder.new(),
         user_streaming: load_bool_setting(mut db, "streaming", false),
-        live_preview: load_bool_setting(mut db, "live_preview", default_live_preview_for_file(no_model, model_path)),
+        live_preview: load_bool_setting(mut db, "live_preview", false),
         hud_visible: load_bool_setting(mut db, "hud_visible", true),
         live_words_rim: load_live_words_rim(mut db),
         model_path: model_path.clone(),

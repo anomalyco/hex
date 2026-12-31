@@ -352,23 +352,22 @@ test "model discovery: reads GGUF metadata, skips offline drafts, and disambigua
         }
         assert saw_base && saw_cust && saw_uk
 
-        // Offline-only Parakeet models must NOT be chosen as a streaming draft or default live_preview on.
+        // Offline-only Parakeet models must NOT be chosen as a streaming draft.
         assert discover_streaming_draft_path_in(dir, "") is .None
-        assert !default_live_preview_for_file(false, p_base)
-        assert !default_live_preview_for_file(false, p_uk)
+        assert !model_streams_from_meta(read_gguf_model_meta(p_base), p_base)
+        assert !model_streams_from_meta(read_gguf_model_meta(p_uk), p_uk)
 
         // Adding a streaming-capable Parakeet GGUF (even with a custom filename) makes it the draft.
         let str_hdr = cmt_build_gguf(3u32, .Some("parakeet"), .Some("Parakeet Unified EN 0.6B"), .Some(true))
         let p_str = path_join(dir, "custom-stream-Q8_0.gguf")
         cmt_write_gguf_file(p_str, str_hdr.view_of(), 1_048_576)?
         assert discover_streaming_draft_path_in(dir, "") == .Some(p_str.clone())
-        assert default_live_preview_for_file(false, p_str)
+        assert model_streams_from_meta(read_gguf_model_meta(p_str), p_str)
         let inst = discover_models_in(p_str, dir, "")
         assert inst.len() == 4
         for m in inst {
             assert m.supports_streaming == (m.filename == "custom-stream-Q8_0.gguf")
         }
-        assert !default_live_preview_for_file(true, p_str)
 
         // Two quantizations whose formatted filenames also collide fall back to file stems.
         let qdir = path_join(tmp.path(), "quants")
