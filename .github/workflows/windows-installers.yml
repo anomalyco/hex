@@ -60,7 +60,7 @@ permissions:
 jobs:
   package:
     name: Build the installers
-    runs-on: windows-latest
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || 'windows-latest' }}
     timeout-minutes: 30
     env:
       HEX_VERSION: ${{ inputs.version }}
@@ -116,7 +116,7 @@ jobs:
   test:
     name: Test the ${{ matrix.label }} installer
     needs: package
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'windows-latest' && github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       CARGO_BUILD_JOBS: "2"
@@ -102,7 +102,7 @@ jobs:
       - run: cargo clippy --locked -p scrawl-router --all-targets -- -D warnings
 
   nix:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

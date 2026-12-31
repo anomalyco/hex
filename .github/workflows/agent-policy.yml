@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   hex-agent-policy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     steps:
       - if: ${{ !startsWith(github.head_ref, 'agent/') }}
         run: echo "Not an agent pull request."
