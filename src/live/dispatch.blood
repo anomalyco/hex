@@ -613,7 +613,8 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 app.settings.stop_detector.reset()
                 app.settings.stop_phrase_armed_gen = .None
                 app.settings.stop_phrase_armed_text = ""
-                audio_begin_capture(mut app.audio, pre_roll_ms)
+                let eff_pre_roll = media_guard_begin_capture(mut app.media, app.settings.media_policy, app.settings.silent_gate, pre_roll_ms, now_ns)
+                audio_begin_capture(mut app.audio, eff_pre_roll)
                 audio_backup_begin_capture(mut app.audio, now_ns)
                 // Speech may already be in the ring. Align subsequent frames to
                 // the actual head length, even when the mic has only just opened.

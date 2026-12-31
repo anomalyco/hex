@@ -96,6 +96,26 @@ pub fn MediaPolicy.slug(p: MediaPolicy) -> str {
     }
 }
 
+/// Output-level policies engage immediately on key-down so active speaker audio
+/// (such as a meeting) does not bleed into the opening of a dictation while waiting
+/// for voice onset or the 1.2 s silent-hold fallback. `PauseMedia` stays gated by
+/// `MediaEngageGate` so quick modifier chords do not pause/resume media players.
+@budget(max_heap_allocs: 0)
+pub fn MediaPolicy.engages_on_keydown(p: MediaPolicy) -> bool {
+    match p {
+        MediaPolicy.DuckOutput | MediaPolicy.MuffleOutput | MediaPolicy.MuteOutput => true
+        MediaPolicy.DoNothing | MediaPolicy.PauseMedia => false
+    }
+}
+
+/// Pre-roll kept before key-down: when suppressing output and another app is actively
+/// playing audio, the ring before the press holds unsuppressed speaker audio, so keep
+/// none (matches Hex 3's `hotkey_pre_roll` while preserving pre-roll in quiet rooms).
+@budget(max_heap_allocs: 0)
+priv fn media_effective_pre_roll_ms(policy: MediaPolicy, output_running: bool, pre_roll_ms: u32) -> u32 {
+    if !(policy is .DoNothing) && output_running { 0u32 } else { pre_roll_ms }
+}
+
 
 pub fn MediaPolicy.from_slug(s: str) -> Option<MediaPolicy> {
     let t = std.text.lower(s.trim())
@@ -279,11 +299,32 @@ priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool
     }
 }
 
+/// Starts immediate output suppression (duck/muffle/mute) on key-down and returns
+/// the effective pre-roll in ms (0 when suppressing active output).
+priv fn media_guard_begin_capture(
+    mut mg: MediaGuard,
+    policy: MediaPolicy,
+    silent_gate: bool,
+    pre_roll_ms: u32,
+    now_ns: u64,
+) -> u32 needs { hex.host.AudioHost } {
+    if silent_gate || policy is .DoNothing { return pre_roll_ms }
+    let running = host_output_is_running_somewhere()
+    if policy.engages_on_keydown() {
+        media_guard_on_start_with_running(mut mg, policy, running, now_ns)
+    }
+    media_effective_pre_roll_ms(policy, running, pre_roll_ms)
+}
+
 priv fn media_guard_on_start(mut mg: MediaGuard, policy: MediaPolicy, silent_gate: bool, now_ns: u64) needs { hex.host.AudioHost } {
     if silent_gate || policy is .DoNothing { return }
+    let running = (policy is .DuckOutput || policy is .MuffleOutput || policy is .PauseMedia) && host_output_is_running_somewhere()
+    media_guard_on_start_with_running(mut mg, policy, running, now_ns)
+}
+
+priv fn media_guard_on_start_with_running(mut mg: MediaGuard, policy: MediaPolicy, running: bool, now_ns: u64) needs { hex.host.AudioHost } {
     let vol: Option<f32> = if policy is .MuteOutput || policy is .DuckOutput { host_output_get_volume() } else { .None }
     let muted: Option<bool> = if policy is .MuteOutput { host_output_get_muted() } else { .None }
-    let running = (policy is .DuckOutput || policy is .MuffleOutput || policy is .PauseMedia) && host_output_is_running_somewhere()
     let act = mg.begin(policy, vol, muted, running)
     if act is .SetVolume(_) { mg.ramp_done_ns = now_ns + MEDIA_RAMP_SETTLE_NS }
     let ok = media_guard_apply_host(act, 120u64, false, true)

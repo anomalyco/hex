@@ -426,6 +426,35 @@ test "MediaGuard DuckOutput restores cleanly even when released mid-ramp" {
     assert mg.end_at(.Some(0.40f32), .Some(false), t0 + 500_000_000u64) == MediaAction.None
 }
 
+test "MediaPolicy defaults to duck, suppresses output immediately on key-down, and drops pre-roll while audio plays" {
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.right_option())
+    assert snap.media_policy == .DuckOutput
+    let b = HotkeyBinding.right_option()
+    let ls = LiveSettings {
+        binding: b,
+        matcher: HotkeyMatcher.new(b),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    assert ls.media_policy == .DuckOutput
+
+    assert MediaPolicy.DuckOutput.engages_on_keydown()
+    assert MediaPolicy.MuffleOutput.engages_on_keydown()
+    assert MediaPolicy.MuteOutput.engages_on_keydown()
+    assert !MediaPolicy.PauseMedia.engages_on_keydown()
+    assert !MediaPolicy.DoNothing.engages_on_keydown()
+
+    assert media_effective_pre_roll_ms(.DuckOutput, true, 240u32) == 0u32
+    assert media_effective_pre_roll_ms(.MuffleOutput, true, 240u32) == 0u32
+    assert media_effective_pre_roll_ms(.MuteOutput, true, 240u32) == 0u32
+    assert media_effective_pre_roll_ms(.PauseMedia, true, 240u32) == 0u32
+    assert media_effective_pre_roll_ms(.DuckOutput, false, 240u32) == 240u32
+    assert media_effective_pre_roll_ms(.DoNothing, true, 240u32) == 240u32
+}
+
 test "Parakeet skips chunked streaming (Hex #1933) and offline pad adds 400ms trailing silence after 1.5s floor (Hex #657)" {
     assert !ModelFamily.Parakeet.allows_live_stream()
     assert ModelFamily.Qwen3.allows_live_stream()
