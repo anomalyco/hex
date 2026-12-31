@@ -4,7 +4,7 @@
 //! encoded bytes and, every so often, a small RGBA copy for the candidate frames.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -50,6 +50,10 @@ const BUFFER_PICTURE: c_int = 23;
 const BUFFER_SLICE: c_int = 24;
 const BUFFER_PROC_PIPELINE: c_int = 41;
 const PROGRESSIVE: c_int = 1;
+/// `VA_PROC_PIPELINE_FAST`: a hint to prefer speed, which iHD takes as "use the render engine".
+const PIPELINE_FAST: u32 = 0x2;
+/// The row alignment iHD's video enhancement engine assumes of linear surfaces, in bytes.
+const IHD_LINEAR_PITCH: u32 = 64;
 const COLOR_BT709: c_int = 2;
 const COLOR_SRGB: c_int = 8;
 const PICTURE_INVALID: u32 = 0x1;
@@ -66,6 +70,20 @@ const LOG2_MAX_MINUS4: u32 = 4;
 
 fn coded_size(width: u32, height: u32) -> (u32, u32) {
     (width.next_multiple_of(16), height.next_multiple_of(16))
+}
+
+/// The `pipeline_flags` for converting a screen buffer.
+///
+/// Intel's iHD accepts any linear pitch, but on Xe3 its default engine rounds the pitch up to
+/// 64 bytes and reads each row further along than the last, shearing the picture
+/// (intel/media-driver#2138). The render engine reads the pitch as given.
+fn screen_pipeline_flags(ihd: bool, modifier: u64, stride: u32) -> u32 {
+    let linear = modifier == super::pipewire::MODIFIER_LINEAR;
+    if ihd && linear && !stride.is_multiple_of(IHD_LINEAR_PITCH) {
+        PIPELINE_FAST
+    } else {
+        0
+    }
 }
 
 /// Smallest H.264 level (Table A-1) covering `width_mbs` × `height_mbs` at `fps`.
@@ -345,6 +363,7 @@ library!(Va {
     vaInitialize: fn(Display, *mut c_int, *mut c_int) -> Status;
     vaTerminate: fn(Display) -> Status;
     vaErrorStr: fn(Status) -> *const c_char;
+    vaQueryVendorString: fn(Display) -> *const c_char;
     vaCreateConfig: fn(Display, c_int, c_int, *mut ConfigAttrib, c_int, *mut Id) -> Status;
     vaDestroyConfig: fn(Display, Id) -> Status;
     vaCreateContext: fn(Display, Id, c_int, c_int, c_int, *mut Id, c_int, *mut Id) -> Status;
@@ -411,8 +430,17 @@ fn check(va: &Va, status: Status, what: &str) -> Result<()> {
     if status == 0 {
         return Ok(());
     }
-    let why = unsafe { std::ffi::CStr::from_ptr((va.vaErrorStr)(status)) };
+    let why = unsafe { CStr::from_ptr((va.vaErrorStr)(status)) };
     bail!("VA-API {what}: {}", why.to_string_lossy())
+}
+
+/// Whether an initialized display is driven by Intel's iHD (not the older i965, or Mesa).
+fn is_ihd(va: &Va, display: Display) -> bool {
+    let vendor = unsafe { (va.vaQueryVendorString)(display) };
+    !vendor.is_null()
+        && unsafe { CStr::from_ptr(vendor) }
+            .to_bytes()
+            .starts_with(b"Intel iHD driver")
 }
 
 /// The H.264 encoder and the video engine's scaler, on one render node.
@@ -420,6 +448,8 @@ pub struct Encoder {
     va: &'static Va,
     display: Display,
     _node: File,
+    /// See [`screen_pipeline_flags`].
+    ihd: bool,
     vpp_config: Id,
     vpp: Id,
     enc_config: Id,
@@ -514,6 +544,7 @@ impl Encoder {
             va,
             display,
             _node: node,
+            ihd: is_ihd(va, display),
             vpp_config: INVALID,
             vpp: INVALID,
             enc_config: INVALID,
@@ -857,6 +888,7 @@ impl Encoder {
         (source, from): (Id, (u32, u32)),
         (target, size): (Id, (u32, u32)),
         (input, output): (c_int, c_int),
+        flags: u32,
     ) -> Result<()> {
         let rect = |(width, height): (u32, u32)| Rectangle {
             x: 0,
@@ -871,6 +903,7 @@ impl Encoder {
         pipeline.output_region = (&raw const to).cast();
         pipeline.surface_color_standard = input;
         pipeline.output_color_standard = output;
+        pipeline.pipeline_flags = flags;
         pipeline.output_background_color = 0xff00_0000;
         let buffer = self.buffer(context, BUFFER_PROC_PIPELINE, &mut pipeline)?;
         let (va, display) = (self.va, self.display);
@@ -920,6 +953,7 @@ impl Encoder {
             (source, size),
             (self.input, output),
             (COLOR_SRGB, COLOR_BT709),
+            screen_pipeline_flags(self.ihd, self.modifier, frame.stride),
         )?;
         self.small_dirty = true;
         Ok(())
@@ -936,6 +970,7 @@ impl Encoder {
                 (self.input, (self.width, self.height)),
                 (surface, (width, height)),
                 (COLOR_BT709, COLOR_BT709),
+                0,
             )
             .ok()?;
             self.small_dirty = false;
@@ -1363,6 +1398,18 @@ mod tests {
         // 1 010 011 011
         assert_eq!(b.bits, 10);
         assert_eq!(b.bytes, [0b1010_0110, 0b1100_0000]);
+    }
+
+    #[test]
+    fn only_ihd_with_an_unaligned_linear_pitch_avoids_the_default_engine() {
+        let linear = super::super::pipewire::MODIFIER_LINEAR;
+        let tiled = 1;
+        assert_eq!(screen_pipeline_flags(true, linear, 9840), PIPELINE_FAST);
+        // The same 2460 px rows padded to 64 bytes, and a 2560 px screen.
+        assert_eq!(screen_pipeline_flags(true, linear, 9856), 0);
+        assert_eq!(screen_pipeline_flags(true, linear, 10240), 0);
+        assert_eq!(screen_pipeline_flags(true, tiled, 9840), 0);
+        assert_eq!(screen_pipeline_flags(false, linear, 9840), 0);
     }
 
     #[test]
