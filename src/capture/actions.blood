@@ -649,6 +649,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             app.history.captures.settings_open = !app.history.captures.settings_open
             app.capture.sym_hotkeys_confirm = .None
             app.capture.clear_private_confirm = false
+            reset_capture_settings_transient(mut app)
             if app.history.captures.settings_open {
                 app.history.focus_captures_search(false)
                 sync_captures_panel_data(mut app)
@@ -658,7 +659,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
             app.history.dirty = true
         }
         CapturesUiAction.TriggerAnnotate => { let _ = trigger_live_annotate(mut app, now_ms) }
-        CapturesUiAction.Setting { act: sa } => apply_capture_setting_action(mut app, sa, now_ms, mut db)
+        CapturesUiAction.Setting { act: sa } => csact_apply_live(mut app, sa, now_ms, mut db)
         CapturesUiAction.RouteRow { index } => {
             if index < app.history.captures.rows.len() && app.history.captures.rows[index].kind is .Annotation && !captures_is_pending_path(app.history.captures, app.history.captures.rows[index].path) {
                 open_router_picker_for_bundle(mut app, app.history.captures.rows[index].path.clone())
@@ -766,12 +767,14 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     app.history.captures.settings_data.sym_hotkeys_failed = app.capture.sym_hotkeys_failed
     app.history.captures.settings_data.clear_private_confirm = app.capture.clear_private_confirm
     sync_capture_intro_mem(mut app, folder)
+    sync_captures_panel_extra(mut app)
 }
 
 /// Refreshes both in-memory capture settings and on-disk annotation router summary.
 priv fn sync_captures_panel_data(mut app: LiveRuntime) needs { std.sys.Fs } {
     sync_captures_panel_mem(mut app)
     app.history.captures.settings_data.sym_hotkeys_has_backup = sym_hotkeys_has_backup(app.capture.base_dir)
+    csact_sync_conflicts(mut app)
     app.history.captures.settings_data.private_count = capture_history_private_count(app.capture.base_dir)
     let rdir = router_dir_for_root(capture_root_dir(app.capture))
     let cfg = router_load_config(rdir)

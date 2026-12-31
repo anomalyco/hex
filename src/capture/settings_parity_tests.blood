@@ -1,0 +1,622 @@
+/// Integration tests for Captures › Settings actions against a headless live runtime and an
+/// in-memory database: folds, sliders, output guards, microphone choice, retention, and conflicts.
+namespace hex
+
+priv fn cspt_app(mut db: bsqlite.Database, home: str) -> LiveRuntime needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let app = lapi_new_live_app(mut db, home)
+    app.capture.base_dir = "${home}/app"
+    app.capture.settings = CaptureSettings { intro_seen: true }
+    app.history.tab = .Captures
+    app.history.captures.settings_open = true
+    app.settings.perms.mic_ok = true
+    sync_captures_panel_mem(mut app)
+    app
+}
+
+priv fn cspt_do(mut app: LiveRuntime, act: CaptureSettingAction, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    apply_capture_setting_action(mut app, act, 5_000u64, mut db)
+}
+
+priv fn cspt_click(app: LiveRuntime, r: ui.Rect) -> CaptureSettingAction {
+    capture_settings_panel_click(CSVT_W, CSVT_TOP, app.history.captures.settings_data, r.x + r.w * 0.5, r.y + r.h * 0.5) ?? CaptureSettingAction.ClosePopup
+}
+
+priv fn cspt_layout(app: LiveRuntime) -> CsvPanelLayout {
+    csv_layout_data(CSVT_W, CSVT_TOP, app.history.captures.settings_data)
+}
+
+priv fn cspt_drawn(app: LiveRuntime) -> str {
+    csvt_drawn(app.history.captures.settings_data)
+}
+
+priv fn cspt_still_err(app: LiveRuntime) -> bool {
+    app.history.captures.settings_data.ui.output_error_still
+}
+
+priv fn cspt_rec_err(app: LiveRuntime) -> bool {
+    app.history.captures.settings_data.ui.output_error_rec
+}
+
+priv fn cspt_dest(dest: ScreenshotDestination) -> CaptureSettingAction {
+    CaptureSettingAction.ToggleDestination { dest }
+}
+
+priv fn cspt_days(days: u64) -> CaptureSettingAction {
+    CaptureSettingAction.RequestHistoryDays { days }
+}
+
+test "capture settings live: folds toggle and survive closing the panel" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-fold-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        assert !app.history.captures.settings_data.ui.direct_shortcuts_open
+        assert !app.history.captures.settings_data.ui.picker_window_open
+        let closed = cspt_layout(app).bottom
+
+        let sc = csvt_sc(app.history.captures.settings_data, CsvScRow.Fold)
+        let act = cspt_click(app, sc)
+        assert act == CaptureSettingAction.ToggleDirectShortcutsFold
+        cspt_do(mut app, act, mut db)
+        assert app.history.captures.settings_data.ui.direct_shortcuts_open
+        let pick = csvt_shot(app.history.captures.settings_data, CsvMainRow.PickerFold)
+        let act2 = cspt_click(app, pick)
+        assert act2 == CaptureSettingAction.TogglePickerWindowFold
+        cspt_do(mut app, act2, mut db)
+        assert app.history.captures.settings_data.ui.picker_window_open
+        assert cspt_layout(app).bottom > closed
+
+        // Transient state resets while folds stay open.
+        app.history.captures.settings_data.ui.pending_history_days = .Some(1)
+        app.history.captures.settings_data.ui.output_error_still = true
+        app.history.captures.settings_data.ui.drag_jpeg_quality = .Some(50)
+        cspt_do(mut app, CaptureSettingAction.OpenPopup { kind: CsvPopupKind.Fps }, mut db)
+        app.history.captures.settings_data.ui.output_error_rec = true
+        reset_capture_settings_transient(mut app)
+        let want = CsvUiState { direct_shortcuts_open: true, picker_window_open: true }
+        assert app.history.captures.settings_data.ui == want
+
+        cspt_do(mut app, act, mut db)
+        cspt_do(mut app, act2, mut db)
+        assert !app.history.captures.settings_data.ui.direct_shortcuts_open
+        assert !app.history.captures.settings_data.ui.picker_window_open
+        assert cspt_layout(app).bottom == closed
+        assert history_get_setting(mut db, "capture_enabled")? is .None
+    }
+}
+
+test "capture settings live: master switch hides cards and syncs permission state" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-master-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        app.history.captures.screen_rec_missing = true
+        app.settings.perms.mic_ok = false
+        app.history.mics = [AudioDevice { uid: "mic-a", name: "Desk Mic", is_default: true, is_bluetooth: true }]
+        sync_captures_panel_extra(mut app)
+        assert app.history.captures.settings_data.screen_rec_missing && !app.history.captures.settings_data.mic_ok
+        let mics = app.history.captures.settings_data.mics.clone()
+        assert mics.len() == 1 && mics[0].uid == "mic-a" && mics[0].name == "Desk Mic" && mics[0].is_default && mics[0].is_bluetooth
+        assert cspt_layout(app).perm is .Some
+
+        app.history.captures.settings_data.ui.output_error_still = true
+        cspt_do(mut app, CaptureSettingAction.ToggleEnabled, mut db)
+        assert !app.capture.settings.enabled && !load_capture_settings(mut db).enabled
+        assert !cspt_still_err(app)
+        let off = cspt_layout(app)
+        assert off.perm is .None && off.shortcuts is .None && off.annotations is .None
+        let show = capture_show_intro_btn_rect(DS_WINDOW_W)
+        assert captures_pane_click(DS_WINDOW_W, DS_WINDOW_H, 0.0, app.history.captures, show.x + 10.0, show.y + 10.0) is .None
+
+        cspt_do(mut app, CaptureSettingAction.ToggleEnabled, mut db)
+        assert app.capture.settings.enabled && load_capture_settings(mut db).enabled
+        assert cspt_layout(app).perm is .Some && cspt_layout(app).annotations is .Some
+        cspt_do(mut app, CaptureSettingAction.ShowIntro, mut db)
+        assert !app.history.captures.settings_open && app.history.captures.intro.reopened
+    }
+}
+
+test "capture settings live: slider drags preview in memory and persist on release" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-slider-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        app.capture.settings.format = CaptureFormat.Jpeg
+        sync_captures_panel_mem(mut app)
+
+        let kind = CsvSliderKind.JpegQuality
+        let row = csvt_rect(csv_slider_row_rect(CSVT_W, CSVT_TOP, app.history.captures.settings_data, kind))
+        let (track, _) = csv_slider_rects(row)
+        app.history.captures.settings_data.ui.dragging_slider = kind
+        app.history.dirty = false
+        let .Some(preview) = capture_settings_panel_drag(CSVT_W, CSVT_TOP, mut app.history.captures.settings_data, track.x) else {
+            assert false
+            return
+        }
+        assert preview == CaptureSettingAction.SetJpegQuality { quality: 1, commit: false }
+        cspt_do(mut app, preview, mut db)
+        assert app.history.dirty
+        assert app.history.captures.settings_data.ui.drag_jpeg_quality == .Some(1u64)
+        assert app.history.captures.settings_data.ui.dragging_slider == kind
+        assert app.capture.settings.jpeg_quality == 90
+        assert history_get_setting(mut db, "capture_jpeg_quality")? is .None
+
+        let .Some(done) = capture_settings_panel_drag_end(mut app.history.captures.settings_data) else {
+            assert false
+            return
+        }
+        cspt_do(mut app, done, mut db)
+        assert app.capture.settings.jpeg_quality == 1 && load_capture_settings(mut db).jpeg_quality == 1
+        assert app.history.captures.settings_data.ui.drag_jpeg_quality is .None
+        cspt_do(mut app, CaptureSettingAction.SetJpegQuality { quality: 0, commit: false }, mut db)
+        assert app.history.captures.settings_data.ui.drag_jpeg_quality == .Some(1u64)
+        cspt_do(mut app, CaptureSettingAction.SetJpegQuality { quality: 400, commit: true }, mut db)
+        assert load_capture_settings(mut db).jpeg_quality == 100
+
+        cspt_do(mut app, CaptureSettingAction.SetWindowPadding { padding: 48, commit: false }, mut db)
+        assert app.history.captures.settings_data.ui.drag_window_padding == .Some(48u64)
+        assert app.capture.settings.window_padding == 0 && load_capture_settings(mut db).window_padding == 0
+        if std.os.macos() {
+            cspt_do(mut app, CaptureSettingAction.TogglePickerWindowFold, mut db)
+            let prow = csvt_rect(csv_slider_row_rect(CSVT_W, CSVT_TOP, app.history.captures.settings_data, CsvSliderKind.WindowPadding))
+            let (ptrack, _) = csv_slider_rects(prow)
+            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.WindowPadding
+            let _ = capture_settings_panel_drag(CSVT_W, CSVT_TOP, mut app.history.captures.settings_data, ptrack.x + ptrack.w)
+            let .Some(pdone) = capture_settings_panel_drag_end(mut app.history.captures.settings_data) else {
+                assert false
+                return
+            }
+            assert pdone == CaptureSettingAction.SetWindowPadding { padding: 128, commit: true }
+            cspt_do(mut app, pdone, mut db)
+            assert app.capture.settings.window_padding == 128 && load_capture_settings(mut db).window_padding == 128
+        }
+        cspt_do(mut app, CaptureSettingAction.SetWindowPadding { padding: 999, commit: true }, mut db)
+        assert load_capture_settings(mut db).window_padding == 128
+        assert app.history.captures.settings_data.ui.drag_window_padding is .None
+        cspt_do(mut app, CaptureSettingAction.SetWindowPadding { padding: 0, commit: true }, mut db)
+        assert load_capture_settings(mut db).window_padding == 0
+    }
+}
+
+test "capture settings live: setters persist valid choices and ignore invalid ones" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-set-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        let acts: Vec<CaptureSettingAction> = [
+            CaptureSettingAction.SetFormat { fmt: CaptureFormat.Jpeg },
+            CaptureSettingAction.SetTimer { seconds: 5 },
+            CaptureSettingAction.SetTimer { seconds: 4 },
+            CaptureSettingAction.SetToolbarPosition { pos: CaptureToolbarPos.Center },
+            CaptureSettingAction.SetWindowWallpaper { wallpaper: true },
+            CaptureSettingAction.SetCorner { corner: CapsuleCorner.TopRight },
+            CaptureSettingAction.SetStackOrder { order: CaptureStackOrder.OldestFirst },
+            CaptureSettingAction.SetMaxRes { res: 1440 },
+            CaptureSettingAction.SetMaxRes { res: 999 },
+            CaptureSettingAction.SetFps { fps: 24 },
+            CaptureSettingAction.SetFps { fps: 25 },
+            CaptureSettingAction.SetCodec { codec: RecordCodec.Hevc },
+            CaptureSettingAction.SetRecordQuality { quality: 2 },
+            CaptureSettingAction.ToggleRecordScale1x,
+        ]
+        for act in acts { cspt_do(mut app, act, mut db) }
+        let s = load_capture_settings(mut db)
+        assert s.format == CaptureFormat.Jpeg && s.timer_seconds == 5
+        assert s.toolbar_position == CaptureToolbarPos.Center && s.window_wallpaper
+        assert s.stack_corner == CapsuleCorner.TopRight && s.stack_order == CaptureStackOrder.OldestFirst
+        assert s.max_resolution == 1440 && s.frame_rate == 24 && s.record_codec == RecordCodec.Hevc
+        assert s.record_quality == 2 && app.history.captures.settings_data.cfg.record_quality == 2
+        assert s.scale_1x && !s.image_1x
+        cspt_do(mut app, CaptureSettingAction.ToggleScale1x, mut db)
+        cspt_do(mut app, CaptureSettingAction.SetWindowWallpaper { wallpaper: false }, mut db)
+        let s2 = load_capture_settings(mut db)
+        assert s2.image_1x && s2.scale_1x && !s2.window_wallpaper
+    }
+}
+
+test "capture settings live: opening, switching, and closing popups" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-pop-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        let fps = CaptureSettingAction.OpenPopup { kind: CsvPopupKind.Fps }
+        cspt_do(mut app, fps, mut db)
+        assert capture_settings_popup_shown(app.history)
+        assert app.history.captures.settings_data.ui.popup.kind == CsvPopupKind.Fps
+        cspt_do(mut app, fps, mut db)
+        assert !capture_settings_popup_shown(app.history)
+        cspt_do(mut app, fps, mut db)
+        cspt_do(mut app, CaptureSettingAction.OpenPopup { kind: CsvPopupKind.MaxRes }, mut db)
+        assert app.history.captures.settings_data.ui.popup.kind == CsvPopupKind.MaxRes
+        cspt_do(mut app, CaptureSettingAction.SetMaxRes { res: 1080 }, mut db)
+        assert !capture_settings_popup_shown(app.history) && app.capture.settings.max_resolution == 1080
+        cspt_do(mut app, fps, mut db)
+        cspt_do(mut app, CaptureSettingAction.ClosePopup, mut db)
+        assert !capture_settings_popup_shown(app.history)
+    }
+}
+
+test "capture settings live: recording microphone choice persists and syncs the HUD" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-mic-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        app.history.mics = [
+            AudioDevice { uid: "mic-a", name: "Desk Mic", is_default: true },
+            AudioDevice { uid: "mic-b", name: "Headset", is_default: false },
+        ]
+        sync_captures_panel_mem(mut app)
+
+        cspt_do(mut app, CaptureSettingAction.SetRecordMicIndex { index: 1 }, mut db)
+        let s = load_capture_settings(mut db)
+        assert s.record_mic && s.record_mic_device == "mic-b" && s.record_mic_name == "Headset"
+        assert app.capture.rec_hud.mic_uid == "mic-b"
+        assert csv_mic_button_label(app.history.captures.settings_data) == "Headset"
+
+        cspt_do(mut app, CaptureSettingAction.SetRecordMicIndex { index: 9 }, mut db)
+        assert app.capture.settings.record_mic_device == "mic-b"
+
+        // Unplugging the device keeps the choice and marks it missing.
+        app.history.mics = [AudioDevice { uid: "mic-a", name: "Desk Mic", is_default: true }]
+        sync_captures_panel_extra(mut app)
+        assert csv_mic_button_label(app.history.captures.settings_data) == "Headset (not connected)"
+        if std.os.macos() || std.os.windows() {
+            let m = csp_build(CsvPopupKind.Microphone, app.history.captures.settings_data)
+            assert m.items[3].label == "Headset" && m.items[3].detail == "Not connected"
+        }
+
+        cspt_do(mut app, CaptureSettingAction.SetRecordMicNone, mut db)
+        let off = load_capture_settings(mut db)
+        assert !off.record_mic && off.record_mic_device == "mic-b"
+        assert csv_mic_button_label(app.history.captures.settings_data) == "None"
+
+        cspt_do(mut app, CaptureSettingAction.SetRecordMicDefault, mut db)
+        let same = load_capture_settings(mut db)
+        assert same.record_mic && same.record_mic_device == "" && same.record_mic_name == ""
+        assert app.capture.rec_hud.mic_uid == ""
+        assert csv_mic_button_label(app.history.captures.settings_data) == "Same as dictation"
+    }
+}
+
+test "capture settings live: Markup and Pin exclude each other" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-dest-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Markup), mut db)
+        assert app.capture.settings.destination == ScreenshotDestination.Markup
+        assert load_capture_settings(mut db).destination == ScreenshotDestination.Markup
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Pin), mut db)
+        assert app.capture.settings.destination == ScreenshotDestination.Pin
+        let none = CsaToggle { on: true, act: CaptureSettingAction.ClosePopup }
+        assert !(csa_cell_toggle(CsaRow.Markup, 0, app.capture.settings) ?? none).on
+        assert (csa_cell_toggle(CsaRow.Pin, 0, app.capture.settings) ?? CsaToggle { on: false, act: CaptureSettingAction.ClosePopup }).on
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Pin), mut db)
+        assert load_capture_settings(mut db).destination == ScreenshotDestination.None
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordOpenEditor, mut db)
+        assert load_capture_settings(mut db).record_open_editor
+    }
+}
+
+test "capture settings live: toggling a still output expands legacy copy_only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-copyonly-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        let legacy = CaptureSettings { copy_only: true, copy_file: false, save_file: true, quick_access: true, destination: ScreenshotDestination.Pin }
+
+        // Refusing to drop the only output leaves copy_only untouched.
+        app.capture.settings = legacy.clone()
+        cspt_do(mut app, CaptureSettingAction.ToggleCopyFile, mut db)
+        assert cspt_still_err(app) && app.capture.settings.copy_only
+
+        cspt_do(mut app, CaptureSettingAction.ToggleSaveFile, mut db)
+        let s = load_capture_settings(mut db)
+        assert !cspt_still_err(app) && !s.copy_only && s.copy_file && s.save_file
+        assert !s.quick_access && s.destination == ScreenshotDestination.None
+
+        app.capture.settings = legacy.clone()
+        cspt_do(mut app, CaptureSettingAction.ToggleQuickAccess, mut db)
+        let q = load_capture_settings(mut db)
+        assert !q.copy_only && q.copy_file && q.quick_access && !q.save_file && q.destination == ScreenshotDestination.None
+
+        app.capture.settings = legacy.clone()
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Pin), mut db)
+        let d = load_capture_settings(mut db)
+        assert !d.copy_only && d.copy_file && !d.save_file && !d.quick_access && d.destination == ScreenshotDestination.Pin
+    }
+}
+
+test "capture settings live: screenshots keep at least one real destination" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-still-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        cspt_do(mut app, CaptureSettingAction.ToggleSaveFile, mut db)
+        assert !app.capture.settings.save_file && !cspt_still_err(app)
+
+        // Quick-access alone is not enough for screenshots.
+        assert app.capture.settings.quick_access
+        cspt_do(mut app, CaptureSettingAction.ToggleCopyFile, mut db)
+        assert cspt_still_err(app) && !cspt_rec_err(app)
+        assert app.capture.settings.copy_file && load_capture_settings(mut db).copy_file
+        assert cspt_drawn(app).contains("Keep at least one action enabled")
+
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Markup), mut db)
+        assert !cspt_still_err(app)
+        assert !cspt_drawn(app).contains("Keep at least one action enabled")
+        cspt_do(mut app, CaptureSettingAction.ToggleCopyFile, mut db)
+        assert !app.capture.settings.copy_file && !cspt_still_err(app)
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Markup), mut db)
+        assert cspt_still_err(app) && app.capture.settings.destination == ScreenshotDestination.Markup
+
+        cspt_do(mut app, CaptureSettingAction.ToggleSaveFile, mut db)
+        cspt_do(mut app, cspt_dest(ScreenshotDestination.Markup), mut db)
+        assert !cspt_still_err(app)
+        cspt_do(mut app, CaptureSettingAction.ToggleSaveFile, mut db)
+        assert cspt_still_err(app) && app.capture.settings.save_file
+        cspt_do(mut app, CaptureSettingAction.ToggleQuickAccess, mut db)
+        assert !cspt_still_err(app) && !app.capture.settings.quick_access
+    }
+}
+
+test "capture settings live: recordings accept quick-access or the editor alone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-rec-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordSave, mut db)
+        assert !app.capture.settings.record_save_file && app.capture.settings.record_quick_access && !cspt_rec_err(app)
+
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordQuickAccess, mut db)
+        assert cspt_rec_err(app) && !cspt_still_err(app)
+        assert app.capture.settings.record_quick_access && load_capture_settings(mut db).record_quick_access
+        assert cspt_drawn(app).contains("Keep at least one action enabled")
+
+        // Each column clears only its own error.
+        app.capture.settings.save_file = false
+        cspt_do(mut app, CaptureSettingAction.ToggleCopyFile, mut db)
+        assert cspt_still_err(app) && cspt_rec_err(app)
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordOpenEditor, mut db)
+        assert !cspt_rec_err(app) && cspt_still_err(app)
+        cspt_do(mut app, CaptureSettingAction.ToggleSaveFile, mut db)
+        assert !cspt_still_err(app)
+
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordQuickAccess, mut db)
+        assert !app.capture.settings.record_quick_access && app.capture.settings.record_open_editor && !cspt_rec_err(app)
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordOpenEditor, mut db)
+        assert cspt_rec_err(app) && app.capture.settings.record_open_editor
+
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordCopy, mut db)
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordOpenEditor, mut db)
+        assert !cspt_rec_err(app) && app.capture.settings.record_copy_file
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordCopy, mut db)
+        assert cspt_rec_err(app) && load_capture_settings(mut db).record_copy_file
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordSave, mut db)
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordCopy, mut db)
+        cspt_do(mut app, CaptureSettingAction.ToggleRecordSave, mut db)
+        assert cspt_rec_err(app) && app.capture.settings.record_save_file
+    }
+}
+
+test "capture settings live: shortening history waits for confirmation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-days-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        cspt_do(mut app, CaptureSettingAction.ToggleHistoryEnabled, mut db)
+        assert app.capture.settings.history_enabled && app.capture.settings.history_days == 7
+        app.capture.last_history_sweep_ms = 0
+
+        cspt_do(mut app, cspt_days(3), mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days == .Some(3u64)
+        assert app.capture.settings.history_days == 7 && load_capture_settings(mut db).history_days == 7
+        assert app.capture.last_history_sweep_ms == 0
+
+        let (cancel_r, _) = csa_confirm_rects(csvt_after(app.history.captures.settings_data, CsaRow.ShortenConfirm), "Shorten")
+        let cancel = cspt_click(app, cancel_r)
+        assert cancel == CaptureSettingAction.CancelHistoryDays
+        cspt_do(mut app, cancel, mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .None
+        assert app.capture.settings.history_days == 7
+
+        cspt_do(mut app, cspt_days(1), mut db)
+        let esc = capture_settings_panel_key(app.history.captures.settings_data, 27i32, false) ?? CaptureSettingAction.ClosePopup
+        assert esc == CaptureSettingAction.CancelHistoryDays
+        cspt_do(mut app, esc, mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .None
+        // Confirming with nothing pending changes nothing.
+        cspt_do(mut app, CaptureSettingAction.ConfirmHistoryDays, mut db)
+        assert app.capture.settings.history_days == 7
+
+        cspt_do(mut app, cspt_days(3), mut db)
+        let (_, cut_r) = csa_confirm_rects(csvt_after(app.history.captures.settings_data, CsaRow.ShortenConfirm), "Shorten")
+        let cut = cspt_click(app, cut_r)
+        assert cut == CaptureSettingAction.ConfirmHistoryDays
+        cspt_do(mut app, cut, mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .None
+        assert app.capture.settings.history_days == 3 && load_capture_settings(mut db).history_days == 3
+        assert app.capture.last_history_sweep_ms == 5_000
+
+        // Lengthening applies at once and drops a pending request.
+        cspt_do(mut app, cspt_days(1), mut db)
+        cspt_do(mut app, cspt_days(30), mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .None
+        assert app.capture.settings.history_days == 30 && load_capture_settings(mut db).history_days == 30
+        cspt_do(mut app, cspt_days(5), mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .None && app.capture.settings.history_days == 30
+
+        cspt_do(mut app, CaptureSettingAction.CycleHistoryDays, mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .Some && app.capture.settings.history_days == 30
+        cspt_do(mut app, CaptureSettingAction.ToggleHistoryEnabled, mut db)
+        assert app.history.captures.settings_data.ui.pending_history_days is .None
+    }
+}
+
+test "capture settings live: clashing shortcuts stay bound and warn inline" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-clash-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        let chord = cap_default_record_hotkey()
+        assert upa_store_slot_binding(mut app, ShortcutSlot.CapRecord, .Some(chord), mut db)
+        assert app.history.captures.settings_data.conflicts.record_owner == ""
+        let label = csv_shortcut_label(false, ShortcutSlot.Primary, .Some(chord), ShortcutSlot.CapRecord)
+        assert label == chord.short_keys() && !label.starts_with("Tap ")
+
+        assert upa_store_slot_binding(mut app, ShortcutSlot.CapToolbar, .Some(chord), mut db)
+        assert app.capture.settings.record_hotkey == .Some(chord)
+        let saved = load_capture_settings(mut db)
+        assert saved.record_hotkey == .Some(chord) && saved.toolbar_hotkey == .Some(chord)
+        assert csv_sc_subtitle(app.history.captures.settings_data.conflicts, ShortcutSlot.CapToolbar) == "Already in use · Record screen"
+        assert csv_sc_subtitle(app.history.captures.settings_data.conflicts, ShortcutSlot.CapRecord) == "Already in use · ${ShortcutSlot.CapToolbar.label()}"
+        let drawn = cspt_drawn(app)
+        assert drawn.contains("Already in use · Record screen") && !drawn.contains("Tap ")
+
+        // Toggling Captures keeps the clash too.
+        cspt_do(mut app, CaptureSettingAction.ToggleEnabled, mut db)
+        cspt_do(mut app, CaptureSettingAction.ToggleEnabled, mut db)
+        assert app.capture.settings.record_hotkey == .Some(chord)
+
+        cspt_do(mut app, CaptureSettingAction.ClearShortcut { slot: ShortcutSlot.CapToolbar }, mut db)
+        assert app.history.captures.settings_data.conflicts.record_owner == ""
+        assert !cspt_drawn(app).contains("Already in use")
+
+        let others: Vec<ShortcutSlot> = [.CapArea, .CapRepeatArea, .CapWindow, .CapScreen, .CapHistory, .CapAnnotate]
+        for slot in others {
+            assert upa_store_slot_binding(mut app, slot, .Some(chord), mut db)
+            assert app.capture.settings.record_hotkey == .Some(chord)
+            assert CsvShortcutConflicts.owner_for(app.history.captures.settings_data.conflicts, slot) == "Record screen"
+            assert upa_store_slot_binding(mut app, slot, .None, mut db)
+        }
+    }
+}
+
+test "capture settings live: macOS shortcut notice opens the replacement setup" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cspt-sym-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = cspt_app(mut db, tmp.path())
+        app.capture.sym_hotkeys_available = true
+        assert upa_store_slot_binding(mut app, ShortcutSlot.CapArea, .Some(cap_macos_area_hotkey()), mut db)
+        assert app.history.captures.settings_data.conflicts.area_mac == std.os.macos()
+        if csv_show_sym_hotkeys(app.history.captures.settings_data) {
+            let notice = csvt_sc(app.history.captures.settings_data, CsvScRow.MacNotice)
+            assert notice.h == DS_DESC_ROW_H
+            assert cspt_click(app, csv_button_rect(notice, "", "Set up…")) == CaptureSettingAction.FocusSymHotkeys
+        }
+        app.capture.sym_hotkeys_failed = true
+        cspt_do(mut app, CaptureSettingAction.FocusSymHotkeys, mut db)
+        assert app.history.captures.settings_data.ui.direct_shortcuts_open
+        assert app.history.captures.settings_data.sym_hotkeys_confirm == SymHotkeysConfirm.Replace
+        assert !app.history.captures.settings_data.sym_hotkeys_failed
+        let esc = capture_settings_panel_key(app.history.captures.settings_data, 27i32, false) ?? CaptureSettingAction.ClosePopup
+        assert esc == CaptureSettingAction.CancelSymHotkeys
+        cspt_do(mut app, esc, mut db)
+        assert app.capture.sym_hotkeys_confirm == SymHotkeysConfirm.None
+    }
+}
+
+test "capture settings Esc cancels the innermost pending confirmation" {
+    let data = CaptureSettingsPanelData {}
+    assert capture_settings_panel_key(data, 27i32, false) is .None
+    data.sym_hotkeys_confirm = .Replace
+    data.clear_private_confirm = true
+    data.ui.pending_history_days = .Some(1)
+    assert capture_settings_panel_key(data, 27i32, true) is .None
+    assert capture_settings_panel_key(data, 13i32, false) is .None
+    assert capture_settings_panel_key(data, 27i32, false) == .Some(CaptureSettingAction.CancelHistoryDays)
+    data.ui.pending_history_days = .None
+    assert capture_settings_panel_key(data, 27i32, false) == .Some(CaptureSettingAction.CancelClearPrivate)
+    data.clear_private_confirm = false
+    assert capture_settings_panel_key(data, 27i32, false) == .Some(CaptureSettingAction.CancelSymHotkeys)
+}
+
+test "capture settings Shortcuts card clicks through the panel" {
+    let binding = HotkeyBinding.paste_last_default()
+    let data = CaptureSettingsPanelData { cfg: CaptureSettings { area_hotkey: .Some(binding), record_hotkey: .Some(binding) } }
+    data.ui.direct_shortcuts_open = true
+    let lbl = csv_shortcut_label(false, ShortcutSlot.Primary, .Some(binding), ShortcutSlot.CapArea)
+    assert lbl == binding.short_keys() && !lbl.starts_with("Tap ") && !lbl.contains("to dictate")
+    for slot in csct_slots() {
+        let row = csvt_sc(data, CsvScRow.Shortcut { slot })
+        let has = csv_sc_binding(data.cfg, slot) is .Some
+        let btn = if has { csv_shortcut_button_rect(row, lbl, true) } else { csv_shortcut_button_rect(row, "Not set", false) }
+        assert csvt_click(data, btn) == .Some(CaptureSettingAction.RecordShortcut { slot })
+        if has { assert csvt_click(data, csv_shortcut_clear_rect(row)) == .Some(CaptureSettingAction.ClearShortcut { slot }) }
+    }
+    data.recording_hotkey = true
+    data.recording_slot = ShortcutSlot.CapScreen
+    let screen_row = csvt_sc(data, CsvScRow.Shortcut { slot: ShortcutSlot.CapScreen })
+    assert csvt_click(data, csv_shortcut_button_rect(screen_row, "Press shortcut…", false)) == .Some(CaptureSettingAction.RecordShortcut { slot: ShortcutSlot.CapScreen })
+
+    // Capability-gated macOS notice and replacement row (off by default, no OS calls).
+    let sym = CaptureSettingsPanelData { sym_hotkeys_available: true }
+    assert csv_show_sym_hotkeys(sym) == host_sym_hotkeys_supported()
+    if !csv_show_sym_hotkeys(sym) { return }
+    sym.conflicts.area_mac = true
+    let notice = csvt_sc(sym, CsvScRow.MacNotice)
+    assert csvt_click(sym, csv_button_rect(notice, "", "Set up…")) == .Some(CaptureSettingAction.FocusSymHotkeys)
+    sym.conflicts.area_mac = false
+    assert capture_settings_panel_bottom_for(CSVT_TOP, sym) == capture_settings_panel_bottom(CSVT_TOP, CaptureSettings {})
+    sym.ui.direct_shortcuts_open = true
+    let sym_row = csvt_sc(sym, CsvScRow.SymHotkeys)
+    assert csvt_click(sym, csv_button_rect(sym_row, "", "Set up…")) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: false })
+    sym.sym_hotkeys_confirm = .Replace
+    let (can_r, rep_r) = csv_sym_confirm_rects(sym_row, "Replace")
+    assert csvt_click(sym, can_r) == .Some(CaptureSettingAction.CancelSymHotkeys)
+    assert csvt_click(sym, rep_r) == .Some(CaptureSettingAction.ConfirmSymHotkeys { restore: false })
+    sym.sym_hotkeys_confirm = .None
+    sym.sym_hotkeys_has_backup = true
+    assert csvt_click(sym, csv_button_rect(sym_row, "", "Restore…")) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: true })
+    sym.sym_hotkeys_confirm = .Restore
+    let (_, res_r) = csv_sym_confirm_rects(sym_row, "Restore")
+    assert csvt_click(sym, res_r) == .Some(CaptureSettingAction.ConfirmSymHotkeys { restore: true })
+}
+
+test "capture auto_close defaults true, persists under screenshot_auto_close, and stays out of Labs" {
+    assert (CaptureSettings {}).auto_close
+    assert labs_default_value("screenshot_auto_close") is .None
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        assert load_capture_settings(mut db).auto_close
+
+        save_capture_settings(mut db, CaptureSettings { auto_close: false })?
+        assert !load_capture_settings(mut db).auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("0")
+
+        save_capture_settings(mut db, CaptureSettings { auto_close: true })?
+        assert load_capture_settings(mut db).auto_close
+        assert history_get_setting(mut db, "screenshot_auto_close")? == .Some("1")
+    }
+}

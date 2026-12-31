@@ -40,6 +40,24 @@ priv fn cap_bool_setting_str(b: bool) -> str {
     if b { "1" } else { "0" }
 }
 
+/// Recording microphone UID: `""` or `default` follows dictation, else a trimmed UID (<= 256 bytes, no control chars).
+priv fn cap_canonical_record_mic_device(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if !mic_setting_text_valid(t) { return .None }
+    if t.len() == 0 || std.text.lower(t) == "default" { return .Some("") }
+    .Some(t.clone())
+}
+
+priv fn cap_normalize_record_mic_device(raw: str) -> str {
+    cap_canonical_record_mic_device(raw) ?? ""
+}
+
+/// Recording microphone display name, trimmed. Oversized or control-character values load as `""`.
+priv fn cap_normalize_record_mic_name(raw: str) -> str {
+    let t = raw.trim()
+    if mic_setting_text_valid(t) { t.clone() } else { "" }
+}
+
 priv fn load_capture_settings(mut db: bsqlite.Database) -> CaptureSettings needs { std.sys.Fs } {
     load_capture_settings_for(mut db, false)
 }
@@ -53,6 +71,8 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
     let stack_order = CaptureStackOrder.from_slug(load_text_setting(mut db, "capture_stack_order") ?? "")
     let record_codec = RecordCodec.from_slug(load_text_setting(mut db, "capture_record_codec") ?? "")
     let record_kind = RecordKind.from_slug(load_text_setting(mut db, "capture_record_kind") ?? "")
+    let record_mic_device = cap_normalize_record_mic_device(load_text_setting(mut db, "capture_record_mic_device") ?? "")
+    let record_mic_name = cap_normalize_record_mic_name(load_text_setting(mut db, "capture_record_mic_name") ?? "")
     let record_camera = cap_normalize_record_camera(load_text_setting(mut db, "capture_record_camera") ?? "")
     let record_camera_frame = RecordCameraFrame.from_slug(load_text_setting(mut db, "capture_record_camera_frame") ?? "")
     let folder = load_text_setting(mut db, "capture_folder") ?? ""
@@ -82,6 +102,8 @@ priv fn load_capture_settings_for(mut db: bsqlite.Database, use_macos_defaults: 
         record_codec,
         record_quality: cap_clamp_record_quality(cap_load_u64(mut db, "capture_record_quality", 1)),
         record_mic: cap_load_bool(mut db, "capture_record_mic", true),
+        record_mic_device,
+        record_mic_name,
         record_sys_audio: cap_load_bool(mut db, "capture_record_sys_audio", false),
         record_copy_file: cap_load_bool(mut db, "capture_record_copy_file", false),
         record_save_file: cap_load_bool(mut db, "capture_record_save_file", true),
@@ -133,6 +155,8 @@ priv fn save_capture_settings(mut db: bsqlite.Database, s: CaptureSettings) need
     history_set_setting(mut db, "capture_record_codec", s.record_codec.slug())?
     history_set_setting(mut db, "capture_record_quality", "${cap_clamp_record_quality(s.record_quality)}")?
     history_set_setting(mut db, "capture_record_mic", cap_bool_setting_str(s.record_mic))?
+    history_set_setting(mut db, "capture_record_mic_device", cap_normalize_record_mic_device(s.record_mic_device))?
+    history_set_setting(mut db, "capture_record_mic_name", cap_normalize_record_mic_name(s.record_mic_name))?
     history_set_setting(mut db, "capture_record_sys_audio", cap_bool_setting_str(s.record_sys_audio))?
     history_set_setting(mut db, "capture_record_copy_file", cap_bool_setting_str(s.record_copy_file))?
     history_set_setting(mut db, "capture_record_save_file", cap_bool_setting_str(s.record_save_file))?

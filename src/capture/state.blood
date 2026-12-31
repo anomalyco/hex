@@ -151,6 +151,8 @@ priv struct CaptureSettings {
     record_codec: RecordCodec = RecordCodec.H264
     record_quality: u64 = 1
     record_mic: bool = true
+    record_mic_device: str = ""
+    record_mic_name: str = ""
     record_sys_audio: bool = false
     record_copy_file: bool = false
     record_save_file: bool = true

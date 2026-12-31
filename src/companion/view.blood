@@ -386,6 +386,8 @@ priv fn build_companion_frame(
         draw_shortcuts_sheet(mut fb, mut tb, st, snap, full, pal)
     } else if st.find.open {
         draw_find_popover(mut fb, mut tb, st, full, pal)
+    } else if capture_settings_popup_shown(st) {
+        draw_capture_settings_popup_overlay(mut fb, mut tb, st, full, pal)
     } else {
         draw_mic_backup_menu_overlay(mut fb, mut tb, st, snap, anim, full, pal)
     }

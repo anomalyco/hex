@@ -219,7 +219,7 @@ static void test_picker_options_state_and_menu(void) {
     assert([menu itemWithTitle:@"3 seconds"] != nil);
     assert([menu itemWithTitle:@"5 seconds"] != nil);
     assert([menu itemWithTitle:@"10 seconds"] != nil);
-    assert([menu itemWithTitle:@"Show cursor coordinates"].state == NSControlStateValueOn);
+    assert([menu itemWithTitle:@"Show cursor coordinates and selection size"].state == NSControlStateValueOn);
     assert([menu itemWithTitle:@"Hide desktop icons"].state == NSControlStateValueOn);
     assert([menu itemWithTitle:@"Top"].state == NSControlStateValueOff);
 }

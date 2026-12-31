@@ -477,3 +477,59 @@ test "hex import: missing keys preserve existing capture settings, null folder r
         assert load_capture_settings(mut db).export_folder == ""
     }
 }
+
+test "hex import: named recording mic and standard/max quality persist and resolve live" {
+    let std_q = parse_hex_settings_json(r#"{"screenshots":{"quality":"standard","record_microphone":"none"}}"#)
+    assert std_q.capture.record_quality == .Some(0u64)
+    assert std_q.capture.record_mic == .Some(false)
+    assert std_q.capture.record_mic_device is .None && std_q.capture.record_mic_name is .None
+
+    let def = parse_hex_settings_json(r#"{"screenshots":{"record_microphone":" Default "}}"#)
+    assert def.capture.record_mic == .Some(true)
+    assert def.capture.record_mic_device == .Some("") && def.capture.record_mic_name == .Some("")
+
+    let named = parse_hex_settings_json(r#"{"screenshots":{"quality":"max","record_microphone":" RODE NT-USB ","record_microphone":"default"}}"#)
+    assert named.capture.record_quality == .Some(2u64)
+    assert named.capture.record_mic == .Some(true)
+    assert named.capture.record_mic_device == .Some("") && named.capture.record_mic_name == .Some("RODE NT-USB")
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-imp-mic-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        // A stale saved UID never outlives a newly imported name.
+        save_capture_settings(mut db, CaptureSettings { record_mic: false, record_mic_device: "uid-old", record_mic_name: "Old Mic" })?
+        let applied = apply_hex_import_preview(named, mut db)?
+        assert applied.settings_applied == 2
+        let loaded = load_capture_settings(mut db)
+        assert loaded.record_mic && loaded.record_quality == 2
+        assert loaded.record_mic_device == "" && loaded.record_mic_name == "RODE NT-USB"
+
+        // Unconnected: the name is kept for later resolution.
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.capture.settings.record_mic_device = "uid-old"
+        app.capture.rec_hud.mic_uid = "uid-old"
+        himp_sync_live_capture(mut app, named.capture)
+        assert app.capture.settings.record_mic
+        assert app.capture.settings.record_mic_device == "" && app.capture.settings.record_mic_name == "RODE NT-USB"
+        assert app.capture.rec_hud.mic_uid == ""
+
+        // Connected: resolves to the UID and queues it for saving.
+        app.history.mics = [AudioDevice { uid: "uid-rode", name: "RODE NT-USB", is_default: false }]
+        app.capture.settings_dirty = false
+        himp_sync_live_capture(mut app, named.capture)
+        assert app.capture.settings.record_mic_device == "uid-rode" && app.capture.settings.record_mic_name == "RODE NT-USB"
+        assert app.capture.rec_hud.mic_uid == "uid-rode"
+        assert app.capture.settings_dirty
+
+        let def_applied = apply_hex_import_preview(def, mut db)?
+        assert def_applied.settings_applied == 1
+        himp_sync_live_capture(mut app, def.capture)
+        assert app.capture.settings.record_mic_device == "" && app.capture.settings.record_mic_name == ""
+        assert app.capture.rec_hud.mic_uid == ""
+        let cleared = load_capture_settings(mut db)
+        assert cleared.record_mic && cleared.record_mic_device == "" && cleared.record_mic_name == ""
+    }
+}

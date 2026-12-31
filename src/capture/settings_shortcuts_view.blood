@@ -1,16 +1,17 @@
-/// Shortcuts card helpers for `Captures › Settings`: inline muted-ghost `Reset` button
-/// beside cleared or customized shortcuts that have a platform default (#4100), hover hint
-/// (`Reset to <default>`), and the opt-in macOS `⇧⌘3–5` replacement row.
-/// Semantic `Palette` tokens and `DS_*` constants only; zero `hex_host` imports.
+/// Shortcuts card for `Captures › Settings`: three primary shortcuts, a conditional macOS
+/// `⇧⌘3/4/5` notice, and a fold holding the direct shortcuts and the opt-in macOS replacement.
+/// Rows show inline conflicts, a muted-ghost `Reset` button beside cleared or customized
+/// shortcuts that have a platform default (#4100), and a `Reset to <default>` hover hint.
+/// Semantic `Palette` tokens and `DS_*` constants only, zero `hex_host` imports.
 namespace hex
 
-priv const CSV_SHORTCUT_BASE_ROWS: u64 = 9
 priv const CSV_RESET_SYM_W: f32 = 14.0
 priv const CSV_RESET_TIP_H: f32 = 22.0
 
-@budget(max_heap_allocs: 0)
-priv fn csv_shortcut_row_count(show_sym: bool) -> u64 {
-    if show_sym { CSV_SHORTCUT_BASE_ROWS + 1 } else { CSV_SHORTCUT_BASE_ROWS }
+/// Direct shortcuts inside the fold, in display order.
+priv fn csv_sc_direct_slots() -> Vec<ShortcutSlot> {
+    let slots: Vec<ShortcutSlot> = [.CapArea, .CapRepeatArea, .CapWindow, .CapScreen, .CapHistory, .CapAnnotate]
+    slots
 }
 
 /// Platform default binding for a capture shortcut slot, or `.None` when the slot has no default
@@ -62,13 +63,14 @@ priv fn csv_shortcut_reset_hint_for(def: HotkeyBinding, p: KeycapPlatform) -> st
     "Reset to ${keys}"
 }
 
+/// Chord-only button label (`⌃ ⌥ ⌘ 1`), without a `Tap` verb.
 priv fn csv_shortcut_label(
     recording_hotkey: bool, recording_slot: ShortcutSlot,
     binding: Option<HotkeyBinding>, slot: ShortcutSlot,
 ) -> str {
     if recording_hotkey && recording_slot == slot { return "Press shortcut…" }
     match binding {
-        .Some(b) => hotkey_verb_keys(b)
+        .Some(b) => b.short_keys()
         .None => "Not set"
     }
 }
@@ -152,11 +154,13 @@ priv fn csv_draw_shortcut_reset_btn(
     }
 }
 
-priv fn csv_draw_shortcut_row(
-    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str, detail: str,
-    slot: ShortcutSlot, binding: Option<HotkeyBinding>, recording_hotkey: bool,
-    recording_slot: ShortcutSlot, p: Pointer, clip: ui.Rect, pal: Palette,
+priv fn csv_sc_draw_slot_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect,
+    slot: ShortcutSlot, data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
 ) {
+    let binding = csv_sc_binding(data.cfg, slot)
+    let recording_hotkey = data.recording_hotkey
+    let recording_slot = data.recording_slot
     let has = binding is .Some
     let label = csv_shortcut_label(recording_hotkey, recording_slot, binding, slot)
     let br = csv_shortcut_button_rect(row, label, has)
@@ -166,7 +170,9 @@ priv fn csv_draw_shortcut_row(
         .None => br.x
     }
     let tw = hex_dsp.f32_max(left_ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
-    draw_row_text(mut fb, mut tb, row, tw, clip, title, detail, pal)
+    let sub = csv_sc_subtitle(data.conflicts, slot)
+    let ink = csv_sc_tone_ink(csv_sc_tone(data.conflicts, slot), pal)
+    csv_sc_draw_text(mut fb, mut tb, row, tw, clip, "", pal.label_tertiary, csv_sc_title(slot), sub, ink, pal)
     if reset_r is .Some(rr) && csv_shortcut_default(slot) is .Some(def) {
         csv_draw_shortcut_reset_btn(mut fb, mut tb, rr, def, p.on(rr), clip, pal)
     }
@@ -250,7 +256,7 @@ priv fn csv_click_sym_hotkeys(row: ui.Rect, data: CaptureSettingsPanelData, x: f
         SymHotkeysConfirm.None => {
             let restore = data.sym_hotkeys_has_backup
             let lbl = if restore { "Restore…" } else { "Set up…" }
-            if csv_button_hit(row, "", lbl, x, y) {
+            if csv_sc_button_hit(row, lbl, x, y) {
                 return .Some(CaptureSettingAction.PromptSymHotkeys { restore })
             }
         }
@@ -269,47 +275,224 @@ priv fn csv_click_sym_hotkeys(row: ui.Rect, data: CaptureSettingsPanelData, x: f
     .None
 }
 
-priv fn csv_draw_shortcuts_card(
-    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect,
-    data: CaptureSettingsPanelData, show_sym: bool, p: Pointer, clip: ui.Rect, pal: Palette,
-) {
-    draw_section_label(mut fb, mut tb, card, clip, "Shortcuts", pal)
-    draw_group(mut fb, card, clip, pal)
-    let nrows = csv_shortcut_row_count(show_sym)
-    for i in 1..nrows {
-        let sep = csv_shortcut_row_rect(card, i)
-        draw_hairline(mut fb, card.x + 1.0, sep.y, card.w - 2.0, clip, pal.row_sep)
-    }
-    let rh = data.recording_hotkey
-    let rs = data.recording_slot
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 0), "Open capture toolbar", "", ShortcutSlot.CapToolbar, data.cfg.toolbar_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 1), "Capture area", "", ShortcutSlot.CapArea, data.cfg.area_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 2), "Capture previous area", "", ShortcutSlot.CapRepeatArea, data.cfg.repeat_area_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 3), "Capture window", "", ShortcutSlot.CapWindow, data.cfg.window_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 4), "Capture full screen", "", ShortcutSlot.CapScreen, data.cfg.screen_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 5), "Copy text", "Select an area to copy its text", ShortcutSlot.CapOcr, data.cfg.text_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 6), "Show capture history", "", ShortcutSlot.CapHistory, data.cfg.history_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 7), "Record screen", "", ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, p, clip, pal)
-    csv_draw_shortcut_row(mut fb, mut tb, csv_shortcut_row_rect(card, 8), "Annotate", "", ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, p, clip, pal)
-    if show_sym {
-        csv_draw_sym_hotkeys_row(mut fb, mut tb, csv_shortcut_row_rect(card, 9), data, p, clip, pal)
+// ---- Shared row list and layout ----
+
+/// One row of the Shortcuts card.
+@derive(Copy, Eq, Show)
+priv enum CsvScRow {
+    Shortcut { slot: ShortcutSlot }
+    /// "macOS takes this shortcut first" notice.
+    MacNotice
+    /// Disclosure row for the direct shortcuts.
+    Fold
+    /// "Use macOS screenshot shortcuts" replacement row.
+    SymHotkeys
+}
+
+/// A row placed inside the card. Layout, drawing, and hit-testing all read this list.
+@derive(Copy)
+priv struct CsvScPlaced {
+    kind: CsvScRow
+    rect: ui.Rect
+}
+
+/// Emphasis of a shortcut row's subtitle.
+@derive(Copy, Eq, Show)
+priv enum CsvScTone {
+    Plain
+    Warning
+    Danger
+}
+
+priv fn csv_sc_title(slot: ShortcutSlot) -> str {
+    match slot {
+        ShortcutSlot.CapToolbar => "Open capture toolbar"
+        ShortcutSlot.CapRecord => "Record screen"
+        ShortcutSlot.CapOcr => "Copy text"
+        ShortcutSlot.CapArea => "Capture area"
+        ShortcutSlot.CapRepeatArea => "Capture previous area"
+        ShortcutSlot.CapWindow => "Capture window"
+        ShortcutSlot.CapScreen => "Capture full screen"
+        ShortcutSlot.CapHistory => "Show capture history"
+        ShortcutSlot.CapAnnotate => "Annotate"
+        _ => ""
     }
 }
 
-priv fn csv_click_shortcuts_card(
-    card: ui.Rect, data: CaptureSettingsPanelData, show_sym: bool, x: f32, y: f32,
-) -> Option<CaptureSettingAction> {
-    let rh = data.recording_hotkey
-    let rs = data.recording_slot
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 0), ShortcutSlot.CapToolbar, data.cfg.toolbar_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 1), ShortcutSlot.CapArea, data.cfg.area_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 2), ShortcutSlot.CapRepeatArea, data.cfg.repeat_area_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 3), ShortcutSlot.CapWindow, data.cfg.window_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 4), ShortcutSlot.CapScreen, data.cfg.screen_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 5), ShortcutSlot.CapOcr, data.cfg.text_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 6), ShortcutSlot.CapHistory, data.cfg.history_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 7), ShortcutSlot.CapRecord, data.cfg.record_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if csv_click_shortcut(csv_shortcut_row_rect(card, 8), ShortcutSlot.CapAnnotate, data.cfg.annotate_hotkey, rh, rs, x, y) is .Some(a) { return .Some(a) }
-    if show_sym && csv_click_sym_hotkeys(csv_shortcut_row_rect(card, 9), data, x, y) is .Some(a) { return .Some(a) }
+/// A clash with another Hex shortcut outranks the macOS ownership warning.
+priv fn csv_sc_tone(conflicts: CsvShortcutConflicts, slot: ShortcutSlot) -> CsvScTone {
+    let owner = CsvShortcutConflicts.owner_for(conflicts, slot)
+    if owner.len() > 0 { return CsvScTone.Danger }
+    if CsvShortcutConflicts.mac_takes_for(conflicts, slot) { return CsvScTone.Warning }
+    CsvScTone.Plain
+}
+
+priv fn csv_sc_tone_ink(tone: CsvScTone, pal: Palette) -> ui.Color {
+    match tone {
+        CsvScTone.Plain => pal.label_secondary
+        CsvScTone.Warning => pal.warning
+        CsvScTone.Danger => pal.danger
+    }
+}
+
+/// Inline subtitle for `slot`: a conflict, the macOS warning, or the default description.
+priv fn csv_sc_subtitle(conflicts: CsvShortcutConflicts, slot: ShortcutSlot) -> str {
+    let owner = CsvShortcutConflicts.owner_for(conflicts, slot)
+    if owner.len() > 0 { return "Already in use · ${owner}" }
+    if CsvShortcutConflicts.mac_takes_for(conflicts, slot) { return "macOS takes this first" }
+    if slot is ShortcutSlot.CapOcr { "Select an area to copy its text" } else { "" }
+}
+
+/// Number of bound direct shortcuts, or `""` when none are bound.
+priv fn csv_sc_fold_summary(cfg: CaptureSettings) -> str {
+    let count: u64 = 0
+    for slot in csv_sc_direct_slots() {
+        if csv_sc_binding(cfg, slot) is .Some { count += 1 }
+    }
+    if count == 0 { "" } else { "${count}" }
+}
+
+/// Visible rows in display order. `show_sym` is `csv_show_sym_hotkeys(data)` outside tests.
+priv fn csv_sc_rows_for(data: CaptureSettingsPanelData, show_sym: bool) -> Vec<CsvScRow> {
+    let rows: Vec<CsvScRow> = [
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapToolbar },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapRecord },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapOcr },
+    ]
+    if CsvShortcutConflicts.mac_takes_any(data.conflicts) && show_sym && !data.sym_hotkeys_has_backup {
+        rows.push(CsvScRow.MacNotice)
+    }
+    rows.push(CsvScRow.Fold)
+    if data.ui.direct_shortcuts_open {
+        for slot in csv_sc_direct_slots() {
+            rows.push(CsvScRow.Shortcut { slot })
+        }
+        if show_sym { rows.push(CsvScRow.SymHotkeys) }
+    }
+    rows
+}
+
+priv fn csv_sc_rows(data: CaptureSettingsPanelData) -> Vec<CsvScRow> {
+    csv_sc_rows_for(data, csv_show_sym_hotkeys(data))
+}
+
+priv fn csv_sc_row_h(kind: CsvScRow, data: CaptureSettingsPanelData) -> f32 {
+    match kind {
+        CsvScRow.Shortcut { slot } => {
+            let subtitle = csv_sc_subtitle(data.conflicts, slot)
+            csv_row_h_for_desc(subtitle.len() > 0)
+        }
+        CsvScRow.MacNotice => DS_DESC_ROW_H
+        CsvScRow.Fold => DS_ROW_H
+        CsvScRow.SymHotkeys => DS_DESC_ROW_H
+    }
+}
+
+/// Stacks every visible row from the top of `card`.
+priv fn csv_sc_layout(card: ui.Rect, data: CaptureSettingsPanelData) -> Vec<CsvScPlaced> {
+    let out: Vec<CsvScPlaced> = []
+    let y = card.y
+    for kind in csv_sc_rows(data) {
+        let h = csv_sc_row_h(kind, data)
+        out.push(CsvScPlaced { kind, rect: ui.Rect.new(card.x, y, card.w, h) })
+        y += h
+    }
+    out
+}
+
+/// Rect of `kind` inside `card`, or `.None` when that row is hidden.
+priv fn csv_sc_row_rect(card: ui.Rect, data: CaptureSettingsPanelData, kind: CsvScRow) -> Option<ui.Rect> {
+    for placed in csv_sc_layout(card, data) {
+        if placed.kind == kind { return .Some(placed.rect) }
+    }
+    .None
+}
+
+priv fn csv_shortcuts_card_h(data: CaptureSettingsPanelData) -> f32 {
+    let h: f32 = 0.0
+    for placed in csv_sc_layout(ui.Rect.new(0.0, 0.0, 0.0, 0.0), data) {
+        h += placed.rect.h
+    }
+    h
+}
+
+// ---- Drawing and hit-testing ----
+
+priv fn csv_sc_button_hit(row: ui.Rect, label: str, x: f32, y: f32) -> bool {
+    rect_contains(slop(csv_button_rect(row, "", label), 2.0), x, y)
+}
+
+/// `draw_row_icon_text` geometry with caller-chosen icon and subtitle ink.
+priv fn csv_sc_draw_text(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, text_w: f32, clip: ui.Rect,
+    symbol: str, icon_ink: ui.Color, title: str, detail: str, detail_ink: ui.Color, pal: Palette,
+) {
+    if detail.len() == 0 {
+        draw_row_icon_text(mut fb, mut tb, row, text_w, clip, symbol, title, detail, pal)
+        return
+    }
+    let icon_w: f32 = if symbol.len() > 0 { DS_ROW_ICON_W } else { 0.0 }
+    let x = row.x + DS_ROW_PX + icon_w
+    let w = hex_dsp.f32_max(text_w - icon_w, 40.0)
+    let top = row.y + (row.h - 33.0) * 0.5
+    if symbol.len() > 0 {
+        push_symbol(mut fb, mut tb, ui.Rect.new(row.x + DS_ROW_PX, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0), clip, symbol, 13.0, ICON_WEIGHT_REGULAR, icon_ink)
+    }
+    push_text(mut fb, mut tb, ui.Rect.new(x, top, w, 18.0), clip, title, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(x, top + 18.0, w, 15.0), clip, detail, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, detail_ink)
+}
+
+priv fn csv_sc_draw_notice_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect,
+    p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let br = csv_button_rect(row, "", "Set up…")
+    let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
+    csv_sc_draw_text(
+        mut fb, mut tb, row, tw, clip, "exclamationmark.triangle.fill", pal.warning,
+        "macOS takes this shortcut first", "Replace ⇧⌘3, ⇧⌘4, and ⇧⌘5 in Hex, or pick another key", pal.warning, pal,
+    )
+    draw_push_button(mut fb, mut tb, br, clip, "", "Set up…", ButtonTone.Plain, p.on(br), pal)
+}
+
+priv fn csv_draw_shortcuts_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette) {
+    draw_section_label(mut fb, mut tb, card, clip, "Shortcuts", pal)
+    draw_group(mut fb, card, clip, pal)
+    let rows = csv_sc_layout(card, data)
+    for i in 1..rows.len() {
+        draw_hairline(mut fb, card.x + 1.0, rows[i].rect.y, card.w - 2.0, clip, pal.row_sep)
+    }
+    for placed in rows {
+        let row = placed.rect
+        match placed.kind {
+            CsvScRow.Shortcut { slot } => csv_sc_draw_slot_row(mut fb, mut tb, row, slot, data, p, clip, pal)
+            CsvScRow.MacNotice => csv_sc_draw_notice_row(mut fb, mut tb, row, p, clip, pal)
+            CsvScRow.Fold => {
+                let summary = csv_sc_fold_summary(data.cfg)
+                draw_fold_row(mut fb, mut tb, row, clip, "Direct shortcuts & macOS replacement", summary, data.ui.direct_shortcuts_open, p.on(row), pal)
+            }
+            CsvScRow.SymHotkeys => csv_draw_sym_hotkeys_row(mut fb, mut tb, row, data, p, clip, pal)
+        }
+    }
+}
+
+priv fn csv_click_shortcuts_card(card: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    for placed in csv_sc_layout(card, data) {
+        let row = placed.rect
+        if !rect_contains(row, x, y) { continue }
+        match placed.kind {
+            CsvScRow.Shortcut { slot } => {
+                let b = csv_sc_binding(data.cfg, slot)
+                if csv_click_shortcut(row, slot, b, data.recording_hotkey, data.recording_slot, x, y) is .Some(a) { return .Some(a) }
+            }
+            CsvScRow.MacNotice => {
+                if csv_sc_button_hit(row, "Set up…", x, y) { return .Some(CaptureSettingAction.FocusSymHotkeys) }
+            }
+            CsvScRow.Fold => { return .Some(CaptureSettingAction.ToggleDirectShortcutsFold) }
+            CsvScRow.SymHotkeys => {
+                if csv_click_sym_hotkeys(row, data, x, y) is .Some(a) { return .Some(a) }
+            }
+        }
+    }
     .None
 }

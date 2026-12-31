@@ -172,7 +172,7 @@ uint64_t hex_mac_picker_poll_options(uint64_t *out_words, uint64_t words_cap,
     }
 
     [menu addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *ci = [[NSMenuItem alloc] initWithTitle:@"Show cursor coordinates" action:@selector(onCursorInfo:) keyEquivalent:@""];
+    NSMenuItem *ci = [[NSMenuItem alloc] initWithTitle:@"Show cursor coordinates and selection size" action:@selector(onCursorInfo:) keyEquivalent:@""];
     ci.target = self;
     ci.state = (s.flags & HEX_PO_FLAG_CURSOR_INFO) ? NSControlStateValueOn : NSControlStateValueOff;
     [menu addItem:ci];

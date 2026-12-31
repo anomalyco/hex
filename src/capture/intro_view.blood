@@ -222,25 +222,22 @@ priv fn capture_middle_truncate(value: str, max_chars: u64) -> str {
     "${value[0..head_end]}…${value[tail_start..value.len()]}"
 }
 
-/// Trailing `Show intro` button positioned on the first section-label rail of Capture settings.
-priv fn capture_show_intro_btn_rect(first_card: ui.Rect) -> ui.Rect {
-    let bw = push_button_w("", "Show intro")
-    let h = DS_SEG_COMPACT_H
-    let cy = first_card.y - DS_SECTION_DY
-    ui.Rect.new(first_card.x + first_card.w - bw, cy - h * 0.5, bw, h)
+/// Trailing `Show intro` button in the fixed Captures pane header while Settings is open.
+priv fn capture_show_intro_btn_rect(width: f32) -> ui.Rect {
+    pane_header_accessory_rect(width, push_button_w("", "Show intro"), DS_BUTTON_H)
 }
 
 priv fn draw_capture_show_intro_btn(
-    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, first_card: ui.Rect,
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32,
     enabled: bool, ptr: Pointer, clip: ui.Rect, pal: Palette,
 ) {
     if !enabled { return }
-    let r = capture_show_intro_btn_rect(first_card)
+    let r = capture_show_intro_btn_rect(width)
     draw_push_button(mut fb, mut tb, r, clip, "", "Show intro", ButtonTone.Plain, ptr.on(r), pal)
 }
 
-priv fn capture_show_intro_btn_hit(first_card: ui.Rect, enabled: bool, x: f32, y: f32) -> bool {
-    enabled && rect_contains(slop(capture_show_intro_btn_rect(first_card), 2.0), x, y)
+priv fn capture_show_intro_btn_hit(width: f32, enabled: bool, x: f32, y: f32) -> bool {
+    enabled && rect_contains(slop(capture_show_intro_btn_rect(width), 2.0), x, y)
 }
 
 @budget(max_heap_allocs: 0)

@@ -191,6 +191,7 @@ priv fn refresh_companion_perms(mut app: LiveRuntime, now_ns: u64) -> bool needs
             changed = true
         }
     }
+    if changed { sync_captures_panel_extra(mut app) }
     changed
 }
 

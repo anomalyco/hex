@@ -282,6 +282,7 @@ priv fn set_tab(mut st: HistoryUiState, tab: WindowTab) -> HistoryUiAction {
         st.clear_confirm = false
         st.confirm_delete_model_path = ""
         st.backup_menu.close()
+        capture_settings_cancel_interaction(mut st)
         st.labs_ui.dragging_hud_gap = false
         st.hist_detail_focus = false
         st.mtg_detail_focus = false
@@ -367,6 +368,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
         if ev.kind == ui.engine.EV_BLUR {
             st.scroll_drag = ScrollDragState {}
             st.backup_menu.close()
+            capture_settings_cancel_interaction(mut st)
         }
         if st.onboarding.active {
             st.dirty = true
@@ -385,6 +387,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             return .None
         }
         st.backup_menu.close()
+        capture_settings_cancel_interaction(mut st)
         st.find.close()
         st.blur_fields()
         st.shortcuts.open_reset()
@@ -401,6 +404,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             return .None
         }
         st.backup_menu.close()
+        capture_settings_cancel_interaction(mut st)
         st.blur_fields()
         st.find.open_reset()
         st.dirty = true
@@ -411,6 +415,9 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     }
     if st.backup_menu.open {
         if mic_backup_menu_dispatch(mut st, snap, ev) is .Some(action) { return action }
+    }
+    if CsvPopupState.is_open(st.captures.settings_data.ui.popup) {
+        if capture_settings_popup_dispatch(mut st, ev) is .Some(action) { return action }
     }
     if labs_pane_field_event(mut st, host, ev) is .Some(action) { return action }
     if st.field_event(host, ev) is .Some(action) { return action }
@@ -432,6 +439,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             if st.tab is .Labs && st.labs_ui.dragging_hud_gap {
                 if labs_pane_drag(mut st, snap, st.pointer.hover_x) is .Some(act) { return .Labs { act } }
             }
+            if capture_settings_shell_drag(mut st) is .Some(action) { return action }
             let _ = st.field_pointer(ev)
         }
         return .None
@@ -441,6 +449,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
         st.scroll_drag = ScrollDragState {}
         st.labs_ui.dragging_hud_gap = false
         let _ = st.field_pointer(ev)
+        if capture_settings_shell_drag_end(mut st) is .Some(action) { return action }
         return .None
     }
     if ev.kind == ui.engine.EV_SCROLL {
@@ -495,7 +504,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
             WindowTab.Vocabulary => vocab_click(mut st, x, y)
             WindowTab.History => history_click(mut st, x, y)
             WindowTab.Meetings => meetings_click(mut st, snap, x, y)
-            WindowTab.Captures => match captures_pane_click(st.width, st.height, st.page_scroll, st.captures, x, y) { .Some(act) => .Captures { act }, .None => .None }
+            WindowTab.Captures => capture_settings_shell_down(mut st, x, y)
             WindowTab.Modes => match modes_pane_click(st.width, st.height, st.page_scroll, st.modes, x, y) { .Some(act) => .Modes { act }, .None => .None }
             WindowTab.Labs => match labs_pane_click(mut st, snap, x, y) { .Some(act) => .Labs { act }, .None => .None }
         }
@@ -509,6 +518,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
         if cmd_only && code >= 49i32 && code <= 56i32 { return set_tab(mut st, window_tab_at((code - 49i32).to_u64())) } // Cmd+1..8
         if cmd_only && (code == 102i32 || code == 70i32) { // Cmd+F fallback opens Find (History/Meetings already handle it)
             st.backup_menu.close()
+            capture_settings_cancel_interaction(mut st)
             st.blur_fields()
             st.find.open_reset()
             st.dirty = true

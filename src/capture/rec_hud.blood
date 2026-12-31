@@ -17,17 +17,21 @@ priv fn cap_refresh_rec_hud_devices_with(mut rt: LiveCaptureRuntime, io: RecHudI
             rt.rec_hud.mic_uids.push(io.fake_mic_uids[i].clone())
         }
         cap_parse_cam_list_tsv(io.fake_cam_tsv, mut rt.rec_hud.cam_uids, mut rt.rec_hud.cam_names)
-        return
+    } else {
+        let mics = host_audio_list_inputs()
+        for m in mics {
+            let nm = cap_sanitize_hud_tsv_field(m.name)
+            if nm.len() == 0 || m.uid.len() == 0 { continue }
+            rt.rec_hud.mic_names.push(nm)
+            rt.rec_hud.mic_uids.push(m.uid.clone())
+        }
+        let cam_tsv = host_cam_pip_list_tsv()
+        cap_parse_cam_list_tsv(cam_tsv, mut rt.rec_hud.cam_uids, mut rt.rec_hud.cam_names)
     }
-    let mics = host_audio_list_inputs()
-    for m in mics {
-        let nm = cap_sanitize_hud_tsv_field(m.name)
-        if nm.len() == 0 || m.uid.len() == 0 { continue }
-        rt.rec_hud.mic_names.push(nm)
-        rt.rec_hud.mic_uids.push(m.uid.clone())
+    // Reset runs before devices are listed, so a name-only saved mic resolves here.
+    if rt.rec_hud.mic_uid.len() == 0 {
+        rt.rec_hud.mic_uid = cap_saved_rec_mic_uid(rt)
     }
-    let cam_tsv = host_cam_pip_list_tsv()
-    cap_parse_cam_list_tsv(cam_tsv, mut rt.rec_hud.cam_uids, mut rt.rec_hud.cam_names)
 }
 
 /// Populates `RecSetup` from a confirmed picker target (Area drag, `Space` full display, or Window).
@@ -201,7 +205,7 @@ priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io:
 {
     let want_tmp = !app.capture.settings.record_save_file
     if !capture_record_has_destination(app.capture.settings) {
-        cap_report_error(mut app, "Turn on Save, Copy, or the quick-access card to record.", !io.in_memory)
+        cap_report_error(mut app, "Turn on Save, Copy, the quick-access card, or the video editor to record.", !io.in_memory)
         return false
     }
     let mode = app.capture.rec_hud_mode
@@ -509,9 +513,12 @@ priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, 
         app.capture.rec_hud_last_flags = std.u64.MAX
     } else if act == RH_ACT_SELECT_MIC {
         if arg == 0u64 {
-            app.capture.rec_hud.mic_uid = ""
+            cap_set_rec_mic_setting(mut app.capture, "", "")
         } else if (arg - 1u64) < app.capture.rec_hud.mic_uids.len() {
-            app.capture.rec_hud.mic_uid = app.capture.rec_hud.mic_uids[arg - 1u64].clone()
+            let idx = arg - 1u64
+            let want_uid = app.capture.rec_hud.mic_uids[idx].clone()
+            let want_name = if idx < app.capture.rec_hud.mic_names.len() { app.capture.rec_hud.mic_names[idx].clone() } else { "" }
+            cap_set_rec_mic_setting(mut app.capture, want_uid, want_name)
         }
         let uid = cap_effective_rec_mic_uid(app)
         if io.in_memory { io.last_mic_uid = uid } else { host_screen_rec_set_mic_uid(uid) }

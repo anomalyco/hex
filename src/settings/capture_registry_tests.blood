@@ -107,7 +107,7 @@ test "screenshot registry validates keys, canonicalizes values, and maps SQLite 
     assert validate_setting_kv("screenshots.quality", "low") == .Ok("0")
     assert validate_setting_kv("screenshots.quality", "1") == .Ok("1")
     assert validate_setting_kv("screenshots.quality", "2") == .Ok("2")
-    assert validate_setting_kv("screenshots.quality", "ultra") == .Err("expected high|medium|low")
+    assert validate_setting_kv("screenshots.quality", "ultra") == .Err("expected standard|high|max (or low|medium)")
     assert validate_setting_kv("screenshots.max_resolution", "original") == .Ok("0")
     assert validate_setting_kv("screenshots.max_resolution", "720p") == .Ok("720")
     assert validate_setting_kv("screenshots.max_resolution", "1080p") == .Ok("1080")
@@ -352,5 +352,94 @@ test "offline --setting maps screenshots.* keys to canonical SQLite keys" {
         }
         assert cmd_setting(db_path, "screenshots.record_kind", .None) == 0u8
         assert cmd_setting(db_path, "screenshots.record_camera_frame", .None) == 0u8
+    }
+}
+
+test "screenshot registry: recording mic device and quality validate and export losslessly" {
+    let key = "screenshots.record_microphone_device"
+    assert setting_db_key(key) == "capture_record_mic_device"
+    assert setting_db_key("screenshots.record_microphone") == "capture_record_mic"
+    assert validate_setting_kv(key, "") == .Ok("")
+    assert validate_setting_kv(key, "default") == .Ok("")
+    assert validate_setting_kv(key, " DEFAULT ") == .Ok("")
+    assert validate_setting_kv(key, " uid-a ") == .Ok("uid-a")
+    assert validate_setting_kv("capture_record_mic_device", "uid-a") == .Ok("uid-a")
+    let max_uid = std.text.repeat("m", 256)
+    let long_uid = std.text.repeat("m", 257)
+    assert validate_setting_kv(key, max_uid) is .Ok
+    assert validate_setting_kv(key, long_uid) == .Err("expected default or microphone ID")
+    assert validate_setting_kv(key, "mic\nbad") == .Err("expected default or microphone ID")
+    assert validate_setting_kv(key, "mic\tbad") is .Err
+    assert validate_cli_setting_kv(key, "uid-a") == .Ok(("capture_record_mic_device", "uid-a"))
+    assert validate_setting_kv("capture_record_mic_name", " Mic A ") == .Ok("Mic A")
+    assert validate_setting_kv("capture_record_mic_name", "bad\nname") == .Err("invalid microphone name")
+
+    assert validate_setting_kv("screenshots.quality", "standard") == .Ok("0")
+    assert validate_setting_kv("screenshots.quality", "MAX") == .Ok("2")
+    assert validate_setting_kv("screenshots.quality", "0") == .Ok("0")
+    assert validate_setting_kv("screenshots.quality", "3") == .Err("expected standard|high|max (or low|medium)")
+    assert cap_record_quality_json_id(0) == "standard"
+    assert cap_record_quality_json_id(1) == "high"
+    assert cap_record_quality_json_id(2) == "max"
+    assert validate_setting_kv("screenshots.quality", cap_record_quality_json_id(0)) == .Ok("0")
+    assert validate_setting_kv("screenshots.quality", cap_record_quality_json_id(2)) == .Ok("2")
+
+    let s = CaptureSettings { record_quality: 2 }
+    let js = capture_format_json_fragment(s, false)
+    assert js.contains(r#""screenshots.quality":"max""#)
+    assert js.contains(r#""screenshots.record_microphone":"default""#)
+    s.record_quality = 0
+    s.record_mic_device = "uid-a"
+    let js_uid = capture_format_json_fragment(s, false)
+    assert js_uid.contains(r#""screenshots.quality":"standard""#)
+    assert js_uid.contains(r#""screenshots.record_microphone":"uid-a""#)
+    s.record_mic_name = "Mic \"A\" 2"
+    assert capture_format_json_fragment(s, false).contains(r#""screenshots.record_microphone":"Mic \"A\" 2""#)
+    s.record_mic_device = ""
+    assert cap_record_mic_json_id(s) == "Mic \"A\" 2"
+    s.record_mic = false
+    assert capture_format_json_fragment(s, false).contains(r#""screenshots.record_microphone":"none""#)
+}
+
+test "ctl get/set screenshots.record_microphone_device persists and syncs the recording HUD" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-cap-mic-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.history.mics = [AudioDevice { uid: "uid-a", name: "Mic A", is_default: false }]
+        let reload = false
+        let key = "screenshots.record_microphone_device"
+
+        assert ctl_get_setting(app, key, mut db) == "\n"
+        assert ctl_set_setting(mut app, key, "uid-a", false, 0, mut db, mut reload) == "ok screenshots.record_microphone_device=uid-a\n"
+        assert app.capture.settings.record_mic_device == "uid-a"
+        assert app.capture.settings.record_mic_name == "Mic A"
+        assert app.capture.rec_hud.mic_uid == "uid-a"
+        assert app.capture.settings_dirty
+        assert ctl_get_setting(app, key, mut db) == "uid-a\n"
+        assert load_capture_settings(mut db).record_mic_device == "uid-a"
+        assert ctl_format_state_or_settings_json(app, 0, 48_000, false).contains(r#""screenshots.record_microphone":"Mic A""#)
+
+        // An unknown UID never inherits the previous device's name.
+        assert ctl_set_setting(mut app, key, "uid-b", false, 0, mut db, mut reload) == "ok screenshots.record_microphone_device=uid-b\n"
+        assert app.capture.settings.record_mic_name == "" && app.capture.rec_hud.mic_uid == "uid-b"
+        assert ctl_set_setting(mut app, "capture_record_mic_name", "Mic B", false, 0, mut db, mut reload) == "ok capture_record_mic_name=Mic B\n"
+        assert ctl_get_setting(app, "capture_record_mic_name", mut db) == "Mic B\n"
+
+        app.capture.settings_dirty = false
+        assert ctl_set_setting(mut app, key, "default", false, 0, mut db, mut reload) == "ok screenshots.record_microphone_device=\n"
+        assert app.capture.settings.record_mic_device == "" && app.capture.settings.record_mic_name == ""
+        assert app.capture.rec_hud.mic_uid == ""
+        assert app.capture.settings_dirty
+        assert persist_live_capture_settings(mut app, mut db)
+        let cleared = load_capture_settings(mut db)
+        assert cleared.record_mic_device == "" && cleared.record_mic_name == ""
+        assert ctl_set_setting(mut app, key, "mic\nbad", false, 0, mut db, mut reload) == "err expected default or microphone ID\n"
+
+        assert ctl_set_setting(mut app, "screenshots.quality", "max", false, 0, mut db, mut reload) == "ok screenshots.quality=2\n"
+        assert app.capture.settings.record_quality == 2
+        assert ctl_format_state_or_settings_json(app, 0, 48_000, false).contains(r#""screenshots.quality":"max""#)
     }
 }

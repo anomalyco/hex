@@ -1,0 +1,453 @@
+/// Geometry, hit-testing and drawing tests for `src/mac_controls_extra.blood`.
+namespace hex
+
+priv fn mce_t_near(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.01
+}
+
+priv fn mce_t_pal(light: bool) -> Palette {
+    if light { Palette.light() } else { Palette.dark() }
+}
+
+priv fn mce_t_clip() -> ui.Rect {
+    ui.Rect.new(0.0, 0.0, 1000.0, 800.0)
+}
+
+priv fn mce_t_items(n: u64) -> Vec<PopupMenuItem> {
+    let out: Vec<PopupMenuItem> = []
+    for i in 0..n {
+        out.push(PopupMenuItem { label: "Item ${i}" })
+    }
+    out
+}
+
+/// 0 None, 1 Same as dictation (selected), 2 divider, 3 Custom (disabled), 4 Studio.
+priv fn mce_t_mixed() -> Vec<PopupMenuItem> {
+    [
+        PopupMenuItem { label: "None" },
+        PopupMenuItem { label: "Same as dictation", selected: true },
+        PopupMenuItem { label: "", is_divider: true },
+        PopupMenuItem { label: "Custom", detail: "Dragged", disabled: true },
+        PopupMenuItem { label: "Studio", detail: "Default" },
+    ]
+}
+
+priv fn mce_t_quad(fb: ui.engine.FrameBuffers, i: u64) -> ui.Rect {
+    let r = std.simd.f32x4.to_array(fb.quads[i].rect)
+    ui.Rect.new(r[0], r[1], r[2], r[3])
+}
+
+priv fn mce_t_run(fb: ui.engine.FrameBuffers, i: u64) -> ui.Rect {
+    let r = std.simd.f32x4.to_array(fb.runs[i].rect)
+    ui.Rect.new(r[0], r[1], r[2], r[3])
+}
+
+priv fn mce_t_run_text(fb: ui.engine.FrameBuffers, tb: Vec<u8>, i: u64) -> str {
+    let from = fb.runs[i].byte_off.to_u64()
+    std.text.from_utf8_slice(tb[from..(from + fb.runs[i].byte_len.to_u64())]) ?? ""
+}
+
+priv fn mce_t_fill_is(fb: ui.engine.FrameBuffers, i: u64, col: ui.Color) -> bool {
+    let z = ui.Rect.zero()
+    let ref_q = ui.engine.quad(z, z, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, col, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+    let wf = std.simd.f16x4.to_array(ref_q.fill)
+    let f = std.simd.f16x4.to_array(fb.quads[i].fill)
+    f[0].to_f32() == wf[0].to_f32() && f[1].to_f32() == wf[1].to_f32() && f[2].to_f32() == wf[2].to_f32() && f[3].to_f32() == wf[3].to_f32()
+}
+
+priv fn mce_t_rim_is(fb: ui.engine.FrameBuffers, i: u64, col: ui.Color) -> bool {
+    let z = ui.Rect.zero()
+    let ref_q = ui.engine.quad(z, z, ui.engine.QUAD_RECT, 0u32, 0.0, 1.0, ui.Color.clear(), col, 0.0, 0.0, 0.0, 1.0)
+    let wf = std.simd.f16x4.to_array(ref_q.second_ink)
+    let f = std.simd.f16x4.to_array(fb.quads[i].second_ink)
+    f[0].to_f32() == wf[0].to_f32() && f[1].to_f32() == wf[1].to_f32() && f[2].to_f32() == wf[2].to_f32() && f[3].to_f32() == wf[3].to_f32()
+}
+
+priv fn mce_t_count_fill(fb: ui.engine.FrameBuffers, col: ui.Color) -> u64 {
+    let n: u64 = 0
+    for i in 0..fb.quads.len() {
+        if fb.quads[i].kind == ui.engine.QUAD_RECT && mce_t_fill_is(fb, i, col) { n += 1 }
+    }
+    n
+}
+
+priv fn mce_t_border(fb: ui.engine.FrameBuffers, i: u64) -> f32 {
+    std.simd.f16x4.to_array(fb.quads[i].border)[0].to_f32()
+}
+
+priv fn mce_t_radius(fb: ui.engine.FrameBuffers, i: u64) -> f32 {
+    std.simd.f16x4.to_array(fb.quads[i].radii)[0].to_f32()
+}
+
+/// Symbols drawn, whether native icon runs or vector fallback strokes.
+priv fn mce_t_glyphs(fb: ui.engine.FrameBuffers) -> u64 {
+    fb.icons.len() + fb.strokes.len()
+}
+
+priv fn mce_t_hit_mid(menu: ui.Rect, items: Vec<PopupMenuItem>, sc: u64, idx: u64) -> i64 {
+    let r = popup_menu_row_rect(menu, items, sc, idx)
+    popup_menu_hit(menu, items, sc, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+test "mce checkbox geometry and states" {
+    let r = checkbox_rect_centered(100.0, 50.0)
+    assert r.x == 92.0 && r.y == 42.0 && r.w == 16.0 && r.h == 16.0
+    let clip = mce_t_clip()
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for light in [false, true] {
+        let pal = mce_t_pal(light)
+        fb.clear()
+        draw_checkbox(mut fb, mut tb, r, clip, false, false, Interact.Idle, pal)
+        assert fb.quads.len() == 1 && mce_t_glyphs(fb) == 0
+        assert mce_t_radius(fb, 0) == 4.0 && mce_t_border(fb, 0) > 0.0
+        let q = mce_t_quad(fb, 0)
+        assert q.x == r.x && q.y == r.y && q.w == 16.0 && q.h == 16.0
+
+        fb.clear()
+        draw_checkbox(mut fb, mut tb, r, clip, false, false, Interact.Hover, pal)
+        assert mce_t_fill_is(fb, 0, pal.button_hover)
+        fb.clear()
+        draw_checkbox(mut fb, mut tb, r, clip, false, false, Interact.Press, pal)
+        assert mce_t_fill_is(fb, 0, pal.button_press)
+
+        fb.clear()
+        draw_checkbox(mut fb, mut tb, slop(r, 10.0), clip, true, false, Interact.Idle, pal)
+        assert mce_t_fill_is(fb, 0, pal.accent) && mce_t_glyphs(fb) > 0
+        assert mce_t_quad(fb, 0).w == 16.0
+
+        fb.clear()
+        draw_checkbox(mut fb, mut tb, r, clip, true, true, Interact.Hover, pal)
+        assert !mce_t_fill_is(fb, 0, pal.accent) && mce_t_glyphs(fb) > 0
+        fb.clear()
+        draw_checkbox(mut fb, mut tb, r, clip, false, true, Interact.Hover, pal)
+        assert !mce_t_fill_is(fb, 0, pal.button_hover) && mce_t_rim_is(fb, 0, pal.group_border)
+    }
+    fb.clear()
+    draw_checkbox(mut fb, mut tb, checkbox_rect_centered(100.0, 900.0), clip, true, false, Interact.Idle, Palette.dark())
+    assert fb.quads.is_empty() && mce_t_glyphs(fb) == 0
+}
+
+test "mce slider rects are right-aligned and fractions follow the knob inset" {
+    let row = ui.Rect.new(200.0, 100.0, 600.0, DS_DESC_ROW_H)
+    let (track, readout) = row_slider_rects(row, 150.0, 46.0)
+    assert readout.x + readout.w == row.x + row.w - DS_ROW_PX
+    assert readout.w == 46.0 && track.w == 150.0
+    assert track.x + track.w + DS_SPACE_2 == readout.x
+    assert track.h == DS_BUTTON_H && readout.h == DS_BUTTON_H
+    assert track.y == row.y + (row.h - DS_BUTTON_H) * 0.5 && readout.y == track.y
+
+    assert slider_frac_at_x(track, track.x - 50.0) == 0.0
+    assert slider_frac_at_x(track, track.x + 7.0) == 0.0
+    assert mce_t_near(slider_frac_at_x(track, track.x + 75.0), 0.5)
+    assert mce_t_near(slider_frac_at_x(track, track.x + 7.0 + 34.0), 0.25)
+    assert slider_frac_at_x(track, track.x + 143.0) == 1.0
+    assert slider_frac_at_x(track, track.x + 400.0) == 1.0
+    let tiny = slider_frac_at_x(ui.Rect.new(0.0, 0.0, 4.0, 24.0), 3.0)
+    assert tiny >= 0.0 && tiny <= 1.0
+}
+
+test "mce slider draws track, fill, knob and tabular readout" {
+    let pal = Palette.dark()
+    let clip = mce_t_clip()
+    let (track, readout) = row_slider_rects(ui.Rect.new(200.0, 100.0, 600.0, DS_ROW_H), 150.0, 46.0)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_slider(mut fb, mut tb, track, readout, clip, 0.5, "50%", Interact.Idle, pal)
+    assert fb.quads.len() == 3
+    let bar = mce_t_quad(fb, 0)
+    assert bar.h == 4.0 && bar.y + 2.0 == track.y + track.h * 0.5
+    assert mce_t_radius(fb, 0) == 2.0 && mce_t_fill_is(fb, 0, pal.control_well)
+    assert mce_t_fill_is(fb, 1, pal.accent) && mce_t_near(mce_t_quad(fb, 1).w, 68.0)
+    let knob = mce_t_quad(fb, 2)
+    assert knob.w == 14.0 && knob.h == 14.0
+    assert mce_t_near(slider_frac_at_x(track, knob.x + 7.0), 0.5)
+    assert mce_t_fill_is(fb, 2, pal.knob) && mce_t_rim_is(fb, 2, pal.group_border)
+    assert std.simd.f16x4.to_array(fb.quads[2].shadow)[3].to_f32() > 0.0
+    assert fb.runs.len() == 1 && mce_t_run_text(fb, tb, 0) == "50%"
+    assert fb.runs[0].face == ui.FACE_TABULAR_MONO && fb.runs[0].align == TEXT_ALIGN_RIGHT
+    let tr = mce_t_run(fb, 0)
+    assert tr.x + tr.w == readout.x + readout.w
+
+    fb.clear()
+    draw_slider(mut fb, mut tb, track, readout, clip, -3.0, "0%", Interact.Idle, pal)
+    assert fb.quads.len() == 2 && mce_t_quad(fb, 1).x == track.x
+    fb.clear()
+    draw_slider(mut fb, mut tb, track, readout, clip, 9.0, "100%", Interact.Press, pal)
+    let k2 = mce_t_quad(fb, 2)
+    assert k2.x + k2.w == track.x + track.w
+    assert !mce_t_rim_is(fb, 2, pal.group_border)
+}
+
+test "mce popup button sizing, placement and ellipsis" {
+    assert popup_button_w("", 300.0) == MCE_POP_MIN_W
+    let w = popup_button_w("Same as dictation", 300.0)
+    assert w > MCE_POP_MIN_W && w < 300.0
+    assert popup_button_w("A very long microphone device name that cannot fit", 180.0) == 180.0
+    assert popup_button_w("Off", 40.0) == 40.0
+    assert popup_button_w("Off", -5.0) == 0.0
+
+    let row = ui.Rect.new(200.0, 100.0, 600.0, DS_ROW_H)
+    let b = row_popup_button_rect(row, "Same as dictation", 300.0)
+    assert b.w == w && b.h == DS_BUTTON_H
+    assert b.x + b.w == row.x + row.w - DS_ROW_PX
+    assert b.y == row.y + (row.h - DS_BUTTON_H) * 0.5
+
+    let pal = Palette.dark()
+    let clip = mce_t_clip()
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for label in ["Off", "2 s", "30 fps", "Bottom right", "Same as dictation", "Newest on top"] {
+        fb.clear()
+        tb.clear()
+        draw_popup_button(mut fb, mut tb, row_popup_button_rect(row, label, 300.0), clip, label, false, Interact.Idle, pal)
+        assert mce_t_run_text(fb, tb, 0) == label
+        assert mce_t_glyphs(fb) > 0 && mce_t_fill_is(fb, 0, pal.button_fill)
+    }
+    fb.clear()
+    tb.clear()
+    let long = "A very long microphone device name that cannot fit"
+    draw_popup_button(mut fb, mut tb, row_popup_button_rect(row, long, 140.0), clip, long, true, Interact.Idle, pal)
+    assert mce_t_run_text(fb, tb, 0).ends_with("…")
+    assert mce_t_fill_is(fb, 0, pal.button_hover) && mce_t_rim_is(fb, 0, pal.modal_rim)
+
+    let g = ui.Rect.new(10.0, 10.0, 10.0, 10.0)
+    fb.clear()
+    tb.clear()
+    mce_popup_glyph(mut fb, mut tb, g, clip, pal.label_tertiary, true)
+    assert fb.icons.len() == 1 && (std.text.from_utf8(tb) ?? "") == "chevron.up.chevron.down"
+    fb.clear()
+    mce_popup_glyph(mut fb, mut tb, g, clip, pal.label_tertiary, false)
+    assert fb.icons.is_empty() && fb.strokes.len() == 4
+}
+
+test "mce popup menu opens below, flips above and clamps inside bounds" {
+    let items = mce_t_mixed()
+    let ch = MCE_MENU_PAD * 2.0 + MCE_MENU_ROW_H * 4.0 + MCE_MENU_DIV_H
+    assert mce_menu_content_h(items) == ch
+    let top = DS_PAGE_CLIP_Y + DS_SPACE_2
+    let bot: f32 = 660.0 - DS_SPACE_4
+
+    let high = ui.Rect.new(680.0, 200.0, 120.0, DS_BUTTON_H)
+    let down = popup_menu_rect(high, 216.0, 600.0, 660.0, items, 160.0, 320.0)
+    assert down.y == high.y + high.h + MCE_MENU_GAP && down.h == ch
+    assert down.x + down.w == high.x + high.w
+    assert down.w >= 160.0 && down.w <= 320.0
+
+    let low = ui.Rect.new(680.0, 600.0, 120.0, DS_BUTTON_H)
+    let up = popup_menu_rect(low, 216.0, 600.0, 660.0, items, 160.0, 320.0)
+    assert up.y + up.h == low.y - MCE_MENU_GAP && up.h == ch && up.y >= top
+
+    // Width bounds.
+    let few = mce_t_items(2)
+    assert popup_menu_rect(ui.Rect.new(700.0, 200.0, 64.0, 24.0), 216.0, 600.0, 660.0, few, 180.0, 320.0).w == 180.0
+    let wide: Vec<PopupMenuItem> = [PopupMenuItem { label: "An extremely long microphone device name for testing", detail: "Not connected" }]
+    assert popup_menu_rect(high, 216.0, 600.0, 660.0, wide, 160.0, 260.0).w == 260.0
+    assert popup_menu_rect(high, 216.0, 600.0, 660.0, wide, 160.0, 0.0).w > 260.0
+
+    // Horizontal clamping on both sides.
+    let l = popup_menu_rect(ui.Rect.new(220.0, 200.0, 64.0, 24.0), 216.0, 600.0, 660.0, few, 200.0, 320.0)
+    assert l.x == 216.0 + DS_SPACE_1
+    let rr = popup_menu_rect(ui.Rect.new(800.0, 200.0, 100.0, 24.0), 216.0, 600.0, 660.0, few, 200.0, 320.0)
+    assert rr.x + rr.w == 216.0 + 600.0 - DS_SPACE_1
+
+    // Long menus and offscreen anchors stay inside the page.
+    let many = mce_t_items(40)
+    for ay in [-200.0f32, 20.0f32, 150.0f32, 330.0f32, 500.0f32, 640.0f32, 900.0f32] {
+        let a = ui.Rect.new(680.0, ay, 120.0, DS_BUTTON_H)
+        let m = popup_menu_rect(a, 216.0, 600.0, 660.0, many, 160.0, 320.0)
+        assert m.y >= top && m.y + m.h <= bot && m.h > MCE_MENU_ROW_H
+        let s = popup_menu_rect(a, 216.0, 600.0, 660.0, items, 160.0, 320.0)
+        assert s.y >= top && s.y + s.h <= bot && s.h == ch
+    }
+}
+
+test "mce popup menu rows, scrolling and hit-testing" {
+    let items = mce_t_mixed()
+    let menu = popup_menu_rect(ui.Rect.new(680.0, 200.0, 120.0, 24.0), 216.0, 600.0, 660.0, items, 160.0, 320.0)
+    assert popup_menu_visible_rows(menu, items, 0) == 5
+    assert popup_menu_max_scroll(menu, items) == 0
+
+    let r0 = popup_menu_row_rect(menu, items, 0, 0)
+    let r2 = popup_menu_row_rect(menu, items, 0, 2)
+    let r3 = popup_menu_row_rect(menu, items, 0, 3)
+    assert r0.x == menu.x + MCE_MENU_PAD && r0.y == menu.y + MCE_MENU_PAD && r0.w == menu.w - MCE_MENU_PAD * 2.0
+    assert r2.y == r0.y + MCE_MENU_ROW_H * 2.0 && r2.h == MCE_MENU_DIV_H
+    assert r3.y == r2.y + MCE_MENU_DIV_H && r3.h == MCE_MENU_ROW_H
+    let above = popup_menu_row_rect(menu, items, 3, 2)
+    assert above.y + above.h == r0.y
+
+    assert mce_t_hit_mid(menu, items, 0, 0) == 0
+    assert mce_t_hit_mid(menu, items, 0, 1) == 1
+    assert mce_t_hit_mid(menu, items, 0, 2) == -1
+    assert mce_t_hit_mid(menu, items, 0, 3) == -1
+    assert mce_t_hit_mid(menu, items, 0, 4) == 4
+    assert popup_menu_hit(menu, items, 0, menu.x - 1.0, r0.y + 5.0) == -1
+    assert popup_menu_hit(menu, items, 0, r0.x + 5.0, menu.y + menu.h + 1.0) == -1
+    assert popup_menu_hit(menu, items, 0, r0.x + 5.0, menu.y + 1.0) == -1
+    assert popup_menu_hit(menu, items, 0, r0.x + 5.0, r0.y + r0.h) == 1
+
+    let many = mce_t_items(10)
+    let small = ui.Rect.new(100.0, 100.0, 200.0, MCE_MENU_PAD * 2.0 + MCE_MENU_ROW_H * 4.0)
+    assert popup_menu_visible_rows(small, many, 0) == 4
+    assert popup_menu_visible_rows(small, many, 8) == 2
+    assert popup_menu_visible_rows(small, many, 10) == 0
+    assert popup_menu_max_scroll(small, many) == 6
+    assert popup_menu_row_rect(small, many, 3, 3).y == small.y + MCE_MENU_PAD
+    assert mce_t_hit_mid(small, many, 3, 5) == 5
+    // A stale scroll index clamps to the last page.
+    assert popup_menu_hit(small, many, 99, 150.0, 110.0) == 6
+
+    let short = ui.Rect.new(0.0, 0.0, 200.0, MCE_MENU_PAD * 2.0 + MCE_MENU_ROW_H * 2.0 + MCE_MENU_DIV_H)
+    assert popup_menu_visible_rows(short, items, 0) == 3
+    assert popup_menu_max_scroll(short, items) == 2
+    assert popup_menu_visible_rows(ui.Rect.new(0.0, 0.0, 200.0, 10.0), items, 0) == 1
+
+    let none: Vec<PopupMenuItem> = []
+    assert popup_menu_visible_rows(small, none, 0) == 0
+    assert popup_menu_max_scroll(small, none) == 0
+    assert popup_menu_hit(small, none, 0, 150.0, 110.0) == -1
+}
+
+test "mce popup menu draws chrome, highlight, check and details" {
+    let items = mce_t_mixed()
+    let menu = popup_menu_rect(ui.Rect.new(680.0, 200.0, 120.0, 24.0), 216.0, 600.0, 660.0, items, 160.0, 320.0)
+    let clip = mce_t_clip()
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for light in [false, true] {
+        let pal = mce_t_pal(light)
+        fb.clear()
+        tb.clear()
+        draw_popup_menu(mut fb, mut tb, menu, items, 0, -1, clip, pal)
+        assert fb.quads.len() == 2
+        assert mce_t_radius(fb, 0) == 8.0 && mce_t_rim_is(fb, 0, pal.modal_rim)
+        assert std.simd.f16x4.to_array(fb.quads[0].shadow)[3].to_f32() > 0.0
+        assert mce_t_quad(fb, 1).h == 0.5 && mce_t_fill_is(fb, 1, pal.row_sep)
+        assert mce_t_glyphs(fb) > 0
+        assert fb.runs.len() == 6
+        assert mce_t_run_text(fb, tb, 1) == "Same as dictation"
+        assert mce_t_run_text(fb, tb, 5) == "Default" && fb.runs[5].align == TEXT_ALIGN_RIGHT
+        assert fb.runs[5].rgba[0] == linear_to_srgb_u8(pal.label_tertiary.r)
+        assert fb.runs[2].rgba[0] == linear_to_srgb_u8(pal.label_tertiary.r)
+        let lr = mce_t_run(fb, 4)
+        assert lr.x + lr.w <= mce_t_run(fb, 5).x
+
+        fb.clear()
+        draw_popup_menu(mut fb, mut tb, menu, items, 0, 4, clip, pal)
+        assert mce_t_count_fill(fb, pal.row_hover) == 1
+        fb.clear()
+        draw_popup_menu(mut fb, mut tb, menu, items, 0, 3, clip, pal)
+        assert mce_t_count_fill(fb, pal.row_hover) == 0
+    }
+    fb.clear()
+    tb.clear()
+    let many = mce_t_items(10)
+    let small = ui.Rect.new(100.0, 100.0, 200.0, MCE_MENU_PAD * 2.0 + MCE_MENU_ROW_H * 3.0)
+    draw_popup_menu(mut fb, mut tb, small, many, 4, -1, ui.Rect.zero(), Palette.dark())
+    assert fb.runs.len() == 3 && mce_t_run_text(fb, tb, 0) == "Item 4"
+}
+
+test "mce preview choice cards draw wallpaper, checker and selection" {
+    let r = ui.Rect.new(240.0, 200.0, 128.0, 84.0)
+    let t = mce_thumb_rect(r)
+    let w = mce_mini_window_rect(t)
+    assert t.x > r.x && t.x + t.w < r.x + r.w && t.y + t.h < r.y + r.h - DS_FONT_SUB
+    assert w.x > t.x && w.y > t.y && w.x + w.w < t.x + t.w && w.y + w.h < t.y + t.h
+    let cols = mce_checker_cells(t.w)
+    let rows = mce_checker_cells(t.h)
+    assert cols % 2 == 1 && rows % 2 == 1
+
+    let clip = mce_t_clip()
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    for light in [false, true] {
+        let pal = mce_t_pal(light)
+        fb.clear()
+        tb.clear()
+        draw_preview_choice_card(mut fb, mut tb, r, clip, "Transparent", false, false, Interact.Idle, pal)
+        assert mce_t_count_fill(fb, pal.group_bg) == 1
+        assert mce_t_count_fill(fb, pal.control_well) == (cols * rows) / 2
+        assert mce_t_glyphs(fb) == 0 && mce_t_border(fb, 0) == 1.0
+        assert fb.runs.len() == 1 && mce_t_run_text(fb, tb, 0) == "Transparent"
+        assert fb.runs[0].align == TEXT_ALIGN_CENTER
+        let lr = mce_t_run(fb, 0)
+        assert lr.y >= t.y + t.h && lr.y + lr.h <= r.y + r.h
+
+        fb.clear()
+        tb.clear()
+        draw_preview_choice_card(mut fb, mut tb, r, clip, "Wallpaper", true, true, Interact.Hover, pal)
+        assert mce_t_border(fb, 0) == 1.5 && mce_t_rim_is(fb, 0, pal.accent)
+        assert fb.quads[1].kind == ui.engine.QUAD_GRADIENT
+        assert mce_t_count_fill(fb, pal.accent) == 1 && mce_t_glyphs(fb) > 0
+        let badge = mce_t_quad(fb, fb.quads.len() - 1)
+        assert badge.x > t.x + t.w * 0.5 && badge.y + badge.h < t.y + t.h * 0.5
+        for q in fb.quads {
+            let a = std.simd.f32x4.to_array(q.rect)
+            assert a[2] > 0.0 && a[3] > 0.0
+            assert a[0] >= r.x && a[1] >= r.y && a[0] + a[2] <= r.x + r.w + 0.01 && a[1] + a[3] <= r.y + r.h + 0.01
+        }
+    }
+    fb.clear()
+    tb.clear()
+    draw_preview_choice_card(mut fb, mut tb, ui.Rect.new(0.0, 0.0, 80.0, 30.0), clip, "Tiny", true, true, Interact.Idle, Palette.dark())
+    assert fb.quads.len() == 1 && fb.runs.len() == 1
+}
+
+test "mce sub-group label sits on the row rail toward the bottom" {
+    let pal = Palette.dark()
+    let r = ui.Rect.new(200.0, 100.0, 600.0, 28.0)
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_sub_group_label(mut fb, mut tb, r, mce_t_clip(), "Deliver & keep", pal)
+    assert fb.runs.len() == 1 && mce_t_run_text(fb, tb, 0) == "Deliver & keep"
+    assert fb.runs[0].face == ui.FACE_MEDIUM && fb.runs[0].align == TEXT_ALIGN_LEFT
+    let tr = mce_t_run(fb, 0)
+    assert tr.x == r.x + DS_ROW_PX
+    assert tr.y + tr.h * 0.5 > r.y + r.h * 0.5 && tr.y + tr.h <= r.y + r.h
+}
+
+test "mce fold row keeps title and summary apart" {
+    let pal = Palette.dark()
+    let clip = mce_t_clip()
+    let row = ui.Rect.new(200.0, 100.0, 600.0, DS_ROW_H)
+    let end_x = row.x + row.w - DS_ROW_PX - 10.0 - DS_SPACE_2
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+
+    draw_fold_row(mut fb, mut tb, row, clip, "Picker & window framing", "", false, Interact.Idle, pal)
+    assert fb.quads.is_empty() && fb.runs.len() == 1 && mce_t_glyphs(fb) > 0
+    let closed = std.text.from_utf8(tb) ?? ""
+    assert closed.contains("chevron.right") == has_native_symbols()
+    let only = mce_t_run(fb, 0)
+    assert only.x == row.x + DS_ROW_PX && only.x + only.w == end_x
+
+    fb.clear()
+    tb.clear()
+    draw_fold_row(mut fb, mut tb, row, clip, "Picker & window framing", "Off · Bottom · Wallpaper", true, Interact.Hover, pal)
+    assert fb.quads.len() == 1 && mce_t_fill_is(fb, 0, pal.row_hover)
+    let opened = std.text.from_utf8(tb) ?? ""
+    assert opened.contains("chevron.down") == has_native_symbols()
+    assert fb.runs.len() == 2
+    assert mce_t_run_text(fb, tb, 0) == "Picker & window framing"
+    assert mce_t_run_text(fb, tb, 1) == "Off · Bottom · Wallpaper"
+    assert fb.runs[1].align == TEXT_ALIGN_RIGHT
+    let s = mce_t_run(fb, 1)
+    assert mce_t_near(s.x + s.w, end_x)
+
+    let long_t = "Direct shortcuts & macOS replacement and much more besides"
+    let long_s = "10 s · Freeze screen · Bottom center · Transparent background"
+    for w in [260.0f32, 400.0f32, 680.0f32] {
+        fb.clear()
+        tb.clear()
+        let nr = ui.Rect.new(200.0, 100.0, w, DS_ROW_H)
+        draw_fold_row(mut fb, mut tb, nr, clip, long_t, long_s, false, Interact.Idle, pal)
+        assert fb.runs.len() == 2
+        let a = mce_t_run(fb, 0)
+        let b = mce_t_run(fb, 1)
+        assert a.x + a.w < b.x
+        assert mce_t_near(b.x + b.w, nr.x + nr.w - DS_ROW_PX - 10.0 - DS_SPACE_2)
+    }
+    let (tw, sw) = mce_fold_split(5.0, long_t, long_s)
+    assert tw == 0.0 && sw == 0.0
+}

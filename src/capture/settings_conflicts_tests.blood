@@ -1,0 +1,326 @@
+/// Pure-Blood unit tests for inline capture shortcut conflicts and the Shortcuts card layout.
+namespace hex
+
+priv fn csct_slots() -> Vec<ShortcutSlot> {
+    let slots: Vec<ShortcutSlot> = [
+        .CapToolbar, .CapArea, .CapRepeatArea, .CapWindow, .CapScreen,
+        .CapOcr, .CapHistory, .CapRecord, .CapAnnotate,
+    ]
+    slots
+}
+
+/// A distinct chord per index that never matches a macOS screenshot chord.
+priv fn csct_chord(i: u64) -> HotkeyBinding {
+    cap_ctrl_opt_cmd(i.to_u16())
+}
+
+priv fn csct_bound(slot: ShortcutSlot, b: HotkeyBinding) -> CaptureSettings {
+    let cfg = CaptureSettings {}
+    csv_sc_set_binding(mut cfg, slot, .Some(b))
+    cfg
+}
+
+priv fn csct_conflicts(cfg: CaptureSettings) -> CsvShortcutConflicts {
+    let extras: Vec<HotkeyBinding> = []
+    csv_compute_conflicts_in(HotkeyBinding.fn_hold(), extras.view_of(), .None, .None, cfg, true, true, false)
+}
+
+priv fn csct_card(data: CaptureSettingsPanelData) -> ui.Rect {
+    ui.Rect.new(20.0, 100.0, 600.0, csv_shortcuts_card_h(data))
+}
+
+priv fn csct_rect(data: CaptureSettingsPanelData, kind: CsvScRow) -> ui.Rect {
+    csv_sc_row_rect(csct_card(data), data, kind) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+priv fn csct_slot_rect(data: CaptureSettingsPanelData, slot: ShortcutSlot) -> ui.Rect {
+    csct_rect(data, CsvScRow.Shortcut { slot })
+}
+
+priv fn csct_click(data: CaptureSettingsPanelData, r: ui.Rect) -> Option<CaptureSettingAction> {
+    csv_click_shortcuts_card(csct_card(data), data, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn csct_drawn(data: CaptureSettingsPanelData) -> str {
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    csv_draw_shortcuts_card(mut fb, mut tb, csct_card(data), data, Pointer {}, ui.Rect.new(0.0, 0.0, 800.0, 1200.0), Palette.dark())
+    std.text.from_utf8(tb) ?? ""
+}
+
+test "capture shortcut conflicts: each slot maps to its own field" {
+    let b = csct_chord(0)
+    assert csct_bound(.CapToolbar, b).toolbar_hotkey == .Some(b)
+    assert csct_bound(.CapArea, b).area_hotkey == .Some(b)
+    assert csct_bound(.CapRepeatArea, b).repeat_area_hotkey == .Some(b)
+    assert csct_bound(.CapWindow, b).window_hotkey == .Some(b)
+    assert csct_bound(.CapScreen, b).screen_hotkey == .Some(b)
+    assert csct_bound(.CapOcr, b).text_hotkey == .Some(b)
+    assert csct_bound(.CapHistory, b).history_hotkey == .Some(b)
+    assert csct_bound(.CapRecord, b).record_hotkey == .Some(b)
+    assert csct_bound(.CapAnnotate, b).annotate_hotkey == .Some(b)
+    let slots = csct_slots()
+    for slot in slots {
+        assert csv_sc_binding(csct_bound(slot, b), slot) == .Some(b)
+    }
+    assert csv_sc_binding(csct_bound(.Primary, b), .Primary) is .None
+}
+
+test "capture shortcut conflicts: unbound and distinct bindings never clash with themselves" {
+    let slots = csct_slots()
+    let empty = csct_conflicts(CaptureSettings {})
+    let cfg = CaptureSettings {}
+    for i in 0..slots.len() {
+        csv_sc_set_binding(mut cfg, slots[i], .Some(csct_chord(i)))
+    }
+    let distinct = csct_conflicts(cfg)
+    for slot in slots {
+        assert CsvShortcutConflicts.owner_for(empty, slot) == ""
+        assert CsvShortcutConflicts.owner_for(distinct, slot) == ""
+    }
+    assert !CsvShortcutConflicts.mac_takes_any(empty) && !CsvShortcutConflicts.mac_takes_any(distinct)
+}
+
+test "capture shortcut conflicts: every slot reports dictation, paste last, and cancel owners" {
+    let primary = csct_chord(30)
+    let extra0 = csct_chord(31)
+    let extra1 = csct_chord(32)
+    let extras: Vec<HotkeyBinding> = [extra0, extra1]
+    let paste_last = HotkeyBinding.paste_last_default()
+    let cancel = csct_chord(33)
+    let owners: Vec<ShortcutSlot> = [
+        ShortcutSlot.Primary,
+        ShortcutSlot.Extra { index: 0u8 },
+        ShortcutSlot.Extra { index: 1u8 },
+        ShortcutSlot.PasteLast,
+        ShortcutSlot.Cancel,
+    ]
+    let chords: Vec<HotkeyBinding> = [primary, extra0, extra1, paste_last, cancel]
+    let slots = csct_slots()
+    for i in 0..slots.len() {
+        for k in 0..owners.len() {
+            let cfg = csct_bound(slots[i], chords[k])
+            let c = csv_compute_conflicts_in(primary, extras.view_of(), .Some(paste_last), .Some(cancel), cfg, true, true, false)
+            for j in 0..slots.len() {
+                let want = if j == i { owners[k].label() } else { "" }
+                assert CsvShortcutConflicts.owner_for(c, slots[j]) == want
+            }
+        }
+    }
+}
+
+test "capture shortcut conflicts: every pair of capture slots names the other" {
+    let slots = csct_slots()
+    let shared = csct_chord(5)
+    for i in 0..slots.len() {
+        for j in (i + 1)..slots.len() {
+            let cfg = csct_bound(slots[i], shared)
+            csv_sc_set_binding(mut cfg, slots[j], .Some(shared))
+            let c = csct_conflicts(cfg)
+            for k in 0..slots.len() {
+                let want = if k == i { slots[j].label() } else if k == j { slots[i].label() } else { "" }
+                assert CsvShortcutConflicts.owner_for(c, slots[k]) == want
+            }
+        }
+    }
+}
+
+test "capture shortcut conflicts: macOS ownership needs macOS, availability, and no backup" {
+    let slots = csct_slots()
+    let extras: Vec<HotkeyBinding> = []
+    let primary = HotkeyBinding.fn_hold()
+    let chords: Vec<HotkeyBinding> = [cap_macos_screen_hotkey(), cap_macos_area_hotkey(), cap_macos_toolbar_hotkey()]
+    for i in 0..slots.len() {
+        let cfg = csct_bound(slots[i], chords[i % 3])
+        let c = csct_conflicts(cfg)
+        assert CsvShortcutConflicts.mac_takes_any(c)
+        for j in 0..slots.len() {
+            assert CsvShortcutConflicts.mac_takes_for(c, slots[j]) == (j == i)
+        }
+        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, false, true, false))
+        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, true, false, false))
+        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, true, true, true))
+    }
+    // A Hex clash and the macOS warning are both recorded.
+    let cfg = csct_bound(.CapArea, cap_macos_area_hotkey())
+    let both = csv_compute_conflicts_in(cap_macos_area_hotkey(), extras.view_of(), .None, .None, cfg, true, true, false)
+    assert both.area_owner == ShortcutSlot.Primary.label() && both.area_mac
+}
+
+test "capture shortcuts card: chord-only labels and subtitle precedence" {
+    let b = cap_default_toolbar_hotkey()
+    let label = csv_shortcut_label(false, .Primary, .Some(b), .CapToolbar)
+    assert label == b.short_keys()
+    assert !label.starts_with("Tap ")
+    if std.os.macos() { assert label == "⌃ ⌥ ⌘ 1" }
+    assert csv_shortcut_label(false, .Primary, .None, .CapToolbar) == "Not set"
+    assert csv_shortcut_label(true, .CapToolbar, .Some(b), .CapToolbar) == "Press shortcut…"
+
+    let c = CsvShortcutConflicts {}
+    assert csv_sc_subtitle(c, .CapOcr) == "Select an area to copy its text"
+    assert csv_sc_subtitle(c, .CapToolbar) == ""
+    assert csv_sc_tone(c, .CapOcr) == CsvScTone.Plain
+    c.text_mac = true
+    assert csv_sc_subtitle(c, .CapOcr) == "macOS takes this first"
+    assert csv_sc_tone(c, .CapOcr) == CsvScTone.Warning
+    c.text_owner = "Paste last"
+    assert csv_sc_subtitle(c, .CapOcr) == "Already in use · Paste last"
+    assert csv_sc_tone(c, .CapOcr) == CsvScTone.Danger
+
+    let pal = Palette.dark()
+    let plain = csv_sc_tone_ink(.Plain, pal)
+    let warn = csv_sc_tone_ink(.Warning, pal)
+    let danger = csv_sc_tone_ink(.Danger, pal)
+    assert plain.r == pal.label_secondary.r && plain.g == pal.label_secondary.g && plain.b == pal.label_secondary.b
+    assert warn.r == pal.warning.r && warn.g == pal.warning.g && warn.b == pal.warning.b
+    assert danger.r == pal.danger.r && danger.g == pal.danger.g && danger.b == pal.danger.b
+}
+
+test "capture shortcuts card: row order, fold, and heights" {
+    let data = CaptureSettingsPanelData {}
+    let closed: Vec<CsvScRow> = [
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapToolbar },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapRecord },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapOcr },
+        CsvScRow.Fold,
+    ]
+    let got_closed = csv_sc_rows(data)
+    assert got_closed == closed
+    let got_closed_sym = csv_sc_rows_for(data, true)
+    assert got_closed_sym == closed
+    let closed_h = DS_ROW_H * 3.0 + DS_DESC_ROW_H
+    assert csv_shortcuts_card_h(data) == closed_h
+    assert csct_slot_rect(data, .CapToolbar).h == DS_ROW_H
+    assert csct_slot_rect(data, .CapOcr).h == DS_DESC_ROW_H
+    assert csct_rect(data, .Fold).h == DS_ROW_H
+    assert csv_sc_row_rect(csct_card(data), data, CsvScRow.Shortcut { slot: ShortcutSlot.CapArea }) is .None
+
+    data.ui.direct_shortcuts_open = true
+    let open: Vec<CsvScRow> = [
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapToolbar },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapRecord },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapOcr },
+        CsvScRow.Fold,
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapArea },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapRepeatArea },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapWindow },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapScreen },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapHistory },
+        CsvScRow.Shortcut { slot: ShortcutSlot.CapAnnotate },
+    ]
+    let got_open = csv_sc_rows_for(data, false)
+    assert got_open == open
+    open.push(CsvScRow.SymHotkeys)
+    let got_open_sym = csv_sc_rows_for(data, true)
+    assert got_open_sym == open
+    assert csv_sc_row_h(.SymHotkeys, data) == DS_DESC_ROW_H
+    assert csv_sc_row_h(.MacNotice, data) == DS_DESC_ROW_H
+    let open_h = closed_h + DS_ROW_H * 6.0
+    assert csv_shortcuts_card_h(data) == open_h
+
+    // Conflicts grow their rows and push later rows down.
+    data.conflicts.toolbar_owner = "Paste last"
+    data.conflicts.area_mac = true
+    let grow = DS_DESC_ROW_H - DS_ROW_H
+    assert csv_shortcuts_card_h(data) == open_h + grow * 2.0
+    assert csct_slot_rect(data, .CapToolbar).h == DS_DESC_ROW_H
+    assert csct_slot_rect(data, .CapRecord).y == 100.0 + DS_DESC_ROW_H
+    let card = csct_card(data)
+    let y = card.y
+    for placed in csv_sc_layout(card, data) {
+        assert placed.rect.y == y
+        y += placed.rect.h
+    }
+    assert y == card.y + card.h
+}
+
+test "capture shortcuts card: fold summary counts only bound direct shortcuts" {
+    let cfg = CaptureSettings {}
+    cfg.toolbar_hotkey = .Some(csct_chord(0))
+    cfg.record_hotkey = .Some(csct_chord(1))
+    cfg.text_hotkey = .Some(csct_chord(2))
+    assert csv_sc_fold_summary(cfg) == ""
+    cfg.area_hotkey = .Some(csct_chord(3))
+    assert csv_sc_fold_summary(cfg) == "1"
+    for slot in csv_sc_direct_slots() {
+        csv_sc_set_binding(mut cfg, slot, .Some(csct_chord(4)))
+    }
+    assert csv_sc_fold_summary(cfg) == "6"
+}
+
+test "capture shortcuts card: clicks hit the drawn rows" {
+    let data = CaptureSettingsPanelData {}
+    let fold = csct_rect(data, .Fold)
+    let card = csct_card(data)
+    assert csct_click(data, fold) == .Some(CaptureSettingAction.ToggleDirectShortcutsFold)
+    assert csv_click_shortcuts_card(card, data, fold.x + 2.0, fold.y + 2.0) == .Some(CaptureSettingAction.ToggleDirectShortcutsFold)
+    assert csv_click_shortcuts_card(card, data, fold.x + fold.w - 2.0, fold.y + fold.h - 2.0) == .Some(CaptureSettingAction.ToggleDirectShortcutsFold)
+    assert csv_click_shortcuts_card(card, data, card.x + 40.0, card.y + card.h + 20.0) is .None
+    assert csv_click_shortcuts_card(card, data, card.x - 10.0, card.y + 10.0) is .None
+
+    data.ui.direct_shortcuts_open = true
+    data.conflicts.record_owner = "Paste last"
+    let slots = csct_slots()
+    for i in 0..slots.len() {
+        let slot = slots[i]
+        let b = csct_chord(i)
+        csv_sc_set_binding(mut data.cfg, slot, .Some(b))
+        let row = csct_slot_rect(data, slot)
+        assert csct_click(data, csv_shortcut_button_rect(row, b.short_keys(), true)) == .Some(CaptureSettingAction.RecordShortcut { slot })
+        assert csct_click(data, csv_shortcut_clear_rect(row)) == .Some(CaptureSettingAction.ClearShortcut { slot })
+        if csv_shortcut_reset_rect(row, slot, .Some(b), b.short_keys(), true) is .Some(rr) {
+            assert csct_click(data, rr) == .Some(CaptureSettingAction.ResetShortcut { slot })
+        }
+    }
+}
+
+test "capture shortcuts card: macOS notice and replacement rows" {
+    let data = CaptureSettingsPanelData { sym_hotkeys_available: true }
+    data.conflicts.area_mac = true
+    let rows = csv_sc_rows_for(data, true)
+    assert rows.len() == 5 && rows[3] == CsvScRow.MacNotice && rows[4] == CsvScRow.Fold
+    assert csv_sc_rows_for(data, false).len() == 4
+    let backed = CaptureSettingsPanelData { sym_hotkeys_available: true, sym_hotkeys_has_backup: true }
+    backed.conflicts.area_mac = true
+    assert csv_sc_rows_for(backed, true).len() == 4
+
+    if csv_show_sym_hotkeys(data) {
+        let notice = csct_rect(data, .MacNotice)
+        assert notice.h == DS_DESC_ROW_H
+        assert csct_click(data, csv_button_rect(notice, "", "Set up…")) == .Some(CaptureSettingAction.FocusSymHotkeys)
+        assert csct_drawn(data).contains("macOS takes this shortcut first")
+
+        data.ui.direct_shortcuts_open = true
+        let sym = csct_rect(data, .SymHotkeys)
+        assert sym.h == DS_DESC_ROW_H
+        assert csct_click(data, csv_button_rect(sym, "", "Set up…")) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: false })
+        data.sym_hotkeys_confirm = .Replace
+        let (cancel_r, confirm_r) = csv_sym_confirm_rects(sym, "Replace")
+        assert csct_click(data, cancel_r) == .Some(CaptureSettingAction.CancelSymHotkeys)
+        assert csct_click(data, confirm_r) == .Some(CaptureSettingAction.ConfirmSymHotkeys { restore: false })
+    } else {
+        assert csv_sc_row_rect(csct_card(data), data, .MacNotice) is .None
+    }
+}
+
+test "capture shortcuts card: draws titles, conflicts, and folded rows" {
+    let data = CaptureSettingsPanelData {}
+    data.cfg.toolbar_hotkey = .Some(cap_default_toolbar_hotkey())
+    data.conflicts.toolbar_owner = "Paste last"
+    let closed = csct_drawn(data)
+    assert closed.contains("Shortcuts")
+    assert closed.contains("Open capture toolbar") && closed.contains("Record screen") && closed.contains("Copy text")
+    assert closed.contains("Already in use · Paste last")
+    assert closed.contains(cap_default_toolbar_hotkey().short_keys())
+    assert !closed.contains("Tap ")
+    assert closed.contains("Direct shortcuts & macOS replacement")
+    assert !closed.contains("Capture previous area")
+
+    data.ui.direct_shortcuts_open = true
+    data.conflicts.annotate_mac = true
+    let open = csct_drawn(data)
+    for slot in csct_slots() {
+        assert open.contains(csv_sc_title(slot))
+    }
+    assert open.contains("macOS takes this first")
+}

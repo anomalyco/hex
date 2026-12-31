@@ -179,6 +179,7 @@ priv fn capture_setting_db_key(key: str) -> Option<str> {
     else if k == "screenshots.record_codec" { "capture_record_codec" }
     else if k == "screenshots.record_kind" { "capture_record_kind" }
     else if k == "screenshots.record_microphone" { "capture_record_mic" }
+    else if k == "screenshots.record_microphone_device" { "capture_record_mic_device" }
     else if k == "screenshots.record_camera" { "capture_record_camera" }
     else if k == "screenshots.record_camera_frame" { "capture_record_camera_frame" }
     else if k == "screenshots.record_system_audio" { "capture_record_sys_audio" }
@@ -236,6 +237,7 @@ priv fn cap_db_key_known(db: str) -> bool {
     if db == "capture_toolbar_position" || db == "capture_window_wallpaper" || db == "capture_window_padding" { return true }
     if db == "capture_window_shadow" || db == "capture_frame_rate" || db == "capture_max_resolution" { return true }
     if db == "capture_record_codec" || db == "capture_record_quality" || db == "capture_record_mic" { return true }
+    if db == "capture_record_mic_device" || db == "capture_record_mic_name" { return true }
     if db == "capture_record_sys_audio" || db == "capture_record_copy_file" || db == "capture_record_save_file" { return true }
     if db == "capture_record_quick_access" || db == "capture_show_overlays_in_recordings" { return true }
     if db == "capture_toolbar_hotkey" || db == "capture_area_hotkey" || db == "capture_window_hotkey" { return true }
@@ -353,6 +355,16 @@ priv fn cap_validate_db_kv(db: str, v: str) -> Result<str, str> {
         if v.len() > 0 && v.len() <= 256 && !cap_has_ascii_ctrl(v) { return .Ok("1") }
         return .Err("expected none|default|device name")
     }
+    if db == "capture_record_mic_device" {
+        return match cap_canonical_record_mic_device(v) {
+            .Some(d) => .Ok(d)
+            .None => .Err("expected default or microphone ID")
+        }
+    }
+    if db == "capture_record_mic_name" {
+        if !mic_setting_text_valid(v) { return .Err("invalid microphone name") }
+        return .Ok(v.clone())
+    }
     if db == "capture_max_resolution" {
         let low = std.text.lower(v)
         if low == "original" { return .Ok("0") }
@@ -379,11 +391,12 @@ priv fn cap_validate_db_kv(db: str, v: str) -> Result<str, str> {
     }
     if db == "capture_record_quality" {
         let low = std.text.lower(v)
+        if low == "max" { return .Ok("2") }
         if low == "high" { return .Ok("1") }
-        if low == "medium" || low == "low" { return .Ok("0") }
+        if low == "standard" || low == "medium" || low == "low" { return .Ok("0") }
         return match parse_u64_opt(v) {
             .Some(n) if n <= 2 => .Ok("${n}")
-            _ => .Err("expected high|medium|low")
+            _ => .Err("expected standard|high|max (or low|medium)")
         }
     }
     if db == "capture_toolbar_position" {
@@ -471,6 +484,8 @@ priv fn capture_get_setting(app: LiveRuntime, key: str) -> Option<str> {
     if db == "capture_record_codec" { return .Some(app.capture.settings.record_codec.slug()) }
     if db == "capture_record_quality" { return .Some("${cap_clamp_record_quality(app.capture.settings.record_quality)}") }
     if db == "capture_record_mic" { return .Some(cap_bool_setting_str(app.capture.settings.record_mic)) }
+    if db == "capture_record_mic_device" { return .Some(app.capture.settings.record_mic_device.clone()) }
+    if db == "capture_record_mic_name" { return .Some(app.capture.settings.record_mic_name.clone()) }
     if db == "capture_record_sys_audio" { return .Some(cap_bool_setting_str(app.capture.settings.record_sys_audio)) }
     if db == "capture_record_copy_file" { return .Some(cap_bool_setting_str(app.capture.settings.record_copy_file)) }
     if db == "capture_record_save_file" { return .Some(cap_bool_setting_str(app.capture.settings.record_save_file)) }
@@ -575,6 +590,12 @@ priv fn capture_apply_live_setting(mut app: LiveRuntime, key: str, canon: str) -
         app.capture.settings.record_quality = cap_clamp_record_quality(parse_u64_opt(canon) ?? 1)
     } else if db == "capture_record_mic" {
         app.capture.settings.record_mic = b
+    } else if db == "capture_record_mic_device" {
+        cap_apply_live_rec_mic_device(mut app, canon)
+    } else if db == "capture_record_mic_name" {
+        app.capture.settings.record_mic_name = cap_normalize_record_mic_name(canon)
+        app.capture.rec_hud.mic_uid = cap_saved_rec_mic_uid(app.capture)
+        app.capture.rec_hud_last_flags = std.u64.MAX
     } else if db == "capture_record_sys_audio" {
         app.capture.settings.record_sys_audio = b
     } else if db == "capture_record_copy_file" {
@@ -690,12 +711,24 @@ priv fn cap_max_resolution_json_id(res: u64) -> str {
 }
 
 priv fn cap_record_quality_json_id(q: u64) -> str {
-    if cap_clamp_record_quality(q) == 0 { "medium" } else { "high" }
+    match cap_clamp_record_quality(q) {
+        0 => "standard"
+        2 => "max"
+        _ => "high"
+    }
+}
+
+/// Rust Hex `screenshots.record_microphone` shape: `none`, `default`, or the chosen device.
+priv fn cap_record_mic_json_id(s: CaptureSettings) -> str {
+    if !s.record_mic { return "none" }
+    if s.record_mic_name.len() > 0 { return s.record_mic_name.clone() }
+    if s.record_mic_device.len() > 0 { return s.record_mic_device.clone() }
+    "default"
 }
 
 /// Returns a leading-comma JSON fragment listing the mapped Rust Hex `screenshots.*` keys,
 /// appended inside `format_settings_json`.
 priv fn capture_format_json_fragment(s: CaptureSettings, confirm_delete: bool) -> str {
-    let rec_mic = if s.record_mic { "default" } else { "none" }
+    let rec_mic = json_escape_str(cap_record_mic_json_id(s))
     ",\"screenshots.hotkey\":\"${json_escape_str(format_paste_last_setting(s.toolbar_hotkey))}\",\"screenshots.record_hotkey\":\"${json_escape_str(format_paste_last_setting(s.record_hotkey))}\",\"screenshots.text_hotkey\":\"${json_escape_str(format_paste_last_setting(s.text_hotkey))}\",\"screenshots.area_hotkey\":\"${json_escape_str(format_paste_last_setting(s.area_hotkey))}\",\"screenshots.window_hotkey\":\"${json_escape_str(format_paste_last_setting(s.window_hotkey))}\",\"screenshots.screen_hotkey\":\"${json_escape_str(format_paste_last_setting(s.screen_hotkey))}\",\"screenshots.history_hotkey\":\"${json_escape_str(format_paste_last_setting(s.history_hotkey))}\",\"screenshots.folder\":\"${json_escape_str(s.folder)}\",\"screenshots.format\":\"${s.format.slug()}\",\"screenshots.jpeg_quality\":${s.jpeg_quality},\"screenshots.freeze_screen\":${cap_json_bool(s.freeze_screen)},\"screenshots.timer_seconds\":${cap_normalize_timer_seconds(s.timer_seconds)},\"screenshots.scale_to_1x\":${cap_json_bool(s.scale_1x)},\"screenshots.save_file\":${cap_json_bool(s.save_file)},\"screenshots.copy_file\":${cap_json_bool(s.copy_file)},\"screenshots.quick_access\":${cap_json_bool(s.quick_access)},\"screenshots.copy_closes\":${cap_json_bool(s.copy_closes)},\"screenshots.stack_corner\":\"${s.stack_corner.slug()}\",\"screenshots.stack_order\":\"${s.stack_order.slug()}\",\"screenshots.auto_close\":${cap_json_bool(s.auto_close)},\"screenshots.confirm_delete\":${cap_json_bool(confirm_delete)},\"screenshots.dismiss_hint_shown\":${cap_json_bool(s.dismiss_hint_shown)},\"screenshots.intro_seen\":${cap_json_bool(s.intro_seen)},\"screenshots.cursor_info\":${cap_json_bool(s.cursor_info)},\"screenshots.hide_desktop_icons\":${cap_json_bool(s.hide_desktop_icons)},\"screenshots.toolbar_position\":\"${s.toolbar_position.slug()}\",\"screenshots.window_wallpaper\":${cap_json_bool(s.window_wallpaper)},\"screenshots.window_padding\":${cap_normalize_window_padding(s.window_padding)},\"screenshots.window_shadow\":${cap_json_bool(s.window_shadow)},\"screenshots.max_resolution\":\"${cap_max_resolution_json_id(s.max_resolution)}\",\"screenshots.frame_rate\":${s.frame_rate},\"screenshots.quality\":\"${cap_record_quality_json_id(s.record_quality)}\",\"screenshots.record_codec\":\"${s.record_codec.slug()}\",\"screenshots.record_kind\":\"${s.record_kind.slug()}\",\"screenshots.record_microphone\":\"${rec_mic}\",\"screenshots.record_camera\":\"${json_escape_str(cap_normalize_record_camera(s.record_camera))}\",\"screenshots.record_camera_frame\":\"${s.record_camera_frame.slug()}\",\"screenshots.record_system_audio\":${cap_json_bool(s.record_sys_audio)},\"screenshots.record_save_file\":${cap_json_bool(s.record_save_file)},\"screenshots.record_quick_access\":${cap_json_bool(s.record_quick_access)},\"screenshots.record_copy_file\":${cap_json_bool(s.record_copy_file)},\"screenshots.record_open_editor\":${cap_json_bool(s.record_open_editor)},\"screenshots.destination\":\"${s.destination.slug()}\",\"screenshots.image_1x\":${cap_json_bool(s.image_1x)},\"screenshots.copy_only\":${cap_json_bool(s.copy_only)},\"screenshots.export_size\":\"${s.export_size.slug()}\",\"screenshots.export_folder\":\"${json_escape_str(s.export_folder)}\",\"screenshots.show_clicks\":${cap_json_bool(s.show_clicks)},\"screenshots.show_shortcuts\":${cap_json_bool(s.show_shortcuts)},\"screenshots.history_enabled\":${cap_json_bool(s.history_enabled)}${cap_history_pane_json_fragment(s)},\"screenshots.history_days\":${capture_normalize_history_days(s.history_days)}"
 }

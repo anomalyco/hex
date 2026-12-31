@@ -1,0 +1,386 @@
+/// Shared types, ephemeral UI state, layout struct, constants, and pure label/predicate
+/// helpers for the Captures › Settings pane (Variant A: Rune flow with folds and matrix).
+/// Semantic Palette tokens only; zero `hex_host` imports.
+namespace hex
+
+priv const CSV_MATRIX_COL_W: f32 = 88.0
+priv const CSV_MATRIX_HEADER_H: f32 = 30.0
+priv const CSV_SUBGROUP_H: f32 = 28.0
+priv const CSV_NOTE_ROW_H: f32 = 32.0
+priv const CSV_SLIDER_W: f32 = 150.0
+priv const CSV_SLIDER_READOUT_W: f32 = 46.0
+priv const CSV_PREVIEW_CARD_W: f32 = 128.0
+priv const CSV_PREVIEW_CARD_H: f32 = 84.0
+priv const CSV_PREVIEW_STRIP_H: f32 = 96.0
+priv const CSV_INDENT_X: f32 = 16.0
+priv const CSV_UNHEADED_GAP: f32 = 16.0
+
+/// One row in a shared overlay popup menu (`src/mac_controls_extra.blood`).
+@derive(Eq, Show)
+priv struct PopupMenuItem {
+    label: str
+    detail: str = ""
+    is_divider: bool = false
+    selected: bool = false
+    disabled: bool = false
+}
+
+/// Which overlay popup menu is currently open inside Captures › Settings.
+@derive(Copy, Eq, Show)
+priv enum CsvPopupKind {
+    None
+    Timer
+    Toolbar
+    Corner
+    StackOrder
+    MaxRes
+    Fps
+    Microphone
+    HistoryDays
+}
+
+/// Which continuous slider is currently being dragged inside Captures › Settings.
+@derive(Copy, Eq, Show)
+priv enum CsvSliderKind {
+    None
+    JpegQuality
+    WindowPadding
+}
+
+/// Transient UI state for the Captures › Settings overlay popup menu.
+@derive(Copy, Eq, Show)
+priv struct CsvPopupState {
+    kind: CsvPopupKind = CsvPopupKind.None
+    /// Keyboard-highlighted or hovered item index (`-1` when none).
+    highlight: i64 = -1
+    /// First visible item index when the menu is taller than the window.
+    scroll_idx: u64 = 0
+}
+
+pub fn CsvPopupState.is_open(m: CsvPopupState) -> bool {
+    !(m.kind is CsvPopupKind.None)
+}
+
+pub fn CsvPopupState.open_for(mut m: CsvPopupState, kind: CsvPopupKind) {
+    m.kind = kind
+    m.highlight = -1
+    m.scroll_idx = 0
+}
+
+pub fn CsvPopupState.close(mut m: CsvPopupState) {
+    m.kind = CsvPopupKind.None
+    m.highlight = -1
+    m.scroll_idx = 0
+}
+
+/// Ephemeral panel-only state for Captures › Settings (folds, drags, popup, confirms, guards).
+@derive(Eq, Show)
+priv struct CsvUiState {
+    direct_shortcuts_open: bool = false
+    picker_window_open: bool = false
+    dragging_slider: CsvSliderKind = CsvSliderKind.None
+    drag_jpeg_quality: Option<u64> = .None
+    drag_window_padding: Option<u64> = .None
+    popup: CsvPopupState = CsvPopupState {}
+    pending_history_days: Option<u64> = .None
+    output_error_still: bool = false
+    output_error_rec: bool = false
+}
+
+/// Clears transient interactions (popups, drags, inline confirms/errors) while keeping fold state.
+pub fn CsvUiState.reset_transient(mut u: CsvUiState) {
+    u.dragging_slider = CsvSliderKind.None
+    u.drag_jpeg_quality = .None
+    u.drag_window_padding = .None
+    u.popup.close()
+    u.pending_history_days = .None
+    u.output_error_still = false
+    u.output_error_rec = false
+}
+
+/// Lightweight snapshot of a discovered microphone for the recording mic popup.
+@derive(Eq, Show)
+priv struct CsvMicEntry {
+    uid: str
+    name: str
+    is_default: bool = false
+    is_bluetooth: bool = false
+}
+
+/// Inline conflict summary across all 9 capture shortcut slots.
+priv struct CsvShortcutConflicts {
+    toolbar_owner: str = ""
+    area_owner: str = ""
+    repeat_area_owner: str = ""
+    window_owner: str = ""
+    screen_owner: str = ""
+    text_owner: str = ""
+    history_owner: str = ""
+    record_owner: str = ""
+    annotate_owner: str = ""
+    toolbar_mac: bool = false
+    area_mac: bool = false
+    repeat_area_mac: bool = false
+    window_mac: bool = false
+    screen_mac: bool = false
+    text_mac: bool = false
+    history_mac: bool = false
+    record_mac: bool = false
+    annotate_mac: bool = false
+}
+
+pub fn CsvShortcutConflicts.owner_for(c: CsvShortcutConflicts, slot: ShortcutSlot) -> str {
+    match slot {
+        ShortcutSlot.CapToolbar => c.toolbar_owner.clone()
+        ShortcutSlot.CapArea => c.area_owner.clone()
+        ShortcutSlot.CapRepeatArea => c.repeat_area_owner.clone()
+        ShortcutSlot.CapWindow => c.window_owner.clone()
+        ShortcutSlot.CapScreen => c.screen_owner.clone()
+        ShortcutSlot.CapOcr => c.text_owner.clone()
+        ShortcutSlot.CapHistory => c.history_owner.clone()
+        ShortcutSlot.CapRecord => c.record_owner.clone()
+        ShortcutSlot.CapAnnotate => c.annotate_owner.clone()
+        _ => ""
+    }
+}
+
+pub fn CsvShortcutConflicts.mac_takes_for(c: CsvShortcutConflicts, slot: ShortcutSlot) -> bool {
+    match slot {
+        ShortcutSlot.CapToolbar => c.toolbar_mac
+        ShortcutSlot.CapArea => c.area_mac
+        ShortcutSlot.CapRepeatArea => c.repeat_area_mac
+        ShortcutSlot.CapWindow => c.window_mac
+        ShortcutSlot.CapScreen => c.screen_mac
+        ShortcutSlot.CapOcr => c.text_mac
+        ShortcutSlot.CapHistory => c.history_mac
+        ShortcutSlot.CapRecord => c.record_mac
+        ShortcutSlot.CapAnnotate => c.annotate_mac
+        _ => false
+    }
+}
+
+pub fn CsvShortcutConflicts.mac_takes_any(c: CsvShortcutConflicts) -> bool {
+    c.toolbar_mac || c.area_mac || c.repeat_area_mac || c.window_mac || c.screen_mac
+        || c.text_mac || c.history_mac || c.record_mac || c.annotate_mac
+}
+
+/// Actions emitted by Captures › Settings. Kept `Copy` so `CapturesUiAction` stays `Copy`.
+@derive(Copy, Eq, Show)
+priv enum CaptureSettingAction {
+    ToggleEnabled
+    SetFormat { fmt: CaptureFormat }
+    CycleJpegQuality
+    SetJpegQuality { quality: u64, commit: bool }
+    ToggleScale1x
+    ToggleRecordScale1x
+    ToggleCopyFile
+    ToggleCopyCloses
+    ToggleSaveFile
+    ToggleQuickAccess
+    ToggleDestination { dest: ScreenshotDestination }
+    ToggleRecordOpenEditor
+    CycleCorner
+    SetCorner { corner: CapsuleCorner }
+    CycleStackOrder
+    SetStackOrder { order: CaptureStackOrder }
+    ToggleAutoClose
+    ToggleConfirmDelete
+    ToggleFreeze
+    CycleTimer
+    SetTimer { seconds: u64 }
+    ToggleCursorInfo
+    ToggleHideDesktopIcons
+    CycleToolbarPosition
+    SetToolbarPosition { pos: CaptureToolbarPos }
+    ToggleWindowWallpaper
+    SetWindowWallpaper { wallpaper: bool }
+    CycleWindowPadding
+    SetWindowPadding { padding: u64, commit: bool }
+    ToggleWindowShadow
+    CycleFps
+    SetFps { fps: u64 }
+    CycleMaxRes
+    SetMaxRes { res: u64 }
+    SetCodec { codec: RecordCodec }
+    SetRecordQuality { quality: u64 }
+    ToggleRecordMic
+    SetRecordMicNone
+    SetRecordMicDefault
+    SetRecordMicIndex { index: u64 }
+    ToggleRecordSysAudio
+    ToggleRecordCopy
+    ToggleRecordSave
+    ToggleRecordQuickAccess
+    ToggleShowOverlaysInRecordings
+    ToggleDirectShortcutsFold
+    TogglePickerWindowFold
+    OpenPopup { kind: CsvPopupKind }
+    ClosePopup
+    RecordShortcut { slot: ShortcutSlot }
+    ClearShortcut { slot: ShortcutSlot }
+    ResetShortcut { slot: ShortcutSlot }
+    FocusSymHotkeys
+    PromptSymHotkeys { restore: bool }
+    CancelSymHotkeys
+    ConfirmSymHotkeys { restore: bool }
+    ChooseFolder
+    ResetFolder
+    RevealFolder
+    ToggleHistoryEnabled
+    CycleHistoryDays
+    RequestHistoryDays { days: u64 }
+    CancelHistoryDays
+    ConfirmHistoryDays
+    PromptClearPrivate
+    CancelClearPrivate
+    ConfirmClearPrivate
+    ToggleRouterAuto
+    RouterRetryAll
+    OpenScreenRecordingSettings
+    OpenMicSettings
+    ShowIntro
+}
+
+priv struct CaptureSettingsPanelData {
+    cfg: CaptureSettings = CaptureSettings {}
+    auto_close: bool = true
+    confirm_delete: bool = false
+    router_enabled: bool = false
+    router_retries: u64 = 0
+    folder_label: str = "Captures"
+    recording_hotkey: bool = false
+    recording_slot: ShortcutSlot = ShortcutSlot.Primary
+    sym_hotkeys_available: bool = false
+    sym_hotkeys_has_backup: bool = false
+    sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.None
+    sym_hotkeys_failed: bool = false
+    private_count: u64 = 0
+    clear_private_confirm: bool = false
+    screen_rec_missing: bool = false
+    mic_ok: bool = true
+    mics: Vec<CsvMicEntry> = []
+    ui: CsvUiState = CsvUiState {}
+    conflicts: CsvShortcutConflicts = CsvShortcutConflicts {}
+}
+
+/// Stacked card rects for Captures › Settings. When `!cfg.enabled`, all cards below `top` are `.None`.
+priv struct CsvPanelLayout {
+    top: ui.Rect
+    perm: Option<ui.Rect> = .None
+    shortcuts: Option<ui.Rect> = .None
+    screenshots: Option<ui.Rect> = .None
+    recording: Option<ui.Rect> = .None
+    after: Option<ui.Rect> = .None
+    annotations: Option<ui.Rect> = .None
+    bottom: f32
+}
+
+/// Single source of truth for row height: every row with a description uses `DS_DESC_ROW_H` (50 px).
+priv fn csv_row_h_for_desc(has_desc: bool) -> f32 {
+    if has_desc { DS_DESC_ROW_H } else { DS_ROW_H }
+}
+
+/// Matches the runtime still-capture guard (`src/capture/actions.blood`): quick-access alone is not enough.
+priv fn cap_still_has_destination(s: CaptureSettings) -> bool {
+    cap_still_save_file(s) || cap_still_copy_file(s) || !(cap_still_destination(s) is ScreenshotDestination.None)
+}
+
+priv fn csv_show_sym_hotkeys(data: CaptureSettingsPanelData) -> bool {
+    host_sym_hotkeys_supported() && (data.sym_hotkeys_available || data.sym_hotkeys_has_backup)
+}
+
+priv fn csv_show_clear_private(data: CaptureSettingsPanelData) -> bool {
+    data.cfg.history_enabled || data.private_count > 0
+}
+
+priv fn csv_show_folder_row(cfg: CaptureSettings) -> bool {
+    cap_still_save_file(cfg) || cfg.record_save_file
+}
+
+priv fn csv_show_quick_access_rows(cfg: CaptureSettings) -> bool {
+    host_overlays_supported() && (cap_still_quick_access(cfg) || cfg.record_quick_access)
+}
+
+priv fn csv_next_jpeg_quality(q: u64) -> u64 {
+    if q == 70 { 80 } else if q == 80 { 90 } else if q == 90 { 100 } else if q == 100 { 70 } else { 90 }
+}
+
+priv fn csv_next_timer(s: u64) -> u64 {
+    if s == 0 { 2 } else if s == 2 { 3 } else if s == 3 { 5 } else if s == 5 { 10 } else if s == 10 { 0 } else { 2 }
+}
+
+priv fn csv_next_fps(fps: u64) -> u64 {
+    if fps == 24 { 30 } else if fps == 30 { 60 } else if fps == 60 { 24 } else { 30 }
+}
+
+priv fn csv_next_max_res(r: u64) -> u64 {
+    if r == 0 { 1080 } else if r == 1080 { 1440 } else if r == 1440 { 2160 } else if r == 2160 { 0 } else { 1080 }
+}
+
+priv fn csv_next_corner(c: CapsuleCorner) -> CapsuleCorner {
+    match c {
+        CapsuleCorner.TopLeft => CapsuleCorner.TopRight
+        CapsuleCorner.TopRight => CapsuleCorner.BottomRight
+        CapsuleCorner.BottomRight => CapsuleCorner.BottomLeft
+        CapsuleCorner.BottomLeft => CapsuleCorner.TopLeft
+    }
+}
+
+priv fn csv_corner_label(c: CapsuleCorner) -> str {
+    match c {
+        CapsuleCorner.TopLeft => "Top left"
+        CapsuleCorner.TopRight => "Top right"
+        CapsuleCorner.BottomLeft => "Bottom left"
+        CapsuleCorner.BottomRight => "Bottom right"
+    }
+}
+
+priv fn csv_res_label(r: u64) -> str {
+    match r {
+        0 => "Native"
+        1080 => "1080p"
+        1440 => "1440p"
+        2160 => "4K"
+        _ => "${r}p"
+    }
+}
+
+priv fn csv_timer_label(s: u64) -> str {
+    if s == 0 { "Off" } else { "${s} s" }
+}
+
+priv fn csv_fps_label(fps: u64) -> str {
+    "${fps} fps"
+}
+
+priv fn csv_record_mic_is_connected(data: CaptureSettingsPanelData) -> bool {
+    let uid = data.cfg.record_mic_device.trim()
+    if uid.len() == 0 { return true }
+    for i in 0..data.mics.len() {
+        if data.mics[i].uid == uid { return true }
+    }
+    false
+}
+
+priv fn csv_mic_button_label(data: CaptureSettingsPanelData) -> str {
+    if !data.cfg.record_mic { return "None" }
+    let uid = data.cfg.record_mic_device.trim()
+    let saved_name = data.cfg.record_mic_name.trim()
+    if uid.len() == 0 && saved_name.len() == 0 { return "Same as dictation" }
+    for i in 0..data.mics.len() {
+        if uid.len() > 0 && data.mics[i].uid == uid { return data.mics[i].name.clone() }
+    }
+    if uid.len() == 0 && saved_name.len() > 0 {
+        for i in 0..data.mics.len() {
+            if data.mics[i].name == saved_name { return data.mics[i].name.clone() }
+        }
+    }
+    let label = if saved_name.len() > 0 { saved_name.clone() } else { uid.clone() }
+    "${label} (not connected)"
+}
+
+/// Shared slider/row rect helper used by both `settings_view.blood` and `settings_after_view.blood`.
+priv fn csv_button_rect(row: ui.Rect, symbol: str, label: str) -> ui.Rect {
+    let w = push_button_w(symbol, label)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - w, row.y + (row.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}

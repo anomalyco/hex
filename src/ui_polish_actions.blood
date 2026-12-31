@@ -230,27 +230,22 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         }
         ShortcutSlot.CapToolbar => {
             app.capture.settings.toolbar_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapArea => {
             app.capture.settings.area_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapRepeatArea => {
             app.capture.settings.repeat_area_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapWindow => {
             app.capture.settings.window_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapScreen => {
             app.capture.settings.screen_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapOcr => {
@@ -259,7 +254,6 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         }
         ShortcutSlot.CapHistory => {
             app.capture.settings.history_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
         ShortcutSlot.CapRecord => {
@@ -268,7 +262,6 @@ priv fn upa_store_slot_binding(mut app: LiveRuntime, slot: ShortcutSlot, b: Opti
         }
         ShortcutSlot.CapAnnotate => {
             app.capture.settings.annotate_hotkey = b
-            let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
             persist_live_capture_settings(mut app, mut db)
         }
     }
@@ -504,283 +497,4 @@ priv fn upa_retry_status_note(sent_n: u64, total_n: u64, skipped_n: u64, rm_err:
         return "Retried ${sent_n}/${total_n} queued deliveries (${skipped_n} skipped, already sending)"
     }
     "Retried ${sent_n}/${total_n} queued deliveries"
-}
-
-priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
-{
-    let save_cap = false
-    let refresh_router = false
-    let haptic_ok = true
-    match act {
-        CaptureSettingAction.ToggleEnabled => {
-            app.capture.settings.enabled = !app.capture.settings.enabled
-            if app.capture.settings.enabled {
-                let _ = capture_clear_record_hotkey_clash(mut app.capture.settings)
-            }
-            save_cap = true
-        }
-        CaptureSettingAction.SetFormat { fmt } => {
-            app.capture.settings.format = fmt
-            save_cap = true
-        }
-        CaptureSettingAction.CycleJpegQuality => {
-            app.capture.settings.jpeg_quality = csv_next_jpeg_quality(app.capture.settings.jpeg_quality)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleScale1x => {
-            app.capture.settings.image_1x = !app.capture.settings.image_1x
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleCopyFile => {
-            app.capture.settings.copy_file = !app.capture.settings.copy_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleCopyCloses => {
-            app.capture.settings.copy_closes = !app.capture.settings.copy_closes
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleSaveFile => {
-            app.capture.settings.save_file = !app.capture.settings.save_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleQuickAccess => {
-            app.capture.settings.quick_access = !app.capture.settings.quick_access
-            save_cap = true
-        }
-        CaptureSettingAction.CycleCorner => {
-            app.capture.settings.stack_corner = csv_next_corner(app.capture.settings.stack_corner)
-            save_cap = true
-        }
-        CaptureSettingAction.CycleStackOrder => {
-            app.capture.settings.stack_order = app.capture.settings.stack_order.next()
-            qa_sync_thumb_settings(app.capture.settings)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleAutoClose => {
-            app.capture.settings.auto_close = !app.capture.settings.auto_close
-            qa_sync_thumb_settings(app.capture.settings)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleConfirmDelete => {
-            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "confirm_quick_access_delete")
-            labs_sync_runtime(mut app)
-        }
-        CaptureSettingAction.ToggleFreeze => {
-            app.capture.settings.freeze_screen = !app.capture.settings.freeze_screen
-            save_cap = true
-        }
-        CaptureSettingAction.CycleTimer => {
-            app.capture.settings.timer_seconds = csv_next_timer(app.capture.settings.timer_seconds)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleCursorInfo => {
-            app.capture.settings.cursor_info = !app.capture.settings.cursor_info
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleHideDesktopIcons => {
-            app.capture.settings.hide_desktop_icons = !app.capture.settings.hide_desktop_icons
-            save_cap = true
-        }
-        CaptureSettingAction.CycleToolbarPosition => {
-            app.capture.settings.toolbar_position = app.capture.settings.toolbar_position.next_preset()
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleWindowWallpaper => {
-            app.capture.settings.window_wallpaper = !app.capture.settings.window_wallpaper
-            save_cap = true
-        }
-        CaptureSettingAction.CycleWindowPadding => {
-            app.capture.settings.window_padding = csv_next_window_padding(app.capture.settings.window_padding)
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleWindowShadow => {
-            app.capture.settings.window_shadow = !app.capture.settings.window_shadow
-            save_cap = true
-        }
-        CaptureSettingAction.CycleFps => {
-            app.capture.settings.frame_rate = csv_next_fps(app.capture.settings.frame_rate)
-            save_cap = true
-        }
-        CaptureSettingAction.CycleMaxRes => {
-            app.capture.settings.max_resolution = csv_next_max_res(app.capture.settings.max_resolution)
-            save_cap = true
-        }
-        CaptureSettingAction.SetCodec { codec } => {
-            app.capture.settings.record_codec = codec
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordMic => {
-            app.capture.settings.record_mic = !app.capture.settings.record_mic
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordSysAudio => {
-            app.capture.settings.record_sys_audio = !app.capture.settings.record_sys_audio
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordCopy => {
-            app.capture.settings.record_copy_file = !app.capture.settings.record_copy_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordSave => {
-            app.capture.settings.record_save_file = !app.capture.settings.record_save_file
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleRecordQuickAccess => {
-            app.capture.settings.record_quick_access = !app.capture.settings.record_quick_access
-            save_cap = true
-        }
-        CaptureSettingAction.ToggleShowOverlaysInRecordings => {
-            app.capture.settings.show_overlays_in_recordings = !app.capture.settings.show_overlays_in_recordings
-            host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
-            save_cap = true
-        }
-        CaptureSettingAction.RecordShortcut { slot } => {
-            upa_begin_slot_record(mut app, slot)
-            return
-        }
-        CaptureSettingAction.ClearShortcut { slot } => {
-            cancel_hotkey_recording(mut app)
-            let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
-            return
-        }
-        CaptureSettingAction.ResetShortcut { slot } => {
-            cancel_hotkey_recording(mut app)
-            if csv_shortcut_default(slot) is .Some(def) {
-                let _ = upa_store_slot_binding(mut app, slot, .Some(def), mut db)
-            }
-            return
-        }
-        CaptureSettingAction.PromptSymHotkeys { restore } => {
-            cancel_hotkey_recording(mut app)
-            app.capture.sym_hotkeys_confirm = if restore { .Restore } else { .Replace }
-            app.capture.sym_hotkeys_failed = false
-        }
-        CaptureSettingAction.CancelSymHotkeys => {
-            app.capture.sym_hotkeys_confirm = .None
-        }
-        CaptureSettingAction.ConfirmSymHotkeys { restore } => {
-            let expected = if restore { SymHotkeysConfirm.Restore } else { SymHotkeysConfirm.Replace }
-            if app.capture.sym_hotkeys_confirm != expected { return }
-            app.capture.sym_hotkeys_confirm = .None
-            let ok = if restore {
-                sym_hotkeys_apply_restore(mut app, mut db)
-            } else {
-                sym_hotkeys_apply_replace(mut app, mut db)
-            }
-            app.capture.sym_hotkeys_failed = !ok
-            haptic_ok = ok
-            refresh_router = true
-        }
-        CaptureSettingAction.ChooseFolder => {
-            if !host_folder_picker_supported() { return }
-            let .Some(picked) = host_pick_folder("Choose Capture Folder") else { return }
-            let .Some(clean) = capture_validate_existing_folder(picked) else {
-                app.history.status_note = "Could not use selected capture folder"
-                app.history.dirty = true
-                return
-            }
-            app.capture.settings.folder = clean
-            app.capture.disk_cache.invalidate()
-            app.history.captures.needs_refresh = true
-            app.history.status_note = "Updated capture save folder"
-            save_cap = true
-            refresh_router = true
-        }
-        CaptureSettingAction.ResetFolder => {
-            app.capture.settings.folder = ""
-            app.capture.disk_cache.invalidate()
-            app.history.captures.needs_refresh = true
-            app.history.status_note = "Reset capture save folder to default"
-            save_cap = true
-            refresh_router = true
-        }
-        CaptureSettingAction.RevealFolder => {
-            let root = capture_root_dir(app.capture)
-            let _ = try {
-                std.sys.Fs.make_dir_all(root)?
-                true
-            } catch { std.sys.IoError { .. } => false }
-            let _ = host_reveal_path(root, false)
-            return
-        }
-        CaptureSettingAction.ToggleHistoryEnabled => {
-            app.capture.settings.history_enabled = !app.capture.settings.history_enabled
-            if app.capture.settings.history_enabled {
-                capture_maybe_sweep_history(mut app, now_ms, true)
-            }
-            app.history.captures.needs_refresh = true
-            refresh_router = true
-            save_cap = true
-        }
-        CaptureSettingAction.CycleHistoryDays => {
-            app.capture.settings.history_days = capture_next_history_days(app.capture.settings.history_days)
-            capture_maybe_sweep_history(mut app, now_ms, true)
-            refresh_router = true
-            save_cap = true
-        }
-        CaptureSettingAction.PromptClearPrivate | CaptureSettingAction.CancelClearPrivate | CaptureSettingAction.ConfirmClearPrivate => haptic_ok = capture_apply_clear_private_action(mut app, act, now_ms)
-        CaptureSettingAction.ToggleRouterAuto => {
-            let rdir = router_dir_for_root(capture_root_dir(app.capture))
-            let cfg = router_load_config(rdir)
-            let currently_on = cfg.send_captures && !(cfg.auto_send is .Never)
-            if currently_on {
-                cfg.send_captures = false
-            } else {
-                cfg.send_captures = true
-                if cfg.auto_send is .Never { cfg.auto_send = RouterAutoSend.Rules }
-            }
-            refresh_router = true
-            if router_save_config(rdir, cfg) {
-                app.history.status_note = if currently_on { "Annotation auto-delivery paused" } else { "Annotation auto-delivery enabled" }
-            } else {
-                app.history.status_note = "Could not save annotation router settings"
-                haptic_ok = false
-            }
-        }
-        CaptureSettingAction.RouterRetryAll => {
-            refresh_router = true
-            let rdir = router_dir_for_root(capture_root_dir(app.capture))
-            let cfg = router_load_config(rdir)
-            let retries = router_list_retries(rdir)
-            let ep = router_discover_endpoint()
-            let queue = cfg.delivery is .Queue
-            let has_in_flight = app.router.pending is .Some(RouterPendingOp.Deliver)
-            let sent_n: u64 = 0
-            let skipped_n: u64 = 0
-            let rm_err: u64 = 0
-            for rec in retries {
-                if has_in_flight {
-                    let resolved = if rec.bundle_dir.len() > 0 {
-                        host_realpath(rec.bundle_dir) ?? ""
-                    } else {
-                        ""
-                    }
-                    if upa_pending_deliver_matches(app.router.pending, rec.bundle_dir, resolved) {
-                        skipped_n += 1
-                        continue
-                    }
-                }
-                if router_deliver_bundle(rdir, rec.bundle_dir, rec, ep, queue, now_ms, cfg.undo_window_sec) is .Ok(done) {
-                    sent_n += 1
-                    if !done.removed_retry {
-                        rm_err += 1
-                    }
-                }
-            }
-            app.history.status_note = upa_retry_status_note(sent_n, retries.len(), skipped_n, rm_err)
-            if rm_err > 0 {
-                haptic_ok = false
-            }
-        }
-        CaptureSettingAction.ShowIntro => reopen_capture_intro(mut app)
-    }
-    if save_cap && !persist_live_capture_settings(mut app, mut db) {
-        app.history.status_note = "Could not save capture settings (active until restart)"
-        haptic_ok = false
-    }
-    if refresh_router { sync_captures_panel_data(mut app) } else { sync_captures_panel_mem(mut app) }
-    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
-    if haptic_ok && app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
-    app.history.dirty = true
 }
