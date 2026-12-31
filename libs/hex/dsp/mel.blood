@@ -263,42 +263,10 @@ pub fn MelFrontend.new_with_options(
     }
     // 2. Pow2 bit-reversal table OR mixed-radix factorization for `half_fft`.
     let use_mixed = !is_pow2(n_fft)
-    let bitrev: Vec<u64> = Vec.with_capacity(if use_mixed { 0 } else { half_fft })
+    let bitrev: Vec<u64> = if use_mixed { [] } else { rfft_bitrev_table(half_fft) }
     let factors: Vec<u64> = if use_mixed { factor_mixed_radix(half_fft) } else { [] }
-    if !use_mixed {
-        let log_m: u64 = 0
-        let tmp = half_fft
-        while tmp > 1 {
-            tmp = tmp >> 1
-            log_m += 1
-        }
-        for i in 0..half_fft {
-            let rev: u64 = 0
-            let x = i
-            for _ in 0..log_m {
-                rev = (rev << 1) | (x & 1)
-                x = x >> 1
-            }
-            bitrev.push(rev)
-        }
-    }
-    // 3. Full-circle complex FFT twiddles `[0..half_fft)` for direct radix-4 W1/W2/W3 lookup.
-    let tw_re: Vec<f32> = Vec.with_capacity(half_fft)
-    let tw_im: Vec<f32> = Vec.with_capacity(half_fft)
-    let half_f = half_fft.to_f64()
-    for k in 0..half_fft {
-        let theta = MEL_TWO_PI * k.to_f64() / half_f
-        tw_re.push(std.f64.cos(theta).to_f32())
-        tw_im.push((0.0 - std.f64.sin(theta)).to_f32())
-    }
-    let q = half_fft / 2
-    let rtw_re: Vec<f32> = Vec.with_capacity(q + 1)
-    let rtw_im: Vec<f32> = Vec.with_capacity(q + 1)
-    for k in 0..(q + 1) {
-        let theta = MEL_PI * k.to_f64() / half_f
-        rtw_re.push(std.f64.cos(theta).to_f32())
-        rtw_im.push((0.0 - std.f64.sin(theta)).to_f32())
-    }
+    // 3. Full-circle complex FFT twiddles `[0..half_fft)` and real-unpack twiddles.
+    let (tw_re, tw_im, rtw_re, rtw_im) = rfft_twiddle_tables(half_fft)
     // 4. Sparse banded Slaney-normalized mel filterbank (rounded through f32 like transcribe-mel.cpp).
     let log_step = std.f64.ln(6.4) / 27.0
     let sr_f = cfg.sample_rate.to_f64()
@@ -671,4 +639,46 @@ pub fn MelFrontend.compute_into(
         sc.row_ref.view_of(), sc.row_sum.view_of(), sc.row_sq.view_of(), mut out,
     )
     .Some(MelShape { n_mels: n_mels.to_u32(), n_frames: n_out.to_u32() })
+}
+
+/// Power-of-two bit-reversal permutation table of length `half_fft`.
+priv fn rfft_bitrev_table(half_fft: u64) -> Vec<u64> {
+    let log_m: u64 = 0
+    let tmp = half_fft
+    while tmp > 1 {
+        tmp = tmp >> 1
+        log_m += 1
+    }
+    let bitrev: Vec<u64> = Vec.with_capacity(half_fft)
+    for i in 0..half_fft {
+        let rev: u64 = 0
+        let x = i
+        for _ in 0..log_m {
+            rev = (rev << 1) | (x & 1)
+            x = x >> 1
+        }
+        bitrev.push(rev)
+    }
+    bitrev
+}
+
+/// Full-circle complex FFT twiddles `[0..half_fft)` and real-to-complex unpack twiddles `[0..half_fft/2]`.
+priv fn rfft_twiddle_tables(half_fft: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let half_f = half_fft.to_f64()
+    let tw_re: Vec<f32> = Vec.with_capacity(half_fft)
+    let tw_im: Vec<f32> = Vec.with_capacity(half_fft)
+    for k in 0..half_fft {
+        let theta = MEL_TWO_PI * k.to_f64() / half_f
+        tw_re.push(std.f64.cos(theta).to_f32())
+        tw_im.push((0.0 - std.f64.sin(theta)).to_f32())
+    }
+    let q = half_fft / 2
+    let rtw_re: Vec<f32> = Vec.with_capacity(q + 1)
+    let rtw_im: Vec<f32> = Vec.with_capacity(q + 1)
+    for k in 0..(q + 1) {
+        let theta = MEL_PI * k.to_f64() / half_f
+        rtw_re.push(std.f64.cos(theta).to_f32())
+        rtw_im.push((0.0 - std.f64.sin(theta)).to_f32())
+    }
+    (tw_re, tw_im, rtw_re, rtw_im)
 }

@@ -510,9 +510,6 @@ pub fn audio_list_inputs() -> str needs { hex.host.AudioHost } {
     }
 }
 
-priv fn cleanup_open(folder: str) -> u64 needs { hex.host.CleanupHost } {
-    hex.host.CleanupHost.open(folder)
-}
 
 pub fn cleanup_open_async(folder: str) -> u64 needs { hex.host.CleanupHost } {
     hex.host.CleanupHost.open_async(folder)

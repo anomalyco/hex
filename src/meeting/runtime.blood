@@ -58,8 +58,6 @@ pub fn MeetingResampler16k.push(mut rs: MeetingResampler16k, input: [f32], src_r
 priv fn default_meetings_root_for_db(db_path: str) -> str { path_join(path_dirname(db_path), "meetings") }
 priv fn default_meetings_export_for_db(db_path: str) -> str { path_join(path_dirname(db_path), "Hex Meetings") }
 
-priv fn bool_setting_str(b: bool) -> str { if b { "1" } else { "0" } }
-
 priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> MeetingSettings needs { std.sys.Fs } {
     let enabled = load_bool_setting(mut db, "meetings_enabled", false)
     let pol_raw = load_text_setting(mut db, "meetings_policy") ?? "ask"
@@ -94,15 +92,15 @@ priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> Meeting
 
 priv fn save_meeting_settings(mut db: bsqlite.Database, s: MeetingSettings) needs { std.sys.Fs } {
     let _ = match (try {
-        history_set_setting(mut db, "meetings_enabled", bool_setting_str(s.enabled))?
+        history_set_setting(mut db, "meetings_enabled", bool_setting_val(s.enabled))?
         history_set_setting(mut db, "meetings_policy", s.default_policy.slug())?
         history_set_setting(mut db, "meetings_providers", serialize_meeting_providers(s.providers.view_of()))?
         let ret_val = match s.retention { .Some(r) => r.slug(), .None => "" }
         history_set_setting(mut db, "meetings_retention", ret_val)?
-        history_set_setting(mut db, "meetings_indicator", bool_setting_str(s.show_recording_indicator))?
-        history_set_setting(mut db, "meetings_stop_on_end", bool_setting_str(s.stop_when_call_ends))?
-        history_set_setting(mut db, "meetings_speaker_names", bool_setting_str(s.speaker_names))?
-        history_set_setting(mut db, "meetings_descriptive_filenames", bool_setting_str(s.descriptive_filenames))?
+        history_set_setting(mut db, "meetings_indicator", bool_setting_val(s.show_recording_indicator))?
+        history_set_setting(mut db, "meetings_stop_on_end", bool_setting_val(s.stop_when_call_ends))?
+        history_set_setting(mut db, "meetings_speaker_names", bool_setting_val(s.speaker_names))?
+        history_set_setting(mut db, "meetings_descriptive_filenames", bool_setting_val(s.descriptive_filenames))?
         history_set_setting(mut db, "meetings_output_folder", s.output_folder.trim())?
         history_set_setting(mut db, "meetings_sync_dir", s.sync_dir.trim())?
         true

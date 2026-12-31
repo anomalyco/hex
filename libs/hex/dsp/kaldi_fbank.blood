@@ -114,38 +114,8 @@ pub fn KaldiFbank.new(cfg: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) ->
     let ones: Vec<f32> = Vec.with_capacity(n_fft)
     for _ in 0..n_fft { ones.push(1.0f32) }
 
-    let log_m: u64 = 0
-    let tmp = half_fft
-    while tmp > 1 {
-        tmp = tmp >> 1
-        log_m += 1
-    }
-    let bitrev: Vec<u64> = Vec.with_capacity(half_fft)
-    for i in 0..half_fft {
-        let rev: u64 = 0
-        let x = i
-        for _ in 0..log_m {
-            rev = (rev << 1) | (x & 1)
-            x = x >> 1
-        }
-        bitrev.push(rev)
-    }
-    let half_f = half_fft.to_f64()
-    let tw_re: Vec<f32> = Vec.with_capacity(half_fft)
-    let tw_im: Vec<f32> = Vec.with_capacity(half_fft)
-    for k in 0..half_fft {
-        let th = MEL_TWO_PI * k.to_f64() / half_f
-        tw_re.push(std.f64.cos(th).to_f32())
-        tw_im.push((0.0 - std.f64.sin(th)).to_f32())
-    }
-    let q = half_fft / 2
-    let rtw_re: Vec<f32> = Vec.with_capacity(q + 1)
-    let rtw_im: Vec<f32> = Vec.with_capacity(q + 1)
-    for k in 0..(q + 1) {
-        let th = MEL_PI * k.to_f64() / half_f
-        rtw_re.push(std.f64.cos(th).to_f32())
-        rtw_im.push((0.0 - std.f64.sin(th)).to_f32())
-    }
+    let bitrev = rfft_bitrev_table(half_fft)
+    let (tw_re, tw_im, rtw_re, rtw_im) = rfft_twiddle_tables(half_fft)
 
     let mel_lo = htk_hz_to_mel(KALDI_LOW_FREQ)
     let mel_hi = htk_hz_to_mel(sr.to_f64() * 0.5)

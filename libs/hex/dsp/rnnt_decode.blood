@@ -104,11 +104,6 @@ pub fn RnntScratch.new() -> RnntScratch {
     }
 }
 
-pub fn RnntScratch.with_capacity(cfg: RnntConfig, max_frames: u64) -> RnntScratch {
-    let sc = RnntScratch.new()
-    sc.ensure(cfg, max_frames)
-    sc
-}
 
 priv fn RnntScratch.ensure(mut sc: RnntScratch, cfg: RnntConfig, t_enc: u64) {
     let h = cfg.pred_hidden.to_u64()

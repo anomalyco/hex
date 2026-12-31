@@ -341,10 +341,6 @@ pub fn KeycapPlatform.return_word(p: KeycapPlatform) -> str {
     match p { .Mac => "Return", .Linux | .Windows => "Enter" }
 }
 
-/// Word form of the primary in-app shortcut modifier (`pkg/ui` `UI_MOD_CMD`).
-pub fn KeycapPlatform.primary_word(p: KeycapPlatform) -> str {
-    match p { .Mac => "Cmd", .Linux | .Windows => "Ctrl" }
-}
 
 /// Formats an in-app shortcut badge for the primary modifier (`"⌘K"` on macOS, `"Ctrl+K"` elsewhere).
 pub fn KeycapPlatform.primary_chord(p: KeycapPlatform, key: str) -> str {

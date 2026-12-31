@@ -10,6 +10,14 @@ priv const WAV_FMT_EXTENSIBLE: u16 = 0xfffe
 priv const WAV_MAX_PCM16_SAMPLES: u64 = (0xffff_ffff - 36) / 2
 /// Maximum leading bytes inspected by `wav_inspect_header` / `wav_inspect_file` (64 KiB).
 priv const WAV_HEADER_PROBE_MAX: u64 = 65_536
+/// Maximum RIFF chunks walked while locating `fmt ` and `data`.
+priv const WAV_MAX_CHUNKS: u64 = 1_024
+
+@derive(Copy)
+priv struct WavScan {
+    fmt: Option<(u16, u16, u32, u16)> = .None
+    data: Option<(u64, u64)> = .None
+}
 
 /// Decoded mono `f32` audio clip normalized to `[-1.0, 1.0]`.
 priv struct WavClip {
@@ -127,18 +135,9 @@ priv fn wav_parse_fmt_body(bytes: [u8], body: u64, avail: u64) -> Result<(u16, u
 }
 
 @budget(max_heap_allocs: 0)
-priv fn wav_build_header(
-    have_fmt: bool,
-    have_data: bool,
-    fmt_tag: u16,
-    channels: u16,
-    sample_rate: u32,
-    bits: u16,
-    data_off: u64,
-    data_len: u64,
-) -> Result<WavHeader, WavError> {
-    if !have_fmt { return .Err(.MissingFmt) }
-    if !have_data { return .Err(.MissingData) }
+priv fn wav_build_header(scan: WavScan) -> Result<WavHeader, WavError> {
+    let .Some((fmt_tag, channels, sample_rate, bits)) = scan.fmt else { return .Err(.MissingFmt) }
+    let .Some((data_off, data_len)) = scan.data else { return .Err(.MissingData) }
     if channels == 0 || sample_rate == 0 { return .Err(.InvalidHeader) }
     let ok_pcm = fmt_tag == WAV_FMT_PCM && (bits == 8 || bits == 16 || bits == 24 || bits == 32)
     let ok_flt = fmt_tag == WAV_FMT_IEEE_FLOAT && bits == 32
@@ -219,51 +218,75 @@ priv fn wav_open_header(path: str) -> Result<WavHeader, str> needs { std.sys.Fs 
         return .Err("invalid or unsupported WAV format: ${path}")
     }
 
-    let have_fmt = false
-    let fmt_tag: u16 = 0
-    let channels: u16 = 0
-    let sample_rate: u32 = 0
-    let bits: u16 = 0
-    let have_data = false
-    let data_off: u64 = 0
-    let data_len: u64 = 0
-
+    let scan = WavScan {}
     let pos: u64 = 12
     let steps: u64 = 0
-    while pos + 8 <= file_len && steps < 1_024 {
+    while file_len - pos >= 8 && steps < WAV_MAX_CHUNKS {
         steps += 1
         let ch_hdr = wav_read_exact_at(fd, pos, 8)?
         if ch_hdr.len() < 8 { break }
         let hv = ch_hdr.view_of()
         let sz = rd_u32(hv, 4).to_u64()
         let body = pos + 8
-        let avail = if sz <= file_len - body { sz } else { file_len - body }
+        let avail = std.num.min<u64>(sz, file_len - body)
         if tag_eq(hv, 0, 'f', 'm', 't', ' ') {
-            let take = std.num.min<u64>(avail, 40)
-            let fb = wav_read_exact_at(fd, body, take)?
-            let .Ok((ft, ch, sr, bp)) = wav_parse_fmt_body(fb.view_of(), 0, fb.len()) else {
+            let fb = wav_read_exact_at(fd, body, std.num.min<u64>(avail, 40))?
+            let .Ok(fmt) = wav_parse_fmt_body(fb.view_of(), 0, fb.len()) else {
                 return .Err("invalid or unsupported WAV format: ${path}")
             }
-            fmt_tag = ft
-            channels = ch
-            sample_rate = sr
-            bits = bp
-            have_fmt = true
+            scan.fmt = .Some(fmt)
+            if scan.data is .Some { break }
         } else if tag_eq(hv, 0, 'd', 'a', 't', 'a') {
-            data_off = body
-            data_len = avail
-            have_data = true
-            if have_fmt { break }
+            scan.data = .Some((body, avail))
+            if scan.fmt is .Some { break }
         }
         let step = sz + (sz & 1)
         if step > file_len - body { break }
         pos = body + step
     }
 
-    match wav_build_header(have_fmt, have_data, fmt_tag, channels, sample_rate, bits, data_off, data_len) {
+    match wav_build_header(scan) {
         .Ok(hdr) => .Ok(hdr)
         .Err(_) => .Err("invalid or unsupported WAV format: ${path}")
     }
+}
+
+/// Shared in-memory RIFF/WAVE chunk scan with subtraction-form bounds checks and the
+/// `WAV_MAX_CHUNKS` cap. When `strict` is true, chunks extending past `file_len` or
+/// truncated trailing chunk headers are rejected; otherwise `data` clamps to `file_len`.
+@budget(max_heap_allocs: 0)
+priv fn wav_scan_header(bytes: [u8], scan_len: u64, file_len: u64, strict: bool) -> Result<WavHeader, WavError> {
+    if file_len < 12 || scan_len < 12 { return .Err(.TooShort) }
+    if !tag_eq(bytes, 0, 'R', 'I', 'F', 'F') || !tag_eq(bytes, 8, 'W', 'A', 'V', 'E') {
+        return .Err(.BadMagic)
+    }
+    let scan = WavScan {}
+    let pos: u64 = 12
+    let steps: u64 = 0
+    while scan_len - pos >= 8 && steps < WAV_MAX_CHUNKS {
+        steps += 1
+        let sz = rd_u32(bytes, pos + 4).to_u64()
+        let body = pos + 8
+        if strict && sz > file_len - body { return .Err(.InvalidHeader) }
+        let avail = std.num.min<u64>(sz, file_len - body)
+        if tag_eq(bytes, pos, 'f', 'm', 't', ' ') {
+            let need = std.num.min<u64>(avail, 40)
+            if strict && need > scan_len - body { return .Err(.TooShort) }
+            scan.fmt = .Some(wav_parse_fmt_body(bytes, body, need)?)
+            if scan.data is .Some { break }
+        } else if tag_eq(bytes, pos, 'd', 'a', 't', 'a') {
+            scan.data = .Some((body, avail))
+            if scan.fmt is .Some { break }
+        }
+        // `sz` comes from a u32, so `sz + (sz & 1)` is at most `0x1_0000_0000` (no u64 overflow).
+        let step = sz + (sz & 1)
+        if step > scan_len - body { break }
+        pos = body + step
+    }
+    if strict && !(scan.fmt is .Some && scan.data is .Some) && scan_len - pos > 0 && scan_len - pos < 8 {
+        return .Err(.TooShort)
+    }
+    wav_build_header(scan)
 }
 
 /// Strictly inspects a leading RIFF/WAVE header prefix (at most `WAV_HEADER_PROBE_MAX` bytes)
@@ -272,53 +295,7 @@ priv fn wav_open_header(path: str) -> Result<WavHeader, str> needs { std.sys.Fs 
 @budget(max_heap_allocs: 0)
 priv fn wav_inspect_header(prefix: [u8], file_len: u64) -> Result<WavHeader, WavError> {
     if prefix.len() > file_len { return .Err(.InvalidHeader) }
-    let scan_len = std.num.min<u64>(prefix.len(), WAV_HEADER_PROBE_MAX)
-    if file_len < 12 || scan_len < 12 { return .Err(.TooShort) }
-    if !tag_eq(prefix, 0, 'R', 'I', 'F', 'F') || !tag_eq(prefix, 8, 'W', 'A', 'V', 'E') {
-        return .Err(.BadMagic)
-    }
-
-    let have_fmt = false
-    let fmt_tag: u16 = 0
-    let channels: u16 = 0
-    let sample_rate: u32 = 0
-    let bits: u16 = 0
-    let have_data = false
-    let data_off: u64 = 0
-    let data_len: u64 = 0
-
-    let pos: u64 = 12
-    let steps: u64 = 0
-    while scan_len - pos >= 8 && steps < 1_024 {
-        steps += 1
-        let sz = rd_u32(prefix, pos + 4).to_u64()
-        let body = pos + 8
-        if sz > file_len - body { return .Err(.InvalidHeader) }
-        if tag_eq(prefix, pos, 'f', 'm', 't', ' ') {
-            let need = std.num.min<u64>(sz, 40)
-            if need > scan_len - body { return .Err(.TooShort) }
-            let (ft, ch, sr, bp) = wav_parse_fmt_body(prefix, body, need)?
-            fmt_tag = ft
-            channels = ch
-            sample_rate = sr
-            bits = bp
-            have_fmt = true
-            if have_data { break }
-        } else if tag_eq(prefix, pos, 'd', 'a', 't', 'a') {
-            data_off = body
-            data_len = sz
-            have_data = true
-            if have_fmt { break }
-        }
-        // `sz` comes from a u32, so `sz + (sz & 1)` is at most `0x1_0000_0000` (no u64 overflow).
-        let step = sz + (sz & 1)
-        if step > scan_len - body { break }
-        pos = body + step
-    }
-    if !(have_fmt && have_data) && scan_len - pos > 0 && scan_len - pos < 8 {
-        return .Err(.TooShort)
-    }
-    wav_build_header(have_fmt, have_data, fmt_tag, channels, sample_rate, bits, data_off, data_len)
+    wav_scan_header(prefix, std.num.min<u64>(prefix.len(), WAV_HEADER_PROBE_MAX), file_len, true)
 }
 
 /// Opens a regular, non-symlink WAV file (`ReadNonBlockNoFollow` + `stat_fd`), optionally enforces
@@ -418,44 +395,7 @@ priv fn wav_read_mono_f32_range(path: str, hdr: WavHeader, start_frame: u64, fra
 
 /// Parses raw WAV bytes into a mono `f32` `WavClip`.
 priv fn wav_parse(bytes: [u8]) -> Result<WavClip, WavError> {
-    if bytes.len() < 12 { return .Err(.TooShort) }
-    if !tag_eq(bytes, 0, 'R', 'I', 'F', 'F') || !tag_eq(bytes, 8, 'W', 'A', 'V', 'E') {
-        return .Err(.BadMagic)
-    }
-
-    let have_fmt = false
-    let fmt_tag: u16 = 0
-    let channels: u16 = 0
-    let sample_rate: u32 = 0
-    let bits: u16 = 0
-    let have_data = false
-    let data_off: u64 = 0
-    let data_len: u64 = 0
-
-    let pos: u64 = 12
-    while pos + 8 <= bytes.len() {
-        let sz = rd_u32(bytes, pos + 4).to_u64()
-        let body = pos + 8
-        let avail = if body + sz <= bytes.len() { sz } else { bytes.len() - body }
-        if tag_eq(bytes, pos, 'f', 'm', 't', ' ') {
-            let (ft, ch, sr, bp) = wav_parse_fmt_body(bytes, body, avail)?
-            fmt_tag = ft
-            channels = ch
-            sample_rate = sr
-            bits = bp
-            have_fmt = true
-        } else if tag_eq(bytes, pos, 'd', 'a', 't', 'a') {
-            data_off = body
-            data_len = avail
-            have_data = true
-            if have_fmt { break }
-        }
-        let step = sz + (sz & 1)
-        if body + step <= pos { break }
-        pos = body + step
-    }
-
-    let hdr = wav_build_header(have_fmt, have_data, fmt_tag, channels, sample_rate, bits, data_off, data_len)?
+    let hdr = wav_scan_header(bytes, bytes.len(), bytes.len(), false)?
     let samples = wav_decode_mono_frames(bytes, hdr.data_off, hdr.frames, hdr)
     .Ok(WavClip {
         sample_rate: hdr.sample_rate,

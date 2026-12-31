@@ -127,11 +127,6 @@ pub fn SpeechFramer.new() -> SpeechFramer {
     SpeechFramer { speech: SpeechFrames.new(), frame, frame_len: 0, last_speech: false }
 }
 
-@budget(max_heap_allocs: 0)
-pub fn SpeechFramer.reset(mut f: SpeechFramer) {
-    f.frame_len = 0
-    f.last_speech = false
-}
 
 /// Feeds `samples` and returns `true` if any completed 20 ms frame contained speech (or returns
 /// the previous completed frame's classification when fewer than 320 samples have accumulated).

@@ -45,10 +45,6 @@ priv fn csv_shortcut_can_reset_for(slot: ShortcutSlot, binding: Option<HotkeyBin
     }
 }
 
-@budget(max_heap_allocs: 0)
-priv fn csv_shortcut_can_reset(slot: ShortcutSlot, binding: Option<HotkeyBinding>) -> bool {
-    csv_shortcut_can_reset_for(slot, binding, std.os.macos())
-}
 
 /// Tooltip text naming the default chord, matching Rust Hex #4100 (`Reset to ⌃⌥⌘2` on macOS,
 /// `+`-joined on other platforms).

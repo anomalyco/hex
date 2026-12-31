@@ -9,7 +9,7 @@ priv fn load_labs_settings(mut db: bsqlite.Database) -> (LabsSettings, LabsTexts
     let t = LabsTexts {}
     for spec in labs_key_specs() {
         let raw = match spec.kind {
-            LabsKeyKind.Bool => labs_bool_str(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
+            LabsKeyKind.Bool => bool_setting_val(load_bool_setting(mut db, spec.key, spec.default_val == "1"))
             LabsKeyKind.U32 | LabsKeyKind.Str => match load_text_setting(mut db, spec.key) {
                 .Some(v) => match labs_validate_extra_kv(spec.key, v) {
                     .Some(res) => match res {
@@ -67,7 +67,7 @@ priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> 
 }
 
 priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.sys.Fs } {
-    save_setting_quiet(mut db, key, labs_bool_str(val))
+    save_setting_quiet(mut db, key, bool_setting_val(val))
 }
 
 /// Flips a boolean `LabsSettings` entry by canonical key and persists the new wire value.
@@ -75,7 +75,7 @@ priv fn la_save_bool(mut db: bsqlite.Database, key: str, val: bool) needs { std.
 priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Database, key: str) -> bool needs { std.sys.Fs } {
     let .Some(cur) = labs_get_setting(l, t, key) else { return false }
     let next = cur != "1"
-    if labs_set_setting(mut l, mut t, key, labs_bool_str(next)) {
+    if labs_set_setting(mut l, mut t, key, bool_setting_val(next)) {
         la_save_bool(mut db, key, next)
     }
     next
@@ -93,8 +93,8 @@ priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsText
             let val = labs_get_setting(l, t, spec.key) ?? spec.default_val.clone()
             history_set_setting(mut db, spec.key, val)?
         }
-        history_set_setting(mut db, "spoken_symbols_enabled", labs_bool_str(spoken_sym))?
-        history_set_setting(mut db, "stop_phrase_enabled", labs_bool_str(stop_en))?
+        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(spoken_sym))?
+        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(stop_en))?
         history_set_setting(mut db, "stop_phrase_text", stop_txt)?
         let _ = db.exec("COMMIT")?
     }) {
