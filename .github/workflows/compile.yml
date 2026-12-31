@@ -6,21 +6,8 @@ name: Compile
 # failure pipeline. The full suites (check-linux.yml, check-macos.yml,
 # check-windows.yml) run in Release's check and stable channels, and by hand.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "build.rs"
-      - "crates/**"
-      - "src/**"
-      - "native/**"
-      - "resources/**"
-      - "assets/**"
-      - "nix/**"
-      - "scripts/check-nix-git-pins.py"
-      - "scripts/test-check-nix-git-pins.py"
-      - ".github/workflows/compile.yml"
+  schedule:
+    - cron: "9 */4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -32,9 +19,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  dedup:
+    name: Check if HEAD was already run
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "schedule" ]; then
+            seen=$(gh api "repos/$REPO/actions/workflows/compile.yml/runs?branch=dev&per_page=50" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\" and .conclusion != \"skipped\" and .head_sha == \"$SHA\")][0].head_sha // empty" || true)
+            if [ "$seen" = "$SHA" ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "dev is still at ${SHA:0:9}, already handled by a prior run." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
   linux:
+    needs: dedup
     name: Linux
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ needs.dedup.outputs.run == 'true' && (!github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -69,8 +87,9 @@ jobs:
       - run: cargo clippy --locked --bin hex -- -D warnings
 
   macos:
+    needs: dedup
     name: macOS
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ needs.dedup.outputs.run == 'true' && (!github.event.pull_request.draft) }}
     runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 45
     env:
@@ -91,8 +110,9 @@ jobs:
       - run: cargo clippy --locked --bin hex -- -D warnings
 
   windows:
+    needs: dedup
     name: Windows x64
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ needs.dedup.outputs.run == 'true' && (!github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
