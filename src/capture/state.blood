@@ -692,9 +692,6 @@ priv struct LiveCaptureRuntime {
     clear_private_confirm: bool = false
 }
 
-priv fn init_live_capture(mut db: bsqlite.Database, db_path: str) -> LiveCaptureRuntime needs { std.sys.Fs } {
-    init_live_capture_for(mut db, db_path, false)
-}
 
 priv fn init_live_capture_for(mut db: bsqlite.Database, db_path: str, use_macos_defaults: bool) -> LiveCaptureRuntime needs { std.sys.Fs } {
     let rt = LiveCaptureRuntime {

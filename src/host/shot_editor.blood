@@ -14,7 +14,7 @@ priv const SE_EVT_NARRATE: u64 = 5
 priv const SE_EVT_SAVED: u64 = 6
 priv const SE_EVT_CLOSED: u64 = 7
 
-priv const SE_SEND_IDLE: u64 = 0
+// 0 = SE_SEND_IDLE (initial native state)
 priv const SE_SEND_LOADING: u64 = 1
 priv const SE_SEND_READY: u64 = 2
 priv const SE_SEND_EMPTY: u64 = 3
