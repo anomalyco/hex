@@ -437,7 +437,7 @@ test "WarmModelPool clears draft_failed on retry and idle reload, and defers mid
     pool.finish_idle_reload(42)
     assert pool.active_handle == 42 && !pool.unloaded_idle && !pool.draft_failed
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("bh-midtake-asr-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

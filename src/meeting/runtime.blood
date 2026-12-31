@@ -347,8 +347,11 @@ priv fn transcribe_meeting_wav_files(
     let sys_stream = MeetingWavTrackStream.open(.System, "system.wav", system_wav)?
     let mic_stream = MeetingWavTrackStream.open(.Microphone, "microphone.wav", mic_wav)?
     let meeting_dir = "${spec.meetings_root}/${spec.id}"
-    let writer = reserve_meeting_dir(meeting_dir)?
-    defer release_meeting_dir(writer)
+    let writer = match reserve_meeting_dir(meeting_dir) {
+        .Ok(fd) => fd
+        .Err(e) => return .Err(e)
+    }
+    defer std.sys.close_quiet(move writer)
 
     let manifest = meeting_build_initial_manifest(spec, .Transcribing)
     let _ = write_meeting_manifest(meeting_dir, manifest)?
@@ -512,7 +515,10 @@ priv fn start_live_meeting_with_source(
     }
     let id = "${now_ms}"
     let dir = "${rt.meetings_root}/${id}"
-    let writer = reserve_meeting_dir(dir)?
+    let writer = match reserve_meeting_dir(dir) {
+        .Ok(fd) => fd
+        .Err(e) => return .Err(e)
+    }
     let tz_off = host_local_tz_offset_secs(now_ms)
 
     let (resolved_title, title_src) = match title {
@@ -534,14 +540,14 @@ priv fn start_live_meeting_with_source(
     if tap_h == 0 { m.live_transcription_error = .Some("System audio tap unavailable; recording microphone track") }
     if write_meeting_manifest(dir, m) is .Err(e) {
         host_sys_audio_close(tap_h)
-        release_meeting_dir(writer)
+        std.sys.close_quiet(move writer)
         return .Err(e)
     }
 
     rt.active_offer = .None
     rt.offer_expires_ns = 0
     meeting_reset_call_state(mut rt)
-    rt.writer = .Some(writer)
+    rt.writer = .Some(std.os.into_raw(move writer))
     rt.active_dir = dir
     rt.last_completed_dir = ""
     rt.active_manifest = .Some(m)
@@ -578,7 +584,7 @@ priv fn start_live_meeting_with_source(
     .Ok(id)
 }
 
-pub fn LiveMeetingRuntime.release_writer(mut rt: LiveMeetingRuntime) needs { std.sys.Fs } {
+pub fn LiveMeetingRuntime.release_writer(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, std.os.Libc } {
     if rt.writer is .Some(fd) {
         release_meeting_dir(fd)
         rt.writer = .None
@@ -587,7 +593,7 @@ pub fn LiveMeetingRuntime.release_writer(mut rt: LiveMeetingRuntime) needs { std
 
 
 priv fn stop_live_meeting(mut rt: LiveMeetingRuntime, now_ms: u64) -> Result<str, str>
-    needs { std.sys.Fs, hex.host.AudioHost }
+    needs { std.sys.Fs, std.os.Libc, hex.host.AudioHost }
 {
     let .Some(m) = rt.active_manifest.clone() else {
         return .Err("No meeting is recording")
@@ -648,7 +654,7 @@ priv fn step_live_meeting(
     mut generation: u64,
     now_ms: u64,
     now_ns: u64,
-) needs { std.sys.Fs, hex.host.AudioHost, hex.host.AsrHost } {
+) needs { std.sys.Fs, std.os.Libc, hex.host.AudioHost, hex.host.AsrHost } {
     let _ = meeting_expire_offer(mut rt, now_ms, now_ns)
     if rt.settings.enabled && (rt.last_detect_ms == 0 || now_ms >= rt.last_detect_ms + 1_000) {
         rt.last_detect_ms = now_ms
@@ -689,7 +695,7 @@ priv fn step_live_meeting(
 /// cutoffs are monotonic "through this ID", so all clients must use the
 /// same generation counter. The front chunk stays queued until a receipt.
 priv fn drive_meeting_asr(mut rt: LiveMeetingRuntime, asr: u64, dictation_active: bool, mut generation: u64,
-    now_ms: u64, now_ns: u64) needs { hex.host.AsrHost, std.sys.Fs }
+    now_ms: u64, now_ns: u64) needs { hex.host.AsrHost, std.sys.Fs, std.os.Libc }
 {
     if rt.in_flight is .Some(job) {
         if dictation_active || now_ns >= rt.decode_deadline {
@@ -736,7 +742,7 @@ priv fn on_meeting_asr_result(
     ok: bool,
     rules: [Replacement],
     now_ms: u64,
-) needs { std.sys.Fs } {
+) needs { std.sys.Fs, std.os.Libc } {
     if rt.in_flight != .Some(job_id) { return }
     rt.in_flight = .None
     if !ok {

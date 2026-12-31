@@ -31,7 +31,7 @@ priv fn meeting_read_text(path: str) -> str needs { std.sys.Fs } {
 /// Hold this file locked across capture and transcription. A second process
 /// can read the growing transcript; a crash releases the lock automatically.
 /// The live runtime spans ticks, so it owns the raw fd until publication/quit.
-priv fn reserve_meeting_dir(dir: str) -> Result<i32, str> needs { std.sys.Fs } {
+priv fn reserve_meeting_dir(dir: str) -> Result<std.os.Fd, str> needs { std.sys.Fs } {
     if meeting_file_exists(dir) { return .Err("Meeting already exists") }
     try {
         std.sys.Fs.make_dir_all(dir)?
@@ -44,13 +44,13 @@ priv fn reserve_meeting_dir(dir: str) -> Result<i32, str> needs { std.sys.Fs } {
             std.sys.close_quiet(move writer)
             return .Err("Could not lock the meeting folder")
         }
-        .Ok(std.os.into_raw(move writer))
+        .Ok(move writer)
     } catch {
         std.sys.IoError { .. } => .Err("Could not create the meeting folder")
     }
 }
 
-priv fn release_meeting_dir(fd: i32) needs { std.sys.Fs } {
+priv fn release_meeting_dir(fd: i32) needs { std.sys.Fs, std.os.Libc } {
     std.sys.close_quiet(std.os.from_raw(fd))
 }
 

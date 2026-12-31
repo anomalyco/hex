@@ -10,7 +10,7 @@ priv fn init_live_meetings(mut db: bsqlite.Database, db_path: str) -> LiveMeetin
     rt
 }
 
-priv fn close_live_meetings(mut rt: LiveMeetingRuntime, now_ms: u64) needs { hex.host.AudioHost, std.sys.Fs } {
+priv fn close_live_meetings(mut rt: LiveMeetingRuntime, now_ms: u64) needs { hex.host.AudioHost, std.sys.Fs, std.os.Libc } {
     defer rt.release_writer()
     if rt.menu_state is .Recording {
         let _ = stop_live_meeting(mut rt, now_ms)
@@ -192,7 +192,7 @@ priv fn meeting_other_asr_busy(
 
 /// Steps live meeting capture/detection/ASR on each `run_live_app` tick.
 priv fn step_live_meeting_for_app(mut app: LiveRuntime, asr: u64, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost }
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost }
 {
     if app.history.meetings.loaded_once {
         let now_u = host_epoch_ms().to_u64()
@@ -288,7 +288,7 @@ priv fn apply_meeting_ui_action(
     act: MeetingUiAction,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.AsrHost, std.sys.Fs } {
+) needs { ui.WindowHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.AsrHost, std.sys.Fs, std.os.Libc } {
     let now_ms = host_epoch_ms().to_u64()
     match act {
         MeetingUiAction.EnableMeetings => {

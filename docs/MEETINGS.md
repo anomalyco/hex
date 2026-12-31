@@ -38,4 +38,4 @@ Use `--db PATH` for another library. `--no-model` is for synthetic tests only. I
 - Two synthetic speakers started at 0 and 4 seconds. Both decoder windows began at zero, which put the shorter reply first. The same speech gate now dates the first and last voiced frames in live and imported audio.
 - A second process could mistake a live call for a crash. The recorder holds a file lock until publication. Listing is read-only. If the writer exits before publication, readers report an interruption and keep the playable prefix.
 
-Run `BLOOD_TOOLCHAIN=local .toolchain/blood-0.0.28 test --timeout 100 src/meeting/meeting_tests.blood` for the synthetic cases. For a real call, check that both sides are audible in their respective files, that the first reply follows the question, and that a mid-call dictation pastes once.
+Run `BLOOD_TOOLCHAIN=local .toolchain/blood-0.0.29 test --timeout 100 src/meeting/meeting_tests.blood` for the synthetic cases. For a real call, check that both sides are audible in their respective files, that the first reply follows the question, and that a mid-call dictation pastes once.

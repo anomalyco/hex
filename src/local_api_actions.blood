@@ -76,7 +76,7 @@ priv fn local_api_should_continue(port: u64, running: bool, processed: u64) -> b
 }
 
 priv fn step_live_local_api(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
-    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex.host.StatusHost }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, std.os.Libc, hex.host.StatusHost }
 {
     let processed: u64 = 0
     while local_api_should_continue(app.local_api.port, app.running, processed) {
