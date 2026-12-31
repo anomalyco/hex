@@ -600,3 +600,53 @@ priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) need
     himp_sync_opt_hotkey(c.record_hotkey, mut app.capture.settings.record_hotkey)
     sync_captures_panel_mem(mut app)
 }
+
+/// Scans `labs.capture` (merged Capture lab) and the retired `labs.screenshots` /
+/// `labs.screen_recording` flags with first-seen semantics.
+priv fn himp_scan_labs_capture(val: std.json.Cursor, mut st: HexImportScan) fails { std.json.Bad } {
+    if !(val.kind()? is .Object) { return }
+    let cur = val
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("capture") {
+            if himp_take_bit(mut st, HIMP_BIT_LABS_CAPTURE) { st.labs_capture = himp_as_bool(f.value) }
+        } else if f.key_eq("screenshots") {
+            if himp_take_bit(mut st, HIMP_BIT_LABS_SCREENSHOTS) { st.labs_screenshots = himp_as_bool(f.value) }
+        } else if f.key_eq("screen_recording") {
+            if himp_take_bit(mut st, HIMP_BIT_LABS_SCREEN_RECORDING) { st.labs_screen_recording = himp_as_bool(f.value) }
+        }
+    }
+}
+
+/// Drops dormant `screenshots.*` hotkeys when Rust Hex had the Capture/Screenshots lab
+/// disabled, so an inactive default like `⇧⌘4` does not override macOS screenshots.
+/// Omitted `labs` flags keep imported hotkeys (matching `himp_finalize_extra_hotkeys`).
+priv fn himp_finalize_capture_hotkeys(mut p: HexImportPreview, st: HexImportScan) {
+    let cap_on = st.labs_capture == .Some(true)
+    let cap_off = st.labs_capture == .Some(false)
+    let shots_off = !(cap_on || st.labs_screenshots == .Some(true))
+        && (cap_off || st.labs_screenshots == .Some(false))
+    let rec_off = !(cap_on || st.labs_screen_recording == .Some(true))
+        && (cap_off || st.labs_screen_recording == .Some(false)
+            || (st.labs_screen_recording is .None && st.labs_screenshots == .Some(false)))
+    if !shots_off && !rec_off { return }
+    if shots_off {
+        p.capture.toolbar_hotkey = .Absent
+        p.capture.area_hotkey = .Absent
+        p.capture.window_hotkey = .Absent
+        p.capture.screen_hotkey = .Absent
+        p.capture.text_hotkey = .Absent
+        p.capture.history_hotkey = .Absent
+    }
+    if rec_off {
+        p.capture.record_hotkey = .Absent
+    }
+    let kept: Vec<str> = []
+    for item in p.skipped {
+        let is_rec = item == "screenshots.record_hotkey"
+        let is_shot = !is_rec && item.starts_with("screenshots.") && item.ends_with("hotkey")
+        if (is_shot && shots_off) || (is_rec && rec_off) { continue }
+        kept.push(item.clone())
+    }
+    p.skipped = move kept
+}
