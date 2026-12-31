@@ -1,0 +1,121 @@
+/// Text rules of the Hex words file (`docs/specs/hex-words.md` on `dev`, "Cleaning text").
+/// Every step works on Unicode scalars and on the spec's own character sets.
+namespace hex.core
+
+/// Exactly the Unicode White_Space set the spec lists.
+priv fn hw_is_space(cp: u32) -> bool {
+    (cp >= 0x09 && cp <= 0x0d) || cp == 0x20 || cp == 0x85 || cp == 0xa0 || cp == 0x1680
+        || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 || cp == 0x202f
+        || cp == 0x205f || cp == 0x3000
+}
+
+/// Characters an entry may not hold after cleaning. An output may keep LF and TAB.
+priv fn hw_is_hidden(cp: u32, in_write: bool) -> bool {
+    if cp == 0x09 || cp == 0x0a { return !in_write }
+    cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)
+        || cp == 0xad || cp == 0x61c || cp == 0x180e || cp == 0x200b || cp == 0x200e || cp == 0x200f
+        || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2064)
+        || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff || (cp >= 0xfff9 && cp <= 0xfffb)
+}
+
+priv fn hw_has_hidden(text: str, in_write: bool) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if hw_is_hidden(std.text.scalar_at(text, i), in_write) { return true }
+        i += std.text.scalar_len(text.byte(i))
+    }
+    false
+}
+
+/// Scalars with the `Alphabetic` property outside general categories L and N: combining marks
+/// and enclosed letters.
+priv fn hw_is_non_letter_alphabetic(c: std.text.Char) -> bool {
+    let cp: u32 = c
+    if cp < 0x345 { return false }
+    std.text.mark_kind(c).is_some()
+        || (cp >= 0x24b6 && cp <= 0x24e9)
+        || (cp >= 0x1f130 && cp <= 0x1f149)
+        || (cp >= 0x1f150 && cp <= 0x1f169)
+        || (cp >= 0x1f170 && cp <= 0x1f189)
+}
+
+/// General category L or N.
+priv fn hw_has_letter(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if std.text.is_alphanumeric(d.c) && !hw_is_non_letter_alphabetic(d.c) {
+            return true
+        }
+        i += d.len
+    }
+    false
+}
+
+/// NFC, then every run of whitespace as one space, with none at either end. Whitespace never
+/// takes part in composition, so composing after collapsing gives the same text.
+priv fn hw_clean_line(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let pending = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if hw_is_space(d.c) {
+            pending = out.len() > 0
+        } else {
+            if pending { out.push(" ") }
+            pending = false
+            out.push_char(d.c)
+        }
+        i += d.len
+    }
+    hw_nfc(move out)
+}
+
+/// NFC, with CR LF and a lone CR as LF. Nothing else changes.
+priv fn hw_clean_write(text: str) -> str {
+    if !text.contains("\r") { return hw_nfc(text.clone()) }
+    let out = std.text.with_capacity(text.len())
+    let after_cr = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let cp: u32 = d.c
+        if cp == 0x0d {
+            out.push("\n")
+        } else if !(cp == 0x0a && after_cr) {
+            out.push_char(d.c)
+        }
+        after_cr = cp == 0x0d
+        i += d.len
+    }
+    hw_nfc(move out)
+}
+
+priv fn hw_word_count(cleaned: str) -> u64 {
+    if cleaned.len() == 0 { return 0 }
+    std.text.count(cleaned, " ") + 1
+}
+
+/// The comparison key of `text`: cleaned as a line, then full lowercase mapping, then final
+/// sigma as sigma.
+pub fn hexwords_key(text: str) -> str { hw_key(hw_clean_line(text)) }
+
+/// The key of a cleaned line. U+0130 is the only scalar whose unconditional full lowercase
+/// mapping is longer than one scalar.
+priv fn hw_key(cleaned: str) -> str {    if std.text.is_ascii(cleaned) { return std.text.ascii_lower_str(cleaned) }
+    let out = std.text.with_capacity(cleaned.len())
+    let i: u64 = 0
+    while i < cleaned.len() {
+        let d = std.text.decode_char(cleaned, i)
+        let cp: u32 = d.c
+        if cp == 0x130 {
+            out.push("i\u{307}")
+        } else {
+            let low = std.text.lower_char(d.c)
+            if low == 0x3c2 { out.push("\u{3c3}") } else { out.push_char(low) }
+        }
+        i += d.len
+    }
+    out
+}

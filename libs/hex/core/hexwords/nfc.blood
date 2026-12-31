@@ -1,0 +1,111 @@
+/// Unicode normalization form C (UAX #15) for the Hex words file, built on the one-step
+/// decomposition, combining class, and composition tables of `std.text`.
+namespace hex.core
+
+/// Runs of combining marks up to this length are ordered by insertion. Longer ones are sorted,
+/// so a hostile run cannot cost quadratic time.
+priv const HW_SHORT_RUN: u64 = 32
+
+/// `text` in NFC. ASCII is already in NFC and comes back untouched.
+priv fn hw_nfc(move text: str) -> str {
+    if std.text.is_ascii(text) { return text }
+    let chars: Vec<std.text.Char> = Vec.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        hw_decompose(d.c, mut chars)
+        i += d.len
+    }
+    hw_order_marks(mut chars)
+    hw_compose(mut chars)
+    let out = std.text.with_capacity(text.len())
+    for k in 0..chars.len() { out.push_char(chars[k]) }
+    out
+}
+
+/// Appends the full canonical decomposition of `c`.
+priv fn hw_decompose(c: std.text.Char, mut out: Vec<std.text.Char>) {
+    match std.text.decompose(c) {
+        .Some(.Single(a)) => hw_decompose(a, mut out)
+        .Some(.Pair(a, b)) => {
+            hw_decompose(a, mut out)
+            hw_decompose(b, mut out)
+        }
+        .None => out.push(c)
+    }
+}
+
+/// Orders each run of non-starters by combining class, keeping the order of equal classes.
+priv fn hw_order_marks(mut chars: Vec<std.text.Char>) {
+    let i: u64 = 0
+    while i < chars.len() {
+        let start = i
+        let ordered = true
+        let last: u8 = 0
+        while i < chars.len() {
+            let class = std.text.combining_class(chars[i])
+            if class == 0 { break }
+            if class < last { ordered = false }
+            last = class
+            i += 1
+        }
+        if !ordered {
+            if i - start <= HW_SHORT_RUN {
+                hw_insert_order(mut chars, start, i)
+            } else {
+                hw_sort_order(mut chars, start, i)
+            }
+        }
+        if i < chars.len() { i += 1 }
+    }
+}
+
+priv fn hw_insert_order(mut chars: Vec<std.text.Char>, start: u64, end: u64) {
+    for i in (start + 1)..end {
+        let c = chars[i]
+        let class = std.text.combining_class(c)
+        let j = i
+        while j > start && std.text.combining_class(chars[j - 1]) > class {
+            chars[j] = chars[j - 1]
+            j -= 1
+        }
+        chars[j] = c
+    }
+}
+
+priv fn hw_sort_order(mut chars: Vec<std.text.Char>, start: u64, end: u64) {
+    // Packing the position under the class makes any sort stable.
+    let keys: Vec<u64> = Vec.with_capacity(end - start)
+    for i in start..end {
+        keys.push((std.text.combining_class(chars[i]).to_u64() << 48) | (i - start))
+    }
+    keys.sort()
+    let run = chars.slice(start, end)
+    for k in 0..keys.len() {
+        chars[start + k] = run[keys[k] & 0xffff_ffff_ffff]
+    }
+}
+
+/// Canonical composition in place. A scalar joins the last starter unless a scalar between
+/// them has a combining class of zero or one at least as high as its own.
+priv fn hw_compose(mut chars: Vec<std.text.Char>) {
+    let kept: u64 = 0
+    let starter: Option<u64> = .None
+    // Class of the last scalar kept after the starter, or 0 when none was.
+    let last: u8 = 0
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let class = std.text.combining_class(c)
+        if starter is .Some(s) {
+            if (last == 0 || last < class) && std.text.compose(chars[s], c) is .Some(joined) {
+                chars[s] = joined
+                continue
+            }
+        }
+        if class == 0 { starter = .Some(kept) }
+        last = class
+        chars[kept] = c
+        kept += 1
+    }
+    chars.truncate(kept)
+}
