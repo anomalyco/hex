@@ -20,7 +20,7 @@ concurrency:
 jobs:
   published:
     name: Fetch the published release
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     outputs:
       version: ${{ steps.fetch.outputs.version }}
       available: ${{ steps.fetch.outputs.available }}
@@ -67,7 +67,7 @@ jobs:
     name: Installer ${{ matrix.arch }}
     needs: published
     if: needs.published.outputs.available == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'windows-latest' && github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false

@@ -42,7 +42,7 @@ permissions:
 jobs:
   extract:
     name: Compile for the setup engine
-    runs-on: windows-latest
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || 'windows-latest' }}
     timeout-minutes: 20
     env:
       HEX_VERSION: ${{ inputs.version }}

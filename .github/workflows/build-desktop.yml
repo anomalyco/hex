@@ -55,7 +55,7 @@ jobs:
   # boards and Asahi), falling back to the CPU without a Vulkan device.
   linux-x64:
     name: Linux x86_64
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       HEX_VERSION: ${{ inputs.version }}
@@ -159,7 +159,7 @@ jobs:
 
   windows-x64:
     name: Windows x86_64
-    runs-on: windows-latest
+    runs-on: ${{ github.repository == 'anomalyco/hex' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-windows-2025' || 'windows-latest' }}
     timeout-minutes: 120
     env:
       HEX_VERSION: ${{ inputs.version }}
