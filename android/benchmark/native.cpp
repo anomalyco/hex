@@ -59,6 +59,17 @@ static bool again(whisper_context *ctx, whisper_state *state, const std::string 
     }
     return false;
 }
+// hexspeech.cpp's EnglishDashes: no em dash or spaced en dash where the text comes out in English (never translated here).
+struct EnglishDashes {
+    std::vector<whisper_token> tokens; std::vector<bool> english;
+    explicit EnglishDashes(whisper_context *ctx) {
+        for (const char *dash:{" —","—","——"," –"}) { whisper_token id; if (whisper_tokenize(ctx,dash,&id,1)==1) tokens.push_back(id); }
+    }
+    static void block(whisper_context *, whisper_state *state, const whisper_token_data *, int, float *logits, void *mine) {
+        const auto &d=*static_cast<const EnglishDashes *>(mine); int64_t us=0;
+        if (d.english[std::max(0,hex_whisper_state_language(state,nullptr,0,&us))]) for (const whisper_token id:d.tokens) logits[id]=-INFINITY;
+    }
+};
 #endif
 int main(int argc, char **argv) {
     if (argc != 4) return 2; // model path, thread count, list: id, language and (Whisper) an optional prompt per line
@@ -83,6 +94,9 @@ int main(int argc, char **argv) {
     auto ctx=whisper_init_from_file_with_params(model.c_str(),opts);
 #endif
     if (!ctx) return 3;
+#if !defined(PARAKEET) && !defined(TRANSCRIBE)
+    EnglishDashes dashes(ctx);
+#endif
     auto load=ms(CLOCK_MONOTONIC)-start;
     std::ifstream list(argv[3]); std::string line;
     while(std::getline(list,line)) {
@@ -157,7 +171,8 @@ int main(int argc, char **argv) {
         // HEX_CANDIDATES=es,... (with HEX_APP): the app's decode with Labs › Automatic listens for the language choosing among
         // the clip's own language (the keyboard's) and those listed, at most three, as hexspeech.cpp asks it, the decode
         // without the prompt below included. The clip's line as usual.
-        std::vector<int> ids,of;
+        // HEX_DASHES=1 is the decode before hexspeech.cpp's EnglishDashes, which let the model write them.
+        std::vector<int> ids,of; dashes.english={lang=="en"};
         if (const char *cands=getenv("HEX_CANDIDATES"); cands && app) {
             std::string all=lang+","+cands+","; std::vector<std::string> seen;
             for (size_t at=0,comma; seen.size()<3 && (comma=all.find(',',at))!=std::string::npos; at=comma+1) {
@@ -165,8 +180,10 @@ int main(int argc, char **argv) {
                 for (const char *a:{c.c_str(),c=="no"?"nn":nullptr}) if (a&&whisper_lang_id(a)>=0) { ids.push_back(whisper_lang_id(a)); of.push_back((int)seen.size()); }
                 seen.push_back(c);
             }
+            dashes.english.clear(); for (const auto &c:seen) dashes.english.push_back(c=="en");
             if (seen.size()<2) ids.clear();
         }
+        if (app && !getenv("HEX_DASHES")) { p.logits_filter_callback=EnglishDashes::block; p.logits_filter_callback_user_data=&dashes; }
         auto listen=[&](whisper_state *s){ if (!ids.empty()) hex_whisper_state_set_languages(s,ids.data(),of.data(),(int)ids.size(),count<4*16000?0.99f:0.95f,-1); };
         whisper_state *state=app?whisper_init_state(ctx):nullptr;
         if (app) listen(state);

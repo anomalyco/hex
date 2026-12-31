@@ -325,6 +325,33 @@ Java_ly_anoma_hex_speech_Whisper_language(JNIEnv *env, jobject) {
     }
 }
 
+// The dashes Whisper sometimes writes in English where a comma or a full stop belongs (#5008). suppress_nst already blocks
+// "--", "---" and " -", but not these, so an English decode takes the model's next choice instead. A spaced en dash goes too,
+// as it would stand in for the em dash; "10–20" keeps its own. A spoken "em dash" is SpokenPunctuation's, from the words.
+// Other languages keep theirs: Russian's "Москва — столица" needs it.
+struct EnglishDashes {
+    std::vector<whisper_token> tokens;
+    std::vector<bool> english; // per language candidate: whether its text comes out in English
+
+    EnglishDashes(whisper_context *ctx, const std::vector<std::string> &languages, bool translate) {
+        // Only Spanish is translated while Automatic chooses among several (hex_whisper_state_set_languages).
+        for (const auto &code : languages) english.push_back(code == "en" || (translate && (languages.size() == 1 || code == "es")));
+        for (const char *dash : {" —", "—", "——", " –"}) {
+            whisper_token id;
+            if (whisper_tokenize(ctx, dash, &id, 1) == 1) tokens.push_back(id);
+        }
+    }
+
+    // whisper.cpp's logits filter, asked before each token; Automatic has chosen its language by then (-1: only one).
+    static void block(whisper_context *, whisper_state *state, const whisper_token_data *, int, float *logits, void *mine) {
+        const auto &dashes = *static_cast<const EnglishDashes *>(mine);
+        int64_t us = 0;
+        const int chosen = hex_whisper_state_language(state, nullptr, 0, &us);
+        if (!dashes.english[std::max(0, chosen)]) return;
+        for (const whisper_token id : dashes.tokens) logits[id] = -INFINITY;
+    }
+};
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboolean small, jshortArray samples,
                                          jint count, jint threads, jstring language, jboolean translate, jstring prompt,
@@ -403,6 +430,9 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     params.no_timestamps = count <= 30 * 16000;
     params.print_progress = params.print_realtime = params.print_timestamps = params.print_special = false;
     params.suppress_nst = true;
+    EnglishDashes dashes(ctx, languages, translate);
+    params.logits_filter_callback = EnglishDashes::block;
+    params.logits_filter_callback_user_data = &dashes;
     // A fresh decoding state for every dictation (3 ms), the weights staying loaded: a state kept from an
     // earlier, longer dictation leaves encoder output past a shorter window's end, which its cross-attention
     // still reads, so a short dictation after a long one could come out differently (even in another language).
