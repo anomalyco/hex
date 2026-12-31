@@ -221,6 +221,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val slideTicks = remember(revision) { typing.slideTicks }
     val closingQuoteTakesSpace = remember(revision) { typing.closingQuoteTakesSpace }
     val swiftKeyLayout = remember(revision) { typing.swiftKeyLayout }
+    val periodFlick = remember(revision) { typing.periodFlick }
     val compactGerman = remember(revision) { typing.compactGerman }
     val hungarianQwerty = remember(revision) { typing.hungarianQwerty }
     val arabicLayout = remember(revision) { typing.arabicLayout }
@@ -722,6 +723,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.swiftkey_layout), stringResource(R.string.swiftkey_layout_detail),
                                     swiftKeyLayout) { typing.swiftKeyLayout = it }
+                                Rule()
+                                Toggle(stringResource(R.string.period_flick), stringResource(R.string.period_flick_detail),
+                                    periodFlick) { typing.periodFlick = it }
                                 Rule()
                                 Toggle(stringResource(R.string.compact_german), stringResource(R.string.compact_german_detail),
                                     compactGerman) { typing.compactGerman = it }

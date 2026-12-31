@@ -165,6 +165,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var swiftKeyLayout: Boolean
         get() = prefs.getBoolean(SWIFTKEY_LAYOUT, false)
         set(value) { prefs.edit().putBoolean(SWIFTKEY_LAYOUT, value).apply() }
+    /** Labs › Keyboard › Flick the period key: a sideways slide from the letters' period opens its held marks at once,
+     * on ! or ?, without waiting for the hold (#4996). SwiftKey layout's period always flicks. Off by default. */
+    var periodFlick: Boolean
+        get() = prefs.getBoolean(PERIOD_FLICK, false)
+        set(value) { prefs.edit().putBoolean(PERIOD_FLICK, value).apply() }
     /** Labs › Keyboard › Compact German layout: German QWERTZ without the ü, ö and ä keys, which a, o and u hold
      * first instead (#3039). Off by default. */
     var compactGerman: Boolean
@@ -417,6 +422,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val SLIDE_TICKS = "slideTicks"
         const val CLOSING_QUOTE_TAKES_SPACE = "closingQuoteTakesSpace"
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
+        const val PERIOD_FLICK = "periodFlick"
         const val COMPACT_GERMAN = "compactGerman"
         const val HUNGARIAN_QWERTY = "hungarianQwerty"
         const val ARABIC_LAYOUT = "arabicLayout"

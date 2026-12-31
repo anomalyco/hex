@@ -349,10 +349,18 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         }
         period.longClickLabel = context.getString(R.string.keyboard_more_characters)
         // SwiftKey layout's period on the letters: one row in its own order, and a sideways flick opens it at once.
+        // Labs › Keyboard › Flick the period key does so for Gboard's rows, whose middle is a comma: they open only once
+        // the finger is past the key's edge, on the ! or ? beside it, so a tap that slips on the key still types a period.
         typesOnLift(period, preview = { null }, holds = { periodHolds(current) },
             default = { when { current?.symbols != false -> 0; current?.swiftKey == true -> LetterFeedback.SWIFTKEY_PERIOD_DEFAULT
                 else -> LetterFeedback.PERIOD_DEFAULT } },
-            ordered = { swiftKeyLetters(current) }, flicks = { swiftKeyLetters(current) },
+            ordered = { swiftKeyLetters(current) },
+            flicks = { x -> when {
+                swiftKeyLetters(current) -> 0
+                ime.feedback.periodFlick && current?.symbols == false ->
+                    feedback.flickShift(period.face, periodHolds(current), x - period.face.left)
+                else -> null
+            } },
             type = { option -> if (option != null) ime.engine.type(option) else period.performClick() })
         bottomSlides[period] = { ime.engine.type(periodText(current)) }
         enterKey = caps.cap("", context.getString(R.string.keyboard_return), modifier, 17f, ime.engine::enter)
@@ -1001,12 +1009,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
 
     /** Touches for a key that types as it lifts: pressed, its pop-up, after Labs › Keyboard › Hold delay ([HoldDelay]) its held
      * options to slide over, and on lifting (or when another key goes down first) [type] with the option
-     * chosen, or null for the key's own. [ordered]: the held row keeps its order wherever the key is. [flicks]: a sideways slide opens the held options at
-     * once and the finger already picks among them. [talks]: held still for [KeyboardMetrics.TALK_HOLD_MS], the key
-     * dictates as the Hex key held does, finished as it lifts, and types nothing (SwiftKey layout's comma). */
+     * chosen, or null for the key's own. [ordered]: the held row keeps its order wherever the key is. [flicks]: a sideways slide,
+     * now at this x in the key, opens the held options at once, moved sideways by what it returns (null: not yet, or
+     * never), and the finger already picks among them. [talks]: held still
+     * for [KeyboardMetrics.TALK_HOLD_MS], the key dictates as the Hex key held does, finished as it lifts, and types nothing (SwiftKey layout's comma). */
     private fun typesOnLift(k: KeyCap, preview: () -> String?, holds: () -> List<List<String>>, default: () -> Int = { 0 },
                             swipes: Boolean = false, down: (MotionEvent) -> Unit = {}, type: (String?) -> Unit, done: () -> Unit = {},
-                            ordered: () -> Boolean = { false }, flicks: () -> Boolean = { false }, talks: () -> Boolean = { false }) {
+                            ordered: () -> Boolean = { false }, flicks: (Float) -> Int? = { null }, talks: () -> Boolean = { false }) {
         var activePointer = MotionEvent.INVALID_POINTER_ID
         var downX = 0f
         var downY = 0f
@@ -1072,12 +1081,13 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         pendingTalk?.let(::removeCallbacks); pendingTalk = null
                     }
                     if (swipes && strokeMoved(k, e)) return@setOnTouchListener true
-                    if (!feedback.choosing && v.isPressed && kotlin.math.abs(x - downX) > slop && flicks()) {
+                    val flick = if (!feedback.choosing && v.isPressed && kotlin.math.abs(x - downX) > slop) flicks(x) else null
+                    if (flick != null) {
                         // A flick: the held options open now, with no wait and no click (the finger is already moving).
                         val options = holds()
                         if (options.firstOrNull().isNullOrEmpty().not()) {
                             pendingAccents?.let(::removeCallbacks); pendingAccents = null
-                            feedback.hold(k.face, options, default(), ordered())
+                            feedback.hold(k.face, options, default(), ordered(), flick)
                         }
                     }
                     if (feedback.choosing && v.isPressed) { val (hx, hy) = inHost(v, x, y); feedback.move(hx, hy) }

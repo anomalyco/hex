@@ -265,6 +265,8 @@
     <string name="closing_quote_takes_space_detail">Ein schließendes Anführungszeichen, das bei offenem Zitat getippt wird, rückt an das Wort davor heran</string>
     <string name="swiftkey_layout">SwiftKey-Layout</string>
     <string name="swiftkey_layout_detail">Die gehaltenen Symbole, die untere Reihe und die Symbolseiten von SwiftKey; Komma halten zum Sprechen</string>
+    <string name="period_flick">Punkttaste wischen</string>
+    <string name="period_flick_detail">Vom Punkt zur Seite wischen für ! oder ?, ohne die Taste erst zu halten</string>
     <string name="compact_german">Kompaktes deutsches Layout</string>
     <string name="compact_german_detail">Deutsches QWERTZ ohne die Tasten ü, ö und ä; halte a, o oder u dafür</string>
     <string name="hungarian_qwerty">Ungarisches QWERTY-Layout</string>

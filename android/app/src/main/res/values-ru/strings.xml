@@ -270,6 +270,8 @@
     <string name="closing_quote_takes_space_detail">Закрывающая кавычка, введённая при открытой кавычке, ставится вплотную к предыдущему слову</string>
     <string name="swiftkey_layout">Раскладка SwiftKey</string>
     <string name="swiftkey_layout_detail">Символы при удержании, нижний ряд и страницы символов как в SwiftKey; удерживайте запятую, чтобы говорить</string>
+    <string name="period_flick">Сдвиг с клавиши точки</string>
+    <string name="period_flick_detail">Сдвиньте палец с точки в сторону, чтобы сразу ввести ! или ?, без удержания</string>
     <string name="compact_german">Компактная немецкая раскладка</string>
     <string name="compact_german_detail">Немецкая QWERTZ без клавиш ü, ö и ä; удерживайте a, o или u, чтобы их ввести</string>
     <string name="hungarian_qwerty">Венгерская раскладка QWERTY</string>

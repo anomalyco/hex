@@ -258,6 +258,8 @@
     <string name="closing_quote_takes_space_detail">Açık bir tırnak varken yazılan kapanış tırnağı önceki kelimeye bitişir</string>
     <string name="swiftkey_layout">SwiftKey düzeni</string>
     <string name="swiftkey_layout_detail">SwiftKey\'in basılı tutma simgeleri, alt satırı ve simge sayfaları; konuşmak için virgülü basılı tutun</string>
+    <string name="period_flick">Nokta tuşunu kaydır</string>
+    <string name="period_flick_detail">! veya ? için basılı tutmayı beklemeden noktadan yana kaydırın</string>
     <string name="compact_german">Kompakt Almanca düzen</string>
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
     <string name="hungarian_qwerty">Macarca QWERTY düzeni</string>
