@@ -3,17 +3,17 @@
 // and opening the page on localhost lists any spot where the two disagree.
 
 export const release = {
-  version: "4.0.0-beta.40",
+  version: "4.0.0-beta.41",
   baseline: "Rust Hex 3.9.1 / dev-2388",
 }
 
 // Blood Hex against Rust Hex (macOS Apple silicon, decimal MB). The smaller number wins every time.
 export const pairs = {
-  bundle: { blood: 27.0, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
-  binary: { blood: 17.4, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
-  dmg: { blood: 10.9, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
-  zip: { blood: 14.1, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
-  libs: { blood: 32, rust: 70, unit: "", digits: 0, win: "fewer" },
+  bundle: { blood: 30.2, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
+  binary: { blood: 20.7, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
+  dmg: { blood: 13.1, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
+  zip: { blood: 16.5, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
+  libs: { blood: 33, rust: 70, unit: "", digits: 0, win: "fewer" },
   build: { blood: 54, rust: 351, unit: "s", digits: 0, win: "faster" },
   clip12: { blood: 132.9, rust: 529.3, unit: "ms", digits: 1, win: "faster", infer: { blood: 54, rust: 121 } },
   clip59: { blood: 246.0, rust: 831.3, unit: "ms", digits: 1, win: "faster", infer: { blood: 171, rust: 438 } },
@@ -25,7 +25,7 @@ export const pairs = {
 
 const RELEASE_BASE = "https://anoma.ly/release/hex/desktop/beta"
 
-// Direct beta-channel downloads (decimal MB from 4.0.0-beta.40 beta.json).
+// Direct beta-channel downloads (decimal MB from 4.0.0-beta.41 beta.json).
 export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
