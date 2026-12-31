@@ -405,11 +405,11 @@ priv fn meeting_settings_card1_row_rect(card: ui.Rect, idx: u64) -> ui.Rect {
     ui.Rect.new(card.x, y, card.w, meeting_settings_card1_row_h(idx))
 }
 
-priv fn meeting_settings_card2_row_h(idx: u64) -> f32 { if idx < 2u64 { DS_DESC_ROW_H } else { DS_ROW_H } }
+priv fn meeting_settings_card2_row_h(idx: u64) -> f32 { if idx < 3u64 { DS_DESC_ROW_H } else { DS_ROW_H } }
 
 priv fn meeting_settings_card2_h() -> f32 {
     let h: f32 = 0.0
-    for i in 0..5u64 { h += meeting_settings_card2_row_h(i) }
+    for i in 0..6u64 { h += meeting_settings_card2_row_h(i) }
     h
 }
 
@@ -666,33 +666,7 @@ priv fn draw_meetings_settings(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, 
         }
     }
 
-    let c2 = meeting_settings_card2_rect(st)
-    draw_section_label(mut fb, mut tb, c2, clip, "Transcripts & apps", pal)
-    draw_group(mut fb, c2, clip, pal)
-    for i in 1..5u64 {
-        let sep = meeting_settings_card2_row_rect(c2, i)
-        draw_hairline(mut fb, c2.x + 1.0, sep.y, c2.w - 2.0, clip, pal.row_sep)
-    }
-
-    let t0 = meeting_settings_card2_row_rect(c2, 0)
-    draw_row_text(mut fb, mut tb, t0, t0.w - 90.0, clip, "Descriptive meeting file names", "Rename exported Markdown to the meeting’s title", pal)
-    let tsw0 = row_switch_rect(t0)
-    draw_switch(mut fb, tsw0, clip, if st.meetings.settings.descriptive_filenames { 1.0 } else { 0.0 }, 0.0, st.pointer.on(tsw0), pal)
-
-    let t1 = meeting_settings_card2_row_rect(c2, 1)
-    draw_row_text(mut fb, mut tb, t1, t1.w - 90.0, clip, "Speaker names", "Read who is speaking from Slack huddles to name remote speakers", pal)
-    let tsw1 = row_switch_rect(t1)
-    draw_switch(mut fb, tsw1, clip, if st.meetings.settings.speaker_names { 1.0 } else { 0.0 }, 0.0, st.pointer.on(tsw1), pal)
-
-    for pi in 0..3u64 {
-        let (pkey, plbl) = settings_provider_entry(pi)
-        let prow = meeting_settings_card2_row_rect(c2, 2 + pi)
-        draw_row_text(mut fb, mut tb, prow, prow.w - 130.0, clip, plbl, "", pal)
-        let pol = st.meetings.settings.policy_for(pkey)
-        let bw = push_button_w("", pol.label())
-        let br = ui.Rect.new(prow.x + prow.w - DS_ROW_PX - bw, prow.y + (prow.h - DS_SEG_COMPACT_H) * 0.5, bw, DS_SEG_COMPACT_H)
-        draw_push_button(mut fb, mut tb, br, clip, "", pol.label(), ButtonTone.OnCard, st.pointer.on(br), pal)
-    }
+    draw_meetings_settings_card2(mut fb, mut tb, st, clip, pal)
 }
 
 priv fn draw_meetings_offer(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, cand: MeetingCandidate, full: ui.Rect, pal: Palette) {

@@ -203,6 +203,7 @@ pub fn SpeakerId.parse(saved: str) -> Option<SpeakerId> {
 /// Where a speaker's name came from.
 @derive(Copy, Eq, Show)
 pub enum NameSource {
+    Voice
     CallApp
     Calendar
     User
@@ -210,6 +211,7 @@ pub enum NameSource {
 
 pub fn NameSource.slug(ns: NameSource) -> str {
     match ns {
+        NameSource.Voice => "voice"
         NameSource.CallApp => "call_app"
         NameSource.Calendar => "calendar"
         NameSource.User => "user"
@@ -218,7 +220,8 @@ pub fn NameSource.slug(ns: NameSource) -> str {
 
 pub fn NameSource.from_slug(raw: str) -> Option<NameSource> {
     let t = raw.trim()
-    if t == "call_app" { .Some(.CallApp) }
+    if t == "voice" { .Some(.Voice) }
+    else if t == "call_app" { .Some(.CallApp) }
     else if t == "calendar" { .Some(.Calendar) }
     else if t == "user" { .Some(.User) }
     else { .None }
@@ -347,6 +350,7 @@ priv struct MeetingSpeaker {
     id: SpeakerId
     name: SpeakerName
     from: NameSource
+    voice: Option<u32> = Option<u32>.None
 }
 
 @derive(Eq, Show)
@@ -379,17 +383,22 @@ pub fn MeetingSpeakers.add(mut sp: MeetingSpeakers, name: SpeakerName, from: Nam
 }
 
 @budget(max_heap_allocs: 0)
-priv fn NameSource.rank(ns: NameSource) -> u8 {
+pub fn NameSource.rank(ns: NameSource) -> u8 {
     match ns {
-        NameSource.CallApp => 0u8
-        NameSource.Calendar => 1u8
-        NameSource.User => 2u8
+        NameSource.Voice => 0u8
+        NameSource.CallApp => 1u8
+        NameSource.Calendar => 2u8
+        NameSource.User => 3u8
     }
 }
 
 pub fn MeetingSpeakers.insert_saved(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource) -> bool {
+    sp.insert_saved_voice(id, name, from, .None)
+}
+
+pub fn MeetingSpeakers.insert_saved_voice(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource, voice: Option<u32>) -> bool {
     if sp.name_of(id) is .Some { return false }
-    sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from })
+    sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from, voice })
     true
 }
 
@@ -400,7 +409,8 @@ pub fn MeetingSpeakers.rename(mut sp: MeetingSpeakers, id: SpeakerId, name: Spea
             if from.rank() < item.from.rank() {
                 return false
             }
-            item = MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from }
+            let voice = item.voice
+            item = MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from, voice }
             return true
         }
     }
@@ -523,11 +533,19 @@ priv struct MeetingManifest {
     audio_removed_at_ms: Option<u64> = Option<u64>.None
     imported: bool = false
     speakers: MeetingSpeakers = MeetingSpeakers {}
+    diarizer_version: Option<u32> = Option<u32>.None
+    transcript_language: Option<str> = Option<str>.None
+    warnings: Vec<str> = []
 }
 
 /// Resolves the effective display label for `line` (`You`, named remote speaker, `Them`, or `Speaker`).
 priv fn meeting_label_for(m: MeetingManifest, line: MeetingLine) -> str {
-    if m.imported { return "Speaker" }
+    if m.imported {
+        if line.speaker is .Some(sid) && m.speakers.name_of(sid) is .Some(nm) {
+            return nm
+        }
+        return "Speaker"
+    }
     match line.source {
         MeetingSource.Microphone => "You"
         MeetingSource.System => {

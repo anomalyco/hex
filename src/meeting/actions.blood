@@ -220,6 +220,7 @@ priv fn step_live_meeting_for_app(mut app: LiveRuntime, asr: u64, now_ns: u64, m
             app.history.dirty = true
         }
     }
+    step_meeting_sync_folder(mut app, now_ns)
     if !app.meetings.settings.enabled && app.meetings.menu_state is .Idle {
         meeting_clear_offer(mut app.meetings)
         meeting_reset_call_state(mut app.meetings)
@@ -287,7 +288,7 @@ priv fn apply_meeting_ui_action(
     act: MeetingUiAction,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { ui.WindowHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs } {
+) needs { ui.WindowHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.AsrHost, std.sys.Fs } {
     let now_ms = host_epoch_ms().to_u64()
     match act {
         MeetingUiAction.EnableMeetings => {
@@ -400,6 +401,33 @@ priv fn apply_meeting_ui_action(
             } else {
                 app.history.dirty = true
             }
+        }
+        MeetingUiAction.ChooseSyncFolder => {
+            if !host_folder_picker_supported() { return }
+            let .Some(picked) = host_pick_folder("Choose iPhone Meetings Folder") else { return }
+            let .Some(clean) = validate_existing_meetings_sync_dir(picked) else {
+                app.history.status_note = "Could not use selected folder"
+                app.history.dirty = true
+                return
+            }
+            app.meetings.settings.sync_dir = clean
+            app.history.meetings.settings.sync_dir = app.meetings.settings.sync_dir.clone()
+            save_meeting_settings(mut db, app.meetings.settings)
+            let rep = run_meeting_sync_now(mut app, now_ns)
+            app.history.status_note = "Updated iPhone meetings folder"
+            if rep.changed() {
+                refresh_meetings_ui_with_tz(mut app, now_ms)
+            } else {
+                app.history.dirty = true
+            }
+        }
+        MeetingUiAction.ClearSyncFolder => {
+            app.meetings.settings.sync_dir = ""
+            app.history.meetings.settings.sync_dir = ""
+            app.meetings.next_sync_poll_ns = 0
+            save_meeting_settings(mut db, app.meetings.settings)
+            app.history.status_note = "Stopped syncing iPhone meetings"
+            app.history.dirty = true
         }
         MeetingUiAction.CommitRename => {
             if meeting_active_item_index(app.history) is .Some(idx) {

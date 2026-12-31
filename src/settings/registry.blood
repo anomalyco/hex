@@ -147,6 +147,9 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         if v.len() == 0 { return .Err("expected non-empty output folder path") }
         return .Ok(v.clone())
     }
+    if k == "meetings_sync_dir" {
+        return validate_meetings_sync_dir(v)
+    }
     if k == "meetings_providers" {
         let parsed = parse_meeting_providers(v)
         return .Ok(serialize_meeting_providers(parsed.view_of()))

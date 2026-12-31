@@ -1,0 +1,451 @@
+/// Tests for `NameSource.Voice`, iOS schema-v1 meeting manifest round-trip,
+/// `meetings_sync_dir` validation, and one-way `sync_meetings_from_dir` (#4960).
+namespace hex
+
+priv fn msync_test_ios_manifest(id: str, status: str, title: str, title_source: str, extra_warning: bool) -> str {
+    let warnings = if extra_warning {
+        "[\"low_audio_level\", \"clipped_tail\"]"
+    } else {
+        "[\"low_audio_level\"]"
+    }
+    let s = "{\n"
+    s.push("  \"audio_removed_at_ms\" : 1767000120000,\n")
+    s.push("  \"created_at_ms\" : 1767000000000,\n")
+    s.push("  \"created_tz_offset_secs\" : -28800,\n")
+    s.push("  \"diarizer_version\" : 1,\n")
+    s.push("  \"duration_ms\" : 120000,\n")
+    s.push("  \"ended_at_ms\" : 1767000120000,\n")
+    s.push("  \"id\" : \"${id}\",\n")
+    s.push("  \"imported\" : false,\n")
+    s.push("  \"microphone\" : {\n")
+    s.push("    \"dropped_packets\" : 0,\n")
+    s.push("    \"file\" : \"microphone.wav\",\n")
+    s.push("    \"sample_rate\" : 16000,\n")
+    s.push("    \"samples\" : 1920000\n")
+    s.push("  },\n")
+    s.push("  \"schema_version\" : 1,\n")
+    s.push("  \"speakers\" : [\n")
+    s.push("    { \"from\" : \"voice\", \"id\" : \"s1\", \"name\" : \"Speaker 1\", \"voice\" : 1 },\n")
+    s.push("    { \"from\" : \"voice\", \"id\" : \"s2\", \"name\" : \"Speaker 2\", \"voice\" : 2 }\n")
+    s.push("  ],\n")
+    s.push("  \"status\" : \"${status}\",\n")
+    s.push("  \"system\" : {\n")
+    s.push("    \"dropped_packets\" : 0,\n")
+    s.push("    \"file\" : \"system.wav\",\n")
+    s.push("    \"samples\" : 0\n")
+    s.push("  },\n")
+    s.push("  \"title\" : \"${title}\",\n")
+    s.push("  \"title_source\" : \"${title_source}\",\n")
+    s.push("  \"transcript_language\" : \"en\",\n")
+    s.push("  \"warnings\" : ${warnings}\n")
+    s.push("}\n")
+    s
+}
+
+priv fn msync_test_ios_ndjson() -> str {
+    let s = ""
+    s.push("{\"end_ms\":2000,\"source\":\"system\",\"speaker\":\"s1\",\"start_ms\":0,\"text\":\"Welcome everyone.\"}\n")
+    s.push("{\"end_ms\":4500,\"source\":\"system\",\"speaker\":\"s2\",\"start_ms\":2200,\"text\":\"Thanks for joining.\"}\n")
+    s.push("{\"end_ms\":6000,\"source\":\"microphone\",\"start_ms\":4800,\"text\":\"Let us begin.\"}\n")
+    s
+}
+
+priv fn msync_test_write_bundle(
+    root: str,
+    id: str,
+    manifest_json: str,
+    ndjson: str,
+    md: Option<str>,
+    wav: Option<Vec<u8>>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "${root}/${id}"
+    std.sys.Fs.make_dir_all(dir)?
+    if wav is .Some(bytes) {
+        std.sys.Fs.write("${dir}/microphone.wav", bytes)?
+    }
+    std.sys.write_text("${dir}/transcript.ndjson", ndjson)?
+    if md is .Some(text) {
+        std.sys.write_text("${dir}/transcript.md", text)?
+    }
+    std.sys.write_text("${dir}/manifest.json", manifest_json)?
+}
+
+test "msync: NameSource.Voice slug round-trip and rank ordering" {
+    assert NameSource.Voice.slug() == "voice"
+    assert NameSource.from_slug("voice") == .Some(.Voice)
+    assert NameSource.from_slug("  voice  ") == .Some(.Voice)
+    assert NameSource.from_slug("call_app") == .Some(.CallApp)
+    assert NameSource.from_slug("calendar") == .Some(.Calendar)
+    assert NameSource.from_slug("user") == .Some(.User)
+    assert NameSource.from_slug("unknown") is .None
+
+    assert NameSource.Voice.rank() == 0u8
+    assert NameSource.CallApp.rank() == 1u8
+    assert NameSource.Calendar.rank() == 2u8
+    assert NameSource.User.rank() == 3u8
+
+    let .Some(s1) = SpeakerId.parse("s1") else {
+        assert false
+        return
+    }
+    let .Some(n_voice) = SpeakerName.parse("Speaker 1") else {
+        assert false
+        return
+    }
+    let .Some(n_call) = SpeakerName.parse("M. Lin") else {
+        assert false
+        return
+    }
+    let .Some(n_cal) = SpeakerName.parse("Maya Lin") else {
+        assert false
+        return
+    }
+    let .Some(n_user) = SpeakerName.parse("Maya") else {
+        assert false
+        return
+    }
+
+    let spk = MeetingSpeakers {}
+    assert spk.insert_saved_voice(s1, n_voice, .Voice, .Some(1u32))
+    assert spk.name_of(s1) == .Some("Speaker 1")
+
+    // Higher-ranked sources replace Voice; Voice never overwrites them.
+    assert spk.rename(s1, n_call, .CallApp)
+    assert spk.name_of(s1) == .Some("M. Lin")
+    assert !spk.rename(s1, n_voice, .Voice)
+    assert spk.name_of(s1) == .Some("M. Lin")
+
+    assert spk.rename(s1, n_cal, .Calendar)
+    assert spk.name_of(s1) == .Some("Maya Lin")
+    assert !spk.rename(s1, n_voice, .Voice)
+
+    assert spk.rename(s1, n_user, .User)
+    assert spk.name_of(s1) == .Some("Maya")
+    assert !spk.rename(s1, n_voice, .Voice)
+    assert spk.name_of(s1) == .Some("Maya")
+    // Voice cluster index stays attached across renames.
+    assert spk.items[0].voice == .Some(1u32)
+}
+
+test "msync: iOS schema-v1 manifest round-trip and Speaker 1/2 labels" {
+    let raw = msync_test_ios_manifest("1767000000000-deadbeef", "complete", "Coffee chat", "default", true)
+    let .Ok(m) = parse_meeting_manifest_json(raw) else {
+        assert false
+        return
+    }
+    assert m.schema_version == 1u8
+    assert m.id == "1767000000000-deadbeef"
+    assert m.status is .Complete
+    assert m.title_source == .Some(.Default)
+    assert m.created_tz_offset_secs == .Some(-28_800)
+    assert m.audio_removed_at_ms == .Some(1_767_000_120_000)
+    assert !m.imported
+    assert m.diarizer_version == .Some(1u32)
+    assert m.transcript_language == .Some("en")
+    assert m.warnings == ["low_audio_level", "clipped_tail"]
+    assert m.speakers.items.len() == 2
+    assert m.speakers.items[0].from is .Voice
+    assert m.speakers.items[0].voice == .Some(1u32)
+    assert m.speakers.items[1].from is .Voice
+    assert m.speakers.items[1].voice == .Some(2u32)
+
+    // Rewrite and re-parse preserves every iOS field.
+    let encoded = serialize_meeting_manifest_json(m)
+    assert encoded.contains("\"from\":\"voice\"")
+    assert encoded.contains("\"voice\":1")
+    assert encoded.contains("\"voice\":2")
+    assert encoded.contains("\"diarizer_version\":1")
+    assert encoded.contains("\"transcript_language\":\"en\"")
+    assert encoded.contains("\"warnings\":[\"low_audio_level\",\"clipped_tail\"]")
+    let .Ok(m2) = parse_meeting_manifest_json(encoded) else {
+        assert false
+        return
+    }
+    assert m2 == m
+
+    // Transcript lines render as Speaker 1 / Speaker 2 / You, never "Them".
+    let lines = parse_meeting_ndjson(msync_test_ios_ndjson())
+    assert lines.len() == 3
+    assert meeting_label_for(m2, lines[0]) == "Speaker 1"
+    assert meeting_label_for(m2, lines[1]) == "Speaker 2"
+    assert meeting_label_for(m2, lines[2]) == "You"
+    let turns = coalesce_meeting_turns(m2, lines.view_of())
+    assert turns.len() == 3
+    assert turns[0].label == "Speaker 1"
+    assert turns[1].label == "Speaker 2"
+    assert turns[2].label == "You"
+    assert render_meeting_folder_line(m2, lines[0]).contains("Speaker 1")
+    assert !render_meeting_folder_line(m2, lines[0]).contains("Them")
+
+    // Voice speaker without an explicit name falls back to "Speaker <voice>".
+    let nameless = "{\"id\":\"v3\",\"title\":\"T\",\"status\":\"complete\",\"created_at_ms\":1000,\"speakers\":[{\"id\":\"s3\",\"voice\":3,\"from\":\"voice\"}]}"
+    let .Ok(mv) = parse_meeting_manifest_json(nameless) else {
+        assert false
+        return
+    }
+    let .Some(s3) = SpeakerId.parse("s3") else {
+        assert false
+        return
+    }
+    assert mv.speakers.name_of(s3) == .Some("Speaker 3")
+
+    // Desktop manifest omits optional iOS fields when absent/empty.
+    let desktop = MeetingManifest { id: "d1", title: "Standup", status: .Complete, created_at_ms: 1_000 }
+    let d_json = serialize_meeting_manifest_json(desktop)
+    assert !d_json.contains("diarizer_version")
+    assert !d_json.contains("transcript_language")
+    assert !d_json.contains("warnings")
+    assert !d_json.contains("\"voice\"")
+}
+
+test "msync: sync_meetings_from_dir imports complete bundles, skips unsafe/incomplete, and is idempotent" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-msync-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let sync_dir = "${root}/iphone-sync"
+        let local_dir = "${root}/local-meetings"
+        let outside = "${root}/outside"
+        std.sys.Fs.make_dir_all(sync_dir)?
+        std.sys.Fs.make_dir_all(local_dir)?
+        std.sys.Fs.make_dir_all(outside)?
+
+        // No-op when empty, missing, or identical to local_meetings_dir.
+        assert sync_meetings_from_dir("", local_dir) == MeetingSyncReport {}
+        assert sync_meetings_from_dir("   ", local_dir) == MeetingSyncReport {}
+        assert sync_meetings_from_dir("${root}/does-not-exist", local_dir) == MeetingSyncReport {}
+        assert sync_meetings_from_dir(local_dir, local_dir) == MeetingSyncReport {}
+        assert sync_meetings_from_dir("${local_dir}/", local_dir) == MeetingSyncReport {}
+
+        // 1. Complete bundle without audio.
+        let id_plain = "1767000000000-00000001"
+        msync_test_write_bundle(
+            sync_dir,
+            id_plain,
+            msync_test_ios_manifest(id_plain, "complete", "Coffee chat", "default", false),
+            msync_test_ios_ndjson(),
+            .Some("# Coffee chat\n"),
+            .None,
+        )?
+
+        // 2. Complete bundle with microphone.wav.
+        let id_wav = "1767000000000-00000002"
+        let wav_bytes: Vec<u8> = [0x52u8, 0x49u8, 0x46u8, 0x46u8, 1u8, 2u8, 3u8, 4u8]
+        msync_test_write_bundle(
+            sync_dir,
+            id_wav,
+            msync_test_ios_manifest(id_wav, "complete", "Walk and talk", "user", false),
+            msync_test_ios_ndjson(),
+            .None,
+            .Some(wav_bytes.clone()),
+        )?
+
+        // 3. Non-complete statuses are skipped.
+        for bad_st in ["starting", "recording", "transcribing", "interrupted", "failed"] {
+            let bid = "1767000000000-${bad_st}"
+            msync_test_write_bundle(
+                sync_dir,
+                bid,
+                msync_test_ios_manifest(bid, bad_st, "WIP", "default", false),
+                msync_test_ios_ndjson(),
+                .None,
+                .None,
+            )?
+        }
+
+        // 4. Hidden, temp, iCloud placeholder, and invalid-ID folders are skipped.
+        for bad_name in [".hidden-1", "1767000000000.tmp", "1767000000000.partial", "1767000000000.icloud", "bad..id"] {
+            msync_test_write_bundle(
+                sync_dir,
+                bad_name,
+                msync_test_ios_manifest(bad_name, "complete", "Bad", "default", false),
+                msync_test_ios_ndjson(),
+                .None,
+                .None,
+            )?
+        }
+
+        // 5. Missing transcript.ndjson and mismatched manifest id are skipped.
+        let id_no_tx = "1767000000000-notx"
+        std.sys.Fs.make_dir_all("${sync_dir}/${id_no_tx}")?
+        std.sys.write_text("${sync_dir}/${id_no_tx}/manifest.json", msync_test_ios_manifest(id_no_tx, "complete", "No TX", "default", false))?
+
+        let id_mismatch = "1767000000000-folder"
+        msync_test_write_bundle(
+            sync_dir,
+            id_mismatch,
+            msync_test_ios_manifest("1767000000000-other", "complete", "Mismatch", "default", false),
+            msync_test_ios_ndjson(),
+            .None,
+            .None,
+        )?
+
+        // 6. Symlinked bundle dir and symlinked audio are skipped on Unix.
+        if !std.os.windows() {
+            let ext_id = "1767000000000-ext"
+            msync_test_write_bundle(
+                outside,
+                ext_id,
+                msync_test_ios_manifest(ext_id, "complete", "Outside", "default", false),
+                msync_test_ios_ndjson(),
+                .None,
+                .None,
+            )?
+            std.sys.Fs.symlink("${outside}/${ext_id}", "${sync_dir}/${ext_id}")?
+
+            let sym_wav_id = "1767000000000-symwav"
+            msync_test_write_bundle(
+                sync_dir,
+                sym_wav_id,
+                msync_test_ios_manifest(sym_wav_id, "complete", "SymWav", "default", false),
+                msync_test_ios_ndjson(),
+                .None,
+                .None,
+            )?
+            std.sys.write_text("${outside}/secret.wav", "secret")?
+            std.sys.Fs.symlink("${outside}/secret.wav", "${sync_dir}/${sym_wav_id}/microphone.wav")?
+        }
+
+        // 7. Pre-existing local desktop meeting without `.sync_src` is never clobbered.
+        let id_local = "1767000000000-local"
+        msync_test_write_bundle(
+            local_dir,
+            id_local,
+            serialize_meeting_manifest_json(MeetingManifest { id: id_local.clone(), title: "Desktop Original", status: .Complete, created_at_ms: 1_767_000_000_000 }),
+            "",
+            .None,
+            .None,
+        )?
+        msync_test_write_bundle(
+            sync_dir,
+            id_local,
+            msync_test_ios_manifest(id_local, "complete", "Remote Overwrite Attempt", "user", false),
+            msync_test_ios_ndjson(),
+            .None,
+            .None,
+        )?
+
+        let r1 = sync_meetings_from_dir(sync_dir, local_dir)
+        assert r1.imported == 2
+        assert r1.updated == 0
+        assert r1.changed()
+
+        // Verify imported bundles.
+        assert meeting_file_exists("${local_dir}/${id_plain}/.sync_src")
+        assert meeting_file_exists("${local_dir}/${id_plain}/transcript.md")
+        assert !meeting_file_exists("${local_dir}/${id_plain}/microphone.wav")
+        assert meeting_file_exists("${local_dir}/${id_wav}/microphone.wav")
+        assert std.sys.Fs.read("${local_dir}/${id_wav}/microphone.wav")? == wav_bytes
+        let .Ok(got_plain) = read_meeting_manifest("${local_dir}/${id_plain}") else {
+            assert false
+            return
+        }
+        assert !got_plain.retention_applies
+        assert got_plain.export_path is .None
+        assert got_plain.diarizer_version == .Some(1u32)
+        assert got_plain.transcript_language == .Some("en")
+
+        // Verify skipped entries were not imported and local desktop meeting stayed intact.
+        assert !meeting_file_exists("${local_dir}/1767000000000-recording")
+        assert !meeting_file_exists("${local_dir}/1767000000000-transcribing")
+        assert !meeting_file_exists("${local_dir}/1767000000000-failed")
+        assert !meeting_file_exists("${local_dir}/.hidden-1")
+        assert !meeting_file_exists("${local_dir}/1767000000000.tmp")
+        assert !meeting_file_exists("${local_dir}/1767000000000.icloud")
+        assert !meeting_file_exists("${local_dir}/${id_no_tx}")
+        assert !meeting_file_exists("${local_dir}/${id_mismatch}")
+        if !std.os.windows() {
+            assert !meeting_file_exists("${local_dir}/1767000000000-ext")
+            assert !meeting_file_exists("${local_dir}/1767000000000-symwav")
+        }
+        let .Ok(kept_local) = read_meeting_manifest("${local_dir}/${id_local}") else {
+            assert false
+            return
+        }
+        assert kept_local.title == "Desktop Original"
+
+        // Repeat run is idempotent.
+        let r2 = sync_meetings_from_dir(sync_dir, local_dir)
+        assert r2.imported == 0 && r2.updated == 0 && !r2.changed()
+
+        // Local User speaker rename + User title do not trigger re-copy while remote is unchanged.
+        let .Some(s1) = SpeakerId.parse("s1") else {
+            assert false
+            return
+        }
+        let .Some(s2) = SpeakerId.parse("s2") else {
+            assert false
+            return
+        }
+        let .Some(maya) = SpeakerName.parse("Maya") else {
+            assert false
+            return
+        }
+        assert got_plain.speakers.rename(s1, maya, .User)
+        got_plain.title = "Maya 1:1"
+        got_plain.title_source = .Some(.User)
+        assert write_meeting_manifest("${local_dir}/${id_plain}", got_plain) is .Ok
+        let r3 = sync_meetings_from_dir(sync_dir, local_dir)
+        assert r3.imported == 0 && r3.updated == 0
+
+        // When remote manifest updates (still non-User s1 and default title), local User edits survive.
+        std.sys.write_text(
+            "${sync_dir}/${id_plain}/manifest.json",
+            msync_test_ios_manifest(id_plain, "complete", "Coffee chat", "default", true),
+        )?
+        let r4 = sync_meetings_from_dir(sync_dir, local_dir)
+        assert r4.imported == 0 && r4.updated == 1 && r4.changed()
+        let .Ok(merged) = read_meeting_manifest("${local_dir}/${id_plain}") else {
+            assert false
+            return
+        }
+        assert merged.warnings == ["low_audio_level", "clipped_tail"]
+        assert merged.speakers.name_of(s1) == .Some("Maya")
+        assert merged.speakers.name_of(s2) == .Some("Speaker 2")
+        assert merged.title == "Maya 1:1"
+        assert merged.title_source == .Some(.User)
+
+        // Removing a bundle from sync_dir never deletes the local copy.
+        std.sys.Fs.remove_tree("${sync_dir}/${id_plain}")?
+        let r5 = sync_meetings_from_dir(sync_dir, local_dir)
+        assert r5.imported == 0 && r5.updated == 0
+        assert meeting_file_exists("${local_dir}/${id_plain}/manifest.json")
+    }
+}
+
+test "msync: meetings_sync_dir setting validation, persistence, and ctl parsing" {
+    assert validate_setting_kv("meetings_sync_dir", "") == .Ok("")
+    assert validate_setting_kv("meetings_sync_dir", "   ") == .Ok("")
+    assert validate_setting_kv("meetings_sync_dir", "none") == .Ok("")
+    assert validate_setting_kv("meetings_sync_dir", "OFF") == .Ok("")
+    assert validate_setting_kv("meetings_sync_dir", "/tmp/hex-iphone-sync/") == .Ok("/tmp/hex-iphone-sync")
+    assert validate_setting_kv("meetings_sync_dir", "  /tmp/hex-iphone-sync  ") == .Ok("/tmp/hex-iphone-sync")
+
+    assert validate_setting_kv("meetings_sync_dir", "relative/path") is .Err
+    assert validate_setting_kv("meetings_sync_dir", "/") is .Err
+    assert validate_setting_kv("meetings_sync_dir", "/tmp/bad\0dir") is .Err
+    assert validate_setting_kv("meetings_sync_dir", "/tmp/bad\ndir") is .Err
+    assert validate_setting_kv("meetings_sync_dir", "/tmp/bad\tdir") is .Err
+    assert validate_setting_kv("meetings_sync_dir", "/tmp/bad\x7fdir") is .Err
+    let pad = std.text.repeat("a", 4096)
+    let overlong = "/${pad}"
+    assert validate_setting_kv("meetings_sync_dir", overlong) is .Err
+
+    assert parse_ctl_command("meeting sync\n") is .MeetingSync
+    assert parse_ctl_command("  meeting sync  ") is .MeetingSync
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let s0 = load_meeting_settings(mut db, "history.db")
+        assert s0.sync_dir == ""
+        s0.sync_dir = "/tmp/hex-iphone-sync"
+        save_meeting_settings(mut db, s0)
+        let s1 = load_meeting_settings(mut db, "history.db")
+        assert s1.sync_dir == "/tmp/hex-iphone-sync"
+        s1.sync_dir = ""
+        save_meeting_settings(mut db, s1)
+        let s2 = load_meeting_settings(mut db, "history.db")
+        assert s2.sync_dir == ""
+    }
+}

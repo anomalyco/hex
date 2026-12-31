@@ -248,7 +248,21 @@ priv fn serialize_meeting_manifest_json(m: MeetingManifest) -> str {
         for i in 0..m.speakers.items.len() {
             if i > 0 { s.push(",") }
             let sp = m.speakers.items[i]
-            s.push("{\"id\":\"${sp.id.format()}\",\"name\":\"${json_escape_str(sp.name.text)}\",\"from\":\"${sp.from.slug()}\"}")
+            s.push("{\"id\":\"${sp.id.format()}\",\"name\":\"${json_escape_str(sp.name.text)}\"")
+            if sp.voice is .Some(vn) { s.push(",\"voice\":${vn}") }
+            s.push(",\"from\":\"${sp.from.slug()}\"}")
+        }
+        s.push("]")
+    }
+    if m.diarizer_version is .Some(dv) { s.push(",\"diarizer_version\":${dv}") }
+    if m.transcript_language is .Some(lang) && lang.len() > 0 {
+        s.push(",\"transcript_language\":\"${json_escape_str(lang)}\"")
+    }
+    if m.warnings.len() > 0 {
+        s.push(",\"warnings\":[")
+        for i in 0..m.warnings.len() {
+            if i > 0 { s.push(",") }
+            s.push("\"${json_escape_str(m.warnings[i])}\"")
         }
         s.push("]")
     }
@@ -320,12 +334,24 @@ priv fn parse_meeting_manifest_json(text: str) -> Result<MeetingManifest, str> {
             let sv = items.get(i)
             if meeting_json_str(sv, "id") is .Some(id_s)
                 && SpeakerId.parse(id_s) is .Some(sid)
-                && meeting_json_str(sv, "name") is .Some(nm_s)
-                && SpeakerName.parse(nm_s) is .Some(sname)
                 && meeting_json_str(sv, "from") is .Some(fr_s)
                 && NameSource.from_slug(fr_s) is .Some(nsrc)
             {
-                let _ = speakers.insert_saved(sid, sname, nsrc)
+                let voice: Option<u32> = match meeting_json_u64(sv, "voice") {
+                    .Some(vn) => if vn >= 1 && vn <= 0xffff_ffffu64 { .Some(vn.to_u32()) } else { .None }
+                    .None => .None
+                }
+                let parsed_name: Option<SpeakerName> = match meeting_json_str(sv, "name") {
+                    .Some(nm_s) => if nm_s.trim().len() > 0 { SpeakerName.parse(nm_s) } else { .None }
+                    .None => .None
+                }
+                let sname_opt: Option<SpeakerName> = match parsed_name {
+                    .Some(nm) => .Some(nm)
+                    .None => if nsrc is .Voice && voice is .Some(vn) { SpeakerName.parse("Speaker ${vn}") } else { .None }
+                }
+                if sname_opt is .Some(sname) {
+                    let _ = speakers.insert_saved_voice(sid, sname, nsrc, voice)
+                }
             }
         }
     }
@@ -376,7 +402,27 @@ priv fn parse_meeting_manifest_json(text: str) -> Result<MeetingManifest, str> {
         audio_removed_at_ms: meeting_json_u64(root, "audio_removed_at_ms"),
         imported: meeting_json_bool(root, "imported") ?? false,
         speakers,
+        diarizer_version: match meeting_json_u64(root, "diarizer_version") {
+            .Some(dv) => if dv <= 0xffff_ffffu64 { .Some(dv.to_u32()) } else { .None }
+            .None => .None
+        },
+        transcript_language: match meeting_json_str(root, "transcript_language") {
+            .Some(lang) => if lang.len() > 0 { .Some(lang) } else { .None }
+            .None => .None
+        },
+        warnings: decode_meeting_warnings_json(root),
     })
+}
+
+priv fn decode_meeting_warnings_json(root: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let wv = meeting_json_get(root, "warnings")
+    if wv is std.json.Value.List { items } {
+        for i in 0..items.len() {
+            if items.get(i) is std.json.Value.Str { value } { out.push(value.clone()) }
+        }
+    }
+    out
 }
 
 priv fn serialize_meeting_line_json(line: MeetingLine) -> str {

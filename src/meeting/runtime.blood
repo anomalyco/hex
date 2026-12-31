@@ -76,6 +76,8 @@ priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> Meeting
     let desc_fn = load_bool_setting(mut db, "meetings_descriptive_filenames", true)
     let out_dir = load_text_setting(mut db, "meetings_output_folder") ?? ""
     let resolved_out = if out_dir.trim().len() > 0 { out_dir.trim().clone() } else { default_meetings_export_for_db(db_path) }
+    let sync_raw = load_text_setting(mut db, "meetings_sync_dir") ?? ""
+    let sync_dir = match validate_meetings_sync_dir(sync_raw) { .Ok(d) => d, .Err(_) => "" }
     MeetingSettings {
         enabled,
         default_policy,
@@ -86,6 +88,7 @@ priv fn load_meeting_settings(mut db: bsqlite.Database, db_path: str) -> Meeting
         speaker_names: spk,
         descriptive_filenames: desc_fn,
         output_folder: resolved_out,
+        sync_dir,
     }
 }
 
@@ -101,6 +104,7 @@ priv fn save_meeting_settings(mut db: bsqlite.Database, s: MeetingSettings) need
         history_set_setting(mut db, "meetings_speaker_names", bool_setting_str(s.speaker_names))?
         history_set_setting(mut db, "meetings_descriptive_filenames", bool_setting_str(s.descriptive_filenames))?
         history_set_setting(mut db, "meetings_output_folder", s.output_folder.trim())?
+        history_set_setting(mut db, "meetings_sync_dir", s.sync_dir.trim())?
         true
     }) {
         .Ok(v) => v
@@ -446,6 +450,7 @@ pub struct LiveMeetingRuntime {
     priv calendar_events: Vec<CalendarEvent> = []
     priv calendar_change_gen: u64 = 18_446_744_073_709_551_615u64
     priv next_calendar_poll_ns: u64 = 0
+    priv next_sync_poll_ns: u64 = 0
     priv calendar_last_fetch_ns: u64 = 0
     priv dismissed_reminders: Vec<str> = []
     priv active_reminder: Option<CalendarEvent> = Option<CalendarEvent>.None
