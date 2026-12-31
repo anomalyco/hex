@@ -90,11 +90,36 @@ void hex_asr_shim_arm_atexit(hex_asr_exit_fn cb) {
     }
 }
 
+static atomic_bool g_log_last_err = false;
+
+// Forward only error-level transcribe.cpp / ggml diagnostics (and their
+// continuation lines) when verbose logging is off, so backend failures such as
+// TRANSCRIBE_ERR_BACKEND (8) keep their underlying cause in stderr.log.
+static void on_transcribe_error_log(transcribe_log_level level, const char *msg, void *user_data) {
+    (void)user_data;
+    if (!msg || msg[0] == '\0') return;
+    if (level == TRANSCRIBE_LOG_LEVEL_ERROR) {
+        atomic_store_explicit(&g_log_last_err, true, memory_order_relaxed);
+        size_t len = strlen(msg);
+        if (msg[len - 1u] == '\n') {
+            (void)fprintf(stderr, "[blood-hex] asr_err: %s", msg);
+        } else {
+            (void)fprintf(stderr, "[blood-hex] asr_err: %s\n", msg);
+        }
+    } else if (level == TRANSCRIBE_LOG_LEVEL_CONT) {
+        if (atomic_load_explicit(&g_log_last_err, memory_order_relaxed)) {
+            (void)fputs(msg, stderr);
+        }
+    } else {
+        atomic_store_explicit(&g_log_last_err, false, memory_order_relaxed);
+    }
+}
+
 void hex_asr_shim_init_logging(uint64_t verbose) {
     bool expected = false;
     if (!atomic_compare_exchange_strong(&g_log_inited, &expected, true) || verbose) return;
     const char *env = getenv("BLOOD_HEX_VERBOSE");
-    if (!env || env[0] == '\0' || env[0] == '0') transcribe_log_set(NULL, NULL);
+    if (!env || env[0] == '\0' || env[0] == '0') transcribe_log_set(on_transcribe_error_log, NULL);
 }
 
 void hex_asr_shim_log(const uint8_t *bytes, size_t len) {
