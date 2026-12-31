@@ -183,39 +183,39 @@ priv fn himp_walk_object(val: std.json.Cursor, mut p: HexImportPreview, mut st: 
                     himp_scan_labs_more_dictation_shortcuts(f.value, mut st)?
                     himp_scan_labs_capture(f.value, mut st)?
                 }
-                if f.key_eq("clean_up_what_i_say") {
+                if is_root && f.key_eq("clean_up_what_i_say") {
                     if himp_take_bit(mut st, HIMP_BIT_CLEANUP_ENABLED) { p.cleanup_enabled = himp_as_bool(f.value) }
-                } else if f.key_eq("commands_enabled") {
+                } else if is_root && f.key_eq("commands_enabled") {
                     if himp_take_bit(mut st, HIMP_BIT_COMMANDS_ENABLED) { p.commands_enabled = himp_as_bool(f.value) }
-                } else if f.key_eq("typing_wpm") {
+                } else if is_root && f.key_eq("typing_wpm") {
                     if himp_take_bit(mut st, HIMP_BIT_TYPING_WPM) { p.typing_wpm = himp_as_u32(f.value) }
-                } else if f.key_eq("avoid_bluetooth_microphone") {
+                } else if is_root && f.key_eq("avoid_bluetooth_microphone") {
                     if himp_take_bit(mut st, HIMP_BIT_AVOID_BT_HFP) { p.avoid_bt_hfp = himp_as_bool(f.value) }
                 } else if f.key_eq("keep_recordings") {
                     if himp_take_bit(mut st, HIMP_BIT_SAVE_AUDIO) { p.save_audio = himp_as_bool(f.value) }
-                } else if f.key_eq("screen_vocabulary") {
+                } else if is_root && f.key_eq("screen_vocabulary") {
                     if himp_take_bit(mut st, HIMP_BIT_SCREEN_VOCABULARY) { p.screen_vocabulary = himp_as_bool(f.value) }
-                } else if f.key_eq("recording_audio_behavior") {
+                } else if is_root && f.key_eq("recording_audio_behavior") {
                     if himp_take_bit(mut st, HIMP_BIT_RECORDING_AUDIO_BEHAVIOR) { st.recording_audio_behavior = himp_as_str(f.value) }
-                } else if f.key_eq("sound_effects") {
+                } else if is_root && f.key_eq("sound_effects") {
                     if himp_take_bit(mut st, HIMP_BIT_SOUND_EFFECTS) { st.sound_effects = himp_as_bool(f.value) }
-                } else if f.key_eq("sound_theme") {
+                } else if is_root && f.key_eq("sound_theme") {
                     if himp_take_bit(mut st, HIMP_BIT_SOUND_THEME) { st.sound_theme = himp_as_str(f.value) }
-                } else if f.key_eq("history_retention") {
+                } else if is_root && f.key_eq("history_retention") {
                     if himp_take_bit(mut st, HIMP_BIT_HISTORY_RETENTION) { st.history_retention = himp_as_str(f.value) }
-                } else if f.key_eq("transcription_device") {
+                } else if is_root && f.key_eq("transcription_device") {
                     if himp_take_bit(mut st, HIMP_BIT_TRANSCRIPTION_DEVICE) { st.transcription_device = himp_as_str(f.value) }
-                } else if f.key_eq("vocabulary") {
+                } else if is_root && f.key_eq("vocabulary") {
                     if himp_take_bit(mut st, HIMP_BIT_VOCABULARY) { himp_parse_vocab_terms(f.value, mut st.vocab_terms)? }
-                } else if f.key_eq("capture") {
+                } else if is_root && f.key_eq("capture") {
                     if himp_take_bit(mut st, HIMP_BIT_CAPTURE) { himp_parse_capture_obj(f.value, mut p.routing, mut p.capture)? }
-                } else if f.key_eq("release_microphone_while_idle") {
+                } else if is_root && f.key_eq("release_microphone_while_idle") {
                     if himp_take_bit(mut st, HIMP_BIT_RELEASE_MIC_IDLE) {
                         if himp_as_bool(f.value) is .Some(v) { p.keep_mic_open = .Some(!v) }
                     }
-                } else if f.key_eq("indicator_position") {
+                } else if is_root && f.key_eq("indicator_position") {
                     if himp_take_bit(mut st, HIMP_BIT_INDICATOR_POSITION) { st.indicator_position = himp_as_str(f.value) }
-                } else if f.key_eq("show_dock_icon") {
+                } else if is_root && f.key_eq("show_dock_icon") {
                     if himp_take_bit(mut st, HIMP_BIT_SHOW_DOCK_ICON) { p.show_dock_icon = himp_as_bool(f.value) }
                 } else if f.key_eq("hide_menu_bar_icon") {
                     if himp_take_bit(mut st, HIMP_BIT_HIDE_MENU_BAR_ICON) { p.hide_menu_bar_icon = himp_as_bool(f.value) }

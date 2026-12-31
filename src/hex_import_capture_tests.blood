@@ -574,3 +574,13 @@ test "hex import: skips dormant screenshots.* hotkeys when labs.screenshots or l
         assert history_get_setting(mut db, "capture_format")? == .Some("jpeg")
     }
 }
+
+test "hex import: nested labs keys do not shadow root screen_vocabulary or capture" {
+    let raw = r#"{"labs":{"screen_vocabulary":false,"capture":false,"keep_recordings":true,"hide_menu_bar_icon":true},"screen_vocabulary":true,"capture":{"show_overlays_in_recordings":true,"routing":{"smartRouting":true}}}"#
+    let p = parse_hex_settings_json(raw)
+    assert p.screen_vocabulary == .Some(true)
+    assert p.capture.show_overlays_in_recordings == .Some(true)
+    assert p.routing.present && p.routing.smart_routing == .Some(true)
+    assert p.save_audio == .Some(true)
+    assert p.hide_menu_bar_icon == .Some(true)
+}
