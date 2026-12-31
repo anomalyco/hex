@@ -237,6 +237,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var resettingTouch by remember { mutableStateOf(false) }
     val passwordManager = remember(revision) { typing.passwordManagerSuggestions }
     val voiceOnly = remember(revision) { typing.voiceOnly }
+    val voiceBarOnSwitch = remember(revision) { typing.voiceBarOnSwitch }
     val voiceBarFromMenu = remember(revision) { typing.voiceBarFromMenu }
     val voiceBarFirst = remember(revision) { typing.voiceBarFirst }
     val hexKeyLeft = remember(revision) { typing.hexKeyLeft }
@@ -798,6 +799,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     voiceOnly, noteLines = Int.MAX_VALUE) {
                                     typing.voiceOnly = it; VoiceOnly.setEnabledFromSettings(context, it)
                                 }
+                                Rule()
+                                // Labs › Keyboard › Voice bar from the keyboard switcher: needs Voice-only mode; off, Hex's own keyboard opens as before.
+                                Toggle(stringResource(R.string.voice_bar_on_switch), stringResource(R.string.voice_bar_on_switch_detail),
+                                    voiceBarOnSwitch, noteLines = Int.MAX_VALUE) { typing.voiceBarOnSwitch = it }
                                 Rule()
                                 Toggle(stringResource(R.string.speech_requests), stringResource(R.string.speech_requests_detail),
                                     speechRequests, noteLines = Int.MAX_VALUE) {

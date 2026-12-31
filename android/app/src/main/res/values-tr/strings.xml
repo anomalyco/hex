@@ -291,6 +291,8 @@
     <string name="password_manager_suggestions_detail">Otomatik doldurma hizmetinizdeki girişleri, kodları ve kartları öneri şeridinde gösterir</string>
     <string name="voice_only_mode">Yalnızca ses modu</string>
     <string name="voice_only_detail">Başka bir klavyeden, örneğin Gboard\'dan, yalnızca dikte etmek için Hex\'e geçmenizi sağlar, sonra geri geçer. Android\'in klavye değiştiricisinde Yalnızca ses\'i seçin; listede yoksa Android\'in ekran klavyesi ayarlarında Hex altında işaretleyin.</string>
+    <string name="voice_bar_on_switch">Klavye değiştiriciden ses çubuğu</string>
+    <string name="voice_bar_on_switch_detail">Yalnızca ses modu açıkken Android\'in klavye düğmesiyle başka bir klavyeden Hex\'e geçmek, hemen dinleyen dikte çubuğunu açar, sonra geri geçer. Hex\'i kullanmaya devam ederseniz her seferinde çubuk olarak açılır ve kalır. Klavyeyi göster, klavye kapanana kadar tuşları geri getirir. Parola alanları her zaman tuşlarını alır.</string>
     <string name="speech_requests">Uygulamaların konuşma isteklerini yanıtla</string>
     <string name="speech_requests_detail">Başka bir klavyenin mikrofonu (örneğin SwiftKey\'inki) veya bir uygulama Android\'den sesli giriş istediğinde Hex dinler ve metni geri gönderir. İlk seferde Android hangi uygulamanın kullanılacağını sorar: Hex\'i ve Her zaman\'ı seçin. Gboard\'un mikrofonu Android\'e sormaz, bu yüzden Google\'ın sesle yazmasını kullanmaya devam eder: bunun yerine yukarıdaki Yalnızca ses modunu kullanın.</string>
     <string name="voice_bar_from_menu">Hex menüsünden ses çubuğu</string>

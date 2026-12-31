@@ -51,6 +51,47 @@ class VoiceOnlyTest {
         assertFalse(VoiceOnly.opensCollapsed(menuLab = false, firstLab = false))
     }
 
+    // Labs › Keyboard › Voice bar from the keyboard switcher (#4949).
+    @Test fun theSwitcherBarNeedsVoiceOnlyModeAndItsOwnLab() {
+        assertTrue(SwitcherBar.applies(voiceOnly = true, lab = true))
+        assertFalse(SwitcherBar.applies(voiceOnly = true, lab = false))
+        assertFalse(SwitcherBar.applies(voiceOnly = false, lab = true))
+    }
+
+    @Test fun aSwitchToHexListensOnceAndGoesBack() {
+        val bar = SwitcherBar(stays = false)
+        assertTrue(bar.returns)
+        assertTrue(bar.startsListening())
+        // Another field in the same showing waits for a tap.
+        assertFalse(bar.startsListening())
+        assertTrue(bar.returns)
+    }
+
+    @Test fun hexStaysOnceItIsTheKeyboardInUse() {
+        assertFalse(SwitcherBar(stays = true).returns)
+        val bar = SwitcherBar(stays = false)
+        bar.startsListening()
+        bar.closed()
+        // Each new showing still listens as it opens.
+        assertTrue(bar.startsListening())
+        assertFalse(bar.returns)
+    }
+
+    @Test fun showKeyboardKeepsHex() {
+        val bar = SwitcherBar(stays = false)
+        bar.stay()
+        assertFalse(bar.returns)
+    }
+
+    @Test fun aBarThePersonDidNotOpenNeverRecordsByItself() {
+        val bar = SwitcherBar(stays = false)
+        bar.waitForTap()
+        assertFalse(bar.startsListening())
+        assertFalse(bar.returns)
+        bar.closed()
+        assertTrue(bar.startsListening())
+    }
+
     // Labs › Dictate from Quick Settings, the other way to dictate without Hex as the keyboard.
     @Test fun theQuickSettingsSheetClosesOnceItsTextIsCopied() {
         // Android 13 and later show their own copied preview: the sheet closes at once.

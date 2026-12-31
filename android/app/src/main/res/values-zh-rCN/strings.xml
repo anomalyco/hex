@@ -286,6 +286,8 @@
     <string name="password_manager_suggestions_detail">在建议栏中显示自动填充服务提供的登录信息、验证码和卡片</string>
     <string name="voice_only_mode">仅语音模式</string>
     <string name="voice_only_detail">让你从其他键盘（例如 Gboard）切换到 Hex 只做听写，说完再切换回去。在 Android 的键盘切换器中选择“仅语音”；如果没有列出，请在 Android 的屏幕键盘设置中，于 Hex 下勾选它。</string>
+    <string name="voice_bar_on_switch">切换键盘时打开语音栏</string>
+    <string name="voice_bar_on_switch_detail">开启“仅语音模式”后，用 Android 的键盘按钮从其他键盘切换到 Hex，会打开听写栏并立即聆听，说完再切换回去。如果你继续使用 Hex，它每次都以听写栏打开并保持不变。“显示键盘”会恢复按键，直到键盘关闭。密码输入框始终显示按键。</string>
     <string name="speech_requests">响应应用的语音输入请求</string>
     <string name="speech_requests_detail">当其他键盘的麦克风（例如 SwiftKey 的）或某个应用向 Android 请求语音输入时，Hex 会聆听并把文字发回。第一次时，Android 会问用哪个应用：选择 Hex 和“始终”。Gboard 的麦克风不会向 Android 请求语音输入，所以仍使用 Google 的语音输入：请改用上方的仅语音模式。</string>
     <string name="voice_bar_from_menu">从 Hex 菜单切换到语音栏</string>
