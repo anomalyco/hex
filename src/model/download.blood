@@ -200,11 +200,16 @@ priv fn model_filename_installed(models: [InstalledModel], filename: str) -> boo
     false
 }
 
+/// Whether this OS build can run speech catalog `slot` (TinyASR packs are macOS-only).
+priv fn speech_slot_supported(slot: u64) -> bool {
+    slot < MODEL_SLOT_TINYASR || std.os.macos()
+}
+
 /// Number of core downloadable speech models not yet present in `models`.
 priv fn missing_core_speech_count(models: [InstalledModel]) -> u64 {
     let n: u64 = 0
     for s in 0..MODEL_SPEECH_CATALOG_COUNT {
-        if core_download_model(s) is .Some(m) && !model_filename_installed(models, m.filename) {
+        if core_download_model(s) is .Some(m) && speech_slot_supported(s) && !model_filename_installed(models, m.filename) {
             n += 1
         }
     }
@@ -215,7 +220,7 @@ priv fn missing_core_speech_count(models: [InstalledModel]) -> u64 {
 priv fn missing_core_speech_slot_at(models: [InstalledModel], idx: u64) -> Option<u64> {
     let k: u64 = 0
     for s in 0..MODEL_SPEECH_CATALOG_COUNT {
-        if core_download_model(s) is .Some(m) && !model_filename_installed(models, m.filename) {
+        if core_download_model(s) is .Some(m) && speech_slot_supported(s) && !model_filename_installed(models, m.filename) {
             if k == idx { return .Some(s) }
             k += 1
         }

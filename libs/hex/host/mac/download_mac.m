@@ -131,6 +131,13 @@ static bool name_is_legacy_bin(const char *name) {
            (s[2] == 'i' || s[2] == 'I') && (s[3] == 'n' || s[3] == 'N');
 }
 
+// First four bytes a finished download must have; NULL when the SHA-256 pin alone decides (TinyASR .tzf.gz packs).
+static const char *model_magic(const char *name) {
+    size_t n = name ? strlen(name) : 0;
+    if (n > 7 && strcasecmp(name + n - 7, ".tzf.gz") == 0) return NULL;
+    return name_is_legacy_bin(name) ? "lmgg" : "GGUF";
+}
+
 static bool sha256_file_matches(const char *path, uint64_t expected_bytes, const char *expected_hex,
                                 uint64_t gen, const char *expected_magic, char *err_buf, size_t err_cap) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW);
@@ -469,7 +476,7 @@ static bool already_installed(uint64_t kind, uint64_t gen, const char *dirCs, co
     struct stat dst;
     if (stat(destCs, &dst) == 0 && S_ISREG(dst.st_mode) && (uint64_t)dst.st_size == expectedBytes) {
         char vErr[256] = {0};
-        const char *magic = name_is_legacy_bin(destCs) ? "lmgg" : "GGUF";
+        const char *magic = model_magic(destCs);
         if (sha256_file_matches(destCs, expectedBytes, shaCs, gen, magic, vErr, sizeof(vErr))) {
             (void)write_gguf_receipt(destCs, expectedBytes, shaCs);
             return true;
@@ -534,9 +541,7 @@ static void run_download_job(uint64_t gen, uint64_t kind, NSString *urlStr, NSSt
         }
 
         dl_set_state(gen, HEX_DL_VERIFYING, 0, expectedBytes, NULL, true);
-        const char *magic = (kind == HEX_DL_KIND_GGUF)
-            ? (name_is_legacy_bin(nameStr.UTF8String) ? "lmgg" : "GGUF")
-            : NULL;
+        const char *magic = (kind == HEX_DL_KIND_GGUF) ? model_magic(nameStr.UTF8String) : NULL;
         if (!sha256_file_matches(partialCs, expectedBytes, shaCs, gen, magic, err, sizeof(err))) {
             bool c = dl_is_cancelled(gen);
             if (!c) unlink(partialCs);

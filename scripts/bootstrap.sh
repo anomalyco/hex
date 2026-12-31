@@ -236,6 +236,11 @@ elif [ ! -s "$TC_VENDOR/.sha256" ] || [ -L "$TC_VENDOR/.sha256" ]; then
   echo "bootstrap.sh: warning — $TC_VENDOR is missing its .sha256 stamp (run bash scripts/install-toolchain.sh, or ./scripts/build-transcribe.sh <target> --install for local builds)." >&2
 fi
 
+# 4b. Build the pinned TinyASR library (macOS; skips when already up to date)
+if [ "$(uname -s)" = "Darwin" ]; then
+  "$ROOT/scripts/build-tinyasr.sh"
+fi
+
 # 5. Check persistent codesign identity (TCC grants must survive rebuilds)
 if [ "$(uname -s)" = "Darwin" ]; then
   SIGN_ID="${BLOOD_HEX_CODESIGN_ID:-${BLOOD_HEX_SIGN_IDENTITY:-${CODESIGN_IDENTITY:-}}}"

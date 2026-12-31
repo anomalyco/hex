@@ -117,6 +117,19 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### TinyASR
+
+TinyASR (`c2e03f2`, https://github.com/dkaraush/tinyasr) is statically linked
+into the macOS build as the engine for `.tzf` language packs. Its language packs
+are downloaded on demand from
+https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239.
+Code and models are licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). The models were trained primarily
+on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3), CC BY 3.0.
+
+The build also embeds the Silero VAD model (https://github.com/snakers4/silero-vad),
+MIT License, Copyright (c) 2020-present Silero Team.
+
 ### ggml (via transcribe.cpp)
 
 ```text

@@ -1,0 +1,42 @@
+/// TinyASR language packs: naming, language selection, validation, and discovery.
+namespace hex
+
+priv const TA_EN: str = "tinyasr-en-es-it-pt.tzf.gz"
+
+test "TinyASR packs are classified by extension, not by language codes in the name" {
+    assert is_tinyasr_file(TA_EN)
+    assert is_tinyasr_file("/m/tinyasr-vi.TZF")
+    assert !is_tinyasr_file("tinyasr-vi.gguf")
+    assert model_family_from_name(TA_EN) == .TinyAsr
+    assert model_family_from_name(TA_EN).allows_live_stream()
+    assert model_name_streams(TA_EN)
+    assert !hex.core.model_is_english_only(TA_EN)
+    assert !hex.core.model_is_english_only("tinyasr-en-ru-uk.tzf.gz")
+    assert model_file_stem(TA_EN) == "tinyasr-en-es-it-pt"
+    assert model_display_name("tinyasr-uz.tzf.gz") == "TinyASR Uz"
+    assert is_deletable_speech_model_filename(TA_EN)
+    assert !is_deletable_speech_model_filename("someone-elses.tzf.gz")
+}
+
+test "TinyASR packs always get exactly one covered language" {
+    for slot in MODEL_SLOT_TINYASR..MODEL_SPEECH_CATALOG_COUNT {
+        let .Some(m) = core_download_model(slot) else {
+            assert false
+            return
+        }
+        assert is_tinyasr_file(m.filename)
+        assert core_model_download_url(m, "").ends_with("/${m.remote_filename}")
+        for saved in ["", "auto", "en", "fil", "vi", "ja"] {
+            let lang = runtime_language_for_model(m.filename, saved)
+            assert model_lang_set_contains(m.lang_set, lang)
+            assert effective_picker_language(m.filename, saved) == lang
+        }
+        for choice in model_language_choices(m.filename) {
+            assert choice.0 != "auto"
+        }
+    }
+    assert runtime_language_for_model(TA_EN, "it") == "it"
+    assert runtime_language_for_model(TA_EN, "auto") == "en"
+    assert runtime_language_for_model("tinyasr-fr-de.tzf.gz", "en") == "fr"
+    assert runtime_language_for_model("tinyasr-fr-de.tzf.gz", "de") == "de"
+}

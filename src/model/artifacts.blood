@@ -1,4 +1,5 @@
 /// Pinned GGUF and legacy GGML speech model catalog matching Hex 3 (22 downloadable models)
+/// plus Telegram's TinyASR language packs (macOS)
 /// plus the macOS Smart Cleanup archive. All repositories, revisions, byte sizes, and SHA-256
 /// digests are pinned verbatim; zero `hex.host` imports.
 namespace hex
@@ -6,8 +7,10 @@ namespace hex
 priv const MODEL_SLOT_PARAKEET: u64 = 0
 priv const MODEL_SLOT_COHERE: u64 = 1
 priv const MODEL_ONBOARDING_CATALOG_COUNT: u64 = 2
-priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 22
-priv const MODEL_SLOT_CLEANUP: u64 = 22
+priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 30
+priv const MODEL_SLOT_CLEANUP: u64 = 30
+/// First TinyASR pack; every speech slot from here on is a TinyASR pack.
+priv const MODEL_SLOT_TINYASR: u64 = 22
 
 /// Language coverage set shared by pinned speech model catalog entries.
 @derive(Copy, Eq, Show)
@@ -25,6 +28,14 @@ priv enum ModelLangSet {
     Arabic
     Norwegian
     Swedish
+    TinyEnEsItPt
+    TinyEnRuUk
+    TinyFrDe
+    TinyIdMs
+    TinyZh
+    TinyJa
+    TinyKo
+    TinyVi
 }
 
 priv struct DownloadableModel {
@@ -408,6 +419,142 @@ priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
             fixed_lang: "sv",
         })
         22 => .Some(DownloadableModel {
+            slot: 22,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR EN/ES/IT/PT",
+            size_label: "31 MB",
+            filename: "tinyasr-en-es-it-pt.tzf.gz",
+            remote_filename: "models/en-es-it-pt.tzf.gz",
+            bytes: 32_201_841u64,
+            sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "EN, ES, IT, PT",
+            lang_set: .TinyEnEsItPt,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        23 => .Some(DownloadableModel {
+            slot: 23,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR EN/RU/UK",
+            size_label: "32 MB",
+            filename: "tinyasr-en-ru-uk.tzf.gz",
+            remote_filename: "models/en-ru-uk.tzf.gz",
+            bytes: 33_400_935u64,
+            sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "EN, RU, UK",
+            lang_set: .TinyEnRuUk,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        24 => .Some(DownloadableModel {
+            slot: 24,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR French, German",
+            size_label: "31 MB",
+            filename: "tinyasr-fr-de.tzf.gz",
+            remote_filename: "models/fr-de.tzf.gz",
+            bytes: 32_274_593u64,
+            sha256: "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "FR, DE",
+            lang_set: .TinyFrDe,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        25 => .Some(DownloadableModel {
+            slot: 25,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR Indonesian",
+            size_label: "30 MB",
+            filename: "tinyasr-id-ms.tzf.gz",
+            remote_filename: "models/id-ms.tzf.gz",
+            bytes: 31_307_736u64,
+            sha256: "5f4dc3a9a59b4ffbac3dfcef3cbd487c1859cb3967f38c1400e7a85230ae7eac",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "ID, MS",
+            lang_set: .TinyIdMs,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        26 => .Some(DownloadableModel {
+            slot: 26,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR Chinese",
+            size_label: "36 MB",
+            filename: "tinyasr-zh.tzf.gz",
+            remote_filename: "models/zh.tzf.gz",
+            bytes: 37_248_428u64,
+            sha256: "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "Chinese",
+            lang_set: .TinyZh,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        27 => .Some(DownloadableModel {
+            slot: 27,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR Japanese",
+            size_label: "37 MB",
+            filename: "tinyasr-ja.tzf.gz",
+            remote_filename: "models/ja.tzf.gz",
+            bytes: 38_764_152u64,
+            sha256: "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "Japanese",
+            lang_set: .TinyJa,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        28 => .Some(DownloadableModel {
+            slot: 28,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR Korean",
+            size_label: "36 MB",
+            filename: "tinyasr-ko.tzf.gz",
+            remote_filename: "models/ko.tzf.gz",
+            bytes: 37_771_646u64,
+            sha256: "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "Korean",
+            lang_set: .TinyKo,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        29 => .Some(DownloadableModel {
+            slot: 29,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR Vietnamese",
+            size_label: "35 MB",
+            filename: "tinyasr-vi.tzf.gz",
+            remote_filename: "models/vi.tzf.gz",
+            bytes: 36_794_068u64,
+            sha256: "57435cb0ccc03aabd571b15fe550dcb5474f7abc75d4e7f541aaa7d5cf6d25fe",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+            direct_url: "",
+            lang_badge: "Vietnamese",
+            lang_set: .TinyVi,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        30 => .Some(DownloadableModel {
             slot: MODEL_SLOT_CLEANUP,
             kind: DL_KIND_CLEANUP_ZIP,
             display_name: "Smart Cleanup",

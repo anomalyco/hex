@@ -1,11 +1,15 @@
-// Thin synchronous C11 shim over anomalyco/transcribe.cpp (macOS, Linux, Windows).
+// Thin synchronous C11 shim over anomalyco/transcribe.cpp (macOS, Linux, Windows),
+// plus TinyASR for .tzf packs (macOS, asr_tiny.c).
 // Zero business logic, threads, queues, or vocab parsing; see libs/hex/asr/.
 #include "hex_host.h"
 #include "transcribe.h"
 #include "transcribe/parakeet.h"
 #ifdef __APPLE__
+#include "asr_tiny.h"
 #include "blood_parakeet_dec.h"
 #include "transcribe_parakeet_hooks.h"
+#else
+typedef struct HexTiny HexTiny;
 #endif
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -38,6 +42,7 @@
 typedef struct {
     struct transcribe_model   *model;
     struct transcribe_session *session;
+    HexTiny                   *tiny;  // set instead of model/session for TinyASR packs
     atomic_bool                abort_flag;
     const char                *last_text;
     uint64_t                   last_text_len;
@@ -345,6 +350,30 @@ static int asr_resolve_threads(uint64_t requested, uint64_t backend) {
 #endif
 }
 
+#ifdef __APPLE__
+static uint64_t load_tiny(const char *path, uint64_t n_threads, uint64_t *out_caps, size_t caps_cap,
+                          char *err, size_t err_cap) {
+    HexTiny *tiny = hex_tiny_load(path, asr_resolve_threads(n_threads, 0u), err, err_cap);
+    if (!tiny) return 0;
+    HexAsrShim *h = (HexAsrShim *)calloc(1, sizeof(*h));
+    if (!h) { hex_tiny_free(tiny); snprintf(err, err_cap, "out of memory"); return 0; }
+    h->tiny = tiny;
+    atomic_init(&h->abort_flag, false);
+    if (out_caps && caps_cap >= 6u) {
+        memset(out_caps, 0, caps_cap * sizeof(*out_caps));
+        out_caps[0] = 1u;                          // streaming
+        out_caps[3] = hex_tiny_n_languages(tiny);
+        out_caps[4] = 1u;                          // vocabulary terms
+    }
+    hex_asr_shim_set_error(NULL, 0);
+    return (uint64_t)(uintptr_t)h;
+}
+
+static int64_t tiny_fail(const HexAsrShim *s, uint64_t *meta, size_t mcap, uint8_t *out, size_t ocap) {
+    return fail_meta(meta, mcap, out, ocap, 0, hex_tiny_error(s->tiny));
+}
+#endif
+
 uint64_t hex_asr_shim_load(const uint8_t *path, size_t path_len, uint64_t use_gpu, uint64_t n_threads,
                            uint64_t *out_caps, size_t caps_cap, uint8_t *out_err, size_t err_cap) {
     const char *where = NULL, *lit = NULL;
@@ -357,6 +386,15 @@ uint64_t hex_asr_shim_load(const uint8_t *path, size_t path_len, uint64_t use_gp
     memcpy(cpath, path, path_len);
     cpath[path_len] = '\0';
 
+#ifdef __APPLE__
+    char tiny_err[256] = {0};
+    if (hex_tiny_handles(cpath)) {
+        uint64_t th = load_tiny(cpath, n_threads, out_caps, caps_cap, tiny_err, sizeof(tiny_err));
+        if (th) return th;
+        lit = tiny_err;
+        goto fail;
+    }
+#endif
     hex_asr_shim_init_logging(0);
     struct transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
@@ -440,6 +478,9 @@ fail: {
 void hex_asr_shim_free(uint64_t handle) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
     if (!s) return;
+#ifdef __APPLE__
+    hex_tiny_free(s->tiny);
+#endif
     if (s->session) transcribe_session_free(s->session);
     if (s->model) {
 #ifdef __APPLE__
@@ -524,7 +565,7 @@ int64_t hex_asr_shim_transcribe(
     uint64_t *out_meta, size_t meta_cap, uint8_t *out, size_t out_cap
 ) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || !s->session || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
+    if (!s || (!s->session && !s->tiny) || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
         return fail_meta(out_meta, meta_cap, out, out_cap, 0, "invalid transcribe arguments");
     s->last_text = NULL;
     s->last_text_len = 0;
@@ -533,6 +574,17 @@ int64_t hex_asr_shim_transcribe(
     const char *terms[HEX_VOCAB_MAX_TERMS], *sl[HEX_VOCAB_MAX_SOUNDS_LIKE];
     char lbuf[16];
     init_run_params(lang, lang_len, lbuf, timed, vocab_mode, vb, n_vb, to, n_to, so, n_so, st_idx, n_st, ctx, n_ctx, terms, sl, &rp, &pkvb);
+#ifdef __APPLE__
+    if (s->tiny) {
+        hex_tiny_set_terms(s->tiny, rp.vocabulary, (size_t)rp.n_vocabulary);
+        int rc = hex_tiny_run(s->tiny, pcm, n_samples, rp.language, &s->abort_flag);
+        if (rc == -2) return -2;
+        if (rc != 0) return tiny_fail(s, out_meta, meta_cap, out, out_cap);
+        size_t len = 0;
+        const char *tt = hex_tiny_text(s->tiny, &len);
+        return stash_text(s, tt, len, out, out_cap);
+    }
+#endif
     int st = transcribe_run(s->session, pcm, (int)n_samples, &rp);
     if (transcribe_was_aborted(s->session)) return -2;
     if (st != TRANSCRIBE_OK) return fail_meta(out_meta, meta_cap, out, out_cap, st, NULL);
@@ -544,6 +596,14 @@ void hex_asr_shim_timing_counts(uint64_t handle, int32_t *out, size_t cap) {
     if (!out || cap < 3u) return;
     out[0] = out[1] = out[2] = 0;
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
+#ifdef __APPLE__
+    if (s && s->tiny) {
+        out[1] = hex_tiny_n_rows(s->tiny, false);
+        out[2] = hex_tiny_n_rows(s->tiny, true);
+        out[0] = out[2] > 0 ? (int32_t)TRANSCRIBE_TIMESTAMPS_WORD : (int32_t)TRANSCRIBE_TIMESTAMPS_NONE;
+        return;
+    }
+#endif
     if (!s || !s->session) return;
     transcribe_timestamp_kind kind = transcribe_returned_timestamp_kind(s->session);
     out[0] = (int32_t)kind;
@@ -554,8 +614,16 @@ void hex_asr_shim_timing_counts(uint64_t handle, int32_t *out, size_t cap) {
 int64_t hex_asr_shim_timing_row(uint64_t handle, uint32_t is_word, int32_t idx,
                                 int64_t *out_ms, size_t ms_cap, uint8_t *out, size_t out_cap) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || !s->session || !out_ms || ms_cap < 2u || idx < 0) return -1;
+    if (!s || (!s->session && !s->tiny) || !out_ms || ms_cap < 2u || idx < 0) return -1;
     const char *txt = NULL;
+#ifdef __APPLE__
+    if (s->tiny) {
+        size_t n = 0;
+        if (!hex_tiny_row(s->tiny, is_word != 0u, idx, &out_ms[0], &out_ms[1], &txt, &n)) return -1;
+        if (n > 0 && n <= out_cap && out) memcpy(out, txt, n);
+        return (int64_t)n;
+    }
+#endif
     if (is_word) {
         struct transcribe_word w;
         transcribe_word_init(&w);
@@ -582,7 +650,7 @@ int64_t hex_asr_shim_stream_begin(
     uint8_t *out_err, size_t err_cap
 ) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || !s->session) return -(int64_t)(fmt_err(out_err, err_cap, NULL, 0, "model not ready", false) + 1u);
+    if (!s || (!s->session && !s->tiny)) return -(int64_t)(fmt_err(out_err, err_cap, NULL, 0, "model not ready", false) + 1u);
     s->last_text = NULL;
     s->last_text_len = 0;
     struct transcribe_run_params rp;
@@ -590,6 +658,13 @@ int64_t hex_asr_shim_stream_begin(
     const char *terms[HEX_VOCAB_MAX_TERMS], *sl[HEX_VOCAB_MAX_SOUNDS_LIKE];
     char lbuf[16];
     init_run_params(lang, lang_len, lbuf, 0u, vocab_mode, vb, n_vb, to, n_to, so, n_so, st_idx, n_st, ctx, n_ctx, terms, sl, &rp, &pkvb);
+#ifdef __APPLE__
+    if (s->tiny) {
+        hex_tiny_set_terms(s->tiny, rp.vocabulary, (size_t)rp.n_vocabulary);
+        if (hex_tiny_stream_begin(s->tiny, rp.language) == 0) return 0;
+        return -(int64_t)(fmt_err(out_err, err_cap, NULL, 0, hex_tiny_error(s->tiny), false) + 1u);
+    }
+#endif
     struct transcribe_stream_params sp;
     struct transcribe_parakeet_buffered_stream_ext pkbs;
     struct transcribe_parakeet_stream_ext cache;
@@ -611,10 +686,20 @@ int64_t hex_asr_shim_stream_begin(
 int64_t hex_asr_shim_stream_feed(uint64_t handle, const float *pcm, size_t n_samples,
                                  uint64_t *out_meta, size_t meta_cap, uint8_t *out, size_t out_cap) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || !s->session || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
+    if (!s || (!s->session && !s->tiny) || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
         return fail_meta(out_meta, meta_cap, out, out_cap, 0, "invalid stream feed arguments");
     s->last_text = NULL;
     s->last_text_len = 0;
+#ifdef __APPLE__
+    if (s->tiny) {
+        bool changed = false;
+        if (hex_tiny_stream_feed(s->tiny, pcm, n_samples, &changed) != 0) return tiny_fail(s, out_meta, meta_cap, out, out_cap);
+        size_t len = 0;
+        const char *tt = hex_tiny_text(s->tiny, &len);
+        if (out_meta && meta_cap >= 2u) { out_meta[0] = changed ? 1u : 0u; out_meta[1] = 1u; }
+        return stash_text(s, tt, len, out, out_cap);
+    }
+#endif
     struct transcribe_stream_update upd;
     transcribe_stream_update_init(&upd);
     int st = transcribe_stream_feed(s->session, pcm, (int)n_samples, &upd);
@@ -629,9 +714,17 @@ int64_t hex_asr_shim_stream_feed(uint64_t handle, const float *pcm, size_t n_sam
 int64_t hex_asr_shim_stream_finish(uint64_t handle, uint64_t *out_meta, size_t meta_cap,
                                    uint8_t *out, size_t out_cap) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || !s->session) return fail_meta(out_meta, meta_cap, out, out_cap, 0, "model not ready");
+    if (!s || (!s->session && !s->tiny)) return fail_meta(out_meta, meta_cap, out, out_cap, 0, "model not ready");
     s->last_text = NULL;
     s->last_text_len = 0;
+#ifdef __APPLE__
+    if (s->tiny) {
+        if (hex_tiny_stream_finish(s->tiny) != 0) return tiny_fail(s, out_meta, meta_cap, out, out_cap);
+        size_t len = 0;
+        const char *tt = hex_tiny_text(s->tiny, &len);
+        return stash_text(s, tt, len, out, out_cap);
+    }
+#endif
     struct transcribe_stream_update upd;
     transcribe_stream_update_init(&upd);
     int st = transcribe_stream_finalize(s->session, &upd);
@@ -649,10 +742,16 @@ void hex_asr_shim_stream_reset(uint64_t handle) {
     if (!s) return;
     s->last_text = NULL;
     s->last_text_len = 0;
+#ifdef __APPLE__
+    if (s->tiny) hex_tiny_stream_reset(s->tiny);
+#endif
     if (s->session) transcribe_stream_reset(s->session);
 }
 
 uint64_t hex_asr_shim_stream_is_active(uint64_t handle) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
+#ifdef __APPLE__
+    if (s && s->tiny) return hex_tiny_stream_active(s->tiny) ? 1u : 0u;
+#endif
     return (s && s->session && transcribe_stream_get_state(s->session) == TRANSCRIBE_STREAM_ACTIVE) ? 1u : 0u;
 }

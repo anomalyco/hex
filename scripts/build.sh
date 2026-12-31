@@ -160,6 +160,10 @@ check_macos_transcribe_arch() {
     esac
   done
   check_transcribe_stamp "macos-$want"
+  if [ "$(lipo -archs "$ROOT/libs/hex/host/vendor/tinyasr/lib/libtinyasr.a" 2>/dev/null || true)" != "$want" ]; then
+    echo "build.sh: missing TinyASR library for macOS $want; run: ./scripts/build-tinyasr.sh --arch $want" >&2
+    exit 1
+  fi
 }
 
 check_linux_transcribe() {
