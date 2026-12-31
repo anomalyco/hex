@@ -343,7 +343,7 @@ priv fn cmd_headless_daemon(
                     CtlCommand.StateJson | CtlCommand.SettingsJson | CtlCommand.Permissions | CtlCommand.GetSetting | CtlCommand.SetSetting => "err headless mode\n"
                     CtlCommand.ShaderStatus => host_shader_status_line(sh)
                     CtlCommand.Take48k => "err take-48k requires live mode\n"
-                    CtlCommand.OpenMeetings | CtlCommand.MeetingStart | CtlCommand.MeetingStop | CtlCommand.MeetingCopyLast => "err live mode only\n"
+                    CtlCommand.OpenMeetings | CtlCommand.MeetingStart | CtlCommand.MeetingStop | CtlCommand.MeetingCopyLast | CtlCommand.MeetingSync => "err live mode only\n"
                     CtlCommand.MeetingStatus { json } => if json { "${format_meeting_status_json(.Idle, host_epoch_ms().to_u64())}\n" } else { "state=idle id=none enabled=false\n" }
                     CtlCommand.MeetingList { json } => {
                         let list = meeting_list_all(default_meetings_root_for_db(db_path), .None)

@@ -1,0 +1,513 @@
+/// One-way "Meetings from iPhone" watched sync folder (`meetings_sync_dir`),
+/// setting validation, and the Meetings settings "Transcripts & apps" card.
+/// Zero `hex_host` imports; operates purely over `std.sys.Fs`.
+namespace hex
+
+priv const MEETING_SYNC_INTERVAL_NS: u64 = 30_000_000_000
+priv const MEETING_SYNC_MARKER_FILE: str = ".sync_src"
+priv const MEETING_SYNC_AUDIO_FILE: str = "microphone.wav"
+priv const MEETING_SYNC_MAX_MANIFEST_BYTES: u64 = 16_777_216
+priv const MEETING_SYNC_MAX_TEXT_BYTES: u64 = 67_108_864
+
+@derive(Copy, Eq, Show)
+pub struct MeetingSyncReport {
+    priv imported: u64 = 0
+    priv updated: u64 = 0
+    priv skipped: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn MeetingSyncReport.changed(r: MeetingSyncReport) -> bool {
+    r.imported + r.updated > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn msync_has_control_byte(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+/// Validates `meetings_sync_dir`: empty/`none`/`off` disables syncing (`""`);
+/// otherwise requires an absolute, non-root path <= 4096 bytes with no NUL or
+/// ASCII control characters. Trailing directory separators are stripped.
+priv fn validate_meetings_sync_dir(raw: str) -> Result<str, str> {
+    let t = raw.trim()
+    let low = std.text.lower(t)
+    if t.len() == 0 || low == "none" || low == "off" { return .Ok("") }
+    if msync_has_control_byte(t) {
+        return .Err("expected empty or absolute folder path without control characters")
+    }
+    match capture_validate_folder(t) {
+        .Some(clean) => .Ok(clean)
+        .None => .Err("expected empty or absolute folder path")
+    }
+}
+
+/// Validates a user-picked sync folder and confirms it currently resolves to a directory.
+priv fn validate_existing_meetings_sync_dir(raw: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(clean) = validate_meetings_sync_dir(raw) else { return .None }
+    if clean.len() == 0 { return .None }
+    let is_dir: bool = try {
+        std.sys.Fs.stat(clean)?.kind is std.sys.FileKind.Dir
+    } catch { std.sys.IoError { .. } => false }
+    if is_dir { .Some(clean) } else { .None }
+}
+
+/// Accepts only safe single-segment meeting folder IDs: no hidden `.` prefix,
+/// no `..`, no separators, no control bytes, and no temp/iCloud placeholder suffixes.
+priv fn msync_is_valid_id(name: str) -> bool {
+    if !mcli_is_safe_dir_name(name) { return false }
+    if name.len() > 128 || msync_has_control_byte(name) { return false }
+    if name.contains("..") { return false }
+    if name.ends_with(".tmp") || name.ends_with(".partial") || name.ends_with(".icloud") {
+        return false
+    }
+    true
+}
+
+priv fn msync_regular_file_size(path: str) -> Option<u64> needs { std.sys.Fs } {
+    if mcli_is_symlink(path) { return .None }
+    try {
+        let st = std.sys.Fs.stat(path)?
+        if st.kind is .File { .Some(st.len) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn msync_read_regular_bytes(path: str, max_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(sz) = msync_regular_file_size(path) else { return .None }
+    if sz > max_bytes { return .None }
+    try {
+        .Some(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn msync_write_bytes_safe(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
+    if mcli_is_symlink(path) { return false }
+    try {
+        std.sys.Fs.write(path, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn msync_fingerprint(
+    manifest_bytes: [u8],
+    ndjson_bytes: [u8],
+    md_bytes: Option<Vec<u8>>,
+    audio_size: Option<u64>,
+) -> str {
+    let raw = std.bytes.Bytes.new()
+    raw.push_u64_le(manifest_bytes.len())
+    raw.push_bytes(manifest_bytes)
+    raw.push_u64_le(ndjson_bytes.len())
+    raw.push_bytes(ndjson_bytes)
+    match md_bytes {
+        .Some(md) => {
+            raw.push_byte(1u8)
+            raw.push_u64_le(md.len())
+            raw.push_bytes(md.view_of())
+        }
+        .None => raw.push_byte(0u8)
+    }
+    match audio_size {
+        .Some(sz) => {
+            raw.push_byte(1u8)
+            raw.push_u64_le(sz)
+        }
+        .None => raw.push_byte(0u8)
+    }
+    let digest: [u8; 32] = std.crypto.sha256(raw.view_of())
+    std.enc.hex_32(digest)
+}
+
+priv fn msync_speaker_is_user(sp: MeetingSpeakers, id: SpeakerId) -> bool {
+    for item in sp.items {
+        if item.id == id { return item.from is .User }
+    }
+    false
+}
+
+/// Preserves local `NameSource.User` speaker renames over remote non-`User` labels,
+/// and a local `TitleSource.User` title over a remote non-`User` title.
+priv fn msync_merge_local_edits(mut remote: MeetingManifest, local_dir: str) needs { std.sys.Fs } {
+    let .Ok(local) = read_meeting_manifest(local_dir) else { return }
+    for item in local.speakers.items {
+        if item.from is .User && !msync_speaker_is_user(remote.speakers, item.id) {
+            let _ = remote.speakers.rename(item.id, item.name, .User)
+        }
+    }
+    let local_user_title = (local.title_source ?? .Default) is .User
+    let remote_user_title = (remote.title_source ?? .Default) is .User
+    if local_user_title && !remote_user_title && local.title.trim().len() > 0 {
+        remote.title = local.title.clone()
+        remote.title_source = .Some(.User)
+    }
+}
+
+priv fn msync_copy_audio_atomic(src_audio: str, dst_dir: str, id: str) -> bool needs { std.sys.Fs } {
+    let dst_audio = "${dst_dir}/${MEETING_SYNC_AUDIO_FILE}"
+    if mcli_is_symlink(dst_audio) { return false }
+    let (pid, nonce) = std.sys.Fs.temp_seed(id)
+    let tmp_audio = "${dst_dir}/.${MEETING_SYNC_AUDIO_FILE}.sync-${pid}-${nonce}.tmp"
+    if !mcli_copy_file_stream(src_audio, tmp_audio) {
+        let _ = try {
+            std.sys.Fs.remove(tmp_audio)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return false
+    }
+    let renamed = try {
+        std.sys.Fs.rename(tmp_audio, dst_audio)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !renamed {
+        let _ = try {
+            std.sys.Fs.remove(tmp_audio)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    renamed
+}
+
+priv fn msync_import_new(
+    sdir: str,
+    local_root: str,
+    id: str,
+    manifest: MeetingManifest,
+    ndjson_bytes: Vec<u8>,
+    md_bytes: Option<Vec<u8>>,
+    has_audio: bool,
+    fp: str,
+) -> bool needs { std.sys.Fs } {
+    let ddir = "${local_root}/${id}"
+    let (pid, nonce) = std.sys.Fs.temp_seed(id)
+    let tdir = "${local_root}/.sync-${id}-${pid}-${nonce}.tmp"
+    let created = try {
+        std.sys.Fs.create_dir(tdir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !created { return false }
+
+    let ok = msync_write_bytes_safe("${tdir}/${MEETING_FINAL_NDJSON_FILE}", ndjson_bytes)
+    if ok && md_bytes is .Some(md) {
+        ok = msync_write_bytes_safe("${tdir}/${MEETING_FINAL_MD_FILE}", md)
+    }
+    if ok && has_audio {
+        ok = mcli_copy_file_stream("${sdir}/${MEETING_SYNC_AUDIO_FILE}", "${tdir}/${MEETING_SYNC_AUDIO_FILE}")
+    }
+    if ok {
+        ok = write_meeting_manifest(tdir, manifest) is .Ok
+    }
+    if ok {
+        ok = meeting_write_text_atomic("${tdir}/${MEETING_SYNC_MARKER_FILE}", "${fp}\n") is .Ok
+    }
+    if ok {
+        ok = try {
+            std.sys.Fs.rename(tdir, ddir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    if !ok {
+        let _ = try {
+            std.sys.Fs.remove_tree(tdir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    ok
+}
+
+priv fn msync_update_existing(
+    sdir: str,
+    ddir: str,
+    id: str,
+    mut manifest: MeetingManifest,
+    ndjson_bytes: Vec<u8>,
+    md_bytes: Option<Vec<u8>>,
+    audio_size: Option<u64>,
+    fp: str,
+) -> bool needs { std.sys.Fs } {
+    let manifest_dst = "${ddir}/${MEETING_MANIFEST_FILE}"
+    let marker_dst = "${ddir}/${MEETING_SYNC_MARKER_FILE}"
+    if mcli_is_symlink(manifest_dst) || mcli_is_symlink(marker_dst) { return false }
+    if meeting_writer_active(ddir) { return false }
+
+    msync_merge_local_edits(mut manifest, ddir)
+
+    if audio_size is .Some(remote_sz) {
+        let dst_audio = "${ddir}/${MEETING_SYNC_AUDIO_FILE}"
+        if mcli_is_symlink(dst_audio) { return false }
+        let same_size = match msync_regular_file_size(dst_audio) {
+            .Some(local_sz) => local_sz == remote_sz
+            .None => false
+        }
+        if !same_size && !msync_copy_audio_atomic("${sdir}/${MEETING_SYNC_AUDIO_FILE}", ddir, id) {
+            return false
+        }
+    }
+    if !msync_write_bytes_safe("${ddir}/${MEETING_FINAL_NDJSON_FILE}", ndjson_bytes) {
+        return false
+    }
+    if md_bytes is .Some(md) {
+        if !msync_write_bytes_safe("${ddir}/${MEETING_FINAL_MD_FILE}", md) {
+            return false
+        }
+    }
+    if !(write_meeting_manifest(ddir, manifest) is .Ok) {
+        return false
+    }
+    meeting_write_text_atomic(marker_dst, "${fp}\n") is .Ok
+}
+
+/// One-way imports/updates completed schema-v1 `<id>/` meeting bundles from `sync_dir`
+/// into `local_meetings_dir`. Never deletes local meetings and never overwrites a
+/// pre-existing local meeting that lacks `.sync_src`.
+priv fn sync_meetings_from_dir(sync_dir: str, local_meetings_dir: str) -> MeetingSyncReport needs { std.sys.Fs } {
+    let report = MeetingSyncReport {}
+    let src = sync_dir.trim()
+    let dst = local_meetings_dir.trim()
+    if src.len() == 0 || dst.len() == 0 { return report }
+    if path_eq(src, dst) { return report }
+
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(src)?
+    } catch {
+        std.sys.IoError { .. } => return report
+    }
+    let rsrc: str = try { std.sys.Fs.resolve(src)? } catch { std.sys.IoError { .. } => src.clone() }
+    let rdst: str = try { std.sys.Fs.resolve(dst)? } catch { std.sys.IoError { .. } => dst.clone() }
+    if path_eq(rsrc, rdst) { return report }
+
+    let dst_ready = false
+    for ent in entries {
+        if !msync_is_valid_id(ent.name) || !(ent.kind is .Dir) { continue }
+        let sdir = "${src}/${ent.name}"
+        if mcli_is_symlink(sdir) {
+            report.skipped += 1
+            continue
+        }
+        let .Some(manifest_bytes) = msync_read_regular_bytes("${sdir}/${MEETING_MANIFEST_FILE}", MEETING_SYNC_MAX_MANIFEST_BYTES) else {
+            report.skipped += 1
+            continue
+        }
+        let .Some(ndjson_bytes) = msync_read_regular_bytes("${sdir}/${MEETING_FINAL_NDJSON_FILE}", MEETING_SYNC_MAX_TEXT_BYTES) else {
+            report.skipped += 1
+            continue
+        }
+        let md_path = "${sdir}/${MEETING_FINAL_MD_FILE}"
+        if mcli_is_symlink(md_path) {
+            report.skipped += 1
+            continue
+        }
+        let md_bytes: Option<Vec<u8>> = if meeting_file_exists(md_path) {
+            let .Some(b) = msync_read_regular_bytes(md_path, MEETING_SYNC_MAX_TEXT_BYTES) else {
+                report.skipped += 1
+                continue
+            }
+            .Some(b)
+        } else {
+            .None
+        }
+        let audio_path = "${sdir}/${MEETING_SYNC_AUDIO_FILE}"
+        if mcli_is_symlink(audio_path) {
+            report.skipped += 1
+            continue
+        }
+        let audio_size = msync_regular_file_size(audio_path)
+
+        let manifest_text: str = try {
+            std.text.from_utf8_slice(manifest_bytes.view_of())?
+        } catch {
+            std.Malformed { .. } => {
+                report.skipped += 1
+                continue
+            }
+        }
+        let .Ok(manifest) = parse_meeting_manifest_json(manifest_text) else {
+            report.skipped += 1
+            continue
+        }
+        if manifest.schema_version != 1u8 || !(manifest.status is .Complete) || manifest.id != ent.name {
+            report.skipped += 1
+            continue
+        }
+        // Keep synced copies out of local auto-trash and never touch an external export path.
+        manifest.retention_applies = false
+        manifest.export_path = .None
+
+        let fp = msync_fingerprint(manifest_bytes.view_of(), ndjson_bytes.view_of(), md_bytes, audio_size)
+        let ddir = "${dst}/${ent.name}"
+        if mcli_is_symlink(ddir) {
+            report.skipped += 1
+            continue
+        }
+        if meeting_file_exists(ddir) {
+            let marker_path = "${ddir}/${MEETING_SYNC_MARKER_FILE}"
+            if mcli_is_symlink(marker_path) || !meeting_file_exists(marker_path) {
+                report.skipped += 1
+                continue
+            }
+            let prev_fp = meeting_read_text(marker_path).trim().clone()
+            if prev_fp == fp { continue }
+            if msync_update_existing(sdir, ddir, ent.name, mut manifest, ndjson_bytes, md_bytes, audio_size, fp) {
+                report.updated += 1
+            } else {
+                report.skipped += 1
+            }
+        } else {
+            if !dst_ready {
+                let made = try {
+                    std.sys.Fs.make_dir_all(dst)?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                if !made { return report }
+                dst_ready = true
+            }
+            if msync_import_new(sdir, dst, ent.name, manifest, ndjson_bytes, md_bytes, audio_size is .Some, fp) {
+                report.imported += 1
+            } else {
+                report.skipped += 1
+            }
+        }
+    }
+    report
+}
+
+/// Runs one immediate sync pass if configured and no meeting is currently active.
+priv fn run_meeting_sync_now(mut app: LiveRuntime, now_ns: u64) -> MeetingSyncReport needs { std.sys.Fs } {
+    if app.meetings.settings.sync_dir.len() == 0 { return MeetingSyncReport {} }
+    if !(app.meetings.menu_state is .Idle) { return MeetingSyncReport {} }
+    app.meetings.next_sync_poll_ns = meeting_sat_add_u64(now_ns, MEETING_SYNC_INTERVAL_NS)
+    let rep = sync_meetings_from_dir(app.meetings.settings.sync_dir, app.meetings.meetings_root)
+    if rep.changed() {
+        app.history.meetings.needs_refresh = true
+    }
+    rep
+}
+
+/// Slow-cadence (30 s) poll for `meetings_sync_dir`; no-ops when unset or while a meeting is active.
+priv fn step_meeting_sync_folder(mut app: LiveRuntime, now_ns: u64) needs { std.sys.Fs } {
+    if app.meetings.settings.sync_dir.len() == 0 { return }
+    if !(app.meetings.menu_state is .Idle) { return }
+    if now_ns < app.meetings.next_sync_poll_ns { return }
+    let _ = run_meeting_sync_now(mut app, now_ns)
+}
+
+// --- Meetings Settings "Transcripts & apps" Card (includes "Meetings from iPhone") -----------
+
+@derive(Copy)
+priv struct MeetingSyncRowButtons {
+    choose: Option<ui.Rect>
+    clear: Option<ui.Rect>
+    left_x: f32
+}
+
+priv fn meeting_sync_row_buttons(row: ui.Rect, has_dir: bool) -> MeetingSyncRowButtons {
+    let by = row.y + (row.h - DS_SEG_COMPACT_H) * 0.5
+    let right = row.x + row.w - DS_ROW_PX
+    let choose: Option<ui.Rect> = if host_folder_picker_supported() {
+        let cw = push_button_w("", "Choose…")
+        let cr = ui.Rect.new(right - cw, by, cw, DS_SEG_COMPACT_H)
+        right = cr.x - DS_SPACE_1
+        .Some(cr)
+    } else {
+        .None
+    }
+    let clear: Option<ui.Rect> = if has_dir {
+        let rw = push_button_w("", "Clear")
+        let rr = ui.Rect.new(right - rw, by, rw, DS_SEG_COMPACT_H)
+        right = rr.x - DS_SPACE_1
+        .Some(rr)
+    } else {
+        .None
+    }
+    let left_x = match clear {
+        .Some(r) => r.x
+        .None => match choose {
+            .Some(r) => r.x
+            .None => row.x + row.w - DS_ROW_PX
+        }
+    }
+    MeetingSyncRowButtons { choose, clear, left_x }
+}
+
+priv fn draw_meetings_settings_card2(
+    mut fb: ui.engine.FrameBuffers,
+    mut tb: Vec<u8>,
+    st: HistoryUiState,
+    clip: ui.Rect,
+    pal: Palette,
+) {
+    let c2 = meeting_settings_card2_rect(st)
+    draw_section_label(mut fb, mut tb, c2, clip, "Transcripts & apps", pal)
+    draw_group(mut fb, c2, clip, pal)
+    for i in 1..6u64 {
+        let sep = meeting_settings_card2_row_rect(c2, i)
+        draw_hairline(mut fb, c2.x + 1.0, sep.y, c2.w - 2.0, clip, pal.row_sep)
+    }
+
+    let t0 = meeting_settings_card2_row_rect(c2, 0)
+    draw_row_text(mut fb, mut tb, t0, t0.w - 90.0, clip, "Descriptive meeting file names", "Rename exported Markdown to the meeting’s title", pal)
+    let tsw0 = row_switch_rect(t0)
+    draw_switch(mut fb, tsw0, clip, if st.meetings.settings.descriptive_filenames { 1.0 } else { 0.0 }, 0.0, st.pointer.on(tsw0), pal)
+
+    let t1 = meeting_settings_card2_row_rect(c2, 1)
+    draw_row_text(mut fb, mut tb, t1, t1.w - 90.0, clip, "Speaker names", "Read who is speaking from Slack huddles to name remote speakers", pal)
+    let tsw1 = row_switch_rect(t1)
+    draw_switch(mut fb, tsw1, clip, if st.meetings.settings.speaker_names { 1.0 } else { 0.0 }, 0.0, st.pointer.on(tsw1), pal)
+
+    let t2 = meeting_settings_card2_row_rect(c2, 2)
+    let has_sync = st.meetings.settings.sync_dir.len() > 0
+    let btns = meeting_sync_row_buttons(t2, has_sync)
+    let sub = if has_sync { path_basename(st.meetings.settings.sync_dir) } else { "Import finished meetings from a shared folder" }
+    let tw = hex_dsp.f32_max(btns.left_x - t2.x - DS_ROW_PX * 2.0, 40.0)
+    draw_row_text(mut fb, mut tb, t2, tw, clip, "Meetings from iPhone", sub, pal)
+    if btns.clear is .Some(cr) {
+        draw_push_button(mut fb, mut tb, cr, clip, "", "Clear", ButtonTone.OnCard, st.pointer.on(cr), pal)
+    }
+    if btns.choose is .Some(br) {
+        draw_push_button(mut fb, mut tb, br, clip, "", "Choose…", ButtonTone.OnCard, st.pointer.on(br), pal)
+    }
+
+    for pi in 0..3u64 {
+        let (pkey, plbl) = settings_provider_entry(pi)
+        let prow = meeting_settings_card2_row_rect(c2, 3 + pi)
+        draw_row_text(mut fb, mut tb, prow, prow.w - 130.0, clip, plbl, "", pal)
+        let pol = st.meetings.settings.policy_for(pkey)
+        let bw = push_button_w("", pol.label())
+        let br = ui.Rect.new(prow.x + prow.w - DS_ROW_PX - bw, prow.y + (prow.h - DS_SEG_COMPACT_H) * 0.5, bw, DS_SEG_COMPACT_H)
+        draw_push_button(mut fb, mut tb, br, clip, "", pol.label(), ButtonTone.OnCard, st.pointer.on(br), pal)
+    }
+}
+
+priv fn meeting_settings_card2_click(st: HistoryUiState, x: f32, y: f32) -> Option<HistoryUiAction> {
+    let c2 = meeting_settings_card2_rect(st)
+    if rect_contains(slop(row_switch_rect(meeting_settings_card2_row_rect(c2, 0)), 4.0), x, y) {
+        return .Some(wrap_m_act(.ToggleDescriptiveFilenames))
+    }
+    if rect_contains(slop(row_switch_rect(meeting_settings_card2_row_rect(c2, 1)), 4.0), x, y) {
+        return .Some(wrap_m_act(.ToggleSpeakerNames))
+    }
+    let btns = meeting_sync_row_buttons(meeting_settings_card2_row_rect(c2, 2), st.meetings.settings.sync_dir.len() > 0)
+    if btns.choose is .Some(br) && rect_contains(br, x, y) {
+        return .Some(wrap_m_act(.ChooseSyncFolder))
+    }
+    if btns.clear is .Some(cr) && rect_contains(cr, x, y) {
+        return .Some(wrap_m_act(.ClearSyncFolder))
+    }
+    for pi in 0..3u64 {
+        let (pkey, plbl) = settings_provider_entry(pi)
+        let prow = meeting_settings_card2_row_rect(c2, 3 + pi)
+        if rect_contains(prow, x, y) && x >= prow.x + prow.w - 130.0 {
+            return .Some(wrap_m_act(.CycleProviderPolicy { key: pkey, label: plbl }))
+        }
+    }
+    .None
+}

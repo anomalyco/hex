@@ -200,6 +200,7 @@ pub struct MeetingSettings {
     priv speaker_names: bool = true
     priv descriptive_filenames: bool = true
     priv output_folder: str = ""
+    priv sync_dir: str = ""
 }
 
 pub fn MeetingSettings.effective_retention(s: MeetingSettings) -> MeetingRetention {

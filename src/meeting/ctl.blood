@@ -9,6 +9,10 @@ priv fn sync_meeting_setting_from_ctl(mut app: LiveRuntime, key: str, mut db: bs
     if key.starts_with("meetings_") {
         app.meetings.settings = load_meeting_settings(mut db, db_path)
         app.history.meetings.settings = app.meetings.settings.clone()
+        if key == "meetings_sync_dir" {
+            app.meetings.next_sync_poll_ns = 0
+            let _ = run_meeting_sync_now(mut app, 0)
+        }
         app.history.meetings.needs_refresh = true
         app.history.dirty = true
     }
@@ -120,6 +124,19 @@ priv fn handle_live_meeting_ctl(
                     }
                 }
                 .None => .Some("err no meeting transcript is available\n")
+            }
+        }
+        CtlCommand.MeetingSync => {
+            if app.meetings.settings.sync_dir.len() == 0 {
+                .Some("ok imported=0 updated=0 skipped=0\n")
+            } else if !(app.meetings.menu_state is .Idle) {
+                .Some("err busy: meeting is active\n")
+            } else {
+                let rep = run_meeting_sync_now(mut app, now_ns)
+                if rep.changed() {
+                    refresh_meetings_ui_with_tz(mut app, now_ms)
+                }
+                .Some("ok imported=${rep.imported} updated=${rep.updated} skipped=${rep.skipped}\n")
             }
         }
         CtlCommand.MeetingList { json } => {

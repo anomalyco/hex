@@ -41,6 +41,8 @@ priv enum MeetingUiAction {
     ToggleStopOnEnd
     ToggleDescriptiveFilenames
     ToggleSpeakerNames
+    ChooseSyncFolder
+    ClearSyncFolder
     CycleProviderPolicy { key: str, label: str }
     SearchChanged
     SelectMeeting { index: u64, open_detail: bool }
@@ -468,20 +470,7 @@ priv fn meetings_click(mut st: HistoryUiState, snap: SettingsSnap, x: f32, y: f3
                 return wrap_m_act(.RequestCalendarPermission)
             }
         }
-        let c2 = meeting_settings_card2_rect(st)
-        if rect_contains(slop(row_switch_rect(meeting_settings_card2_row_rect(c2, 0)), 4.0), x, y) {
-            return wrap_m_act(.ToggleDescriptiveFilenames)
-        }
-        if rect_contains(slop(row_switch_rect(meeting_settings_card2_row_rect(c2, 1)), 4.0), x, y) {
-            return wrap_m_act(.ToggleSpeakerNames)
-        }
-        for pi in 0..3u64 {
-            let (pkey, plbl) = settings_provider_entry(pi)
-            let prow = meeting_settings_card2_row_rect(c2, 2 + pi)
-            if rect_contains(prow, x, y) && x >= prow.x + prow.w - 130.0 {
-                return wrap_m_act(.CycleProviderPolicy { key: pkey, label: plbl })
-            }
-        }
+        if meeting_settings_card2_click(st, x, y) is .Some(cact) { return cact }
         return .None
     }
 
