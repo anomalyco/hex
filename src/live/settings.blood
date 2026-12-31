@@ -73,7 +73,7 @@ priv struct LiveSettings {
     sfx: SfxSet = SfxSet { preset: SfxPreset.Off }
     sfx_volume: f32 = 0.65f32
     sounds_dir: str = ""
-    media_policy: MediaPolicy = MediaPolicy.DoNothing
+    media_policy: MediaPolicy = MediaPolicy.DuckOutput
     silent_gate: bool = false
     secure_input_active: bool = false
     model_lang: str = "auto"
@@ -344,8 +344,8 @@ priv fn load_live_startup_settings(
         sfx_volume: 0.65f32,
         sounds_dir: sfx_resolve_sounds_dir(resources),
         media_policy: match load_text_setting(mut db, "while_dictating_media") {
-            .Some(v) => MediaPolicy.from_slug(v) ?? MediaPolicy.DoNothing
-            .None => MediaPolicy.DoNothing
+            .Some(v) => MediaPolicy.from_slug(v) ?? MediaPolicy.DuckOutput
+            .None => MediaPolicy.DuckOutput
         },
         silent_gate: env_or("BLOOD_HEX_SILENT", "") == "1",
         model_lang: load_text_setting(mut db, "model_lang") ?? "auto",

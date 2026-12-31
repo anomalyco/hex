@@ -140,7 +140,7 @@ priv struct SettingsSnap {
     live_words_max_width: u32 = LIVE_WORDS_DEFAULT_WIDTH
     live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     sfx_preset: SfxPreset = SfxPreset.Off
-    media_policy: MediaPolicy = MediaPolicy.DoNothing
+    media_policy: MediaPolicy = MediaPolicy.DuckOutput
     compute_device: ComputeDevice = ComputeDevice.Auto
     avoid_bt_hfp: bool = true
     keep_mic_open: bool = true
