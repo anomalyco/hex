@@ -104,6 +104,7 @@ pub extern service HotkeyHost {
     fn trusted() -> u64 = "hex_mac_hotkey_trusted"
     fn listen_access() -> u64 = "hex_mac_hotkey_listen_access"
     fn is_active(handle: u64) -> u64 = "hex_mac_hotkey_is_active"
+    fn has_key_events(handle: u64) -> u64 = "hex_mac_hotkey_has_key_events"
     fn start() -> u64 = "hex_mac_hotkey_start"
     fn stop(handle: u64) -> u64 = "hex_mac_hotkey_stop"
     fn set_active(handle: u64, active: u64) -> u64 = "hex_mac_hotkey_set_active"

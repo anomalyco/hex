@@ -331,6 +331,10 @@ priv fn host_hotkey_is_active(h: u64) -> bool needs { hex_host.HotkeyHost } {
     h != 0 && hex_host.HotkeyHost.is_active(h) == 1
 }
 
+priv fn host_hotkey_has_key_events(h: u64) -> bool needs { hex_host.HotkeyHost } {
+    h != 0 && hex_host.HotkeyHost.has_key_events(h) == 1
+}
+
 priv fn host_audio_close(h: u64) needs { hex_host.AudioHost } {
     if h != 0 { let _ = hex_host.AudioHost.close(h) }
 }

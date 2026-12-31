@@ -174,7 +174,7 @@ priv fn refresh_perms(mut ls: LiveSettings, now_ns: u64) -> bool needs { hex_hos
     let gap: u64 = if ls.perms.mic_ok && ls.perms.ax_ok && ls.perms.input_ok { 15_000_000_000 } else { 1_500_000_000 }
     if ls.perms_checked_ns != 0 && now_ns < ls.perms_checked_ns + gap { return false }
     ls.perms_checked_ns = now_ns
-    let next = PermissionsSnap { mic_ok: host_mic_auth() is .Authorized, ax_ok: host_paste_ax_trusted(), input_ok: host_hotkey_trusted() }
+    let next = PermissionsSnap { mic_ok: host_mic_auth() is .Authorized, ax_ok: host_paste_ax_trusted(), input_ok: host_hotkey_trusted() && !ls.hk_missing_keys }
     let changed = next != ls.perms
     ls.perms = next
     changed

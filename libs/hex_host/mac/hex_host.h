@@ -104,6 +104,7 @@ uint64_t hex_mac_media_resume(void);
 uint64_t hex_mac_hotkey_trusted(void);
 uint64_t hex_mac_hotkey_listen_access(void);
 uint64_t hex_mac_hotkey_is_active(uint64_t handle);
+uint64_t hex_mac_hotkey_has_key_events(uint64_t handle);
 uint64_t hex_mac_hotkey_start(void);
 uint64_t hex_mac_hotkey_stop(uint64_t handle);
 uint64_t hex_mac_hotkey_set_active(uint64_t handle, uint64_t active);

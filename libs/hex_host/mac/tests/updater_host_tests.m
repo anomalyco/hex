@@ -1,4 +1,5 @@
 #import "hex_host.h"
+#import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <assert.h>
 #include <fcntl.h>
@@ -7,6 +8,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+uint64_t hx_tap_list_has_key_events(const CGEventTapInformation *taps, uint32_t count, pid_t self_pid);
 
 static uint64_t is_rep(const char *s) {
     return hex_mac_bundle_replaceable((const uint8_t *)s, strlen(s));
@@ -96,6 +99,58 @@ int main(void) {
         // Raw listen-access preflight is non-prompting and returns 0 or 1.
         uint64_t la = hex_mac_hotkey_listen_access();
         assert(la == 0u || la == 1u);
+
+        // Effective hotkey event-mask probe (pure filter + zero-handle guard).
+        assert(hex_mac_hotkey_has_key_events(0u) == 0u);
+        const pid_t self_pid = 4242;
+        assert(hx_tap_list_has_key_events(NULL, 0u, self_pid) == 1u);
+        CGEventTapInformation t;
+        memset(&t, 0, sizeof(t));
+        assert(hx_tap_list_has_key_events(&t, 0u, self_pid) == 1u);
+
+        // (a) Exact stripped mask from #4985 (flagsChanged + mouse, no keyDown/keyUp).
+        t.tappingProcess = self_pid;
+        t.tapPoint = kCGSessionEventTap;
+        t.enabled = true;
+        t.eventsOfInterest = (CGEventMask)0xe0010deuLL;
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 0u);
+
+        // (b) keyDown only (missing keyUp) is still flagged as stripped.
+        t.eventsOfInterest = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown);
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 0u);
+
+        // (c) Healthy tap with keyDown | keyUp | flagsChanged.
+        t.eventsOfInterest = CGEventMaskBit(kCGEventFlagsChanged)
+                           | CGEventMaskBit(kCGEventKeyDown)
+                           | CGEventMaskBit(kCGEventKeyUp);
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 1u);
+
+        // (d) Another PID's stripped tap is ignored.
+        t.tappingProcess = self_pid + 1;
+        t.eventsOfInterest = (CGEventMask)0xe0010deuLL;
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 1u);
+
+        // (e) Disabled tap, non-session tap, and unrelated mask are ignored.
+        t.tappingProcess = self_pid;
+        t.enabled = false;
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 1u);
+        t.enabled = true;
+        t.tapPoint = kCGHIDEventTap;
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 1u);
+        t.tapPoint = kCGSessionEventTap;
+        t.eventsOfInterest = CGEventMaskBit(kCGEventScrollWheel);
+        assert(hx_tap_list_has_key_events(&t, 1u, self_pid) == 1u);
+
+        // (f) One healthy matching tap alongside a stripped one counts as healthy.
+        CGEventTapInformation pair[2];
+        memset(pair, 0, sizeof(pair));
+        pair[0] = t;
+        pair[0].eventsOfInterest = (CGEventMask)0xe0010deuLL;
+        pair[1] = t;
+        pair[1].eventsOfInterest = (CGEventMask)0xe0010deuLL
+                                 | CGEventMaskBit(kCGEventKeyDown)
+                                 | CGEventMaskBit(kCGEventKeyUp);
+        assert(hx_tap_list_has_key_events(pair, 2u, self_pid) == 1u);
 
         [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:tmpl] error:nil];
         printf("ok: updater bundle host checks (ASan + UBSan)\n");

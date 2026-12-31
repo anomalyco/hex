@@ -1,0 +1,62 @@
+/// Unit tests for macOS hotkey tap missing-key-events detection, reopen policy, and warning latch.
+namespace hex
+
+test "should_reopen_hotkey_for_keys reopens once on listen false -> true transition" {
+    // Healthy tap never reopens regardless of listen state.
+    assert !should_reopen_hotkey_for_keys(false, false, false)
+    assert !should_reopen_hotkey_for_keys(false, true, false)
+    assert !should_reopen_hotkey_for_keys(false, true, true)
+    // Missing keys while listen remains false keeps the existing tap for modifier-only shortcuts.
+    assert !should_reopen_hotkey_for_keys(true, false, false)
+    assert !should_reopen_hotkey_for_keys(true, false, true)
+    // Missing keys when listen flips false -> true triggers one reopen.
+    assert should_reopen_hotkey_for_keys(true, true, false)
+    // Missing keys after already opening with listen == true must not spin-recreate.
+    assert !should_reopen_hotkey_for_keys(true, true, true)
+}
+
+test "step_hotkey_missing_keys_warn fires once, respects suppression, and resets on recovery" {
+    // No tap or healthy tap never warns and clears any prior latch.
+    assert step_hotkey_missing_keys_warn(0, true, false, false) == (false, false)
+    assert step_hotkey_missing_keys_warn(0, true, true, false) == (false, false)
+    assert step_hotkey_missing_keys_warn(1, false, false, false) == (false, false)
+    assert step_hotkey_missing_keys_warn(1, false, true, false) == (false, false)
+
+    // Suppressed during onboarding / active annotation without consuming the latch.
+    assert step_hotkey_missing_keys_warn(1, true, false, true) == (false, false)
+
+    // First unsuppressed observation fires once and latches; subsequent ticks stay quiet.
+    let (show1, w1) = step_hotkey_missing_keys_warn(1, true, false, false)
+    assert show1 && w1
+    let (show2, w2) = step_hotkey_missing_keys_warn(1, true, w1, false)
+    assert !show2 && w2
+    let (show3, w3) = step_hotkey_missing_keys_warn(1, true, w2, true)
+    assert !show3 && w3
+
+    // Recovery clears the latch so a later revocation warns once again.
+    let (show4, w4) = step_hotkey_missing_keys_warn(1, false, w3, false)
+    assert !show4 && !w4
+    let (show5, w5) = step_hotkey_missing_keys_warn(1, true, w4, false)
+    assert show5 && w5
+}
+
+test "hk_reset_after_open invalidates wake and swallow caches and records listen state" {
+    let ls = LiveSettings {
+        binding: HotkeyBinding.default(),
+        matcher: HotkeyMatcher.new(HotkeyBinding.default()),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    ls.hk_wake.valid = true
+    ls.hk_swallow.valid = true
+    ls.perms_checked_ns = 99
+    ls.aux.synced_mask = 0u8
+    hk_reset_after_open(mut ls, true)
+    assert !ls.hk_wake.valid && !ls.hk_swallow.valid
+    assert ls.perms_checked_ns == 0
+    assert ls.aux.synced_mask == 0xFFu8
+    assert ls.hk_open_listen
+}
