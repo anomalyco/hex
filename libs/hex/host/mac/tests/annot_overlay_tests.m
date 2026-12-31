@@ -12,6 +12,7 @@ void hex_mac_wake_ui(void) {}
 #import "annot_capsule_tests.h"
 #import "annot_motion_tests.h"
 #import "annot_rim_tests.h"
+#import "annot_cursor_tests.h"
 
 static void test_constants_match_rust_hex(void) {
     assert(AC_INK == 0xFF3B30);
@@ -604,6 +605,9 @@ static void test_panel_levels_stay_above_popups_and_ordered(void) {
 int main(void) {
     @autoreleasepool {
         test_panel_levels_stay_above_popups_and_ordered();
+        test_pen_cursor_tracks_mode_and_hover();
+        test_pen_cursor_yields_to_covering_hud();
+        test_pen_cursor_reconciles_on_mouse_up_after_drag_out();
         test_constants_match_rust_hex();
         test_smooth_ink_and_laser();
         test_laser_is_whole_and_nests();
@@ -649,7 +653,7 @@ int main(void) {
         test_it_leaves_as_a_pill_first();
         test_the_light_says_what_it_is_doing(); // from here on islands have a light
         test_the_light_fits_any_glass_and_is_drawn_once();
-        printf("ok: annot_overlay_tests (46 suites)\n");
+        printf("ok: annot_overlay_tests (49 suites)\n");
     }
     return 0;
 }

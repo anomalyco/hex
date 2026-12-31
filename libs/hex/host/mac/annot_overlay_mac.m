@@ -215,6 +215,7 @@ static void annot_push_result_action(uint64_t a) {
     [cp orderFrontRegardless];
     if (canvasOnly || penToggle) [cp makeKeyWindow];
     if (capsulePanel) [capsulePanel orderFrontRegardless];
+    [self syncCursor:YES];
     [self installRecordingMonitors];
     canvas.needsDisplay = YES;
     [self runFrames];
@@ -344,13 +345,38 @@ static void annot_push_result_action(uint64_t a) {
 
 // ---- Drawing modes ----
 - (BOOL)mouseDrawing { return recActive && (canvasOnly ? !passthrough : penToggle); }
+// Non-activating panels do not get AppKit cursor rects while Hex is inactive, so drive NSCursor directly.
+- (void)setPenCursor:(BOOL)on force:(BOOL)force {
+    if (on) {
+        NSCursor *pen = annot_pen_cursor();
+        if (force || !penCursorSet || NSCursor.currentCursor != pen) [pen set];
+        penCursorSet = YES;
+    } else if (penCursorSet) {
+        penCursorSet = NO;
+        if (NSCursor.currentCursor == annot_pen_cursor()) [[NSCursor arrowCursor] set];
+    }
+}
+- (void)syncCursorAt:(NSPoint)p covered:(BOOL)covered force:(BOOL)force {
+    [self setPenCursor:annot_wants_pen_cursor([self mouseDrawing], NSPointInRect(p, targetRect), covered) force:force];
+}
+- (NSPoint)pointerLocation { return [NSEvent mouseLocation]; }
+- (void)syncCursor:(BOOL)force {
+    if (!canvasPanel || !canvasPanel.isVisible || ![self mouseDrawing]) { [self setPenCursor:NO force:NO]; return; }
+    NSPoint loc = [self pointerLocation];
+    BOOL covered = !(active && !activeFromPtr) && ([self overCapsule] || annot_canvas_covered_at(canvasPanel, loc));
+    [self syncCursorAt:[self canvasPoint:loc] covered:covered force:force];
+}
 - (void)applyMouseMode {
     BOOL md = [self mouseDrawing];
     canvasPanel.ignoresMouseEvents = !md;
     canvasPanel.allowKey = md;
     if (md && canvasPanel.isVisible) [canvasPanel makeKeyWindow];
     else annot_drop_key(canvasPanel, capsulePanel);
-    if (canvas) [canvasPanel invalidateCursorRectsForView:canvas];
+    if (canvas) {
+        [canvas updateTrackingAreas];
+        [canvasPanel invalidateCursorRectsForView:canvas];
+    }
+    [self syncCursor:YES];
 }
 - (void)setPen:(BOOL)on notify:(BOOL)notify {
     if (canvasOnly || !recActive || penToggle == on) return;
@@ -532,19 +558,21 @@ static void annot_push_result_action(uint64_t a) {
 }
 - (void)canvasDown:(NSPoint)p laser:(BOOL)laser {
     if (![self mouseDrawing] || !NSPointInRect(p, targetRect)) return;
-    [annot_pen_cursor() set];
+    [self setPenCursor:YES force:YES];
     if (active) [self endStroke];
     [self beginStrokeAt:p fromPointer:NO laser:laser];
 }
 - (void)canvasDrag:(NSPoint)p {
     if (!active || activeFromPtr) return;
-    if (!NSPointInRect(p, targetRect)) { [self endStroke]; return; }
+    if (!NSPointInRect(p, targetRect)) { [self endStroke]; [self setPenCursor:NO force:NO]; return; }
     [self addPoint:p];
 }
 - (void)canvasUp:(NSPoint)p {
-    if (!active || activeFromPtr) return;
-    if (NSPointInRect(p, targetRect)) [self addPoint:p];
-    [self endStroke];
+    if (active && !activeFromPtr) {
+        if (NSPointInRect(p, targetRect)) [self addPoint:p];
+        [self endStroke];
+    }
+    [self syncCursor:YES];
 }
 - (CGFloat)alphaFor:(HexAnnotStroke *)s now:(uint64_t)now {
     if (s->liftAt == 0) return 1.0;
@@ -590,6 +618,7 @@ static BOOL annot_open_main(uint64_t seq, double x, double y, double w, double h
     pthread_mutex_unlock(&g_annot_mu);
     if (!openOk || !stillCurrent) { [c teardown]; return NO; }
     g_annot_ctrl = c;
+    [c syncCursor:YES];
     return YES;
 }
 static void annot_apply_update(uint64_t open_seq, uint64_t seq, uint64_t elapsed_ms, float mic_level) {
