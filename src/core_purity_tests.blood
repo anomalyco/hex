@@ -1,4 +1,4 @@
-/// Architecture boundary & purity-scanner tests enforcing strict `hex_host` isolation,
+/// Architecture boundary & purity-scanner tests enforcing strict `hex.host` isolation,
 /// `WindowHost` migration, zero sparkle icons in `src/`, and zero semicolon-packed lines.
 namespace hex
 
@@ -46,7 +46,7 @@ priv fn core_check_cap_only_path(txt: str, start: u64, needle: str, cap_depth: u
 
 /// Scans non-comment Blood code (including `${...}` string interpolations) and returns a reason if
 /// it contains any `extern` declaration, direct `std.sys.command`/`std.sys.spawn_io` call, or any
-/// `hex_host.`, `hex_net.`, `std.sys.Process`, `std.os.Libc`, or `release.Darwin` reference outside
+/// `hex.host.`, `hex.net.`, `std.sys.Process`, `std.os.Libc`, or `release.Darwin` reference outside
 /// `needs`/`provide` clauses (or called directly via `.` / `(`).
 priv fn core_has_forbidden_host_or_extern(txt: str) -> str {
     let n = txt.len()
@@ -106,22 +106,22 @@ priv fn core_has_forbidden_host_or_extern(txt: str) -> str {
             let j = i
             while j < n && core_is_ident_byte(txt.byte(j)) { j += 1 }
             let wlen = j - i
-            let is_host = wlen == 8 && std.text.matches_at(txt, i, "hex_host")
-            let is_net = wlen == 7 && std.text.matches_at(txt, i, "hex_net")
-            if (is_host || is_net) && j < n && txt.byte(j) == '.' {
-                let k = j + 1
+            let is_host = wlen == 3 && std.text.matches_at(txt, i, "hex.host.")
+            let is_net = wlen == 3 && std.text.matches_at(txt, i, "hex.net.")
+            if is_host || is_net {
+                let k = i + (if is_host { "hex.host.".len() } else { "hex.net.".len() })
                 if k >= n || txt.byte(k) < 'A' || txt.byte(k) > 'Z' {
-                    return if is_host { "forbidden hex_host member" } else { "forbidden hex_net member" }
+                    return if is_host { "forbidden hex.host member" } else { "forbidden hex.net member" }
                 }
                 let m = k
                 while m < n && core_is_ident_byte(txt.byte(m)) { m += 1 }
                 let p = m
                 while p < n && (txt.byte(p) == ' ' || txt.byte(p) == '\t') { p += 1 }
                 if p < n && (txt.byte(p) == '.' || txt.byte(p) == '(') {
-                    return if is_host { "direct hex_host call" } else { "direct hex_net call" }
+                    return if is_host { "direct hex.host call" } else { "direct hex.net call" }
                 }
                 if cap_depth == 0 {
-                    return if is_host { "hex_host outside needs/provide" } else { "hex_net outside needs/provide" }
+                    return if is_host { "hex.host outside needs/provide" } else { "hex.net outside needs/provide" }
                 }
             }
             if wlen == 3 && std.text.matches_at(txt, i, "std") && (i == 0 || txt.byte(i - 1) != '.') {
@@ -178,15 +178,15 @@ priv fn core_has_forbidden_host_or_extern(txt: str) -> str {
     ""
 }
 
-test "architecture boundary: strict hex_host isolation, WindowHost migration & zero sparkles" {
-    assert core_has_forbidden_host_or_extern("fn f() needs { hex_host.CleanupHost } {}") == ""
-    assert core_has_forbidden_host_or_extern("fn f() needs { hex_net.Ctl, hex_net.LocalApi } {}") == ""
-    assert core_has_forbidden_host_or_extern("fn f() { hex_net.Ctl.open(\"x\") }") != ""
-    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_net.ctl_poll }") != ""
-    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_net.Ctl }") != ""
-    assert core_has_forbidden_host_or_extern("fn f() { hex_host.CleanupHost.run_v3() }") != ""
-    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_host.AsrHost }") != ""
-    assert core_has_forbidden_host_or_extern("fn f() { let x = hex_host.asr_open }") != ""
+test "architecture boundary: strict hex.host isolation, WindowHost migration & zero sparkles" {
+    assert core_has_forbidden_host_or_extern("fn f() needs { hex.host.CleanupHost } {}") == ""
+    assert core_has_forbidden_host_or_extern("fn f() needs { hex.net.Ctl, hex.net.LocalApi } {}") == ""
+    assert core_has_forbidden_host_or_extern("fn f() { hex.net.Ctl.open(\"x\") }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex.net.ctl_poll }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex.net.Ctl }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { hex.host.CleanupHost.run_v3() }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex.host.AsrHost }") != ""
+    assert core_has_forbidden_host_or_extern("fn f() { let x = hex.host.asr_open }") != ""
     assert core_has_forbidden_host_or_extern("fn f() needs { std.sys.Process, std.os.Libc, release.Darwin } {}") == ""
     assert core_has_forbidden_host_or_extern("fn f() { std.sys.Process.run(cmd) }") != ""
     assert core_has_forbidden_host_or_extern("fn f() { let x = std.sys.Process }") != ""
@@ -198,7 +198,7 @@ test "architecture boundary: strict hex_host isolation, WindowHost migration & z
     assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${std.sys.Process.pid()}" }"#) != ""
     assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "std.sys.Process.run std.os.Libc" }"#) == ""
     assert core_has_forbidden_host_or_extern("extern service Foo {}") != ""
-    assert core_has_forbidden_host_or_extern("// hex_host.CleanupHost.x std.sys.Process.run std.os.Libc extern service") == ""
+    assert core_has_forbidden_host_or_extern("// hex.host.CleanupHost.x std.sys.Process.run std.os.Libc extern service") == ""
     provide { std.sys.Host } {
         let stack: Vec<str> = ["src"]
         let scanned: u64 = 0
@@ -233,19 +233,19 @@ test "architecture boundary: strict hex_host isolation, WindowHost migration & z
 }
 
 test "core purity scanner checks inside string interpolations and ignores plain literals" {
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${hex_host.StatusHost.system_is_dark()}" }"#) != ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${if true { hex_host.StatusHost.system_is_dark().to_str() } else { "ok" }}" }"#) != ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${"a"} ${hex_host.StatusHost.system_is_dark()}" }"#) != ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "prefix ${if true { "hex_host.StatusHost.system_is_dark()" } else { "ok" }} suffix" }"#) == ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${"a"} hex_host.StatusHost.system_is_dark()" }"#) == ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "hex_host.StatusHost.system_is_dark()" }"#) == ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "$${hex_host.StatusHost.system_is_dark()}" }"#) == ""
-    assert core_has_forbidden_host_or_extern(r#"fn f() needs { hex_host.StatusHost } {}"#) == ""
-    let payload = r#"${hex_host.StatusHost.system_is_dark()}"#
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${hex.host.StatusHost.system_is_dark()}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${if true { hex.host.StatusHost.system_is_dark().to_str() } else { "ok" }}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${"a"} ${hex.host.StatusHost.system_is_dark()}" }"#) != ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "prefix ${if true { "hex.host.StatusHost.system_is_dark()" } else { "ok" }} suffix" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "${"a"} hex.host.StatusHost.system_is_dark()" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "hex.host.StatusHost.system_is_dark()" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() -> str { "$${hex.host.StatusHost.system_is_dark()}" }"#) == ""
+    assert core_has_forbidden_host_or_extern(r#"fn f() needs { hex.host.StatusHost } {}"#) == ""
+    let payload = r#"${hex.host.StatusHost.system_is_dark()}"#
     assert core_has_forbidden_host_or_extern("r#\"${payload}\"#") == ""
     assert core_has_forbidden_host_or_extern("r\"${payload}\"") == ""
     assert core_has_forbidden_host_or_extern("fn f() -> str { r##\"a \"# ${payload} b\"## }") == ""
-    assert core_has_forbidden_host_or_extern("fn f() -> str { r\"\\\" } let _ = hex_host.StatusHost.system_is_dark()") != ""
+    assert core_has_forbidden_host_or_extern("fn f() -> str { r\"\\\" } let _ = hex.host.StatusHost.system_is_dark()") != ""
     assert core_has_forbidden_host_or_extern("let r = \"${payload}\"") != ""
 }
 

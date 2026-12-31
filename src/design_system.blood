@@ -2,7 +2,7 @@
 /// concentric radii, the type ramp, control geometry and motion tuning (seed of `pkg/ui_kit`).
 /// Combines Hex 3.8.1's framed inset-body hierarchy and crisp neutral proportions with Blood Hex's
 /// custom keycap stage, sidebar mark, and compact controls. Colors live in `theme.blood`.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 // --- Spacing scale (4 pt base) ---------------------------------------------------------------

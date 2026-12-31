@@ -11,44 +11,44 @@ priv fn repeat_ascii(ch: u8, count: u64) -> str {
 }
 
 test "objc pilot: calendar status codes, sanitization, and mailto stripping" {
-    assert hex_host.calendar_status_code(0) == 0
-    assert hex_host.calendar_status_code(1) == 1
-    assert hex_host.calendar_status_code(2) == 2
-    assert hex_host.calendar_status_code(3) == 3
-    assert hex_host.calendar_status_code(4) == 4
-    assert hex_host.calendar_status_code(-1) == 2
-    assert hex_host.calendar_status_code(99) == 2
+    assert hex.host.calendar_status_code(0) == 0
+    assert hex.host.calendar_status_code(1) == 1
+    assert hex.host.calendar_status_code(2) == 2
+    assert hex.host.calendar_status_code(3) == 3
+    assert hex.host.calendar_status_code(4) == 4
+    assert hex.host.calendar_status_code(-1) == 2
+    assert hex.host.calendar_status_code(99) == 2
 
-    assert hex_host.calendar_clean("") == ""
-    assert hex_host.calendar_clean("a\tb\rc\nd,e") == "a b c d,e"
-    assert hex_host.calendar_strip_attendee("Doe, Jane\t\r\nJr.") == "Doe JaneJr."
-    assert hex_host.calendar_strip_mailto("mailto:a@example.com") == "a@example.com"
-    assert hex_host.calendar_strip_mailto("MAILTO:b@example.com") == "b@example.com"
-    assert hex_host.calendar_strip_mailto("MailTo:x mailto:y") == "x y"
-    assert hex_host.calendar_strip_mailto("short") == "short"
-    assert hex_host.calendar_strip_mailto("plain@example.com") == "plain@example.com"
+    assert hex.host.calendar_clean("") == ""
+    assert hex.host.calendar_clean("a\tb\rc\nd,e") == "a b c d,e"
+    assert hex.host.calendar_strip_attendee("Doe, Jane\t\r\nJr.") == "Doe JaneJr."
+    assert hex.host.calendar_strip_mailto("mailto:a@example.com") == "a@example.com"
+    assert hex.host.calendar_strip_mailto("MAILTO:b@example.com") == "b@example.com"
+    assert hex.host.calendar_strip_mailto("MailTo:x mailto:y") == "x y"
+    assert hex.host.calendar_strip_mailto("short") == "short"
+    assert hex.host.calendar_strip_mailto("plain@example.com") == "plain@example.com"
 }
 
 test "objc pilot: calendar URL extraction handles case, Unicode whitespace, and 8192 UTF-16 cap" {
-    assert hex_host.calendar_url_from_notes("") == ""
-    assert hex_host.calendar_url_from_notes("no link http://example.com") == ""
-    assert hex_host.calendar_url_from_notes("Join HTTPS://meet.example.com/abc-def now") == "HTTPS://meet.example.com/abc-def"
-    assert hex_host.calendar_url_from_notes("https://a.example/1\thttps://b.example/2") == "https://a.example/1"
-    assert hex_host.calendar_url_from_notes("https://a.example/1\r\nnext") == "https://a.example/1"
+    assert hex.host.calendar_url_from_notes("") == ""
+    assert hex.host.calendar_url_from_notes("no link http://example.com") == ""
+    assert hex.host.calendar_url_from_notes("Join HTTPS://meet.example.com/abc-def now") == "HTTPS://meet.example.com/abc-def"
+    assert hex.host.calendar_url_from_notes("https://a.example/1\thttps://b.example/2") == "https://a.example/1"
+    assert hex.host.calendar_url_from_notes("https://a.example/1\r\nnext") == "https://a.example/1"
     // NBSP (U+00A0), EM SPACE (U+2003), LINE SEPARATOR (U+2028), IDEOGRAPHIC SPACE (U+3000).
-    assert hex_host.calendar_url_from_notes("x https://a.example/nbsp\u{00A0}tail") == "https://a.example/nbsp"
-    assert hex_host.calendar_url_from_notes("x https://a.example/em\u{2003}tail") == "https://a.example/em"
-    assert hex_host.calendar_url_from_notes("x https://a.example/ls\u{2028}tail") == "https://a.example/ls"
-    assert hex_host.calendar_url_from_notes("x https://a.example/id\u{3000}tail") == "https://a.example/id"
+    assert hex.host.calendar_url_from_notes("x https://a.example/nbsp\u{00A0}tail") == "https://a.example/nbsp"
+    assert hex.host.calendar_url_from_notes("x https://a.example/em\u{2003}tail") == "https://a.example/em"
+    assert hex.host.calendar_url_from_notes("x https://a.example/ls\u{2028}tail") == "https://a.example/ls"
+    assert hex.host.calendar_url_from_notes("x https://a.example/id\u{3000}tail") == "https://a.example/id"
 
     // URL starting past the 8192 UTF-16 code-unit window is ignored.
     let pad_over = "${repeat_ascii('a', 8192)}https://late.example/x"
-    assert hex_host.calendar_url_from_notes(pad_over) == ""
+    assert hex.host.calendar_url_from_notes(pad_over) == ""
 
     // URL straddling 8192 UTF-16 units is clipped at the boundary without splitting a surrogate pair.
     let pad_emoji = "${repeat_ascii('a', 8179)}https://x.y/\u{1F600}z"
     // 8179 + 12 = 8191 UTF-16 units; U+1F600 needs 2 units (8193 > 8192) so it is excluded cleanly.
-    assert hex_host.calendar_url_from_notes(pad_emoji) == "https://x.y/"
+    assert hex.host.calendar_url_from_notes(pad_emoji) == "https://x.y/"
 
     // 4096 supplementary scalars = 8192 UTF-16 units (16384 UTF-8 bytes); trailing URL is past cap.
     let emojis = std.bytes.Bytes.with_capacity(16_420)
@@ -56,60 +56,60 @@ test "objc pilot: calendar URL extraction handles case, Unicode whitespace, and 
         emojis.push_str("\u{1F600}")
     }
     emojis.push_str("https://after-emoji.example/1")
-    assert hex_host.calendar_url_from_notes(emojis.to_str()?) == ""
+    assert hex.host.calendar_url_from_notes(emojis.to_str()?) == ""
 }
 
 test "objc pilot: calendar rounding, TSV formatting, and whole-line stable packing" {
-    assert hex_host.calendar_round_ms(0.0) == 0
-    assert hex_host.calendar_round_ms(1.0005) == 1001
-    assert hex_host.calendar_round_ms(-1.0005) == -1001
-    assert hex_host.calendar_round_ms(1700000000.25) == 1700000000250
-    assert hex_host.calendar_round_ms(0.0 / 0.0) == 0
-    assert hex_host.calendar_round_ms(1.0 / 0.0) == 0
-    assert hex_host.calendar_round_ms(1.0e20) == 9_000_000_000_000_000_000i64
-    assert hex_host.calendar_round_ms(-1.0e20) == -9_000_000_000_000_000_000i64
+    assert hex.host.calendar_round_ms(0.0) == 0
+    assert hex.host.calendar_round_ms(1.0005) == 1001
+    assert hex.host.calendar_round_ms(-1.0005) == -1001
+    assert hex.host.calendar_round_ms(1700000000.25) == 1700000000250
+    assert hex.host.calendar_round_ms(0.0 / 0.0) == 0
+    assert hex.host.calendar_round_ms(1.0 / 0.0) == 0
+    assert hex.host.calendar_round_ms(1.0e20) == 9_000_000_000_000_000_000i64
+    assert hex.host.calendar_round_ms(-1.0e20) == -9_000_000_000_000_000_000i64
 
     let atts: Vec<str> = ["Ada, Lovelace", "Grace\tHopper"]
-    let flags = hex_host.CalendarEventFlags { all_day: false, is_free: true, is_canceled: false, declined: true }
-    let line = hex_host.calendar_format_line(
+    let flags = hex.host.CalendarEventFlags { all_day: false, is_free: true, is_canceled: false, declined: true }
+    let line = hex.host.calendar_format_line(
         "id\t1", "Sync\nCall", 1000, 2000, flags,
         "https://meet.example/r", "Room\rA", atts.view_of(),
     )
     assert line == "id 1\tSync Call\t1000\t2000\t0\t1\t0\t1\thttps://meet.example/r\tRoom A\tAda Lovelace,GraceHopper\n"
 
-    let rows: Vec<hex_host.CalendarTsvRow> = [
-        hex_host.CalendarTsvRow { start_secs: 20.0, order: 0, line: "c\n" },
-        hex_host.CalendarTsvRow { start_secs: 10.0, order: 1, line: "a\n" },
-        hex_host.CalendarTsvRow { start_secs: 10.0, order: 2, line: "b\n" },
+    let rows: Vec<hex.host.CalendarTsvRow> = [
+        hex.host.CalendarTsvRow { start_secs: 20.0, order: 0, line: "c\n" },
+        hex.host.CalendarTsvRow { start_secs: 10.0, order: 1, line: "a\n" },
+        hex.host.CalendarTsvRow { start_secs: 10.0, order: 2, line: "b\n" },
     ]
     provide { Arena } {
         let out: [u8] = std.slice.new<u8>(5, 0u8)
         // "a\n" (2) + "b\n" (2) = 4 fits; "c\n" (2) would exceed 5 so stops cleanly at 4.
-        let n = hex_host.calendar_pack_lines(mut rows, mut out)
+        let n = hex.host.calendar_pack_lines(mut rows, mut out)
         assert n == 4
-        assert hex_host.slice_to_str(out, n) == "a\nb\n"
+        assert hex.host.slice_to_str(out, n) == "a\nb\n"
     }
 }
 
 test "objc pilot: utf8_safe_prefix_len and concealed pasteboard type filter" {
     let s = std.bytes.of_str("a\u{00E9}\u{1F600}") // 1 + 2 + 4 = 7 bytes
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 0) == 0
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 1) == 1
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 2) == 1
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 3) == 3
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 5) == 3
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 7) == 7
-    assert hex_host.utf8_safe_prefix_len(s.view_of(), 99) == 7
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 0) == 0
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 1) == 1
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 2) == 1
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 3) == 3
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 5) == 3
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 7) == 7
+    assert hex.host.utf8_safe_prefix_len(s.view_of(), 99) == 7
 
-    assert hex_host.is_concealed_pasteboard_type("org.nspasteboard.ConcealedType")
-    assert hex_host.is_concealed_pasteboard_type("org.nspasteboard.TransientType")
-    assert hex_host.is_concealed_pasteboard_type("org.nspasteboard.AutoGeneratedType")
-    assert hex_host.is_concealed_pasteboard_type("com.agilebits.onepassword.v8")
-    assert !hex_host.is_concealed_pasteboard_type("public.utf8-plain-text")
+    assert hex.host.is_concealed_pasteboard_type("org.nspasteboard.ConcealedType")
+    assert hex.host.is_concealed_pasteboard_type("org.nspasteboard.TransientType")
+    assert hex.host.is_concealed_pasteboard_type("org.nspasteboard.AutoGeneratedType")
+    assert hex.host.is_concealed_pasteboard_type("com.agilebits.onepassword.v8")
+    assert !hex.host.is_concealed_pasteboard_type("public.utf8-plain-text")
 }
 
 test "objc pilot: write_file_excl_fs and host_write_file_excl enforce exclusive creation" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, hex.host.StatusHost } {
         let td = std.r#test.TempDir.with_prefix("hex-excl-pilot")?
         defer std.r#test.TempDir.close_quiet(move td)
 
@@ -151,13 +151,13 @@ test "objc pilot: write_file_excl_fs and host_write_file_excl enforce exclusive 
 
         let bad_utf8: [u8; 2] = [0xFFu8, 0xFEu8]
         let ok_data: [u8; 1] = ['x']
-        assert hex_host.write_file_excl_fs(bad_utf8, ok_data, 10) == 0
+        assert hex.host.write_file_excl_fs(bad_utf8, ok_data, 10) == 0
     }
 }
 
 test "objc pilot: macOS bundle, runtime, pasteboard, calendar, URL, and dialog smoke" {
     if std.os.target_os() != 1u8 { return }
-    provide { hex_host.PasteHost, hex_host.StatusHost } {
+    provide { hex.host.PasteHost, hex.host.StatusHost } {
         // Unbundled test binary still has non-empty bundlePath and executablePath.
         let bpath = host_bundle_path()
         let epath = host_bundle_executable_path()
@@ -195,12 +195,12 @@ test "objc pilot: macOS bundle, runtime, pasteboard, calendar, URL, and dialog s
         provide { Arena } {
             let tiny: [u8] = std.slice.new<u8>(1, 0u8)
             let empty: [u8] = []
-            assert hex_host.StatusHost.pick_open_file(empty, empty, mut tiny) == 0
-            assert hex_host.StatusHost.pick_folder(empty, mut tiny) == 0
-            assert hex_host.StatusHost.pick_save_file(empty, empty, empty, mut tiny) == 0
+            assert hex.host.StatusHost.pick_open_file(empty, empty, mut tiny) == 0
+            assert hex.host.StatusHost.pick_folder(empty, mut tiny) == 0
+            assert hex.host.StatusHost.pick_save_file(empty, empty, empty, mut tiny) == 0
         }
         let want_ok: u64 = if std.os.macos() { 1 } else { 0 }
-        assert hex_host.StatusHost.overlays_set_show_in_recordings(1) == want_ok
-        assert hex_host.StatusHost.overlays_set_show_in_recordings(0) == want_ok
+        assert hex.host.StatusHost.overlays_set_show_in_recordings(1) == want_ok
+        assert hex.host.StatusHost.overlays_set_show_in_recordings(0) == want_ok
     }
 }

@@ -125,7 +125,7 @@ test "rec_send_parse_event decodes export preferences and rejects invalid values
 }
 
 test "rec_send_apply_export_pref updates settings, validates folder/size, and marks dirty" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rec-pref-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -250,7 +250,7 @@ test "rec_send temp video cleanup only removes hex-rec-send-* outputs" {
 }
 
 test "rec_send_apply_renamed refreshes history and moves Quick Access hold" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rec-ren-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -274,7 +274,7 @@ test "rec_send_prepare_delivery validates inputs and cleans up only temp sheets"
     assert !rec_send_is_temp_sheet_path("/tmp/hex-rec-sheet-abc.jpg")
     assert !rec_send_is_temp_sheet_path("")
 
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rec-send-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()

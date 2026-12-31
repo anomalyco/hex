@@ -1,6 +1,6 @@
 /// Pure-Blood Meeting Capsule constants, text-metric cache, critically damped spring stage,
 /// and drag-to-corner throw/glide physics (matching native `meeting_capsule_anim.h`).
-/// Zero `hex_host` calls and zero `ui.WindowHost` requirements.
+/// Zero `hex.host` calls and zero `ui.WindowHost` requirements.
 namespace hex
 
 // --- Capsule kinds (matches native `hex_mac_meeting_capsule_update`) ----------------------------
@@ -224,7 +224,7 @@ priv fn mcap_stage_step(
     let vr = if raw_rows > MCAP_MAX_ROWS { MCAP_MAX_ROWS } else { raw_rows }
     if !s.initialized { mcap_stage_snap(mut s, tw, th, tr, tfield, 0.0, vr, offer_rules) }
     s.reduced = reduced
-    let dt = hex_dsp.f32_clamp(raw_dt, 0.0, 0.1)
+    let dt = hex.dsp.f32_clamp(raw_dt, 0.0, 0.1)
     let moving = false
     let p_dur = if reduced { MCAP_REDUCED_DUR } else if tpres >= s.presence.x { MCAP_ENTER_DUR } else { MCAP_EXIT_DUR }
     if mcap_track_step(mut s.presence, tpres, p_dur, dt, 0.01) { moving = true }
@@ -266,7 +266,7 @@ priv fn mcap_stage_step(
     for i in 0..MCAP_MAX_ROWS {
         let rt: f32 = if i < vr { 1.0 } else { 0.0 }
         if rt > 0.5 && s.row_delay[i] > 0.0 {
-            s.row_delay[i] = hex_dsp.f32_max(0.0, s.row_delay[i] - dt)
+            s.row_delay[i] = hex.dsp.f32_max(0.0, s.row_delay[i] - dt)
             moving = true
             continue
         }
@@ -275,8 +275,8 @@ priv fn mcap_stage_step(
         s.rows[i] = row
     }
     if mcap_track_step(mut s.offer_t, ot, MCAP_OFFER_DUR, dt, 0.002) { moving = true }
-    let rx = min_f32(min_f32(std.f32.abs(s.w.v) * MCAP_VEIL_REACH, MCAP_VEIL_MAX), hex_dsp.f32_max(s.w.x * 0.5, 0.0))
-    let ry = min_f32(min_f32(std.f32.abs(s.h.v) * MCAP_VEIL_REACH, MCAP_VEIL_MAX), hex_dsp.f32_max(s.h.x * 0.5, 0.0))
+    let rx = min_f32(min_f32(std.f32.abs(s.w.v) * MCAP_VEIL_REACH, MCAP_VEIL_MAX), hex.dsp.f32_max(s.w.x * 0.5, 0.0))
+    let ry = min_f32(min_f32(std.f32.abs(s.h.v) * MCAP_VEIL_REACH, MCAP_VEIL_MAX), hex.dsp.f32_max(s.h.x * 0.5, 0.0))
     let ve = 1.0 - std.f32.exp(0.0 - dt / MCAP_VEIL_EASE)
     let nx = s.veil_x + (rx - s.veil_x) * ve
     let ny = s.veil_y + (ry - s.veil_y) * ve
@@ -292,7 +292,7 @@ priv fn mcap_stage_row_alpha(s: CapStage, ord: u64, target_w: f32, near_h: f32, 
     let a = ui.clamp01(s.rows[ord].x)
     if s.reduced { return a }
     let ux = smoothstep_f32(0.0, 1.0, (s.w.x - (target_w - MCAP_UNCOVER)) / MCAP_UNCOVER)
-    let uy = smoothstep_f32(0.0, 1.0, (s.h.x - near_h) / hex_dsp.f32_max(row_h, 1.0))
+    let uy = smoothstep_f32(0.0, 1.0, (s.h.x - near_h) / hex.dsp.f32_max(row_h, 1.0))
     a * ux * uy
 }
 
@@ -382,7 +382,7 @@ pub fn CapThrow.start_glide(mut th: CapThrow, x: f32, y: f32, vx: f32, vy: f32, 
 @budget(max_heap_allocs: 0)
 pub fn CapThrow.step_glide(mut th: CapThrow, raw_dt: f32) -> bool {
     if !th.gliding { return false }
-    let dt = hex_dsp.f32_clamp(raw_dt, 0.0, 0.1)
+    let dt = hex.dsp.f32_clamp(raw_dt, 0.0, 0.1)
     let (nx, nvx) = mcap_spring_crit(th.x, th.vx, th.tx, MCAP_GLIDE_DUR, dt)
     let (ny, nvy) = mcap_spring_crit(th.y, th.vy, th.ty, MCAP_GLIDE_DUR, dt)
     th.x = nx

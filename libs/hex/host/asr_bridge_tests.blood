@@ -1,0 +1,47 @@
+/// Unit tests for explicit `AsrShim.set_error` reporting on invalid synchronous ASR calls.
+namespace hex.host
+
+test "hex.host asr_bridge: sync exports populate last_error on invalid handle and PCM" {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(64, 0u8)
+        let err: [u8] = std.slice.new<u8>(256, 0u8)
+        let sample: [f32] = std.slice.new<f32>(16, 0.0)
+        let empty: [f32] = []
+
+        assert asr_export_run_offline(0, sample, mut out) == -1
+        let n1 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n1) == "ASR model not loaded"
+
+        assert asr_export_run_offline(999_999, empty, mut out) == -1
+        let n2 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n2) == "the file contains no audio"
+
+        assert asr_export_run_offline(0, empty, mut out) == -1
+        let n3 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n3) == "ASR model not loaded"
+
+        assert asr_export_run_offline(999_999, sample, mut out) == -1
+        let n4 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n4) == "ASR model not loaded"
+
+        assert asr_export_stream_feed(999_999, empty, mut out) == -1
+        let n5 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n5) == "audio chunk is empty"
+
+        assert asr_export_stream_feed(0, sample, mut out) == -1
+        let n6 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n6) == "ASR model not loaded"
+
+        assert asr_export_stream_finalize(0, mut out) == -1
+        let n7 = asr_export_last_error(mut err)
+        assert slice_to_str(err, n7) == "ASR model not loaded"
+
+        provide { AsrShim } {
+            let over = hex.asr.MAX_SYNC_PCM_SAMPLES + 1
+            assert !asr_check_sync_pcm(1, over, "the file contains no audio", "audio exceeds maximum offline clip length")
+            let n8 = asr_export_last_error(mut err)
+            assert slice_to_str(err, n8) == "audio exceeds maximum offline clip length"
+            assert asr_check_sync_pcm(1, hex.asr.MAX_SYNC_PCM_SAMPLES, "the file contains no audio", "audio exceeds maximum offline clip length")
+        }
+    }
+}

@@ -7,7 +7,7 @@
 ///   shared vertical list slots for drawing, hit-testing, scrolling, and thumbnail loading.
 /// - 9-second deferred removal with inline Undo (`Cmd+Z`), preserving strict resolved-parent Trash guards.
 /// - Pin-from-history and bounded LRU thumbnail decoding/upload reusing Paste Picker's helpers.
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv const CAP_HISTORY_DEFAULT_DAYS: u64 = 7
@@ -195,7 +195,7 @@ priv fn capture_retention_plan(items: [CaptureFileItem], days: u64, now_ms: u64,
 }
 
 /// Sweeps only `<base_dir>/capture-history`, moving expired or over-cap items to the OS Trash.
-priv fn capture_sweep_history(base_dir: str, days: u64, now_ms: u64) -> u64 needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn capture_sweep_history(base_dir: str, days: u64, now_ms: u64) -> u64 needs { std.sys.Fs, hex.host.PasteHost } {
     let items = capture_list_private_history(base_dir, std.u64.MAX)
     if items.is_empty() { return 0u64 }
     let evict = capture_retention_plan(items.view_of(), days, now_ms, CAP_HISTORY_MAX_ITEMS, CAP_HISTORY_MAX_BYTES)
@@ -208,7 +208,7 @@ priv fn capture_sweep_history(base_dir: str, days: u64, now_ms: u64) -> u64 need
     moved
 }
 
-priv fn capture_maybe_sweep_history(mut app: LiveRuntime, now_ms: u64, force: bool) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn capture_maybe_sweep_history(mut app: LiveRuntime, now_ms: u64, force: bool) needs { std.sys.Fs, hex.host.PasteHost } {
     if !app.capture.settings.history_enabled { return }
     let last = app.capture.last_history_sweep_ms
     let due = force || last == 0 || (now_ms >= last && now_ms - last >= CAP_HISTORY_SWEEP_INTERVAL_MS)
@@ -227,7 +227,7 @@ priv fn capture_history_private_count(base_dir: str) -> u64 needs { std.sys.Fs }
 /// Moves every retained file directly inside `<base_dir>/capture-history` to the OS Trash,
 /// matching `capture_sweep_history`. Never touches user-saved folders or `settings.folder`.
 /// Returns `(moved, failed, removed_paths)`.
-priv fn capture_history_clear_private(base_dir: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn capture_history_clear_private(base_dir: str) -> (u64, u64, Vec<str>) needs { std.sys.Fs, hex.host.PasteHost } {
     let items = capture_list_private_history(base_dir, std.u64.MAX)
     let moved: u64 = 0
     let failed: u64 = 0
@@ -584,7 +584,7 @@ priv fn captures_search_clear_rect(width: f32, scroll_y: f32) -> ui.Rect {
 
 priv fn captures_search_viewport(width: f32, scroll_y: f32) -> ui.Rect {
     let r = captures_search_rect(width, scroll_y)
-    ui.Rect.new(r.x + 27.0, text_top(r.y, r.h, DS_FONT_CONTROL), hex_dsp.f32_max(r.w - 27.0 - DS_ICON_HIT, 40.0), 17.0)
+    ui.Rect.new(r.x + 27.0, text_top(r.y, r.h, DS_FONT_CONTROL), hex.dsp.f32_max(r.w - 27.0 - DS_ICON_HIT, 40.0), 17.0)
 }
 
 priv fn capv_draw_search(
@@ -635,7 +635,7 @@ priv fn capv_draw_undo_banner(
     push_symbol(mut fb, mut tb, ui.Rect.new(b.x + DS_SPACE_3, cy - 7.0, 14.0, 14.0), clip, "trash", DS_FONT_SUB, ICON_WEIGHT_REGULAR, pal.label_secondary)
     let btn = captures_undo_button_rect(width, scroll_y, cs)
     let tx = b.x + DS_SPACE_3 + 14.0 + DS_SPACE_2
-    let tw = hex_dsp.f32_max(btn.x - DS_SPACE_3 - tx, 40.0)
+    let tw = hex.dsp.f32_max(btn.x - DS_SPACE_3 - tx, 40.0)
     let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
     let rem = captures_undo_remaining_secs(pr, cs.now_ms)
     let title = capv_strip_ext(pr.name)
@@ -663,7 +663,7 @@ priv fn caph_can_trash(rt: LiveCaptureRuntime, path: str, is_annot: bool) -> boo
     }
 }
 
-priv fn captures_commit_removal(mut app: LiveRuntime, pr: CapturePendingRemoval) -> bool needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn captures_commit_removal(mut app: LiveRuntime, pr: CapturePendingRemoval) -> bool needs { std.sys.Fs, hex.host.PasteHost } {
     let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
     if caph_can_trash(app.capture, pr.path, pr.is_annotation) && host_trash_path(pr.path) {
         if !pr.is_annotation && is_editable_video_path(pr.path) {
@@ -682,7 +682,7 @@ priv fn captures_commit_removal(mut app: LiveRuntime, pr: CapturePendingRemoval)
 }
 
 /// Immediately commits any staged deferred removal (used on next TrashRow and clean shutdown).
-priv fn captures_flush_pending_removal(mut app: LiveRuntime) -> bool needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn captures_flush_pending_removal(mut app: LiveRuntime) -> bool needs { std.sys.Fs, hex.host.PasteHost } {
     let .Some(pr) = app.history.captures.pending_removal else { return false }
     let copy = CapturePendingRemoval { path: pr.path.clone(), name: pr.name.clone(), is_annotation: pr.is_annotation, due_ms: pr.due_ms }
     app.history.captures.pending_removal = .None
@@ -691,7 +691,7 @@ priv fn captures_flush_pending_removal(mut app: LiveRuntime) -> bool needs { std
 }
 
 /// Advances the 9 s deferred-removal timer: flushes when due, otherwise repaints once per second.
-priv fn captures_step_pending_removal(mut app: LiveRuntime, now_ms: u64) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn captures_step_pending_removal(mut app: LiveRuntime, now_ms: u64) needs { std.sys.Fs, hex.host.PasteHost } {
     let .Some(pr) = app.history.captures.pending_removal else { return }
     if now_ms >= pr.due_ms {
         let _ = captures_flush_pending_removal(mut app)
@@ -712,7 +712,7 @@ priv fn captures_step_pending_removal(mut app: LiveRuntime, now_ms: u64) needs {
 
 /// Stages a row for 9 s deferred removal (direct, no modal, per #4261).
 /// Validates the strict resolved-parent guard before hiding and flushes any prior staged removal.
-priv fn captures_stage_trash_row(mut app: LiveRuntime, index: u64, now_ms: u64) needs { std.sys.Fs, hex_host.PasteHost } {
+priv fn captures_stage_trash_row(mut app: LiveRuntime, index: u64, now_ms: u64) needs { std.sys.Fs, hex.host.PasteHost } {
     if index >= app.history.captures.rows.len() { return }
     let path = app.history.captures.rows[index].path.clone()
     let name = app.history.captures.rows[index].name.clone()
@@ -758,7 +758,7 @@ priv fn captures_undo_trash(mut app: LiveRuntime) {
     app.history.dirty = true
 }
 
-priv fn captures_pin_row(mut app: LiveRuntime, index: u64) needs { hex_host.StatusHost } {
+priv fn captures_pin_row(mut app: LiveRuntime, index: u64) needs { hex.host.StatusHost } {
     if !host_overlays_supported() || index >= app.history.captures.rows.len() { return }
     let row = app.history.captures.rows[index]
     if !(row.kind is .Screenshot) || captures_is_pending_path(app.history.captures, row.path) { return }

@@ -245,7 +245,7 @@ test "capture_history: search filtering, tab counts, clear button, Esc, and Cmd+
 }
 
 test "capture_history: 9 s deferred removal, Undo banner, Cmd+Z, guard, and wait clamp" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-caph-undo-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -403,7 +403,7 @@ test "capture_history: video poster cache naming, pruning, removal, cache hit, a
     assert fn1 != fn2 && fn1 != fn3
     assert capture_poster_hash("/recs/demo.mp4").len() == 16
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, hex_host.StatusHost, ui.WindowHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, hex.host.StatusHost, ui.WindowHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-caph-poster-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = "${tmp.path()}/app"
@@ -475,7 +475,7 @@ test "capture_history: private copy count, is_private flag, status notes, and cl
     assert capture_clear_private_note(0, 2) == "Couldn’t clear private copies"
     assert capture_clear_private_note(3, 1) == "Cleared 3 private copies (1 failed)"
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-caph-clr-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

@@ -104,7 +104,7 @@ priv fn draw_tally(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint,
     if count == 0 || shown <= 0.005 { return }
     let since: f32 = 100.0
     for r in g.rounds { if now >= r.burst() { since = min_f32(since, now - r.burst()) } }
-    let pop = if still { 0.0 } else { std.f32.exp(-since * 7.0) * hex_dsp.f32_max(std.f32.cos(since * 22.0), 0.0) }
+    let pop = if still { 0.0 } else { std.f32.exp(-since * 7.0) * hex.dsp.f32_max(std.f32.cos(since * 22.0), 0.0) }
     let r = onb_tally_rect(count)
     let m = onb_mark(fb)
     onb_box(mut fb, p, r, TALLY_H * 0.5, c.surface_raised, 0.5, c.border_weak)
@@ -174,7 +174,7 @@ priv fn draw_idle(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, 
 priv fn draw_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, g: OnbGame, look: OnbGameLook, pill: OnbPill, now: f32, still: bool) {
     let chrome = ui.clamp01(g.chrome(now))
     if chrome <= 0.01 { return }
-    let since = hex_dsp.f32_max(now - g.pill_turned, 0.0)
+    let since = hex.dsp.f32_max(now - g.pill_turned, 0.0)
     let shown = if g.pill_up { 1.0 - onb_spring(since, 0.12, 0.0) } else { onb_spring(since, 0.35, 0.0) }
     let size = if g.pill_up { 1.0 - onb_spring(since, 0.3, 0.0) } else { onb_spring(since, 0.3, 0.0) }
     if shown * chrome > 0.002 {
@@ -263,7 +263,7 @@ priv fn draw_round(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint,
         let (kx, ky) = f.hit(now)
         knock_x += kx
         knock_y += ky
-        flash = hex_dsp.f32_max(flash, f.flash(now))
+        flash = hex.dsp.f32_max(flash, f.flash(now))
     }
     flash *= 1.0 - onb_smooth((now - burst) / 0.12)
 
@@ -296,8 +296,8 @@ priv fn draw_round(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint,
     }
     let struck = if still { 0.0 } else { onb_strike_light(r.n, now - r.strike) }
     let dazzle = struck * if c.dark { 1.0 } else { 0.45 }
-    if !still && hex_dsp.f32_max(flash, dazzle) > 0.02 {
-        let a = min_f32(hex_dsp.f32_max(flash * 0.35, dazzle * 0.55), 0.6)
+    if !still && hex.dsp.f32_max(flash, dazzle) > 0.02 {
+        let a = min_f32(hex.dsp.f32_max(flash * 0.35, dazzle * 0.55), 0.6)
         onb_fill(mut fb, p.up(2).softly(), ui.Rect.new(0.0, 0.0, ONB_LETTER_W, h), 16.0, onb_veil(c.sheet(), c.ember_tone(onb_mix(0.75, 1.0, min_f32(dazzle, 1.0))), a))
     }
     let gone = if now < burst { 1.0 } else if still || !p.lit { 1.0 - ui.clamp01((now - burst) / 0.3) } else { 1.0 }
@@ -311,8 +311,8 @@ priv fn draw_round(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint,
         ox: ONB_LETTER_W * 0.5
         oy: h * 0.5
         scale: if still { 1.0 } else { onb_mix(onb_mix(0.97, 1.0, lit), ONB_SWELL, charge) }
-        dx: r.x + r.from_x * drift + hex_dsp.f32_clamp(knock_x, -10.0, 10.0)
-        dy: r.y + r.from_y * drift + hex_dsp.f32_clamp(knock_y, -10.0, 10.0)
+        dx: r.x + r.from_x * drift + hex.dsp.f32_clamp(knock_x, -10.0, 10.0)
+        dy: r.y + r.from_y * drift + hex.dsp.f32_clamp(knock_y, -10.0, 10.0)
     })
 }
 

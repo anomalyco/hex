@@ -178,7 +178,7 @@ priv enum ListenEdge {
 
 pub struct ListenGate {
     priv level: LiveVoiceGate = LiveVoiceGate {}
-    priv head: hex_dsp.AudioRing
+    priv head: hex.dsp.AudioRing
     priv take: Vec<f32>
     priv active: bool = false
     priv overflow: bool = false
@@ -188,11 +188,11 @@ pub struct ListenGate {
 }
 
 pub fn ListenGate.new() -> ListenGate {
-    ListenGate { head: hex_dsp.AudioRing.new(4_096), take: Vec.with_capacity(offline_padded_len(LISTEN_MAX)) }
+    ListenGate { head: hex.dsp.AudioRing.new(4_096), take: Vec.with_capacity(offline_padded_len(LISTEN_MAX)) }
 }
 
 pub fn ListenGate.push(mut g: ListenGate, samples: [f32], mode: ListenMode) -> ListenEdge {
-    let rms = hex_dsp.measure_chunk(samples).rms
+    let rms = hex.dsp.measure_chunk(samples).rms
     let level = g.level.classify(rms, samples.len(), g.active)
     let first = !g.active
     if first && !level.speech {

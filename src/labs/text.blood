@@ -1,7 +1,7 @@
 /// Deterministic pure-Blood post-processing passes gated by `LabsSettings`
 /// (filler removal, tech-word casing, clipboard phrase expansion, trailing-period strip,
 /// and signature appending). UTF-8-safe; skips URLs/paths/identifiers for tech casing.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 priv const LABS_CLIP_MAX_BYTES: u64 = 16_384

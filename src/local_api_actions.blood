@@ -13,7 +13,7 @@ priv fn laa_manifest_path_for_db(db_path: str) -> str {
     path_join(path_dirname(db_path), "updater/release.json")
 }
 
-priv fn init_live_local_api(db_path: str) -> LiveLocalApiRuntime needs { hex_net.LocalApi, std.sys.Fs } {
+priv fn init_live_local_api(db_path: str) -> LiveLocalApiRuntime needs { hex.net.LocalApi, std.sys.Fs } {
     let dir = capture_strip_trailing_slashes(path_dirname(db_path))
     if dir.len() == 0 { return LiveLocalApiRuntime {} }
     let _ = try {
@@ -25,7 +25,7 @@ priv fn init_live_local_api(db_path: str) -> LiveLocalApiRuntime needs { hex_net
     LiveLocalApiRuntime { port, discovery_path: if port > 0 { dpath } else { "" } }
 }
 
-priv fn close_live_local_api(mut rt: LiveLocalApiRuntime) needs { hex_net.LocalApi } {
+priv fn close_live_local_api(mut rt: LiveLocalApiRuntime) needs { hex.net.LocalApi } {
     if rt.port > 0 {
         host_local_api_stop()
         rt.port = 0
@@ -76,7 +76,7 @@ priv fn local_api_should_continue(port: u64, running: bool, processed: u64) -> b
 }
 
 priv fn step_live_local_api(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_net.LocalApi, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex_host.StatusHost }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio, hex.host.StatusHost }
 {
     let processed: u64 = 0
     while local_api_should_continue(app.local_api.port, app.running, processed) {
@@ -156,7 +156,7 @@ priv fn step_live_local_api(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.D
 }
 
 priv fn cmd_api_cli(args: [str], db_path: str) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, hex_host.PasteHost }
+    needs { std.sys.Fs, std.sys.Stdio, hex.host.PasteHost }
 {
     let sub = if args.len() > 0 { args[0] } else { "capabilities" }
     let query = ""

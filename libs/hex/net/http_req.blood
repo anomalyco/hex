@@ -1,0 +1,368 @@
+/// Pure, zero-I/O Local API HTTP/1.x constants, request-head parser/authenticator,
+/// loopback `Host` validator, and response-header formatter.
+namespace hex.net
+
+/// Local API discovery protocol version.
+pub const LOCAL_API_VERSION: u64 = 6
+
+/// Maximum total Local API request size (headers + CRLFCRLF + body): 512 KiB.
+pub const LOCAL_API_MAX_REQUEST: u64 = 512 * 1024
+
+/// Initial Local API read buffer capacity: 16 KiB.
+priv const LOCAL_API_INIT_BUF: u64 = 16 * 1024
+
+/// Exclusive maximum `"METHOD /path"` byte length for Local API requests.
+pub const LOCAL_API_MAX_METHOD_PATH: u64 = 4096
+
+/// Maximum number of header lines accepted by Local API (431 above this).
+pub const LOCAL_API_MAX_HEADERS: u64 = 64
+
+/// Maximum `Content-Type` length accepted by `LocalApi.respond` (1024 B; >512 B is omitted on wire).
+pub const LOCAL_API_MAX_RESPONSE_CT: u64 = 1024
+
+/// Maximum `Content-Type` length emitted onto the wire by `LocalApi`.
+priv const LOCAL_API_WIRE_CT_MAX: u64 = 512
+
+/// Maximum response body accepted by `LocalApi.respond`: 16 MiB.
+pub const LOCAL_API_MAX_RESPONSE_BODY: u64 = 16 * 1024 * 1024
+
+/// Cumulative read and write timeout for a single Local API connection: 2 s.
+pub const LOCAL_API_IO_TIMEOUT_NS: u64 = 2_000_000_000
+
+/// Maximum time Local API waits for the main thread to call `respond`: 10 s.
+pub const LOCAL_API_RESPONSE_TIMEOUT_NS: u64 = 10_000_000_000
+
+/// Exclusive maximum discovery file path length.
+pub const LOCAL_API_PATH_MAX: u64 = 1024
+
+/// Exact byte length of `"Bearer "` (7) + 64 lowercase hex digits.
+priv const BEARER_HEADER_LEN: u64 = 71
+
+priv struct LocalApiHead {
+    priv method_path: str
+    priv content_len: u64
+    priv is_head: bool
+}
+
+@derive(Copy, Eq)
+priv struct LocalApiHeadErr {
+    priv status: u64
+    priv is_head: bool
+}
+
+priv fn is_printable_ascii(b: [u8]) -> bool {
+    for i in 0..b.len() {
+        let c = b[i]
+        if c < 0x21 || c > 0x7e {
+            return false
+        }
+    }
+    true
+}
+
+priv fn has_bare_crlf_or_nul(b: [u8]) -> bool {
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == 0 || c == '\r' || c == '\n' {
+            return true
+        }
+    }
+    false
+}
+
+/// Validates a `Host` header value against loopback hosts (DNS-rebinding defense).
+/// Accepts `127.0.0.1`, `localhost` (ASCII case-insensitive), and `[::1]`, optionally followed
+/// by `:<bound_port>`.
+priv fn is_loopback_host_header(val: [u8], bound_port: u16) -> bool {
+    let n = val.len()
+    if n == 0 {
+        return false
+    }
+    let (host_end, port_start): (u64, Option<u64>) = if val[0] == '[' {
+        let rb = std.bytes.find_byte(val, 1, n, ']')
+        if rb >= n {
+            return false
+        }
+        if rb + 1 == n {
+            (rb + 1, .None)
+        } else if val[rb + 1] == ':' {
+            (rb + 1, .Some(rb + 2))
+        } else {
+            return false
+        }
+    } else {
+        let col = std.bytes.find_byte(val, 0, n, ':')
+        if col >= n {
+            (n, .None)
+        } else {
+            (col, .Some(col + 1))
+        }
+    }
+    let host = val[0..host_end]
+    let host_ok = bytes_eq_str(host, "127.0.0.1")
+        || bytes_ci_eq_str(host, "localhost")
+        || bytes_eq_str(host, "[::1]")
+    if !host_ok {
+        return false
+    }
+    if port_start is .Some(ps) {
+        if ps >= n {
+            return false
+        }
+        let p: u64 = 0
+        for i in ps..n {
+            let c = val[i]
+            if c < '0' || c > '9' {
+                return false
+            }
+            p = p * 10 + (c - '0').to_u64()
+            if p > 65_535 {
+                return false
+            }
+        }
+        return p == bound_port.to_u64()
+    }
+    true
+}
+
+/// Parses and authenticates a Local API HTTP/1.x request head (`buf[0..header_end]`, where
+/// `header_end` is the offset of the terminating `\r\n\r\n`).
+/// Uses constant-time `std.crypto.ct_eq` for the bearer token and never includes token bytes
+/// in any returned error.
+priv fn parse_local_api_head(
+    buf: [u8],
+    header_end: u64,
+    expected_bearer: [u8],
+    bound_port: u16,
+) -> Result<LocalApiHead, LocalApiHeadErr> {
+    let is_head = false
+    let line_end = std.bytes.find_byte(buf, 0, header_end, '\r')
+    if line_end == 0 {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    let hp = line_end
+    if hp < header_end {
+        if hp + 1 >= header_end || buf[hp + 1] != '\n' {
+            return .Err(LocalApiHeadErr { status: 400, is_head })
+        }
+        hp += 2
+    }
+    let pos: u64 = 0
+    while pos < line_end && buf[pos] != ' ' {
+        pos += 1
+    }
+    let method_len = pos
+    if method_len == 0 || method_len > 16 {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    let method = buf[0..method_len]
+    if bytes_eq_str(method, "HEAD") {
+        is_head = true
+    }
+    while pos < line_end && buf[pos] == ' ' {
+        pos += 1
+    }
+    let path_start = pos
+    while pos < line_end && buf[pos] != ' ' {
+        pos += 1
+    }
+    let path_len = pos - path_start
+    if path_len == 0 || path_len > 2048 || buf[path_start] != '/' {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    let path = buf[path_start..(path_start + path_len)]
+    while pos < line_end && buf[pos] == ' ' {
+        pos += 1
+    }
+    let ver_start = pos
+    while pos < line_end && buf[pos] != ' ' {
+        pos += 1
+    }
+    let ver = buf[ver_start..pos]
+    if pos != line_end || (!bytes_eq_str(ver, "HTTP/1.1") && !bytes_eq_str(ver, "HTTP/1.0")) {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    if !is_printable_ascii(method) || !is_printable_ascii(path) {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+
+    let has_auth = false
+    let auth_bad = false
+    let auth_lo: u64 = 0
+    let auth_hi: u64 = 0
+    let has_cl = false
+    let cl_ok = true
+    let content_len: u64 = 0
+    let has_host = false
+    let host_dup = false
+    let host_ok = true
+    let header_count: u64 = 0
+
+    while hp < header_end {
+        let (le, found_sep) = match find_crlf(buf, hp, header_end) {
+            .Some(idx) => (idx, true)
+            .None => (header_end, false)
+        }
+        header_count += 1
+        if header_count > LOCAL_API_MAX_HEADERS {
+            return .Err(LocalApiHeadErr { status: 431, is_head })
+        }
+        let colon = std.bytes.find_byte(buf, hp, le, ':')
+        if colon >= le || colon == hp {
+            return .Err(LocalApiHeadErr { status: 400, is_head })
+        }
+        let name = buf[hp..colon]
+        if !is_printable_ascii(name) {
+            return .Err(LocalApiHeadErr { status: 400, is_head })
+        }
+        let (vlo, vhi) = trim_ows(buf, colon + 1, le)
+        let val = buf[vlo..vhi]
+        if has_bare_crlf_or_nul(val) {
+            return .Err(LocalApiHeadErr { status: 400, is_head })
+        }
+        if bytes_ci_eq_str(name, "authorization") {
+            if has_auth {
+                auth_bad = true
+            }
+            has_auth = true
+            auth_lo = vlo
+            auth_hi = vhi
+        } else if bytes_ci_eq_str(name, "content-length") {
+            if has_cl || val.len() == 0 {
+                cl_ok = false
+            } else {
+                has_cl = true
+                let v: u64 = 0
+                for i in 0..val.len() {
+                    let c = val[i]
+                    if c < '0' || c > '9' {
+                        cl_ok = false
+                        break
+                    }
+                    v = v * 10 + (c - '0').to_u64()
+                    if v > LOCAL_API_MAX_REQUEST {
+                        v = LOCAL_API_MAX_REQUEST + 1
+                    }
+                }
+                content_len = v
+            }
+        } else if bytes_ci_eq_str(name, "transfer-encoding") {
+            cl_ok = false
+        } else if bytes_ci_eq_str(name, "host") {
+            if has_host {
+                host_dup = true
+            } else {
+                has_host = true
+                host_ok = is_loopback_host_header(val, bound_port)
+            }
+        }
+        hp = if found_sep { le + 2 } else { header_end }
+    }
+
+    if host_dup {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    if !host_ok {
+        return .Err(LocalApiHeadErr { status: 403, is_head })
+    }
+    let auth_len = auth_hi - auth_lo
+    let auth_ok = has_auth
+        && !auth_bad
+        && auth_len == BEARER_HEADER_LEN
+        && expected_bearer.len() == BEARER_HEADER_LEN
+        && std.crypto.ct_eq(buf[auth_lo..auth_hi], expected_bearer)
+    if !auth_ok {
+        return .Err(LocalApiHeadErr { status: 401, is_head })
+    }
+    if !cl_ok {
+        return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    let head_len = header_end + 4
+    if head_len > LOCAL_API_MAX_REQUEST || content_len > LOCAL_API_MAX_REQUEST - head_len {
+        return .Err(LocalApiHeadErr { status: 413, is_head })
+    }
+    let mp_len = method_len + 1 + path_len
+    if mp_len >= LOCAL_API_MAX_METHOD_PATH {
+        return .Err(LocalApiHeadErr { status: 413, is_head })
+    }
+    let mp_bytes = std.bytes.Bytes.with_capacity(mp_len)
+    mp_bytes.push_bytes(method)
+    mp_bytes.push_byte(' ')
+    mp_bytes.push_bytes(path)
+    let method_path = try {
+        std.bytes.Bytes.into_str(move mp_bytes)?
+    } catch {
+        std.Malformed { .. } => return .Err(LocalApiHeadErr { status: 400, is_head })
+    }
+    .Ok(LocalApiHead { method_path, content_len, is_head })
+}
+
+priv fn http_reason_for(status: u64) -> str {
+    match status {
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        408 => "Request Timeout"
+        409 => "Conflict"
+        411 => "Length Required"
+        413 => "Content Too Large"
+        415 => "Unsupported Media Type"
+        422 => "Unprocessable Content"
+        429 => "Too Many Requests"
+        431 => "Request Header Fields Too Large"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        _ => "Error"
+    }
+}
+
+priv fn is_safe_content_type(ct: [u8]) -> bool {
+    if ct.len() == 0 || ct.len() > LOCAL_API_WIRE_CT_MAX {
+        return false
+    }
+    for i in 0..ct.len() {
+        let c = ct[i]
+        if c < 0x20 || c == 0x7f {
+            return false
+        }
+    }
+    true
+}
+
+/// Formats a Local API HTTP/1.1 response header block and returns `(header_bytes, omit_body)`.
+priv fn format_local_api_response_header(
+    raw_status: u64,
+    ct: [u8],
+    body_len: u64,
+    is_head: bool,
+) -> (std.bytes.Bytes, bool) {
+    let status = if raw_status < 100 || raw_status > 599 { 500 } else { raw_status }
+    let no_cl_or_body = status < 200 || status == 204
+    let omit_body = no_cl_or_body || status == 304 || is_head
+    let hdr = std.bytes.Bytes.with_capacity(256)
+    hdr.push_str("HTTP/1.1 ")
+    hdr.push_u64(status)
+    hdr.push_byte(' ')
+    hdr.push_str(http_reason_for(status))
+    hdr.push_str("\r\n")
+    if !no_cl_or_body && is_safe_content_type(ct) {
+        hdr.push_str("Content-Type: ")
+        hdr.push_bytes(ct)
+        hdr.push_str("\r\n")
+    }
+    if !no_cl_or_body && (status != 304 || body_len > 0) {
+        hdr.push_str("Content-Length: ")
+        hdr.push_u64(body_len)
+        hdr.push_str("\r\n")
+    }
+    hdr.push_str("Cache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n")
+    (hdr, omit_body)
+}

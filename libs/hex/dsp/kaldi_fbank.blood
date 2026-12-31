@@ -1,0 +1,439 @@
+/// Pure-Blood Kaldi HTK Mel-Filterbank + LFR (Low Frame Rate) + CMVN frontend for SenseVoice /
+/// FunASR models (`0 unsafe`), matching `anomalyco/transcribe.cpp` (`transcribe-kaldi-fbank.cpp`).
+///
+/// Pipeline (per frame, 4-frame lockstep `simd<f32, 4>` + `std.tasks.par_for_chunks_mut`):
+/// 1. Optional PCM scaling (`× 32768.0` when `upscale_samples != 0`)
+/// 2. Per-frame DC offset removal (subtract frame mean)
+/// 3. Kaldi pre-emphasis (`x[0] *= 1 - 0.97`, `x[i] -= 0.97 * x[i-1]`)
+/// 4. Symmetric Hamming window (`0.54 - 0.46 * cos(2*pi*i/(W-1))`)
+/// 5. Zero-padded power-of-two radix-4 RFFT (`512` for `W=400`) -> power spectrum
+/// 6. Sparse HTK Mel triangular filterbank (`20 Hz` to Nyquist, peak = 1.0) -> `ln(max(E, 1.192e-7))`
+/// 7. LFR stacking (`lfr_m = 7`, `lfr_n = 6`, left-pad `(m-1)/2` with frame 0, right-replicate)
+/// 8. Optional per-feature CMVN affine transform (`(x + shift) * scale`, SIMD `f32x4`).
+namespace hex.dsp
+
+priv const KALDI_PREEMPH_F32: f32 = 0.97f32
+priv const KALDI_MEL_EPS_F32: f32 = 1.1920928955078125e-7f32
+priv const KALDI_LOW_FREQ: f64 = 20.0
+
+/// Configuration matching `transcribe_kaldi_config` (SenseVoice defaults).
+@repr(C, nopad)
+@derive(Copy, abi.C, Eq, Show)
+pub struct KaldiConfig {
+    pub sample_rate: u32
+    pub n_mels: u32
+    pub win_length: u32
+    pub hop_length: u32
+    pub lfr_m: u32
+    pub lfr_n: u32
+    pub upscale_samples: u32
+    pub apply_cmvn: u32
+}
+
+/// Exact SenseVoice-Small defaults (`16 kHz`, `80` mels, `400/160`, LFR `7/6` -> `560` dims).
+pub fn KaldiConfig.sensevoice() -> KaldiConfig {
+    KaldiConfig {
+        sample_rate: 16_000,
+        n_mels: 80,
+        win_length: 400,
+        hop_length: 160,
+        lfr_m: 7,
+        lfr_n: 6,
+        upscale_samples: 1,
+        apply_cmvn: 0,
+    }
+}
+
+priv fn htk_hz_to_mel(hz: f64) -> f64 { 1127.0 * std.f64.ln(1.0 + hz / 700.0) }
+priv fn htk_mel_to_hz(mel: f64) -> f64 { 700.0 * (std.f64.exp(mel / 1127.0) - 1.0) }
+priv fn kaldi_next_pow2(n: u64) -> u64 {
+    let p: u64 = 4
+    while p < n { p = p << 1 }
+    p
+}
+
+/// Precomputed Kaldi HTK filterbank (sparse CSR), symmetric Hamming window, radix-4 RFFT tables,
+/// and optional per-feature CMVN affine coefficients `(x + shift) * scale`.
+pub struct KaldiFbank {
+    priv cfg: KaldiConfig
+    priv n_fft: u64
+    priv half_fft: u64
+    priv n_freq: u64
+    priv n_mels: u64
+    priv win_len: u64
+    priv hop: u64
+    priv lfr_m: u64
+    priv lfr_n: u64
+    pub d_input: u64
+    priv win: Vec<f32>
+    priv ones: Vec<f32>
+    priv bitrev: Vec<u64>
+    priv tw_re: Vec<f32>
+    priv tw_im: Vec<f32>
+    priv rtw_re: Vec<f32>
+    priv rtw_im: Vec<f32>
+    priv fb_lo: Vec<u64>
+    priv fb_hi: Vec<u64>
+    priv fb_off: Vec<u64>
+    priv fb_weights: Vec<f32>
+    priv cmvn_shift: Vec<f32>
+    priv cmvn_scale: Vec<f32>
+}
+
+pub fn KaldiFbank.new(cfg: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) -> Option<KaldiFbank> {
+    let sr = cfg.sample_rate.to_u64()
+    let n_mels = cfg.n_mels.to_u64()
+    let win_len = cfg.win_length.to_u64()
+    let hop = cfg.hop_length.to_u64()
+    let lfr_m = cfg.lfr_m.to_u64()
+    let lfr_n = cfg.lfr_n.to_u64()
+    if sr == 0 || n_mels == 0 || win_len == 0 || hop == 0 || lfr_m == 0 || lfr_n == 0 {
+        return .None
+    }
+    if n_mels > 1024 || win_len > 65_536 || hop > 65_536 || lfr_m > 64 || lfr_n > 64 {
+        return .None
+    }
+    let d_input = n_mels * lfr_m
+    if cfg.apply_cmvn != 0u32 && (cmvn_shift.len() != d_input || cmvn_scale.len() != d_input) {
+        return .None
+    }
+    let n_fft = kaldi_next_pow2(win_len)
+    let half_fft = n_fft / 2
+    let n_freq = half_fft + 1
+
+    let win: Vec<f32> = Vec.with_capacity(win_len)
+    let denom = if win_len > 1 { (win_len - 1).to_f64() } else { 1.0 }
+    for i in 0..win_len {
+        let w = if win_len <= 1 {
+            1.0f32
+        } else {
+            (0.54 - 0.46 * std.f64.cos(MEL_TWO_PI * i.to_f64() / denom)).to_f32()
+        }
+        win.push(w)
+    }
+    let ones: Vec<f32> = Vec.with_capacity(n_fft)
+    for _ in 0..n_fft { ones.push(1.0f32) }
+
+    let log_m: u64 = 0
+    let tmp = half_fft
+    while tmp > 1 {
+        tmp = tmp >> 1
+        log_m += 1
+    }
+    let bitrev: Vec<u64> = Vec.with_capacity(half_fft)
+    for i in 0..half_fft {
+        let rev: u64 = 0
+        let x = i
+        for _ in 0..log_m {
+            rev = (rev << 1) | (x & 1)
+            x = x >> 1
+        }
+        bitrev.push(rev)
+    }
+    let half_f = half_fft.to_f64()
+    let tw_re: Vec<f32> = Vec.with_capacity(half_fft)
+    let tw_im: Vec<f32> = Vec.with_capacity(half_fft)
+    for k in 0..half_fft {
+        let th = MEL_TWO_PI * k.to_f64() / half_f
+        tw_re.push(std.f64.cos(th).to_f32())
+        tw_im.push((0.0 - std.f64.sin(th)).to_f32())
+    }
+    let q = half_fft / 2
+    let rtw_re: Vec<f32> = Vec.with_capacity(q + 1)
+    let rtw_im: Vec<f32> = Vec.with_capacity(q + 1)
+    for k in 0..(q + 1) {
+        let th = MEL_PI * k.to_f64() / half_f
+        rtw_re.push(std.f64.cos(th).to_f32())
+        rtw_im.push((0.0 - std.f64.sin(th)).to_f32())
+    }
+
+    let mel_lo = htk_hz_to_mel(KALDI_LOW_FREQ)
+    let mel_hi = htk_hz_to_mel(sr.to_f64() * 0.5)
+    let mel_step = (mel_hi - mel_lo) / (n_mels + 1).to_f64()
+    let bin_hz_w = sr.to_f64() / n_fft.to_f64()
+
+    let fb_lo: Vec<u64> = Vec.with_capacity(n_mels)
+    let fb_hi: Vec<u64> = Vec.with_capacity(n_mels)
+    let fb_off: Vec<u64> = Vec.with_capacity(n_mels)
+    let fb_weights: Vec<f32> = Vec.with_capacity(n_mels * 6)
+    for m in 0..n_mels {
+        let l_hz = htk_mel_to_hz(mel_lo + m.to_f64() * mel_step)
+        let c_hz = htk_mel_to_hz(mel_lo + (m + 1).to_f64() * mel_step)
+        let r_hz = htk_mel_to_hz(mel_lo + (m + 2).to_f64() * mel_step)
+        let lo = n_freq
+        let hi: u64 = 0
+        for b in 0..n_freq {
+            let hz = b.to_f64() * bin_hz_w
+            if hz > l_hz && hz < r_hz {
+                let w = if hz <= c_hz { (hz - l_hz) / (c_hz - l_hz) } else { (r_hz - hz) / (r_hz - c_hz) }
+                if w.to_f32() > 0.0f32 {
+                    if b < lo { lo = b }
+                    hi = b + 1
+                }
+            }
+        }
+        let off = fb_weights.len()
+        if lo >= hi {
+            fb_lo.push(0)
+            fb_hi.push(0)
+            fb_off.push(off)
+        } else {
+            fb_lo.push(lo)
+            fb_hi.push(hi)
+            fb_off.push(off)
+            for b in lo..hi {
+                let hz = b.to_f64() * bin_hz_w
+                let w = if hz > l_hz && hz < r_hz {
+                    if hz <= c_hz { (hz - l_hz) / (c_hz - l_hz) } else { (r_hz - hz) / (r_hz - c_hz) }
+                } else {
+                    0.0
+                }
+                fb_weights.push(if w > 0.0 { w.to_f32() } else { 0.0f32 })
+            }
+        }
+    }
+
+    let sh: Vec<f32> = Vec.with_capacity(if cfg.apply_cmvn != 0u32 { d_input } else { 0 })
+    let sc: Vec<f32> = Vec.with_capacity(if cfg.apply_cmvn != 0u32 { d_input } else { 0 })
+    if cfg.apply_cmvn != 0u32 {
+        for i in 0..d_input {
+            sh.push(f32_sanitize(cmvn_shift[i]))
+            sc.push(f32_sanitize(cmvn_scale[i]))
+        }
+    }
+
+    .Some(KaldiFbank {
+        cfg, n_fft, half_fft, n_freq, n_mels, win_len, hop, lfr_m, lfr_n, d_input,
+        win, ones, bitrev, tw_re, tw_im, rtw_re, rtw_im,
+        fb_lo, fb_hi, fb_off, fb_weights, cmvn_shift: sh, cmvn_scale: sc,
+    })
+}
+
+/// Number of output LFR frames for `n_samples` raw PCM samples (`0` if too short).
+@budget(max_heap_allocs: 0)
+pub fn KaldiFbank.out_frames_for(kf: KaldiFbank, n_samples: u64) -> u64 {
+    if kf.hop == 0 || kf.lfr_n == 0 || n_samples < kf.win_len { return 0 }
+    let t_frames = 1 + (n_samples - kf.win_len) / kf.hop
+    (t_frames + kf.lfr_n - 1) / kf.lfr_n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn kaldi_prep_frame_f32(
+    pcm: [f32],
+    base: u64,
+    dst_off: u64,
+    win_len: u64,
+    n_fft: u64,
+    upscale: f32,
+    inv_win: f32,
+    win_v: [f32],
+    mut fbuf: [f32],
+) {
+    let sum: f32 = 0.0f32
+    let up_v = std.simd.f32x4.splat(upscale)
+    let zero4 = std.simd.f32x4.splat(0.0f32)
+    let acc_v = zero4
+    let i: u64 = 0
+    while i + 4 <= win_len {
+        let raw = std.simd.f32x4.load_slice(pcm, base + i)
+        let ok = (raw - raw) == zero4
+        let s = std.simd.f32x4.select(ok, raw, zero4) * up_v
+        std.simd.f32x4.store_slice(s, mut fbuf, dst_off + i)
+        acc_v = acc_v + s
+        i += 4
+    }
+    sum = std.simd.f32x4.reduce_add(acc_v)
+    while i < win_len {
+        let s = f32_sanitize(pcm[base + i]) * upscale
+        fbuf[dst_off + i] = s
+        sum = sum + s
+        i += 1
+    }
+    let mean = sum * inv_win
+    let prev = fbuf[dst_off] - mean
+    fbuf[dst_off] = prev * (1.0f32 - KALDI_PREEMPH_F32) * win_v[0]
+    for k in 1..win_len {
+        let cur = fbuf[dst_off + k] - mean
+        fbuf[dst_off + k] = (cur - KALDI_PREEMPH_F32 * prev) * win_v[k]
+        prev = cur
+    }
+    for k in win_len..n_fft { fbuf[dst_off + k] = 0.0f32 }
+}
+
+/// Computes row-major `[T_lfr, d_input]` Kaldi HTK fbank + LFR (+ optional CMVN) into `out`.
+/// Uses 4-frame lockstep `simd<f32, 4>` RFFT + `std.tasks.par_for_chunks_mut` across both stages.
+/// Returns `T_lfr`, or `0` if `pcm` is too short / `out` is undersized.
+pub fn KaldiFbank.compute_into(kf: KaldiFbank, pcm: [f32], mut out: [f32]) -> u64 needs { std.tasks.Tasks } {
+    let t_lfr = kf.out_frames_for(pcm.len())
+    if t_lfr == 0 || out.len() < t_lfr * kf.d_input { return 0 }
+    let t_frames = 1 + (pcm.len() - kf.win_len) / kf.hop
+    let n_mels = kf.n_mels
+    let win_len = kf.win_len
+    let hop = kf.hop
+    let upscale: f32 = if kf.cfg.upscale_samples != 0u32 { 32_768.0f32 } else { 1.0f32 }
+    let inv_win: f32 = (1.0 / win_len.to_f64()).to_f32()
+
+    let win_v = kf.win.view_of()
+    let ones_v = kf.ones.view_of()
+    let bitrev_v = kf.bitrev.view_of()
+    let tw_re_v = kf.tw_re.view_of()
+    let tw_im_v = kf.tw_im.view_of()
+    let rtw_re_v = kf.rtw_re.view_of()
+    let rtw_im_v = kf.rtw_im.view_of()
+    let fb_lo_v = kf.fb_lo.view_of()
+    let fb_hi_v = kf.fb_hi.view_of()
+    let fb_off_v = kf.fb_off.view_of()
+    let fb_w_v = kf.fb_weights.view_of()
+    let n_fft = kf.n_fft
+    let half_fft = kf.half_fft
+    let n_freq = kf.n_freq
+
+    provide { Arena } {
+        let mel_buf: [f32] = std.slice.new<f32>(t_frames * n_mels, 0.0f32)
+        let w = std.tasks.Tasks.width()
+        let target_tiles = if t_frames >= 160 { if w * 3 < 64 { w * 3 } else { 64 } } else { 1 }
+        let tile_frames = if target_tiles > 0 { (t_frames + target_tiles - 1) / target_tiles } else { t_frames }
+        tile_frames = ((tile_frames + 3) >> 2) << 2
+        if tile_frames < 32 { tile_frames = 32 }
+        if tile_frames > t_frames { tile_frames = t_frames }
+        let tile_elems = tile_frames * n_mels
+        let n_fft2 = n_fft << 1
+        let n_fft3 = n_fft2 + n_fft
+
+        // Pass 1: 4-frame lockstep `simd<f32, 4>` RFFT + HTK Mel filterbank directly into `mel_buf`!
+        std.tasks.par_for_chunks_mut<f32>(mut mel_buf, tile_elems, |tid: u64, mut dst: [f32]| -> () {
+            let t0 = tid * tile_frames
+            let tlen = dst.len() / n_mels
+            if tlen == 0 { return }
+            provide { Arena } {
+                let fbuf4: [f32] = std.slice.new<f32>(n_fft << 2, 0.0f32)
+                let zero4 = std.simd.f32x4.splat(0.0f32)
+                let re4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(half_fft, zero4)
+                let im4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(half_fft, zero4)
+                let pwr4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(n_freq, zero4)
+
+                let lt: u64 = 0
+                while lt < tlen {
+                    let rem = tlen - lt
+                    let n_valid = if rem >= 4 { 4 } else { rem }
+                    kaldi_prep_frame_f32(pcm, (t0 + lt) * hop, 0, win_len, n_fft, upscale, inv_win, win_v, mut fbuf4)
+                    let off1 = if n_valid > 1 {
+                        kaldi_prep_frame_f32(pcm, (t0 + lt + 1) * hop, n_fft, win_len, n_fft, upscale, inv_win, win_v, mut fbuf4)
+                        n_fft
+                    } else { 0 }
+                    let off2 = if n_valid > 2 {
+                        kaldi_prep_frame_f32(pcm, (t0 + lt + 2) * hop, n_fft2, win_len, n_fft, upscale, inv_win, win_v, mut fbuf4)
+                        n_fft2
+                    } else { 0 }
+                    let off3 = if n_valid > 3 {
+                        kaldi_prep_frame_f32(pcm, (t0 + lt + 3) * hop, n_fft3, win_len, n_fft, upscale, inv_win, win_v, mut fbuf4)
+                        n_fft3
+                    } else { 0 }
+
+                    frame_power_rfft_4x_f32(
+                        half_fft, 0, off1, off2, off3,
+                        fbuf4, ones_v, bitrev_v,
+                        tw_re_v, tw_im_v, rtw_re_v, rtw_im_v,
+                        mut re4, mut im4, mut pwr4,
+                    )
+
+                    let row0 = lt * n_mels
+                    let row1 = row0 + n_mels
+                    let row2 = row1 + n_mels
+                    let row3 = row2 + n_mels
+                    if n_valid == 4 {
+                        for m in 0..n_mels {
+                            let lo = fb_lo_v[m]
+                            let hi = fb_hi_v[m]
+                            let wi = fb_off_v[m]
+                            let acc = zero4
+                            let b = lo
+                            while b < hi {
+                                acc = std.simd.f32x4.fma(std.simd.f32x4.splat(fb_w_v[wi]), pwr4[b], acc)
+                                b += 1
+                                wi += 1
+                            }
+                            let sums = std.simd.f32x4.to_array(acc)
+                            dst[row0 + m] = fast_ln_unchecked_f32(if sums[0] < KALDI_MEL_EPS_F32 { KALDI_MEL_EPS_F32 } else { sums[0] })
+                            dst[row1 + m] = fast_ln_unchecked_f32(if sums[1] < KALDI_MEL_EPS_F32 { KALDI_MEL_EPS_F32 } else { sums[1] })
+                            dst[row2 + m] = fast_ln_unchecked_f32(if sums[2] < KALDI_MEL_EPS_F32 { KALDI_MEL_EPS_F32 } else { sums[2] })
+                            dst[row3 + m] = fast_ln_unchecked_f32(if sums[3] < KALDI_MEL_EPS_F32 { KALDI_MEL_EPS_F32 } else { sums[3] })
+                        }
+                    } else {
+                        for m in 0..n_mels {
+                            let lo = fb_lo_v[m]
+                            let hi = fb_hi_v[m]
+                            let wi = fb_off_v[m]
+                            let acc = zero4
+                            let b = lo
+                            while b < hi {
+                                acc = std.simd.f32x4.fma(std.simd.f32x4.splat(fb_w_v[wi]), pwr4[b], acc)
+                                b += 1
+                                wi += 1
+                            }
+                            let sums = std.simd.f32x4.to_array(acc)
+                            for lane in 0..n_valid {
+                                let v = sums[lane]
+                                dst[(lt + lane) * n_mels + m] = fast_ln_unchecked_f32(if v < KALDI_MEL_EPS_F32 { KALDI_MEL_EPS_F32 } else { v })
+                            }
+                        }
+                    }
+                    lt += 4
+                }
+            }
+        })
+
+        // Pass 2: parallel LFR stacking + SIMD f32x4 CMVN straight into `out`!
+        let left_pad = (kf.lfr_m - 1) / 2
+        let apply_cmvn = kf.cfg.apply_cmvn != 0u32
+        let d_input = kf.d_input
+        let lfr_m = kf.lfr_m
+        let lfr_n = kf.lfr_n
+        let sh_v = kf.cmvn_shift.view_of()
+        let sc_v = kf.cmvn_scale.view_of()
+        let lfr_chunk_rows: u64 = if t_lfr >= 64 { (t_lfr + 15) / 16 } else { t_lfr }
+        std.tasks.par_for_chunks_mut<f32>(mut out[0..(t_lfr * d_input)], lfr_chunk_rows * d_input, |ci: u64, mut dst: [f32]| -> () {
+            let tl0 = ci * lfr_chunk_rows
+            let n_rows = dst.len() / d_input
+            for r in 0..n_rows {
+                let tl = tl0 + r
+                let out_row = r * d_input
+                for k in 0..lfr_m {
+                    let pidx = tl * lfr_n + k
+                    let src_f = if pidx < left_pad {
+                        0
+                    } else {
+                        let s = pidx - left_pad
+                        if s >= t_frames { t_frames - 1 } else { s }
+                    }
+                    let sr = src_f * n_mels
+                    let dr = out_row + k * n_mels
+                    let m: u64 = 0
+                    while m + 4 <= n_mels {
+                        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(mel_buf, sr + m), mut dst, dr + m)
+                        m += 4
+                    }
+                    while m < n_mels {
+                        dst[dr + m] = mel_buf[sr + m]
+                        m += 1
+                    }
+                }
+                if apply_cmvn {
+                    let j: u64 = 0
+                    while j + 4 <= d_input {
+                        let v = std.simd.f32x4.load_slice(dst, out_row + j)
+                        let sh = std.simd.f32x4.load_slice(sh_v, j)
+                        let sc = std.simd.f32x4.load_slice(sc_v, j)
+                        std.simd.f32x4.store_slice((v + sh) * sc, mut dst, out_row + j)
+                        j += 4
+                    }
+                    while j < d_input {
+                        dst[out_row + j] = (dst[out_row + j] + sh_v[j]) * sc_v[j]
+                        j += 1
+                    }
+                }
+            }
+        })
+    }
+    t_lfr
+}

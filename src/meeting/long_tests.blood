@@ -203,7 +203,7 @@ test "meetings: EchoTrack stays bounded across long runs and multi-hour sleep ga
 }
 
 test "meetings: streaming WAV reader matches wav_parse and feeds transcribe_meeting_wav_files" {
-    provide { std.sys.Fs = std.sys.MemFs, hex_host.AsrHost } {
+    provide { std.sys.Fs = std.sys.MemFs, hex.host.AsrHost } {
         std.sys.Fs.make_dir_all("/in")?
         // 5 seconds of 16 kHz IEEE-float WAV with two speech bursts separated by silence.
         let pcm: Vec<f32> = []
@@ -344,7 +344,7 @@ test "meetings: windowed offline WAV imports match whole-clip resampling" {
             let want: Vec<f32> = if rate == 16_000 {
                 pcm.clone()
             } else {
-                hex_dsp.resample_clip_to_16k(pcm.view_of(), rate) ?? []
+                hex.dsp.resample_clip_to_16k(pcm.view_of(), rate) ?? []
             }
             assert want.len() == (n * 16_000 + rate.to_u64() - 1) / rate.to_u64()
             for win in windows {
@@ -359,7 +359,7 @@ test "meetings: windowed offline WAV imports match whole-clip resampling" {
         let short: [u64; 2] = [20, 481]
         for n in short {
             let pcm = synth_speech_wave(n, 0.3, 150.0, 1.0)
-            let want = hex_dsp.resample_clip_to_16k(pcm.view_of(), 44_100u32) ?? []
+            let want = hex.dsp.resample_clip_to_16k(pcm.view_of(), 44_100u32) ?? []
             let chunked: Vec<f32> = []
             let got = import_test_track("/m/short-${n}", pcm.view_of(), 44_100u32, 9, mut chunked)?
             assert_same_pcm(got.view_of(), want.view_of())
@@ -371,7 +371,7 @@ test "meetings: offline WAV import keeps an impulse in the last millisecond" {
     provide { std.sys.Fs = std.sys.MemFs } {
         let pcm = Vec.filled<f32>(480, 0.0)
         pcm[477] = 0.9
-        let want = hex_dsp.resample_clip_to_16k(pcm.view_of(), 48_000u32) ?? []
+        let want = hex.dsp.resample_clip_to_16k(pcm.view_of(), 48_000u32) ?? []
         let windows: [u64; 3] = [0, 100, 11]
         for win in windows {
             let chunked: Vec<f32> = []

@@ -325,7 +325,7 @@ setup_linux_wgpu_cc() {
       use_wgpu=1
     fi
   fi
-  if [ -f "$ROOT/libs/hex_host/vendor/transcribe/lib/libggml-vulkan.a" ]; then
+  if [ -f "$ROOT/libs/hex/host/vendor/transcribe/lib/libggml-vulkan.a" ]; then
     has_ggml_vulkan=1
   fi
   if [ "$use_wgpu" -eq 0 ] && [ "$has_ggml_vulkan" -eq 0 ]; then

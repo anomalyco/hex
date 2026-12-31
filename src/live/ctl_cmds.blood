@@ -9,12 +9,12 @@ priv fn ctl_asr_tag_for(state: AsrReadyState, unloaded_idle: bool) -> str {
     }
 }
 
-priv fn ctl_asr_tag(models: WarmModelPool, asr: u64) -> str needs { hex_host.AsrHost } {
+priv fn ctl_asr_tag(models: WarmModelPool, asr: u64) -> str needs { hex.host.AsrHost } {
     let state = if asr == 0 && models.is_warming() { AsrReadyState.Loading } else { host_asr_ready_state(asr) }
     ctl_asr_tag_for(state, asr == 0 && models.is_idle_unloaded())
 }
 
-priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str needs { hex_host.AsrHost } {
+priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str needs { hex.host.AsrHost } {
     let asr_tag = ctl_asr_tag(app.models, asr)
     "mode=${hud_mode_name(app.hud.mode)} draft_ready=${app.models.draft_ready} scope=${app.hud.scope_style.slug()} motion=${app.hud.motion_preset.slug()} height=${app.hud.pill_height_pt.to_i64()} visible=${app.hud.visible} history_open=${app.history_open} asr=${asr_tag} audio_sr=${audio_sr} hfp=${is_bluetooth_hfp_rate(audio_sr)} sfx=${app.settings.sfx.preset.slug()} media=${app.settings.media_policy.slug()} paste_last=${format_paste_last_setting(app.settings.paste_last_binding)} live_preview=${app.settings.live_preview} secure=${app.settings.secure_input_active} pause=${app.settings.pause.state.slug()}\n"
 }
@@ -46,7 +46,7 @@ priv fn ctl_render_permissions_line(mic: MicAuth, ax: bool, listen: bool, screen
 
 /// Strictly non-prompting permission and hotkey-tap diagnostic line for `ctl permissions`.
 priv fn ctl_format_permissions_line(app: LiveRuntime) -> str
-    needs { hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost }
+    needs { hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost }
 {
     let hk = app.hotkey_handle
     let tap = ctl_hotkey_tap_tag(hk, host_hotkey_is_active(hk), host_hotkey_has_key_events(hk))
@@ -60,7 +60,7 @@ priv fn ctl_format_permissions_line(app: LiveRuntime) -> str
     )
 }
 
-priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: u32, is_state: bool) -> str needs { hex_host.AsrHost } {
+priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: u32, is_state: bool) -> str needs { hex.host.AsrHost } {
     let ji = RuntimeStateJsonInput {
         mode: hud_mode_name(app.hud.mode),
         scope: app.hud.scope_style.slug(),
@@ -140,7 +140,7 @@ priv fn ctl_set_setting(
     asr: u64,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
-) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> str needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let key = raw_key.trim()
     let canon = match validate_setting_kv(key, val) {
         .Err(e) => return "err ${e}\n"
@@ -250,7 +250,7 @@ priv fn ctl_set_setting(
     "ok ${key}=${canon}\n"
 }
 
-priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex.host.AudioHost, std.sys.Fs, std.sys.Stdio } {
     if app.history.playing_id == id {
         host_play_stop()
         app.history.playing_id = -1
@@ -267,7 +267,7 @@ priv fn ctl_delete_history(mut app: LiveRuntime, id: i64, mut db: bsqlite.Databa
     r
 }
 
-priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str needs { hex.host.AudioHost, std.sys.Fs, std.sys.Stdio } {
     if app.history.playing_id >= 0 {
         host_play_stop()
         app.history.playing_id = -1
@@ -287,7 +287,7 @@ priv fn ctl_clear_history(mut app: LiveRuntime, mut db: bsqlite.Database) -> str
     r
 }
 
-priv fn ctl_reload_shaders(mut app: LiveRuntime, path: str) -> str needs { ui.WindowHost, hex_host.PasteHost, std.sys.Fs } {
+priv fn ctl_reload_shaders(mut app: LiveRuntime, path: str) -> str needs { ui.WindowHost, hex.host.PasteHost, std.sys.Fs } {
     let resources = host_bundle_resources_dir() ?? ""
     if hs_is_companion_fragment_path(path) {
         if !app.history_open {
@@ -358,7 +358,7 @@ priv fn ctl_list_models(app: LiveRuntime) -> str needs { std.sys.Fs } {
     if out.len() == 0 { "none\n" } else { out }
 }
 
-priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+priv fn ctl_select_model(mut app: LiveRuntime, query: str) -> str needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     let list = discover_catalog_models_in(live_hex_models_dir(app.settings), app.settings.blood_hex_home, app.settings.model_path)
     match resolve_model_query(query, list.view_of()) {
         .Some(m) => {
@@ -377,7 +377,7 @@ priv fn ctl_import_hex(
     dry_run: bool,
     mut db: bsqlite.Database,
     mut reload_rules: bool,
-) -> str needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> str needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let dir = live_hex_data_dir(app.settings)
     if dry_run {
         return match dry_run_hex_import_in(dir) {
@@ -426,7 +426,7 @@ priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Databas
     }
 }
 
-priv fn ctl_play_audio(app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex_host.AudioHost, std.sys.Fs } {
+priv fn ctl_play_audio(app: LiveRuntime, id: i64, mut db: bsqlite.Database) -> str needs { hex.host.AudioHost, std.sys.Fs } {
     try {
         match history_get(mut db, id)? {
             .Some(row) => {
@@ -470,7 +470,7 @@ priv fn ctl_retranscribe_entry(
     ctl: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) -> Option<str> needs { hex_host.AsrHost, std.sys.Fs } {
+) -> Option<str> needs { hex.host.AsrHost, std.sys.Fs } {
     if !app.running || app.quit_requested {
         return .Some("err shutting down\n")
     }
@@ -513,7 +513,7 @@ priv fn ctl_take_48k(mut app: LiveRuntime, arm: bool, active: bool, audio_sr: u3
 }
 
 priv fn ctl_capture_trigger(mut app: LiveRuntime, kind: str, mut db: bsqlite.Database) -> str
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if kind == "status" {
         format_live_capture_status(app.capture)

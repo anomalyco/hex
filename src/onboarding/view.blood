@@ -116,7 +116,7 @@ priv fn OnboardingState.backs(s: OnboardingState, page: OnbPage) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn onb_top_row_y(st: HistoryUiState) -> f32 {
     if !std.os.windows() { return TOP_ROW_Y }
-    let k = hex_dsp.f32_max(onb_scale(st.width, st.height), 0.1)
+    let k = hex.dsp.f32_max(onb_scale(st.width, st.height), 0.1)
     (DS_WIN_TITLEBAR_H + 4.0) / k
 }
 

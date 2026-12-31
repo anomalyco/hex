@@ -72,7 +72,7 @@ priv fn ma_persist_vocab_terms(mut app: LiveRuntime, terms: [VocabTerm], mut db:
 }
 
 priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs }
 {
     let tick = app.hud.haptics_enabled
     match act {

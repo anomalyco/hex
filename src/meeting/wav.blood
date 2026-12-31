@@ -62,7 +62,7 @@ priv fn meeting_wav_encode_float(samples: [f32], rate: u32) -> Result<Vec<u8>, s
     let hdr = meeting_wav_float_header(rate, samples.len())
     for b in hdr { out.push(b) }
     for i in 0..samples.len() {
-        let bits = std.f32.to_bits(hex_dsp.f32_sanitize(samples[i]))
+        let bits = std.f32.to_bits(hex.dsp.f32_sanitize(samples[i]))
         out.push((bits & 0xffu32).to_u8())
         out.push(((bits >> 8) & 0xffu32).to_u8())
         out.push(((bits >> 16) & 0xffu32).to_u8())
@@ -159,7 +159,7 @@ priv fn MeetingTrackAccumulator.append(mut tr: MeetingTrackAccumulator, arrival_
 
     let pos = tr.manifest.samples
     for i in 0..pcm.len() {
-        let s = hex_dsp.f32_sanitize(pcm[i])
+        let s = hex.dsp.f32_sanitize(pcm[i])
         tr.pcm.push(s)
         if s == 0.0 {
             tr.digital_zero_run += 1

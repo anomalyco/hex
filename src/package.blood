@@ -8,9 +8,9 @@ Package {
     deps: [
         Dep { name: "abi" }
         Dep { name: "hex.core" }
-        Dep { name: "hex_dsp", caps: [.Scheduler], allow_ffi: true }
-        Dep { name: "hex_host", caps: [.Fs, .Scheduler, .Clock, .Env, .Process, .Random], allow_ffi: true }
-        Dep { name: "hex_net" }
+        Dep { name: "hex.dsp", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "hex.host", caps: [.Fs, .Scheduler, .Clock, .Env, .Process, .Random], allow_ffi: true }
+        Dep { name: "hex.net" }
         Dep { name: "motion" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }

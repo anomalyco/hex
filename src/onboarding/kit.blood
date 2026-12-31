@@ -46,7 +46,7 @@ priv fn onb_clipped(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, rad
 @budget(max_heap_allocs: 0)
 priv fn onb_spring(t: f32, response: f32, bounce: f32) -> f32 {
     if t <= 0.0 { return 0.0 }
-    let omega = ONB_TAU / hex_dsp.f32_max(response, 0.01)
+    let omega = ONB_TAU / hex.dsp.f32_max(response, 0.01)
     let zeta = 1.0 - bounce
     let fall = std.f32.exp(-zeta * omega * t)
     if bounce <= 0.001 { return 1.0 - fall * (1.0 + omega * t) }
@@ -95,7 +95,7 @@ priv fn onb_over(bg: ui.Color, fg: ui.Color, a: f32) -> ui.Color { ui.Color.over
 priv fn onb_shade(bg: ui.Color, a: f32) -> f32 {
     if a <= 0.0 { return 0.0 }
     let s = linear_to_srgb_u8(bg.g).to_f32() / 255.0
-    let lit = hex_dsp.f32_max(s, 0.02)
+    let lit = hex.dsp.f32_max(s, 0.02)
     let dim = lit * (1.0 - ui.clamp01(a))
     ui.clamp01(1.0 - onb_decode(dim) / onb_decode(lit))
 }
@@ -113,7 +113,7 @@ priv fn onb_veil(bg: ui.Color, ink: ui.Color, a: f32) -> ui.Color {
     let g = std.f32.abs(ink.g - bg.g)
     let b = std.f32.abs(ink.b - bg.b)
     // The channel with the farthest to go speaks for all three.
-    let k: f32 = if r >= g && r >= b { std.f32.abs(to.r - bg.r) / hex_dsp.f32_max(r, 0.0001) } else if g >= b { std.f32.abs(to.g - bg.g) / hex_dsp.f32_max(g, 0.0001) } else { std.f32.abs(to.b - bg.b) / hex_dsp.f32_max(b, 0.0001) }
+    let k: f32 = if r >= g && r >= b { std.f32.abs(to.r - bg.r) / hex.dsp.f32_max(r, 0.0001) } else if g >= b { std.f32.abs(to.g - bg.g) / hex.dsp.f32_max(g, 0.0001) } else { std.f32.abs(to.b - bg.b) / hex.dsp.f32_max(b, 0.0001) }
     color_with_alpha(ink, ui.clamp01(k))
 }
 
@@ -279,7 +279,7 @@ pub fn OnbPaint.quad_flags(p: OnbPaint) -> u32 {
 priv fn onb_corner(r: ui.Rect, radius: f32) -> f32 {
     let half = min_f32(r.w, r.h) * 0.5
     if half <= 0.0 { return radius }
-    radius * min_f32(hex_dsp.f32_max(1.593 - 0.68 * radius / half, 1.0), 1.28)
+    radius * min_f32(hex.dsp.f32_max(1.593 - 0.68 * radius / half, 1.0), 1.28)
 }
 
 /// A rounded box; `border` sits inside its edge.
@@ -302,7 +302,7 @@ priv fn onb_shadow(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radi
     if a <= 0.002 { return }
     let alpha = onb_shade(p.c.bg_deep, a)
     let rad = if p.soft { onb_corner(r, radius) } else { radius }
-    fb.quads.push(ui.engine.quad(r, ui.Rect.zero(), ui.engine.QUAD_RECT, p.quad_flags(), rad, 0.0, ui.Color.clear(), ui.Color.clear(), hex_dsp.f32_max(blur, 0.1), dy, alpha, 1.0).with_clip_ix(p.clip))
+    fb.quads.push(ui.engine.quad(r, ui.Rect.zero(), ui.engine.QUAD_RECT, p.quad_flags(), rad, 0.0, ui.Color.clear(), ui.Color.clear(), hex.dsp.f32_max(blur, 0.1), dy, alpha, 1.0).with_clip_ix(p.clip))
 }
 
 priv fn onb_dot(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, ink: ui.Color) {
@@ -405,7 +405,7 @@ priv fn onb_lift(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius
 /// each a step lighter, over a surface running from `top` to `bottom`.
 priv fn onb_well(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius: f32, dy: f32, blur: f32, a: f32, top: ui.Color, bottom: ui.Color) {
     let cut = onb_clipped(mut fb, p, r, radius)
-    let sigma = hex_dsp.f32_max(blur * 0.5, 0.25)
+    let sigma = hex.dsp.f32_max(blur * 0.5, 0.25)
     let steps: u64 = 9
     for i in 0..steps {
         // Darkness of a blurred edge at depth `d`, from outside the rim to well inside it.
@@ -415,7 +415,7 @@ priv fn onb_well(mut fb: ui.engine.FrameBuffers, p: OnbPaint, r: ui.Rect, radius
         let inner = ui.Rect.new(r.x + in_x, r.y + dy + in_x, r.w - in_x * 2.0, r.h - in_x * 2.0)
         let layer = if i == 0 { r } else { inner }
         if layer.w <= 0.0 || layer.h <= 0.0 { continue }
-        onb_shaded(mut fb, cut, layer, hex_dsp.f32_max(radius - in_x, 0.0), onb_over(top, p.c.black, dark), onb_over(bottom, p.c.black, dark))
+        onb_shaded(mut fb, cut, layer, hex.dsp.f32_max(radius - in_x, 0.0), onb_over(top, p.c.black, dark), onb_over(bottom, p.c.black, dark))
     }
 }
 

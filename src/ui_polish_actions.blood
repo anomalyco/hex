@@ -17,7 +17,7 @@ priv fn is_blood_editable_image_path(path: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")
 }
 
-priv fn open_capture_or_editor(settings: CaptureSettings, path: str) -> bool needs { hex_host.StatusHost, hex_host.PasteHost } {
+priv fn open_capture_or_editor(settings: CaptureSettings, path: str) -> bool needs { hex.host.StatusHost, hex.host.PasteHost } {
     if path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png") {
         let _ = host_reveal_path(path, true)
         return false
@@ -34,7 +34,7 @@ priv fn open_capture_or_editor(settings: CaptureSettings, path: str) -> bool nee
 /// Opens an image in the pure-Blood Shot Editor when enabled, falling back to the native
 /// editor (for unsupported formats such as TIFF/HEIC or when disabled) and then file reveal.
 priv fn open_live_capture_or_editor(mut app: LiveRuntime, path: str)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, std.sys.Fs }
 {
     if path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png") {
         let _ = host_reveal_path(path, true)
@@ -50,7 +50,7 @@ priv fn open_live_capture_or_editor(mut app: LiveRuntime, path: str)
 /// Queues a Blood Shot Editor open for `step_blood_shot_editor` so `step_live_capture`
 /// stays free of `ui.WindowHost` (keeping headless capture tests unchanged).
 priv fn queue_or_open_capture(mut app: LiveRuntime, path: str)
-    needs { hex_host.StatusHost, hex_host.PasteHost }
+    needs { hex.host.StatusHost, hex.host.PasteHost }
 {
     let is_sheet = path.contains(".hexannotation/") && path.ends_with("/contact-sheet.png")
     if !is_sheet && app.capture.use_blood_shot_editor && app.capture.shot_editor_allow_window && is_blood_editable_image_path(path) {
@@ -64,7 +64,7 @@ priv const PIN_ACTION_EDIT: u64 = 1
 
 /// Applies a single polled pinned-screenshot action (returns true when handled).
 priv fn cap_handle_pin_action(mut app: LiveRuntime, act: u64, path: str) -> bool
-    needs { hex_host.StatusHost, hex_host.PasteHost }
+    needs { hex.host.StatusHost, hex.host.PasteHost }
 {
     if act == PIN_ACTION_EDIT && path.len() > 0 {
         queue_or_open_capture(mut app, path)
@@ -75,7 +75,7 @@ priv fn cap_handle_pin_action(mut app: LiveRuntime, act: u64, path: str) -> bool
 
 /// Drains queued actions emitted by floating pinned-screenshot panels.
 priv fn cap_poll_pin_actions(mut app: LiveRuntime)
-    needs { hex_host.StatusHost, hex_host.PasteHost }
+    needs { hex.host.StatusHost, hex.host.PasteHost }
 {
     loop {
         let (act, path) = host_pin_poll()
@@ -88,7 +88,7 @@ priv fn companion_ui_theme(st: HistoryUiState) -> ui.tokens.Theme {
     if companion_is_light(st) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
 
-priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, hex_host.HotkeyHost, hex_host.AsrHost } {
+priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.HotkeyHost, hex.host.AsrHost } {
     if app.history.captures.needs_refresh || !app.history.captures.loaded_once { refresh_captures_ui_at(mut app, host_epoch_ms().to_u64()) }
     if app.history.meetings.needs_refresh || !app.history.meetings.loaded_once { refresh_meetings_ui_with_tz(mut app, host_epoch_ms().to_u64()) }
     if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
@@ -98,7 +98,7 @@ priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex_host.Aud
 }
 
 priv fn apply_find_action(mut app: LiveRuntime, act: FindAction, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.AsrHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.host.PasteHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.AsrHost, std.sys.Fs, std.sys.Stdio }
 {
     match act {
         FindAction.SwitchTab { tab } => { let _ = set_tab(mut app.history, tab) }
@@ -407,7 +407,7 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
 }
 
 priv fn apply_extra_settings_action(mut app: LiveRuntime, act: ExtraSettingsAction, now_ns: u64, mut db: bsqlite.Database, mut events: Vec<Event>)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     match act {
         ExtraSettingsAction.ToggleCommands => {

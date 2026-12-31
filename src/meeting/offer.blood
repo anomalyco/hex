@@ -1,6 +1,6 @@
 /// Browser call-page enrichment and offer-capsule presentation helpers
 /// (`Hex/src/meeting/detection.rs` + `Hex/src/rune_ui/meeting_capsules/offer.rs` parity).
-/// Keeps `src/meeting/detect.blood` untouched and performs zero direct `hex_host` imports.
+/// Keeps `src/meeting/detect.blood` untouched and performs zero direct `hex.host` imports.
 namespace hex
 
 priv const BROWSER_PAGE_MEMORY_MS: u64 = 60_000
@@ -277,7 +277,7 @@ priv fn meeting_recall_browser_page(mut cache: BrowserPageCache, bundle: str, ra
 }
 
 /// Resolves active browser mic entries to their website host or known call service.
-priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<ActiveMicApp>, now_ms: u64) needs { hex_host.AudioHost } {
+priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<ActiveMicApp>, now_ms: u64) needs { hex.host.AudioHost } {
     let is_rec = rt.menu_state is .Recording
     if !is_rec {
         rt.browser_page.rec_bundle = ""

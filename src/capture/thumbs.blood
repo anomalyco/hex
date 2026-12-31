@@ -3,7 +3,7 @@
 /// downscales further to `CAP_THUMB_MAX_EDGE` (256 px) so 64x40 pt tiles stay crisp on Retina
 /// with minimal GPU memory. Recording posters are extracted via `host_annot_extract_frame`
 /// (at most 1 per tick) into `<base_dir>/capture-posters` (64 files / 32 MiB cap).
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 priv const CAP_THUMB_MAX_EDGE: u32 = 256
@@ -381,7 +381,7 @@ priv fn caph_record_poster_fail(mut cs: CapturesUiState, path: str, at_ms: u64) 
 /// Attaches cached poster PNGs for visible recording rows and extracts at most `budget` missing
 /// posters via `host_annot_extract_frame`. Returns `true` if more visible recordings still wait.
 priv fn captures_sync_posters(mut cs: CapturesUiState, base_dir: str, scroll_y: f32, view_h: f32, budget: u64) -> bool
-    needs { std.sys.Fs, hex_host.StatusHost }
+    needs { std.sys.Fs, hex.host.StatusHost }
 {
     let clean = capture_strip_trailing_slashes(base_dir.trim())
     if cs.settings_open || clean.is_empty() || path_is_root(clean) { return false }
@@ -424,7 +424,7 @@ priv fn captures_sync_posters(mut cs: CapturesUiState, base_dir: str, scroll_y: 
     more
 }
 
-priv fn step_live_capture_thumbs(mut app: LiveRuntime) needs { ui.WindowHost, std.sys.Fs, hex_host.StatusHost } {
+priv fn step_live_capture_thumbs(mut app: LiveRuntime) needs { ui.WindowHost, std.sys.Fs, hex.host.StatusHost } {
     if !app.history_open || !(app.history.tab is .Captures) || app.history.captures.settings_open || capture_intro_shown(app.history.captures) || app.history.onboarding.active {
         app.history.captures.thumbs_pending = false
         return

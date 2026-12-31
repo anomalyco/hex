@@ -58,7 +58,7 @@ priv fn save_progress(mut rt: LiveMeetingRuntime, us: u64) needs { std.sys.Fs } 
 /// Drain before control/stop processing, including while the dictation
 /// machine is idle. The two taps have one clock and independent lifetimes.
 priv fn capture_live_tracks(mut rt: LiveMeetingRuntime, mic: [f32], now_ns: u64)
-    needs { std.sys.Fs, hex_host.AudioHost }
+    needs { std.sys.Fs, hex.host.AudioHost }
 {
     if !(rt.menu_state is .Recording) { return }
     let us = if now_ns > rt.started_ns { (now_ns - rt.started_ns) / 1_000 } else { 0 }

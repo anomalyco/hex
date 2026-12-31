@@ -42,7 +42,7 @@ test "temp recording path detection covers tmp-recordings only" {
 }
 
 test "still lease dir is owner-only 0700, outside saved folder, and refuses symlinks and root" {
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-lease-dir-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = tmp.path()
@@ -98,7 +98,7 @@ test "still lease dir is owner-only 0700, outside saved folder, and refuses syml
 }
 
 test "still lease lifecycle: clipboard hold, dismiss, editor hold, discard, and 24h sweep" {
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-lease-life-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base = tmp.path()

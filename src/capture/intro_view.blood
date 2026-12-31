@@ -1,7 +1,7 @@
 /// Non-blocking first-visit Capture intro screen (ported from Rust Hex PR #4474).
 /// Shown until dismissed or a first capture completes, and reopenable from Capture settings
 /// via transient UI state (`reopened`) so it does not stick across restarts.
-/// Pure `pkg/ui` + `design_system.blood` + semantic `Palette` tokens; zero `hex_host` imports.
+/// Pure `pkg/ui` + `design_system.blood` + semantic `Palette` tokens; zero `hex.host` imports.
 namespace hex
 
 priv const CAPI_MAX_COL_W: f32 = 560.0
@@ -253,11 +253,11 @@ priv fn capi_cta_label(_just_granted: bool) -> str {
 priv fn capi_cap_w(label: str) -> f32 {
     let n = glyph_count(label)
     if n <= 1 { return 20.0 }
-    hex_dsp.f32_max(approx_text_w(label, DS_FONT_MICRO) * 1.08 + 10.0, 22.0)
+    hex.dsp.f32_max(approx_text_w(label, DS_FONT_MICRO) * 1.08 + 10.0, 22.0)
 }
 
 priv fn capi_keys_w(binding: Option<HotkeyBinding>) -> f32 {
-    let unset_w = hex_dsp.f32_max(approx_text_w("Not set", DS_FONT_MICRO) + 14.0, 48.0)
+    let unset_w = hex.dsp.f32_max(approx_text_w("Not set", DS_FONT_MICRO) + 14.0, 48.0)
     let .Some(b) = binding else { return unset_w }
     let caps = hotkey_keycaps(b)
     if caps.len() == 0 { return unset_w }
@@ -347,7 +347,7 @@ priv fn capture_intro_layout_for(
     width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState,
     two_mode: bool, overlays: bool,
 ) -> CaptureIntroLayout {
-    let avail_w = hex_dsp.f32_max(pane_content_w(width), 200.0)
+    let avail_w = hex.dsp.f32_max(pane_content_w(width), 200.0)
     let max_w = if two_mode { CAPI_MAX_COL_W } else { CAPI_PORTABLE_COL_W }
     let col_w = min_f32(avail_w, max_w)
     let col_x = pane_content_x(width) + (avail_w - col_w) * 0.5
@@ -358,7 +358,7 @@ priv fn capture_intro_layout_for(
 
     let (_, sub_text) = capi_header_copy(two_mode)
     let sub_lines = hist_wrap_lines(sub_text, col_w, DS_FONT_BODY)
-    let sub_h = hex_dsp.f32_max(sub_lines.len().to_f32(), 1.0) * 18.0
+    let sub_h = hex.dsp.f32_max(sub_lines.len().to_f32(), 1.0) * 18.0
     let header_h = CAPI_ICON_BOX + DS_SPACE_3 + 22.0 + DS_SPACE_1 + sub_h
 
     let perm_h: f32 = if has_perm { DS_BANNER_H } else { 0.0 }
@@ -367,24 +367,24 @@ priv fn capture_intro_layout_for(
 
     // Screenshots card metrics (two-mode only).
     let shots_stacked = narrow
-    let shots_copy_w = hex_dsp.f32_max(if shots_stacked { col_w - pad * 2.0 } else { col_w - pad * 3.0 - CAPI_THUMB_W }, 80.0)
+    let shots_copy_w = hex.dsp.f32_max(if shots_stacked { col_w - pad * 2.0 } else { col_w - pad * 3.0 - CAPI_THUMB_W }, 80.0)
     let shots_desc_lines = if two_mode { hist_wrap_lines(capi_shots_desc(), shots_copy_w, DS_FONT_SUB) } else { [] }
     let shots_pairs_wrap = capi_pair_w(cfg.area_hotkey, "Area") + CAPI_PAIR_GAP_X + capi_pair_w(cfg.text_hotkey, "Copy text") > shots_copy_w
     let pairs_h = if shots_pairs_wrap { CAPI_PAIR_H * 2.0 + CAPI_PAIR_GAP_Y } else { CAPI_PAIR_H }
     let shots_warn_n: u64 = (if cs.intro.still_conflict.len() > 0 { 1u64 } else { 0u64 }) + (if cs.intro.mac_takes_shortcut { 1u64 } else { 0u64 })
     let shots_warn_h = if shots_warn_n > 0 { DS_SPACE_2 + shots_warn_n.to_f32() * CAPI_WARN_LH + (shots_warn_n - 1).to_f32() * 2.0 } else { 0.0 }
     let shots_copy_h = 18.0 + DS_SPACE_1 + shots_desc_lines.len().to_f32() * CAPI_DESC_LH + DS_SPACE_2 + pairs_h + shots_warn_h
-    let shots_h: f32 = if !two_mode { 0.0 } else if shots_stacked { pad * 2.0 + CAPI_STACKED_ART_H + DS_SPACE_3 + shots_copy_h } else { pad * 2.0 + hex_dsp.f32_max(CAPI_THUMB_H, shots_copy_h) }
+    let shots_h: f32 = if !two_mode { 0.0 } else if shots_stacked { pad * 2.0 + CAPI_STACKED_ART_H + DS_SPACE_3 + shots_copy_h } else { pad * 2.0 + hex.dsp.f32_max(CAPI_THUMB_H, shots_copy_h) }
 
     // Recording card metrics.
     let rec_stacked = !two_mode || narrow
     let rec_art_h = if !two_mode { CAPI_BANNER_H } else if narrow { CAPI_STACKED_ART_H } else { CAPI_THUMB_H }
-    let rec_copy_w = hex_dsp.f32_max(if rec_stacked { col_w - pad * 2.0 } else { col_w - pad * 3.0 - CAPI_THUMB_W }, 80.0)
+    let rec_copy_w = hex.dsp.f32_max(if rec_stacked { col_w - pad * 2.0 } else { col_w - pad * 3.0 - CAPI_THUMB_W }, 80.0)
     let rec_desc_lines = hist_wrap_lines(capi_rec_desc(two_mode), rec_copy_w, DS_FONT_SUB)
     let rec_ctrl_h = if cs.intro.rec_active { DS_BUTTON_H } else { CAPI_PAIR_H }
     let rec_warn_h = if !cs.intro.rec_active && cs.intro.record_conflict.len() > 0 { DS_SPACE_2 + CAPI_WARN_LH } else { 0.0 }
     let rec_copy_h = 18.0 + DS_SPACE_1 + rec_desc_lines.len().to_f32() * CAPI_DESC_LH + DS_SPACE_2 + rec_ctrl_h + rec_warn_h
-    let rec_h = if rec_stacked { pad * 2.0 + rec_art_h + DS_SPACE_3 + rec_copy_h } else { pad * 2.0 + hex_dsp.f32_max(rec_art_h, rec_copy_h) }
+    let rec_h = if rec_stacked { pad * 2.0 + rec_art_h + DS_SPACE_3 + rec_copy_h } else { pad * 2.0 + hex.dsp.f32_max(rec_art_h, rec_copy_h) }
 
     let cards_h = rec_h + (if two_mode { shots_h + CAPI_CARD_GAP } else { 0.0 }) + (if has_perm { perm_h + CAPI_CARD_GAP } else { 0.0 })
     let cta_h: f32 = 28.0
@@ -393,7 +393,7 @@ priv fn capture_intro_layout_for(
 
     let base_top = DS_PAGE_CLIP_Y + DS_SPACE_5
     let extra_y = if clip.h > total_h + DS_SPACE_5 * 2.0 { std.f32.floor((clip.h - total_h) * 0.5) - DS_SPACE_5 } else { 0.0 }
-    let y = base_top + hex_dsp.f32_max(extra_y, 0.0) - scroll_y
+    let y = base_top + hex.dsp.f32_max(extra_y, 0.0) - scroll_y
 
     let icon_box = ui.Rect.new(col_x + (col_w - CAPI_ICON_BOX) * 0.5, y, CAPI_ICON_BOX, CAPI_ICON_BOX)
     let title_y = y + CAPI_ICON_BOX + DS_SPACE_3
@@ -449,7 +449,7 @@ priv fn capture_intro_layout_for(
     y += rec_h + CAPI_SECTION_GAP
 
     let cta_lbl = capi_cta_label(just_granted)
-    let cta_w = hex_dsp.f32_max(push_button_w("", cta_lbl) + DS_SPACE_3, 120.0)
+    let cta_w = hex.dsp.f32_max(push_button_w("", cta_lbl) + DS_SPACE_3, 120.0)
     let cta_btn = ui.Rect.new(col_x + (col_w - cta_w) * 0.5, y, cta_w, cta_h)
     let note_y = y + cta_h + DS_SPACE_3
 
@@ -486,7 +486,7 @@ priv fn capi_draw_mini_window(mut fb: ui.engine.FrameBuffers, r: ui.Rect, banner
     let gap: f32 = if banner { 6.0 } else { 4.0 }
     let lh: f32 = if banner { 4.0 } else { 2.0 }
     fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 4.0, 0.75, pal.group_bg, pal.group_border, 0.0, 0.0, 0.0, 1.0))
-    fill_rect(mut fb, ui.Rect.new(r.x + 1.0, r.y + 1.0, hex_dsp.f32_max(r.w - 2.0, 0.0), bar_h), wc, 3.0, pal.button_card_fill)
+    fill_rect(mut fb, ui.Rect.new(r.x + 1.0, r.y + 1.0, hex.dsp.f32_max(r.w - 2.0, 0.0), bar_h), wc, 3.0, pal.button_card_fill)
     for i in 0..3u64 {
         let dx = r.x + gap + i.to_f32() * (dot + 2.5)
         let dy = r.y + 1.0 + (bar_h - dot) * 0.5
@@ -494,7 +494,7 @@ priv fn capi_draw_mini_window(mut fb: ui.engine.FrameBuffers, r: ui.Rect, banner
     }
     let line_col = color_with_alpha(pal.meter_off, 0.75)
     let by = r.y + bar_h + pad
-    let max_lw = hex_dsp.f32_max(r.w - pad * 2.0, 8.0)
+    let max_lw = hex.dsp.f32_max(r.w - pad * 2.0, 8.0)
     if banner {
         fill_rect(mut fb, ui.Rect.new(r.x + pad, by, min_f32(120.0, max_lw), lh), wc, lh * 0.5, line_col)
         fill_rect(mut fb, ui.Rect.new(r.x + pad, by + lh + gap, min_f32(84.0, max_lw), lh), wc, lh * 0.5, line_col)
@@ -512,20 +512,20 @@ priv fn capi_draw_screenshot_schematic(
     let sc = rect_intersect(r, clip)
     if sc.w <= 0.0 || sc.h <= 0.0 { return }
     fill_rect(mut fb, r, clip, DS_R_CONTROL, pal.control_well)
-    let win = ui.Rect.new(r.x + 12.0, r.y + 10.0, hex_dsp.f32_max(r.w - 40.0, 24.0), hex_dsp.f32_max(r.h - 26.0, 20.0))
+    let win = ui.Rect.new(r.x + 12.0, r.y + 10.0, hex.dsp.f32_max(r.w - 40.0, 24.0), hex.dsp.f32_max(r.h - 26.0, 20.0))
     capi_draw_mini_window(mut fb, win, false, sc, pal)
 
     let mq = if stacked {
-        ui.Rect.new(r.x + 48.0, r.y + 14.0, hex_dsp.f32_max(r.w - 96.0, 60.0), hex_dsp.f32_max(r.h - 38.0, 32.0))
+        ui.Rect.new(r.x + 48.0, r.y + 14.0, hex.dsp.f32_max(r.w - 96.0, 60.0), hex.dsp.f32_max(r.h - 38.0, 32.0))
     } else {
-        ui.Rect.new(r.x + 42.0, r.y + 12.0, min_f32(82.0, hex_dsp.f32_max(r.w - 50.0, 40.0)), 44.0)
+        ui.Rect.new(r.x + 42.0, r.y + 12.0, min_f32(82.0, hex.dsp.f32_max(r.w - 50.0, 40.0)), 44.0)
     }
     let light = pal_is_light(pal)
     let outer_rim = color_with_alpha(pal.key_rim, 0.55)
     let inner_fill = color_with_alpha(pal.knob, if light { 0.22 } else { 0.08 })
     let inner_rim = if light { pal.knob } else { pal.label_primary }
     fb.quads.push(ui.engine.quad(mq, sc, ui.engine.QUAD_RECT, 0u32, 3.0, 1.0, ui.Color.clear(), outer_rim, 0.0, 0.0, 0.0, 1.0))
-    let inner = ui.Rect.new(mq.x + 1.0, mq.y + 1.0, hex_dsp.f32_max(mq.w - 2.0, 0.0), hex_dsp.f32_max(mq.h - 2.0, 0.0))
+    let inner = ui.Rect.new(mq.x + 1.0, mq.y + 1.0, hex.dsp.f32_max(mq.w - 2.0, 0.0), hex.dsp.f32_max(mq.h - 2.0, 0.0))
     fb.quads.push(ui.engine.quad(inner, sc, ui.engine.QUAD_RECT, 0u32, 2.0, 1.0, inner_fill, inner_rim, 0.0, 0.0, 0.0, 1.0))
 
     let dim_txt = "340 × 180"
@@ -557,7 +557,7 @@ priv fn capi_draw_recording_schematic(
     let it: f32 = if banner { 14.0 } else { 10.0 }
     let ib: f32 = if banner { 22.0 } else { 18.0 }
     let pb: f32 = if banner { 12.0 } else { 8.0 }
-    let win = ui.Rect.new(r.x + ix, r.y + it, hex_dsp.f32_max(r.w - ix * 2.0, 40.0), hex_dsp.f32_max(r.h - it - ib, 24.0))
+    let win = ui.Rect.new(r.x + ix, r.y + it, hex.dsp.f32_max(r.w - ix * 2.0, 40.0), hex.dsp.f32_max(r.h - it - ib, 24.0))
     capi_draw_mini_window(mut fb, win, banner, sc, pal)
 
     let pill_h: f32 = if banner { 24.0 } else { 20.0 }
@@ -625,7 +625,7 @@ priv fn capi_draw_perm_card(
         push_symbol(mut fb, mut tb, ui.Rect.new(pr.x + DS_ROW_PX, cy - 9.0, 18.0, 18.0), clip, "exclamationmark.triangle.fill", DS_FONT_TITLE, ICON_WEIGHT_MEDIUM, pal.warning)
         let tx = pr.x + DS_ROW_PX + 18.0 + DS_SPACE_3
         let right = match lay.perm_btn { .Some(b) => b.x - DS_SPACE_3, .None => pr.x + pr.w - DS_ROW_PX }
-        let tw = hex_dsp.f32_max(right - tx, 40.0)
+        let tw = hex.dsp.f32_max(right - tx, 40.0)
         let title = if std.os.macos() { "Screen Recording" } else if lay.overlays { "Screen capture" } else { "Screen capture unavailable on Linux" }
         let sub = if lay.overlays { "Hex can’t see your screen yet." } else { "Missing grim (Wayland) or maim/scrot (X11). Overlays not yet supported." }
         let top = pr.y + (pr.h - 33.0) * 0.5
@@ -644,7 +644,7 @@ priv fn capi_draw_perm_card(
     fill_rect(mut fb, badge, clip, DS_R_BADGE, pal.diff_added_fill)
     push_text(mut fb, mut tb, text_line(badge.x, cy, badge.w, DS_FONT_MICRO), clip, "Allowed", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.diff_added_ink)
     let tx = pr.x + DS_ROW_PX + 18.0 + DS_SPACE_3
-    let tw = hex_dsp.f32_max(badge.x - DS_SPACE_3 - tx, 40.0)
+    let tw = hex.dsp.f32_max(badge.x - DS_SPACE_3 - tx, 40.0)
     let top = pr.y + (pr.h - 33.0) * 0.5
     push_text(mut fb, mut tb, ui.Rect.new(tx, top, tw, 18.0), clip, "Screen Recording is on", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
     push_text(mut fb, mut tb, ui.Rect.new(tx, top + 18.0, tw, 15.0), clip, "You’re ready to capture any window.", DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
@@ -727,7 +727,7 @@ priv fn draw_capture_intro_for(
     let tone = capture_intro_cta_tone(lay.needs_perm, lay.overlays)
     draw_push_button(mut fb, mut tb, lay.cta_btn, clip, "", capi_cta_label(lay.just_granted), tone, ptr.on(lay.cta_btn), pal)
     let note = capi_folder_note(cs)
-    let nw = min_f32(approx_text_w(note, DS_FONT_CAPTION), hex_dsp.f32_max(lay.col_w - 18.0, 40.0))
+    let nw = min_f32(approx_text_w(note, DS_FONT_CAPTION), hex.dsp.f32_max(lay.col_w - 18.0, 40.0))
     let total_nw = 16.0 + nw
     let nx = lay.col_x + (lay.col_w - total_nw) * 0.5
     push_symbol(mut fb, mut tb, ui.Rect.new(nx, lay.note_y + 1.5, 12.0, 12.0), clip, "lock", 10.5, ICON_WEIGHT_REGULAR, pal.label_tertiary)

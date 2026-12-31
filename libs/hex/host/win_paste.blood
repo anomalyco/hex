@@ -1,0 +1,225 @@
+/// Pure-Blood Windows clipboard and paste-injection exports (12 `hex_mac_*` exports).
+///
+/// Delegates raw Win32 clipboard formats, layout-aware `SendInput`, and the 400 ms RDP
+/// (`mstsc.exe`/`msrdc.exe`) pre-paste delay to `windows/paste_win.c` via `WinShim`, while
+/// keeping sequence-number gating and terminal chord selection in pure Blood.
+namespace hex.host
+
+// ---- Pure paste-policy helpers ----
+
+/// Returns `true` for Windows terminals that expect `Ctrl+Shift+V` instead of `Ctrl+V`.
+/// `WindowsTerminal.exe`, `cmd.exe`, `powershell.exe`, `pwsh.exe`, `java.exe`, `javaw.exe`,
+/// and all other apps stay on plain `Ctrl+V`.
+priv fn win_is_shift_paste_terminal(app_id: str) -> bool {
+    win_eq_ascii_ci(app_id, "mintty.exe")
+        || win_eq_ascii_ci(app_id, "alacritty.exe")
+        || win_eq_ascii_ci(app_id, "wezterm-gui.exe")
+        || win_eq_ascii_ci(app_id, "kitty.exe")
+}
+
+/// Resolves whether to send `Ctrl+Shift+V` (`true`) or `Ctrl+V` (`false`), honoring an explicit
+/// `BLOOD_HEX_PASTE_SHIFT=0|1` override.
+priv fn win_paste_uses_shift(app_id: str, override_env: Option<str>) -> bool {
+    if override_env is .Some(ov) {
+        if !ov.is_empty() {
+            if ov.byte(0) == '1' { return true }
+            if ov.byte(0) == '0' { return false }
+        }
+    }
+    win_is_shift_paste_terminal(app_id)
+}
+
+
+/// Returns `true` only when `send_return` may safely submit after a transient dictation paste.
+priv fn win_send_return_allowed(secure_input: bool, last_paste_seq: u64, cur_seq: u64) -> bool {
+    !secure_input && last_paste_seq != 0 && cur_seq == last_paste_seq
+}
+
+/// Computes the `last_paste_seq` to record after a successful `send_cmd_v`.
+/// Only transient dictation writes that are still current arm `send_return` (matching `paste_mac.m`).
+priv fn win_next_paste_seq(last_transient_seq: u64, cur_seq: u64) -> u64 {
+    if last_transient_seq != 0 && last_transient_seq == cur_seq { cur_seq } else { 0 }
+}
+
+// ---- Clipboard & accessibility exports ----
+
+@target(os: "windows")
+@export("hex_mac_ax_trusted")
+pub fn win_ax_trusted() -> u64 {
+    // Windows has no TCC gate for SendInput; UIPI is enforced per target window.
+    1
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_change_count")
+pub fn win_pb_change_count() -> i64 {
+    provide { Win32Api } {
+        Win32Api.get_clipboard_sequence_number().to_i64()
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_snapshot")
+pub fn win_pb_snapshot() -> u64 {
+    provide { WinShim } {
+        WinShim.pb_snap_capture()
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_drop")
+pub fn win_pb_drop(snap: u64) -> u64 {
+    if snap == 0 { return 0 }
+    provide { WinShim } {
+        if WinShim.pb_snap_drop(snap) != 0 { 1 } else { 0 }
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_restore")
+pub fn win_pb_restore(snap: u64) -> u64 {
+    if snap == 0 { return 0 }
+    provide { WinShim } {
+        let expected = match win_state_take() {
+            .Some((box_id, st)) => {
+                let seq = st.last_transient_seq
+                win_state_put(box_id, move st)
+                seq
+            }
+            .None => 0u64
+        }
+        // Fail closed when no transient write is tracked (passing 0 to pb_snap_restore would
+        // skip the sequence check and overwrite user clipboard contents).
+        if expected == 0 {
+            let _ = WinShim.pb_snap_drop(snap)
+            return 0
+        }
+        let ok = WinShim.pb_snap_restore(snap, expected) != 0
+        if win_state_take() is .Some((box_id, st)) {
+            if st.last_transient_seq == expected {
+                st.last_transient_seq = 0
+                st.last_paste_seq = 0
+            }
+            win_state_put(box_id, move st)
+        }
+        if ok { 1 } else { 0 }
+    }
+}
+
+priv fn win_pb_write_text_impl(utf8: [u8], transient: bool) -> u64
+    needs { WinShim, Win32Api }
+{
+    let (ok, reported_seq) = provide { std.mem.Arena } {
+        let seq_out: [u64] = std.slice.new<u64>(1, 0u64)
+        let flag: u64 = if transient { 1 } else { 0 }
+        let r = WinShim.pb_write_text(utf8, flag, mut seq_out) != 0
+        (r, seq_out[0])
+    }
+    if !ok { return 0 }
+    let seq = if transient {
+        if reported_seq != 0 {
+            reported_seq
+        } else {
+            Win32Api.get_clipboard_sequence_number().to_u64()
+        }
+    } else {
+        0u64
+    }
+    if win_state_take() is .Some((box_id, st)) {
+        st.last_transient_seq = seq
+        st.last_paste_seq = 0
+        win_state_put(box_id, move st)
+    }
+    1
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_write_text")
+pub fn win_pb_write_text(utf8: [u8]) -> u64 {
+    provide { WinShim, Win32Api } {
+        win_pb_write_text_impl(utf8, true)
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_write_user_text")
+pub fn win_pb_write_user_text(utf8: [u8]) -> u64 {
+    provide { WinShim, Win32Api } {
+        win_pb_write_text_impl(utf8, false)
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_read_text")
+pub fn win_pb_read_text(mut out: [u8]) -> u64 {
+    if out.is_empty() { return 0 }
+    provide { WinShim } {
+        if WinShim.pb_is_secret() != 0 { return 0 }
+        WinShim.pb_read_text(mut out)
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_pb_write_file")
+pub fn win_pb_write_file(path: [u8]) -> u64 {
+    if win_decode_cstr(path, WIN_PATH_MAX) is .None { return 0 }
+    provide { WinShim } {
+        if WinShim.pb_write_file(path) == 0 { return 0 }
+        if win_state_take() is .Some((box_id, st)) {
+            st.last_transient_seq = 0
+            st.last_paste_seq = 0
+            win_state_put(box_id, move st)
+        }
+        1
+    }
+}
+
+// ---- Key-chord injection ----
+
+@target(os: "windows")
+@export("hex_mac_send_cmd_v")
+pub fn win_send_cmd_v() -> u64 {
+    provide { std.sys.SystemEnv, WinShim, Win32Api } {
+        let info = win_frontmost_info(false)
+        if info.ok && (info.is_elevated || info.is_shell_desktop) { return 0 }
+        let ov = std.sys.Env.var_non_empty("BLOOD_HEX_PASTE_SHIFT")
+        let shift = win_paste_uses_shift(if info.ok { info.id } else { "" }, ov)
+        let shift_flag: u64 = if shift { 1 } else { 0 }
+        // `hex_mac_win_send_chord` in `paste_win.c` handles the 400 ms RDP pre-paste delay.
+        if WinShim.send_chord(0, shift_flag) == 0 { return 0 }
+        let cur_seq = Win32Api.get_clipboard_sequence_number().to_u64()
+        if win_state_take() is .Some((box_id, st)) {
+            st.last_paste_seq = win_next_paste_seq(st.last_transient_seq, cur_seq)
+            win_state_put(box_id, move st)
+        }
+        1
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_send_undo")
+pub fn win_send_undo() -> u64 {
+    provide { WinShim } {
+        if WinShim.send_chord(1, 0) != 0 { 1 } else { 0 }
+    }
+}
+
+@target(os: "windows")
+@export("hex_mac_send_return")
+pub fn win_send_return() -> u64 {
+    provide { WinShim, Win32Api, HotkeyHost } {
+        let secure = HotkeyHost.secure_input_active() != 0
+        if secure { return 0 }
+        let last_seq = match win_state_take() {
+            .Some((box_id, st)) => {
+                let s = st.last_paste_seq
+                win_state_put(box_id, move st)
+                s
+            }
+            .None => 0u64
+        }
+        let cur_seq = Win32Api.get_clipboard_sequence_number().to_u64()
+        if !win_send_return_allowed(secure, last_seq, cur_seq) { return 0 }
+        if WinShim.send_chord(2, 0) != 0 { 1 } else { 0 }
+    }
+}

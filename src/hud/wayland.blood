@@ -107,7 +107,7 @@ priv fn open_hud_surface(w: u32, h: u32, anchor_pref: Option<HudAnchor>, output:
 /// `zwlr_layer_surface_v1` on hide/show itself).
 /// Called only on reveal or on an active anchor flip; never per frame.
 priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, resources: str, probe_output: bool, now_ns: u64)
-    needs { ui.WindowHost, ui.WaylandHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, ui.WaylandHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
 {
     if !std.os.linux() || !app.hud.layer_shell { return }
     if probe_output { app.hud.layer_shown = false }

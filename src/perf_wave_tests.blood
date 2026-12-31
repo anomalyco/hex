@@ -333,8 +333,8 @@ test "meetings split geometry keeps master, divider, and reading pane apart; det
     assert st.meetings.detail_turns.len() > 0
     st.meetings.detail_scroll_y = 100_000.0
     clamp_meeting_detail_scroll(mut st)
-    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
-    let want = hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
+    let body_h = hex.dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    let want = hex.dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
     assert want > 0.0 && std.f32.abs(st.meetings.detail_scroll_y - want) < 0.5
     st.meetings.detail_scroll_y = -20.0
     clamp_meeting_detail_scroll(mut st)
@@ -680,7 +680,7 @@ test "pending paste promotion respects PasteGate 80 ms settle window" {
 }
 
 test "host_loopback_http_poll returns Failed for unknown tokens" {
-    provide { std.sys.Host, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.LoopbackHttpLive } {
+    provide { std.sys.Host, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.LoopbackHttpLive } {
         let r0 = host_loopback_http_poll(0)
         let r1 = host_loopback_http_poll(999_999)
         assert r0 is AsyncHttpPoll.Failed

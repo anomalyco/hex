@@ -1,6 +1,6 @@
 /// Read-only library queries, prefix/`latest` ID resolution, safe rename/line-edit helpers,
 /// retention expiry, and stemmed + 1-edit fuzzy BM25 passage search over Blood Hex Meetings.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 priv const MEETING_PASSAGE_WORDS: u64 = 60

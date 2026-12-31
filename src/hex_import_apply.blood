@@ -301,7 +301,7 @@ priv fn himp_sync_live_scalar(
     preview: HexImportPreview,
     mut db: bsqlite.Database,
     mut fx: HexImportSyncFx,
-) needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let key = himp_scalar_key(field)
     match field {
         .CleanupEnabled => {
@@ -430,7 +430,7 @@ priv fn himp_sync_live_mic_settings(
     mut app: LiveRuntime,
     preview: HexImportPreview,
     mut db: bsqlite.Database,
-) needs { hex_host.AudioHost, hex_host.AsrHost, std.sys.Fs } {
+) needs { hex.host.AudioHost, hex.host.AsrHost, std.sys.Fs } {
     let mic_name: str = match preview.mic {
         .Named(n) => n.clone()
         .Default | .Absent => ""
@@ -478,7 +478,7 @@ priv fn sync_live_hex_import_preview(
     preview: HexImportPreview,
     applied: HexImportApplied,
     mut db: bsqlite.Database,
-) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> bool needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     if applied.replacements_added > 0 || applied.vocab_changed {
         let enc = serialize_replacements_setting(applied.merged_replacements.view_of())
         app.machine.set_replacements(parse_replacements_setting(enc))

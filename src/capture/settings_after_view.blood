@@ -125,7 +125,7 @@ priv fn csa_check_rect(cell: ui.Rect) -> ui.Rect {
 
 /// Width left for leading row copy that must stop short of `ctrl_x`.
 priv fn csa_text_w(row: ui.Rect, ctrl_x: f32) -> f32 {
-    hex_dsp.f32_max(ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
+    hex.dsp.f32_max(ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
 }
 
 priv fn csa_hit(r: ui.Rect, x: f32, y: f32) -> bool {
@@ -330,7 +330,7 @@ priv fn csa_draw_matrix_row(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, r: CsaRow,
     cfg: CaptureSettings, p: Pointer, clip: ui.Rect, pal: Palette,
 ) {
-    let tw = hex_dsp.f32_max(csa_cell_rect(row, 0).x - row.x - DS_ROW_PX - DS_SPACE_2, 40.0)
+    let tw = hex.dsp.f32_max(csa_cell_rect(row, 0).x - row.x - DS_ROW_PX - DS_SPACE_2, 40.0)
     draw_row_text(mut fb, mut tb, row, tw, clip, csa_title(r), csa_detail(r), pal)
     for col in 0..2u64 {
         let cell = csa_cell_rect(row, col)
@@ -395,7 +395,7 @@ priv fn csa_draw_row(
         CsaRow.GroupReview | CsaRow.GroupDeliver | CsaRow.GroupScale | CsaRow.GroupFiles => draw_sub_group_label(mut fb, mut tb, row, clip, csa_title(r), pal)
         CsaRow.QuickAccess | CsaRow.Markup | CsaRow.VideoEditor | CsaRow.Pin | CsaRow.CopyFile | CsaRow.SaveFile | CsaRow.Scale1x => csa_draw_matrix_row(mut fb, mut tb, row, r, data.cfg, p, clip, pal)
         CsaRow.OutputError => {
-            let line = text_line(row.x + DS_ROW_PX, row.y + row.h * 0.5, hex_dsp.f32_max(row.w - DS_ROW_PX * 2.0, 0.0), DS_FONT_CAPTION)
+            let line = text_line(row.x + DS_ROW_PX, row.y + row.h * 0.5, hex.dsp.f32_max(row.w - DS_ROW_PX * 2.0, 0.0), DS_FONT_CAPTION)
             push_text(mut fb, mut tb, line, clip, csa_title(r), DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.danger)
         }
         CsaRow.Folder => csa_draw_folder_row(mut fb, mut tb, row, data, p, clip, pal)

@@ -1,0 +1,368 @@
+/// Chunk invariance, frequency response, delay and edge cases of the Kaiser-sinc resamplers.
+namespace hex.dsp
+
+priv const ST_TAU: f64 = 6.283185307179586
+priv const ST_AMP: f64 = 0.5
+/// Output samples skipped at each end so edge transients stay out of measurements.
+priv const ST_EDGE: u64 = 64
+
+priv struct SincPair {
+    rate: u32
+    d48: Decimator48To16
+    r441: Resampler441To16
+}
+
+priv fn SincPair.new(rate: u32) -> SincPair {
+    SincPair { rate, d48: Decimator48To16.new(), r441: Resampler441To16.new() }
+}
+
+priv fn SincPair.reset(mut p: SincPair) {
+    p.d48.reset()
+    p.r441.reset()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn SincPair.process(mut p: SincPair, input: [f32], mut out: [f32]) -> (u64, u64) {
+    if p.rate == 48_000 { p.d48.process(input, mut out) } else { p.r441.process(input, mut out) }
+}
+
+priv fn st_len(rate: u32, n: u64) -> u64 {
+    (n * 16_000 + rate.to_u64() - 1) / rate.to_u64()
+}
+
+/// Streams `input` in fixed-size chunks through a fresh stream.
+priv fn st_stream(mut p: SincPair, input: [f32], chunk: u64) -> Vec<f32> {
+    p.reset()
+    let out: Vec<f32> = []
+    provide { Arena } {
+        let buf: [f32] = std.slice.new<f32>(st_len(p.rate, input.len()) + 4, 0.0)
+        let off: u64 = 0
+        while off < input.len() {
+            let take = if input.len() - off < chunk { input.len() - off } else { chunk }
+            let (used, w) = p.process(input[off..(off + take)], mut buf)
+            assert used == take
+            for i in 0..w { out.push(buf[i]) }
+            off += take
+            assert out.len() == st_len(p.rate, off)
+        }
+    }
+    out
+}
+
+priv fn st_clip(rate: u32, input: [f32]) -> Vec<f32> {
+    let .Some(out) = resample_clip_to_16k(input, rate) else {
+        assert false
+        return []
+    }
+    assert out.len() == st_len(rate, input.len())
+    out
+}
+
+priv fn st_same(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if std.f32.to_bits(a[i]) != std.f32.to_bits(b[i]) { return false }
+    }
+    true
+}
+
+/// Linear sweep from `f0` to `f1` over `dur` seconds. A pure tone when `f0 == f1`.
+priv fn st_wave(f0: f64, f1: f64, dur: f64, t: f64) -> f64 {
+    ST_AMP * std.f64.sin(ST_TAU * (f0 * t + (f1 - f0) * t * t / (2.0 * dur)))
+}
+
+priv fn st_signal(rate: u32, f0: f64, f1: f64, dur: f64) -> Vec<f32> {
+    let n = (rate.to_f64() * dur).to_u64()
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { v.push(st_wave(f0, f1, dur, i.to_f64() / rate.to_f64()).to_f32()) }
+    v
+}
+
+priv fn st_db(ratio: f64) -> f64 {
+    10.0 * std.f64.log10(ratio + 1.0e-30)
+}
+
+/// SNR of `y` against the ideal wave, where `y[i]` is expected at time `(i - delay) / 16000`.
+priv fn st_snr(y: [f32], delay: u64, f0: f64, f1: f64, dur: f64) -> f64 {
+    let sig: f64 = 0.0
+    let err: f64 = 0.0
+    for i in (ST_EDGE + delay)..(y.len() - ST_EDGE) {
+        let a = st_wave(f0, f1, dur, (i - delay).to_f64() / 16_000.0)
+        let d = a - y[i].to_f64()
+        sig += a * a
+        err += d * d
+    }
+    st_db(sig / (err + 1.0e-30))
+}
+
+/// Output power relative to the input tone power.
+priv fn st_gain(y: [f32]) -> f64 {
+    let e: f64 = 0.0
+    for i in ST_EDGE..(y.len() - ST_EDGE) { e += y[i].to_f64() * y[i].to_f64() }
+    st_db(e / (y.len() - 2 * ST_EDGE).to_f64() / (ST_AMP * ST_AMP / 2.0))
+}
+
+priv fn st_noise(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(n)
+    let seed: u64 = 12_345
+    for _ in 0..n {
+        seed = (seed * 1_664_525 + 1_013_904_223) & 0xffff_ffff
+        v.push(((seed >> 8).to_f64() / 16_777_216.0 * 1.6 - 0.8).to_f32())
+    }
+    v
+}
+
+test "sinc: every chunk size gives bit-identical output and exact counts" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let chunks: [u64; 6] = [1, 7, 128, 480, 960, 4_096]
+    let x = st_noise(12_345)
+    for rate in rates {
+        let p = SincPair.new(rate)
+        let whole = st_stream(mut p, x, x.len())
+        assert whole.len() == st_len(rate, 12_345)
+        for chunk in chunks {
+            let parts = st_stream(mut p, x, chunk)
+            assert st_same(whole, parts)
+        }
+    }
+}
+
+test "sinc: a full output buffer pauses the stream without losing samples" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let x = st_noise(3_001)
+    for rate in rates {
+        let p = SincPair.new(rate)
+        let whole = st_stream(mut p, x, x.len())
+        p.reset()
+        let parts: Vec<f32> = []
+        let small: [f32; 5] = [0.0; 5]
+        let off: u64 = 0
+        while off < x.len() {
+            let (used, w) = p.process(x.view_of()[off..x.len()], mut small)
+            assert used > 0 && w <= 5
+            for i in 0..w { parts.push(small[i]) }
+            off += used
+            assert parts.len() == st_len(rate, off)
+        }
+        assert st_same(whole, parts)
+    }
+}
+
+test "sinc: passband tones and sweep keep at least 80 dB SNR after delay compensation" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let tones: [f64; 4] = [440.0, 1_000.0, 3_000.0, 6_000.0]
+    let dur: f64 = 0.25
+    for rate in rates {
+        let p = SincPair.new(rate)
+        for f in tones {
+            let x = st_signal(rate, f, f, dur)
+            let y = st_stream(mut p, x, 480)
+            assert st_snr(y, SINC_DELAY_16K, f, f, dur) >= 80.0
+            assert std.f64.abs(st_gain(y)) < 0.01
+        }
+        let x = st_signal(rate, 100.0, 6_000.0, dur)
+        let y = st_stream(mut p, x, 480)
+        assert st_snr(y, SINC_DELAY_16K, 100.0, 6_000.0, dur) >= 80.0
+        // The whole-clip path needs no compensation.
+        let c = st_clip(rate, x)
+        assert st_snr(c, 0, 100.0, 6_000.0, dur) >= 80.0
+    }
+}
+
+test "sinc: 10, 12 and 18 kHz aliases are rejected by at least 80 dB" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let tones: [f64; 3] = [10_000.0, 12_000.0, 18_000.0]
+    for rate in rates {
+        let p = SincPair.new(rate)
+        for f in tones {
+            let x = st_signal(rate, f, f, 0.25)
+            let y = st_stream(mut p, x, 480)
+            assert st_gain(y) <= -80.0
+        }
+    }
+}
+
+test "sinc: streaming delay is 16 output samples and whole clips remove it" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    for rate in rates {
+        let p = SincPair.new(rate)
+        // An impulse 10 ms in lands on output 160.
+        let n = rate.to_u64() / 50
+        let x = Vec.filled<f32>(n, 0.0)
+        x[n / 2] = 1.0
+        let y = st_stream(mut p, x, 100)
+        let c = st_clip(rate, x)
+        let peak_y: u64 = 0
+        let peak_c: u64 = 0
+        for i in 0..320u64 {
+            if y[i] > y[peak_y] { peak_y = i }
+            if c[i] > c[peak_c] { peak_c = i }
+        }
+        assert peak_c == 160 && peak_y == 160 + SINC_DELAY_16K
+        assert std.f32.abs(c[159] - c[161]) < 1.0e-6
+
+        // Whole-clip output is the streaming output shifted left, with a zero-flushed tail.
+        let z = st_noise(2_000)
+        let padded = z.clone()
+        for _ in 0..64 { padded.push(0.0) }
+        let s = st_stream(mut p, padded, 333)
+        let k = st_clip(rate, z)
+        assert st_same(k, s.view_of()[SINC_DELAY_16K..(SINC_DELAY_16K + k.len())])
+    }
+    let one: Vec<f32> = [0.5]
+    assert resample_clip_to_16k(one, 32_000) is .None
+}
+
+test "sinc: empty and one-sample inputs, silence, DC gain and exact lengths" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let lens: [u64; 9] = [0, 1, 2, 3, 4, 440, 441, 442, 4_801]
+    for rate in rates {
+        let p = SincPair.new(rate)
+        let empty: Vec<f32> = []
+        let buf: [f32; 4] = [7.0; 4]
+        let (u0, w0) = p.process(empty, mut buf)
+        assert u0 == 0 && w0 == 0 && buf[0] == 7.0
+
+        let one: Vec<f32> = [0.5]
+        let (u1, w1) = p.process(one, mut buf[0..0])
+        assert u1 == 0 && w1 == 0
+        let (u2, w2) = p.process(one, mut buf)
+        assert u2 == 1 && w2 == 1 && f32_is_finite(buf[0]) && buf[1] == 7.0
+        // Centered on the lone sample, the clip output is the kernel peak times 0.5.
+        let c1 = st_clip(rate, one)
+        let peak = 0.5 * 2.0 * 7_800.0 / rate.to_f64()
+        assert std.f64.abs(c1[0].to_f64() - peak) < 0.001
+
+        for n in lens {
+            let quiet = Vec.filled<f32>(n, 0.0)
+            let y = st_stream(mut p, quiet, 97)
+            assert y.len() == st_len(rate, n)
+            for v in y { assert v == 0.0 }
+            let c = st_clip(rate, quiet)
+            for v in c { assert v == 0.0 }
+        }
+
+        let dc = Vec.filled<f32>(4_800, 1.0)
+        let y = st_stream(mut p, dc, 480)
+        for i in 40..y.len() { assert std.f32.abs(y[i] - 1.0) < 1.0e-5 }
+        let c = st_clip(rate, dc)
+        for i in 20..(c.len() - 20) { assert std.f32.abs(c[i] - 1.0) < 1.0e-5 }
+        // Zero padding outside the clip: the first output sees only half the kernel plus its peak.
+        assert c[0] > 0.6 && c[0] < 0.75
+    }
+}
+
+test "sinc: reset clears history and phase completely" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let x = st_noise(2_501)
+    let quiet = Vec.filled<f32>(600, 0.0)
+    for rate in rates {
+        let p = SincPair.new(rate)
+        let first = st_stream(mut p, x, 300)
+        let after = st_stream(mut p, quiet, 300)
+        for v in after { assert v == 0.0 }
+        let _ = st_stream(mut p, x.view_of()[0..1_777], 300)
+        let again = st_stream(mut p, x, 300)
+        assert st_same(first, again)
+    }
+    let idle = Resampler441To16.for_rate(48_000)
+    idle.reset()
+    let buf: [f32; 4] = [0.0; 4]
+    let (used, w) = idle.process(x, mut buf)
+    assert used == 0 && w == 0
+    let live = Resampler441To16.for_rate(44_100)
+    let (used2, w2) = live.process(x.view_of()[0..10], mut buf)
+    assert used2 == 10 && w2 == 4
+}
+
+test "sinc: clipped full-scale and non-finite input stay finite" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let nan = std.f32.from_bits(0x7fc0_0000)
+    let inf = std.f32.from_bits(0x7f80_0000)
+    for rate in rates {
+        let p = SincPair.new(rate)
+        let x = st_signal(rate, 100.0, 20_000.0, 0.1)
+        for i in 0..x.len() {
+            let v = x[i] * 8.0
+            x[i] = if i % 997 < 200 { if (i / 50) % 2 == 0 { 1.0 } else { -1.0 } } else { f32_clamp(v, -1.0, 1.0) }
+        }
+        let y = st_stream(mut p, x, 128)
+        let c = st_clip(rate, x)
+        for v in y { assert f32_is_finite(v) && std.f32.abs(v) < 2.5 }
+        for v in c { assert f32_is_finite(v) && std.f32.abs(v) < 2.5 }
+
+        let clean = st_noise(1_000)
+        let dirty = clean.clone()
+        clean[10] = 0.0
+        clean[500] = 0.0
+        clean[501] = 0.0
+        dirty[10] = nan
+        dirty[500] = inf
+        dirty[501] = -inf
+        let a = st_stream(mut p, clean, 100)
+        let b = st_stream(mut p, dirty, 100)
+        assert st_same(a, b)
+        assert st_same(st_clip(rate, clean), st_clip(rate, dirty))
+    }
+}
+
+/// Asserts `coeff[c - d] == coeff[c + d]` for every pair the row holds.
+priv fn st_assert_symmetric(coeff: [f32], c: u64) {
+    for v in coeff { assert v <= coeff[c] }
+    let d: u64 = 1
+    while d <= c && c + d < coeff.len() {
+        assert coeff[c - d] == coeff[c + d]
+        d += 1
+    }
+}
+
+test "sinc: centered kernel rows are exactly symmetric, endpoints included" {
+    // 44.1 kHz: phase 16 cancels the 0.1-sample part of the 44.1-sample delay, so the kernel is
+    // centered on tap 51 and both window endpoints (44 samples away) fall on taps 7 and 95.
+    let r = Resampler441To16.new()
+    let coeff = r.s.table.view_of()[(16 * SINC_TAPS)..(17 * SINC_TAPS)]
+    assert coeff[7] == coeff[95]
+    assert coeff[7] == 0.0 && coeff[95] == 0.0
+    assert coeff[8] != 0.0 && coeff[94] != 0.0
+    st_assert_symmetric(coeff, 51)
+    // Phase 96 centers the kernel halfway between taps 51 and 52.
+    let mid = r.s.table.view_of()[(96 * SINC_TAPS)..(97 * SINC_TAPS)]
+    for d in 0..44u64 { assert mid[51 - d] == mid[52 + d] }
+
+    // 48 kHz: centered on tap 47 with a 48-sample half-width, so only the right endpoint fits.
+    let dec = Decimator48To16.new()
+    let k48 = dec.s.table.view_of()
+    assert k48[95] == 0.0 && k48[94] != 0.0
+    st_assert_symmetric(k48, 47)
+}
+
+test "sinc: windowed clips match the whole-clip path bit for bit" {
+    let rates: [u32; 2] = [48_000, 44_100]
+    let lens: [u64; 5] = [0, 1, 40, 481, 4_411]
+    let windows: [u64; 3] = [7, 700, 10_000]
+    let x = st_noise(4_411)
+    for rate in rates {
+        for n in lens {
+            let clip = x.view_of()[0..n]
+            let want = st_clip(rate, clip)
+            for win in windows {
+                let c = ClipResampler16k.for_rate(rate)
+                assert c.is_active()
+                let got: Vec<f32> = []
+                let off: u64 = 0
+                while off < n {
+                    let end = if n - off < win { n } else { off + win }
+                    c.push(clip[off..end], mut got)
+                    off = end
+                }
+                c.finish(mut got)
+                assert st_same(want, got)
+            }
+        }
+    }
+    let idle = ClipResampler16k.for_rate(32_000)
+    let none: Vec<f32> = []
+    idle.push(x, mut none)
+    idle.finish(mut none)
+    assert !idle.is_active() && none.len() == 0
+}

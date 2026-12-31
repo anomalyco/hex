@@ -1,7 +1,7 @@
 /// Shared Escape-ownership guard for the global hotkey event tap and matcher.
 /// Keeps quick shortcut chords (e.g. Opt+Esc) and modified/repeated Escape safe while
 /// allowing Escape to cancel mature holds, locked/toggle takes, or pending auto-submit.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 /// Hex's mature-hold threshold for Escape ownership (300 ms, distinct from 220 ms double-tap).

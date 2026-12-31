@@ -1,5 +1,5 @@
 /// Pure hit-testing, keyboard navigation, and in-memory state transitions for `WindowTab.Meetings`.
-/// Unit-testable without a GPU or database; zero `hex_host` imports.
+/// Unit-testable without a GPU or database; zero `hex.host` imports.
 namespace hex
 
 priv const MEETING_COPIED_FEEDBACK_NS: u64 = 1_500_000_000
@@ -554,7 +554,7 @@ priv fn reveal_selected_meeting(mut st: HistoryUiState) {
     if n == 0 { return }
     let (raw_top, bot) = meeting_row_y_span(st, st.meetings.selected_idx)
     let has_q = st.meetings.search.value.trim().len() > 0
-    let top = if st.meetings.selected_idx == 0 { 0.0 } else if has_q { raw_top } else { hex_dsp.f32_max(raw_top - MEETING_STICKY_H, 0.0) }
+    let top = if st.meetings.selected_idx == 0 { 0.0 } else if has_q { raw_top } else { hex.dsp.f32_max(raw_top - MEETING_STICKY_H, 0.0) }
     let vh = meeting_list_viewport_h(st)
     if top < st.meetings.list_scroll_y {
         st.meetings.list_scroll_y = top

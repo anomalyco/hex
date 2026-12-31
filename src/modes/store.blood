@@ -96,7 +96,7 @@ priv struct LiveModeEntry {
 }
 
 /// Reads the frontmost app's display name for mode matching when it still matches `target_bundle`.
-priv fn live_target_app_name(app: LiveRuntime, target_bundle: str) -> str needs { hex_host.PasteHost } {
+priv fn live_target_app_name(app: LiveRuntime, target_bundle: str) -> str needs { hex.host.PasteHost } {
     if !app.settings.app_modes_enabled || !app.modes.custom_modes { return "" }
     if target_bundle.len() == 0 || host_frontmost_bundle() == target_bundle {
         return host_frontmost_app_name()

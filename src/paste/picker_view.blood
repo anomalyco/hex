@@ -1,6 +1,6 @@
 /// Pure-Blood Paste Last picker state, filtering, layout, and `FrameBuffers` renderer.
 /// Matches the split-pane geometry and concentric radii of the native macOS/Windows pickers
-/// using semantic `Palette` tokens only. Zero `hex_host` references and zero `needs`.
+/// using semantic `Palette` tokens only. Zero `hex.host` references and zero `needs`.
 namespace hex
 
 priv const PP_MAX_QUERY_BYTES: u64 = 512
@@ -127,8 +127,8 @@ priv fn ppv_aspect_fit(box: ui.Rect, iw: u32, ih: u32) -> ui.Rect {
     let fw = iw.to_f32()
     let fh = ih.to_f32()
     let sc = min_f32(box.w / fw, box.h / fh)
-    let rw = hex_dsp.f32_clamp(std.f32.round(fw * sc), 1.0, box.w)
-    let rh = hex_dsp.f32_clamp(std.f32.round(fh * sc), 1.0, box.h)
+    let rw = hex.dsp.f32_clamp(std.f32.round(fw * sc), 1.0, box.w)
+    let rh = hex.dsp.f32_clamp(std.f32.round(fh * sc), 1.0, box.h)
     ui.Rect.new(std.f32.round(box.x + (box.w - rw) * 0.5), std.f32.round(box.y + (box.h - rh) * 0.5), rw, rh)
 }
 
@@ -225,11 +225,11 @@ pub fn PastePickerView.row_slot_y(st: PastePickerView, fi: u64) -> Option<(f32, 
 }
 
 @budget(max_heap_allocs: 0)
-pub fn PastePickerView.max_rail_scroll(st: PastePickerView) -> f32 { hex_dsp.f32_max(0.0, st.rail_h - PP_BH) }
+pub fn PastePickerView.max_rail_scroll(st: PastePickerView) -> f32 { hex.dsp.f32_max(0.0, st.rail_h - PP_BH) }
 
 @budget(max_heap_allocs: 0)
 pub fn PastePickerView.insp_body_h() -> f32 {
-    hex_dsp.f32_max(0.0, (PP_H - PP_SH - PP_IN) - PP_INSP_TOP - PP_BIN * 2.0 - PP_AH)
+    hex.dsp.f32_max(0.0, (PP_H - PP_SH - PP_IN) - PP_INSP_TOP - PP_BIN * 2.0 - PP_AH)
 }
 
 pub fn PastePickerView.insp_text_h(st: PastePickerView) -> f32 {
@@ -246,9 +246,9 @@ pub fn PastePickerView.reveal_sel(mut st: PastePickerView) {
     let tp = if !st.days.is_empty() { PP_DH + PP_FADE } else { PP_FADE }
     let mx = st.max_rail_scroll()
     let ty = st.rail_scroll
-    if ry < ty + tp { ty = hex_dsp.f32_max(0.0, ry - tp) }
+    if ry < ty + tp { ty = hex.dsp.f32_max(0.0, ry - tp) }
     else if ry + rh > ty + PP_BH - PP_FADE { ty = min_f32(mx, ry + rh - PP_BH + PP_FADE) }
-    st.rail_scroll = hex_dsp.f32_clamp(ty, 0.0, mx)
+    st.rail_scroll = hex.dsp.f32_clamp(ty, 0.0, mx)
 }
 
 pub fn PastePickerView.refilter(mut st: PastePickerView, keep_orig: Option<u64>, to_top: bool) {
@@ -428,8 +428,8 @@ priv fn paste_picker_layout(st: PastePickerView, card: ui.Rect, plat: KeycapPlat
     } else { zero }
     let qx = card.x + PP_TX
     let qh: f32 = 18.0
-    let query_r = ui.Rect.new(qx, std.f32.round(field_r.y + (field_r.h - qh) * 0.5), hex_dsp.f32_max(60.0, qr - qx), qh)
-    let search_hit_r = ui.Rect.new(field_r.x, field_r.y, hex_dsp.f32_max(0.0, qr - field_r.x), field_r.h)
+    let query_r = ui.Rect.new(qx, std.f32.round(field_r.y + (field_r.h - qh) * 0.5), hex.dsp.f32_max(60.0, qr - qx), qh)
+    let search_hit_r = ui.Rect.new(field_r.x, field_r.y, hex.dsp.f32_max(0.0, qr - field_r.x), field_r.h)
     let rail_r = ui.Rect.new(card.x, card.y + PP_SH, PP_RW, PP_BH)
     let insp_r = ui.Rect.new(card.x + PP_RW, card.y + PP_SH, card.w - PP_RW - PP_IN, card.h - PP_SH - PP_IN)
     let insp_body_r = ui.Rect.new(insp_r.x + PP_PAD, insp_r.y + PP_INSP_TOP, insp_r.w - PP_PAD * 2.0, PastePickerView.insp_body_h())
@@ -443,13 +443,13 @@ priv fn paste_picker_layout(st: PastePickerView, card: ui.Rect, plat: KeycapPlat
         let has_img = ppv_thumb_ready(thumb)
         let base = if !it.preview_path.is_empty() { path_basename(it.preview_path) } else { it.disp_title.clone() }
         let cap_res: f32 = if !it.full_text.is_empty() { 12.0 + ppv_wrap_clamped(it.full_text, insp_body_r.w, 13.0, 4u64).len().to_f32() * 20.0 } else if has_img || (!it.title.is_empty() && it.title != base) { 32.0 } else { 0.0 }
-        let pmax = hex_dsp.f32_max(48.0, ay - 12.0 - pic_y - cap_res)
+        let pmax = hex.dsp.f32_max(48.0, ay - 12.0 - pic_y - cap_res)
         let pic_max = ui.Rect.new(insp_r.x + PP_BIN, pic_y, pic_w, pmax)
         if has_img {
             let fit = ppv_aspect_fit(pic_max, thumb.tex_w, thumb.tex_h)
-            ui.Rect.new(pic_max.x, pic_max.y, pic_max.w, hex_dsp.f32_clamp(fit.h, 48.0, pmax))
+            ui.Rect.new(pic_max.x, pic_max.y, pic_max.w, hex.dsp.f32_clamp(fit.h, 48.0, pmax))
         } else { pic_max }
-    } else { ui.Rect.new(insp_r.x + PP_BIN, pic_y, pic_w, hex_dsp.f32_max(48.0, ay - 12.0 - pic_y)) }
+    } else { ui.Rect.new(insp_r.x + PP_BIN, pic_y, pic_w, hex.dsp.f32_max(48.0, ay - 12.0 - pic_y)) }
     let has_item = cur is .Some
     let has_seg = if cur is .Some(ii) { st.items[ii].has_raw } else { false }
     let has_open = if cur is .Some(ii) { st.items[ii].kind != 0 } else { false }
@@ -534,9 +534,9 @@ priv fn ppv_draw_btn(
 
 priv fn ppv_draw_scrollbar(mut fb: ui.engine.FrameBuffers, vp: ui.Rect, content_h: f32, scroll: f32, pal: Palette) {
     if content_h <= vp.h + 1.0 || vp.h <= 16.0 { return }
-    let track = hex_dsp.f32_max(16.0, vp.h - 20.0)
-    let th = hex_dsp.f32_max(24.0, track * (vp.h / content_h))
-    let ty = vp.y + 10.0 + hex_dsp.f32_clamp(scroll / (content_h - vp.h), 0.0, 1.0) * (track - th)
+    let track = hex.dsp.f32_max(16.0, vp.h - 20.0)
+    let th = hex.dsp.f32_max(24.0, track * (vp.h / content_h))
+    let ty = vp.y + 10.0 + hex.dsp.f32_clamp(scroll / (content_h - vp.h), 0.0, 1.0) * (track - th)
     fill_rect(mut fb, ui.Rect.new(vp.x + vp.w - 5.5, ty, 2.5, th), vp, 1.25, color_with_alpha(pal.label_tertiary, 0.26))
 }
 
@@ -544,8 +544,8 @@ priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Paste
     let light = pal_is_light(pal)
     let sy = st.rail_scroll
     let (pin_day, push) = ppv_sticky_at(st, sy)
-    let pin_h = if pin_day >= 0 && sy > 0.5 { hex_dsp.f32_max(0.0, PP_DH + push) } else { 0.0 }
-    let list_clip = ui.Rect.new(lay.rail_r.x, lay.rail_r.y + pin_h, lay.rail_r.w, hex_dsp.f32_max(0.0, lay.rail_r.h - pin_h))
+    let pin_h = if pin_day >= 0 && sy > 0.5 { hex.dsp.f32_max(0.0, PP_DH + push) } else { 0.0 }
+    let list_clip = ui.Rect.new(lay.rail_r.x, lay.rail_r.y + pin_h, lay.rail_r.w, hex.dsp.f32_max(0.0, lay.rail_r.h - pin_h))
     let show_dig = st.show_digits()
     for sl in st.slots {
         let ry = lay.rail_r.y + sl.y - sy
@@ -565,7 +565,7 @@ priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Paste
         if sel { fill_rect(mut fb, rr, list_clip, PP_R1, pal.list_sel) }
         else if hov { fill_rect(mut fb, rr, list_clip, PP_R1, if light { color_lerp(pal.row_hover, pal.group_border, 0.45) } else { pal.row_hover }) }
         let tx = card.x + PP_TX
-        let tw = hex_dsp.f32_max(40.0, rr.x + rr.w - (if has_thumb { PP_BIN + PP_TW + 10.0 } else { PP_RPX + 2.0 }) - tx)
+        let tw = hex.dsp.f32_max(40.0, rr.x + rr.w - (if has_thumb { PP_BIN + PP_TW + 10.0 } else { PP_RPX + 2.0 }) - tx)
         let lines: Vec<str> = if (it.kind == 1 || it.kind == 2) && !it.disp_title.contains(" ") {
             [ppv_fit_line(it.disp_title, tw, 12.5)]
         } else {
@@ -639,7 +639,7 @@ priv fn ppv_draw_inspector(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     fb.quads.push(ui.engine.quad(tag_r, ir, ui.engine.QUAD_RECT, 0u32, PP_R2, 0.75, badge_bg, badge_rim, 0.0, 0.0, 0.0, 1.0))
     push_text(mut fb, mut tb, ui.Rect.new(tag_r.x, text_top(tag_r.y, tag_r.h, 11.0), tag_r.w, 15.0), ir, tag, 11.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, badge_fg)
 
-    let head_w = hex_dsp.f32_max(40.0, tag_r.x - 10.0 - (ir.x + PP_PAD))
+    let head_w = hex.dsp.f32_max(40.0, tag_r.x - 10.0 - (ir.x + PP_PAD))
     let head = ppv_fit_line(if !it.app_name.is_empty() { it.app_name } else { tag }, head_w, 14.0)
     push_text(mut fb, mut tb, ui.Rect.new(ir.x + PP_PAD, text_top(tag_r.y, tag_r.h, 14.0), head_w, 19.0), ir, head, 14.0, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
 

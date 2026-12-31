@@ -12,7 +12,7 @@
 #     VULKAN_SDK and cmake are available (skip with BLOOD_HEX_SKIP_TRANSCRIBE=1)
 #   - (on Linux) pinned wgpu-native v29.0.1.1 headers + lib from gfx-rs/wgpu-native (skip with
 #     BLOOD_HEX_SKIP_WGPU=1) into .toolchain/wgpu-native-v29.0.1.1/
-# into .toolchain/live-c3b7430d1/ and (on macOS arm64 and Windows x86_64) libs/hex_host/vendor/transcribe/.
+# into .toolchain/live-c3b7430d1/ and (on macOS arm64 and Windows x86_64) libs/hex/host/vendor/transcribe/.
 # The `release` auto-updater package is vendored directly in vendor/release/.
 #
 # Usage:
@@ -321,7 +321,7 @@ install_pkg_bundle() {
 }
 
 install_transcribe_pkg() {
-  local tc_dest="$ROOT/libs/hex_host/vendor/transcribe"
+  local tc_dest="$ROOT/libs/hex/host/vendor/transcribe"
   local tc_stamp="$tc_dest/.sha256"
   local tc_rev=""
   local tc_tar=""
@@ -419,7 +419,7 @@ install_transcribe_pkg() {
     trap 'rm -rf "$tmp_dl" "$tc_dest.new"' EXIT
     download_toolchain_asset "$tc_tar" "$tmp_dl"
     verify_sha256 "$tc_sha" "$tmp_dl/$tc_tar"
-    mkdir -p "$tmp_dl/unpack" "$ROOT/libs/hex_host/vendor"
+    mkdir -p "$tmp_dl/unpack" "$ROOT/libs/hex/host/vendor"
     tar -xzf "$tmp_dl/$tc_tar" -C "$tmp_dl/unpack"
     for rel in "${tc_req[@]}"; do
       if [[ ! -f "$tmp_dl/unpack/transcribe/$rel" ]]; then

@@ -4,7 +4,7 @@ Package {
     caps: [.Scheduler, .Fs, .Stdio, .Clock, .Env]
     ffi: Ffi {}
     deps: [
-        Dep { name: "hex_dsp", caps: [.Scheduler], allow_ffi: true }
+        Dep { name: "hex.dsp", caps: [.Scheduler], allow_ffi: true }
     ]
     batches: [
         Batch { name: "dsp_bench", include: ["tools/dsp_bench/*.blood"] }

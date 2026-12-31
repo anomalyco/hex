@@ -1,7 +1,7 @@
 /// Pure-Blood Meetings domain types, sanitized speaker table, speaker-turn coalescing
 /// (3 s turn gap + < 500 ms seam repair + pagination budgets), canonical Markdown,
 /// SRT/WebVTT subtitles, and coding-agent prompt generation.
-/// Zero `hex_host` imports; cross-platform and deterministic.
+/// Zero `hex.host` imports; cross-platform and deterministic.
 namespace hex
 
 priv const MEETING_SAMPLE_RATE: u32 = 16_000u32

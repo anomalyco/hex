@@ -570,7 +570,7 @@ test "import_hex_history_from_path uses bounded fd read for missing, dir, valid,
 }
 
 test "load_live_startup_settings reloads imported typing_wpm and falls back to 45 when missing or invalid" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-wpm-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -602,7 +602,7 @@ test "load_live_startup_settings reloads imported typing_wpm and falls back to 4
 }
 
 test "ImportFromHex surfaces compute_device swap warning when staging fails" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-swap-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
@@ -713,7 +713,7 @@ test "hex import maps release_microphone_while_idle and indicator_position" {
 }
 
 test "live hex import handles history-only, combined without pruning, and idempotent re-import" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-himp-live-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let home = tmp.path()

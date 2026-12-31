@@ -1,13 +1,13 @@
 /// Binary entry point for Blood Hex.
 /// Provides `std.sys.Host`, `std.sys.Threads.Live`, OS/UI/release services, a stateless
-/// `hex_net.Wake` layer forwarding to `hex_host.WakeHost`, and `hex_net.Live`, then calls
+/// `hex.net.Wake` layer forwarding to `hex.host.WakeHost`, and `hex.net.Live`, then calls
 /// `hex.run_main()` so `src/` stays strictly `.Net`-free.
 namespace hex_cmd
 
-/// Stateless `hex_net.Wake` provider forwarding background-thread wakes to the OS UI loop.
-priv layer HostWake: hex_net.Wake needs { hex_host.WakeHost } {
+/// Stateless `hex.net.Wake` provider forwarding background-thread wakes to the OS UI loop.
+priv layer HostWake: hex.net.Wake needs { hex.host.WakeHost } {
     fn wake() {
-        hex_host.WakeHost.wake_ui()
+        hex.host.WakeHost.wake_ui()
     }
 }
 
@@ -23,15 +23,15 @@ pub fn main() -> u8 {
         ui.WindowHost,
         ui.WaylandHost,
         hex.CompanionResizeSym,
-        hex_host.AsrHost,
-        hex_host.AudioHost,
-        hex_host.HotkeyHost,
-        hex_host.PasteHost,
-        hex_host.StatusHost,
-        hex_host.CleanupHost,
-        hex_host.WakeHost,
+        hex.host.AsrHost,
+        hex.host.AudioHost,
+        hex.host.HotkeyHost,
+        hex.host.PasteHost,
+        hex.host.StatusHost,
+        hex.host.CleanupHost,
+        hex.host.WakeHost,
         HostWake,
-        hex_net.Live,
+        hex.net.Live,
     } {
         hex.run_main()
     }

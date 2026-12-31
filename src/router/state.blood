@@ -737,7 +737,7 @@ priv fn router_endpoint_from_service_json(raw: str) -> Option<RouterEndpoint> {
     }
 }
 
-priv fn router_discover_endpoint() -> RouterEndpoint needs { hex_net.ServiceDiscovery } {
+priv fn router_discover_endpoint() -> RouterEndpoint needs { hex.net.ServiceDiscovery } {
     let raw = host_opencode_service_json()
     if raw.len() > 0 {
         router_endpoint_from_service_json(raw) ?? router_default_endpoint()

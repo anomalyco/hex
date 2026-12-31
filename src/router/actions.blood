@@ -50,18 +50,18 @@ priv fn ract_undo_until(now_ms: u64, undo_sec: u64) -> u64 {
     if now_ms > std.u64.MAX - delta { std.u64.MAX } else { now_ms + delta }
 }
 
-priv fn ract_write_private(path: str, content: str) -> bool needs { hex_host.StatusHost } {
+priv fn ract_write_private(path: str, content: str) -> bool needs { hex.host.StatusHost } {
     host_write_file_private(path, content)
 }
 
-priv fn ract_ensure_private_dir(dir: str) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn ract_ensure_private_dir(dir: str) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
     if !rst_ensure_dir(dir) {
         return false
     }
     host_chmod_private(dir, true)
 }
 
-priv fn ract_save_retry_private(rdir: str, rec: RouterDeliveryRecord) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn ract_save_retry_private(rdir: str, rec: RouterDeliveryRecord) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
     let .Some(path) = router_record_path(rdir, "retries", rec.capture_id) else {
         return false
     }
@@ -74,7 +74,7 @@ priv fn ract_save_retry_private(rdir: str, rec: RouterDeliveryRecord) -> bool ne
     host_chmod_private(path, false)
 }
 
-priv fn ract_save_undo_private(rdir: str, rec: RouterDeliveryRecord) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn ract_save_undo_private(rdir: str, rec: RouterDeliveryRecord) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
     let .Some(path) = router_record_path(rdir, "undo", rec.capture_id) else {
         return false
     }
@@ -87,7 +87,7 @@ priv fn ract_save_undo_private(rdir: str, rec: RouterDeliveryRecord) -> bool nee
     host_chmod_private(path, false)
 }
 
-priv fn ract_append_log_private(rdir: str, entry: RouterLogEntry) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn ract_append_log_private(rdir: str, entry: RouterLogEntry) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
     let .Some(path) = router_log_path(rdir) else {
         return false
     }
@@ -118,7 +118,7 @@ priv fn router_load_config(rdir: str) -> RouterConfig needs { std.sys.Fs } {
     router_config_parse(raw)
 }
 
-priv fn router_save_config(rdir: str, cfg: RouterConfig) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn router_save_config(rdir: str, cfg: RouterConfig) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
     if rst_is_symlink(rdir) { return false }
     let made: bool = try {
         std.sys.Fs.make_dir_all(rdir)?
@@ -129,7 +129,7 @@ priv fn router_save_config(rdir: str, cfg: RouterConfig) -> bool needs { hex_hos
     ract_write_private("${rdir}/config.json", router_config_serialize(cfg))
 }
 
-priv fn router_probe_opencode(ep: RouterEndpoint) -> bool needs { hex_net.LoopbackHttp } {
+priv fn router_probe_opencode(ep: RouterEndpoint) -> bool needs { hex.net.LoopbackHttp } {
     if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) { return false }
     let chost = std.text.lower(ep.host.trim())
     match host_loopback_http("GET", chost, ep.port, "/api/info", ep.auth, "", 1500) {
@@ -138,7 +138,7 @@ priv fn router_probe_opencode(ep: RouterEndpoint) -> bool needs { hex_net.Loopba
     }
 }
 
-priv fn router_fetch_sessions(ep: RouterEndpoint) -> Vec<OpenCodeSession> needs { hex_net.LoopbackHttp } {
+priv fn router_fetch_sessions(ep: RouterEndpoint) -> Vec<OpenCodeSession> needs { hex.net.LoopbackHttp } {
     if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) { return [] }
     let chost = std.text.lower(ep.host.trim())
     match host_loopback_http("GET", chost, ep.port, ROUTER_SESSIONS_QUERY_PATH, ep.auth, "", ROUTER_SESSIONS_TIMEOUT_MS) {
@@ -147,7 +147,7 @@ priv fn router_fetch_sessions(ep: RouterEndpoint) -> Vec<OpenCodeSession> needs 
     }
 }
 
-priv fn ract_write_receipt(rdir: str, real_dir: str, cid: str, created_ms: u64, now_ms: u64) -> bool needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn ract_write_receipt(rdir: str, real_dir: str, cid: str, created_ms: u64, now_ms: u64) -> bool needs { hex.host.StatusHost, std.sys.Fs } {
     if rdir.len() == 0 || rst_is_symlink(rdir) || !ract_is_safe_cid(cid) { return false }
     let .Some((dev, ino)) = host_file_stat_dev_ino(real_dir) else { return false }
     let gen = ract_hex16(host_random_u64())
@@ -162,7 +162,7 @@ priv fn ract_write_receipt(rdir: str, real_dir: str, cid: str, created_ms: u64, 
     ract_write_private("${ddir}/${cid}.hex-annotate-v1", annot_serialize_receipt(rcpt))
 }
 
-priv fn ract_contained_real(real_root: str, target: str) -> Option<str> needs { hex_host.StatusHost, std.sys.Fs } {
+priv fn ract_contained_real(real_root: str, target: str) -> Option<str> needs { hex.host.StatusHost, std.sys.Fs } {
     if rst_is_symlink(target) { return .None }
     let .Some(rt) = host_realpath(target) else { return .None }
     if !std.path.is_under_in(std.path.host_flavor(), rt, real_root) { return .None }
@@ -211,7 +211,7 @@ priv fn ract_prepare_delivery(
     queue: bool,
     now_ms: u64,
     undo_window_sec: u64,
-) -> Result<PreparedRouterDelivery, str> needs { hex_host.StatusHost, std.sys.Fs } {
+) -> Result<PreparedRouterDelivery, str> needs { hex.host.StatusHost, std.sys.Fs } {
     if !router_is_loopback_host(ep.host) { return .Err("non-loopback host rejected") }
     if !ract_valid_port(ep.port) { return .Err("invalid port (expected 1..=65535)") }
     if !ract_is_safe_session_id(rec_in.session) { return .Err("invalid session id") }
@@ -277,7 +277,7 @@ priv fn ract_finish_delivery(
     rec_in: RouterDeliveryRecord,
     created_at_ms: u64,
     status_opt: Option<u64>,
-) -> Result<RouterDeliveryDone, str> needs { hex_host.StatusHost, std.sys.Fs } {
+) -> Result<RouterDeliveryDone, str> needs { hex.host.StatusHost, std.sys.Fs } {
     let cid = rec_in.capture_id
     let now_ms = rec_in.sent_at_ms
     match status_opt {
@@ -339,7 +339,7 @@ priv fn router_deliver_bundle(
     queue: bool,
     now_ms: u64,
     undo_window_sec: u64,
-) -> Result<RouterDeliveryDone, str> needs { hex_host.StatusHost, hex_net.LoopbackHttp, std.sys.Fs } {
+) -> Result<RouterDeliveryDone, str> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
     let prep = match ract_prepare_delivery(bundle_dir, rec_in, ep, queue, now_ms, undo_window_sec) {
         .Ok(p) => p
         .Err(e) => return .Err(e)
@@ -378,7 +378,7 @@ priv fn router_cancel_picker_pending(mut rt: RouterRuntime) {
 
 /// Starts a non-blocking `/api/info` probe (followed by `/api/session`) for the router picker.
 priv fn router_start_picker_refresh(mut app: LiveRuntime, rdir: str, bundle_dir: str, ctx: RouteInput) -> Result<(), str>
-    needs { hex_net.LoopbackHttp, hex_net.ServiceDiscovery }
+    needs { hex.net.LoopbackHttp, hex.net.ServiceDiscovery }
 {
     if ract_has_pending_deliver(app.router) {
         return .Err("Delivery in progress — wait before refreshing")
@@ -414,7 +414,7 @@ priv fn router_deliver_async(
     undo_window_sec: u64,
     ctx: RouteInput,
     remember: bool,
-) -> Result<u64, str> needs { hex_host.StatusHost, hex_net.LoopbackHttp, std.sys.Fs } {
+) -> Result<u64, str> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
     if ract_has_pending_deliver(app.router) {
         return .Err("another delivery is already in progress")
     }
@@ -444,7 +444,7 @@ priv fn router_deliver_async(
 }
 
 priv fn ract_on_picker_probe(mut app: LiveRuntime, rdir: str, ctx: RouteInput, bundle_dir: str, res: AsyncHttpPoll)
-    needs { hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if !app.history.captures.router_ask.active || app.history.captures.router_ask.bundle_dir != bundle_dir {
         return
@@ -515,7 +515,7 @@ priv fn ract_on_picker_deliver(
     ctx: RouteInput,
     remember: bool,
     res: AsyncHttpPoll,
-) needs { ui.WindowHost, hex_host.StatusHost, std.sys.Fs } {
+) needs { ui.WindowHost, hex.host.StatusHost, std.sys.Fs } {
     let (status_opt, resp_body): (Option<u64>, str) = match res {
         AsyncHttpPoll.Done { status, body } => (.Some(status), body.clone())
         AsyncHttpPoll.Pending | AsyncHttpPoll.Failed => (.None, "")
@@ -561,7 +561,7 @@ priv fn ract_on_picker_deliver(
 /// Polls any in-flight async annotation-router HTTP job and advances picker/delivery UI state.
 /// Call once per tick from `run_live_app` (including while non-idle).
 priv fn router_poll_pending(mut app: LiveRuntime, now_ns: u64)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let _ = now_ns
     let .Some(job) = Option.take(mut app.router.pending) else {
@@ -615,7 +615,7 @@ priv fn ract_default_router_dir(db_path: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn cmd_router_cli(args: [str], db_path: str) -> u8
-    needs { hex_host.AsrHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
 {
     let sub = if args.len() > 0 { args[0] } else { "status" }
     let rdir: str = ""

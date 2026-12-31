@@ -629,7 +629,7 @@ priv fn ppv_collapse_ws(s: str) -> str {
 priv fn ppv_fit_line(s: str, max_w: f32, font_pt: f32) -> str {
     if s.is_empty() || max_w <= 2.0 { return "" }
     if ppv_text_w(s, font_pt) <= max_w { return s.clone() }
-    let limit = hex_dsp.f32_max(max_w - ppv_text_w("…", font_pt), 0.0)
+    let limit = hex.dsp.f32_max(max_w - ppv_text_w("…", font_pt), 0.0)
     let acc: f32 = 0.0
     let best: u64 = 0
     let pos: u64 = 0

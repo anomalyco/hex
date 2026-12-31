@@ -93,7 +93,7 @@ priv fn appearance_stage_scope_mode(mut st: HistoryUiState, dt_s: f32, live_prev
     let pmode = appearance_preview_hud_mode(st.appearance.state, live_preview)
     if st.appearance.motion_replay_s <= 0.0 { return pmode }
     let t = st.appearance.motion_replay_s
-    st.appearance.motion_replay_s = t + hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    st.appearance.motion_replay_s = t + hex.dsp.f32_clamp(dt_s, 0.0, 0.05)
     if st.appearance.motion_replay_s >= APPEARANCE_REPLAY_END_S { st.appearance.motion_replay_s = 0.0 }
     st.dirty = true
     if t < APPEARANCE_REPLAY_HIDE_S { HudMode.Hidden } else { pmode }
@@ -106,7 +106,7 @@ priv fn step_appearance_preview(mut st: HistoryUiState, handle: u64, dt_s: f32, 
         seed_appearance_preview(mut st, handle, live_preview, max_words_w, stage_w, scope, APPEARANCE_OPEN_CLOCK_S)
         return
     }
-    let dt = hex_dsp.f32_clamp(dt_s, 0.0, 0.05)
+    let dt = hex.dsp.f32_clamp(dt_s, 0.0, 0.05)
     let glass = live_preview
     if glass { st.appearance.clock_s = st.appearance.clock_s + dt }
     let (lv, _) = live_voice_reactivity(scope.t0.glow_fast, scope.v0.level)
@@ -145,7 +145,7 @@ priv fn step_appearance_preview(mut st: HistoryUiState, handle: u64, dt_s: f32, 
     let _ = st.appearance.cap_limit.step(appearance_cap_target(max_words_w, stage_w), DS_ANIM_THUMB_OMEGA, dt)
     if st.appearance.tucking {
         let moving = st.appearance.tuck_w.step(LIVE_CAP_H, APPEARANCE_TUCK_OMEGA, dt)
-        st.appearance.cap.capsule_w = hex_dsp.f32_clamp(st.appearance.tuck_w.x, LIVE_CAP_H, st.appearance.cap_limit.x)
+        st.appearance.cap.capsule_w = hex.dsp.f32_clamp(st.appearance.tuck_w.x, LIVE_CAP_H, st.appearance.cap_limit.x)
         if !moving || st.appearance.cap.capsule_w <= LIVE_CAP_H + 0.25 {
             st.appearance.tucking = false
             st.appearance.cap.clear()
@@ -157,8 +157,8 @@ priv fn step_appearance_preview(mut st: HistoryUiState, handle: u64, dt_s: f32, 
 
 @budget(max_heap_allocs: 0)
 priv fn appearance_cap_target(max_words_w: u32, stage_w: f32) -> f32 {
-    let hi = hex_dsp.f32_max(stage_w - 48.0, LIVE_CAP_MIN_W)
-    hex_dsp.f32_clamp(max_words_w.to_f32(), LIVE_CAP_MIN_W, hi)
+    let hi = hex.dsp.f32_max(stage_w - 48.0, LIVE_CAP_MIN_W)
+    hex.dsp.f32_clamp(max_words_w.to_f32(), LIVE_CAP_MIN_W, hi)
 }
 
 /// Settles the stage at `clock_s` (about 40 frames of pure float math) so the first frame already
@@ -209,7 +209,7 @@ priv fn draw_stage_orb(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     // them only while the whole capsule is inside the scrolled page.
     if st.appearance.cap.words.len() > 0 && uni.y >= clip.y + 2.0 && uni.y + uni.h <= clip.y + clip.h - 2.0 {
         let (cap_a, cphase) = if st.appearance.tucking {
-            let span = hex_dsp.f32_max(st.appearance.tuck_from_w - LIVE_CAP_H, 1.0)
+            let span = hex.dsp.f32_max(st.appearance.tuck_from_w - LIVE_CAP_H, 1.0)
             let t = ui.clamp01((uni.w - LIVE_CAP_H) / span)
             (t * t, CaptionPhase.Finishing)
         } else {
@@ -233,7 +233,7 @@ priv fn draw_appearance_stage(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, s
         fb.quads.push(ui.engine.quad(stage, stage_clip, ui.engine.QUAD_RECT, 0u32, DS_R_CARD, 0.75, ui.Color.clear(), pal.group_border, 0.0, 0.0, 0.0, 1.0))
         let mid_y = stage.y + stage.h * 0.5
         push_symbol(mut fb, mut tb, ui.Rect.new(stage.x + (stage.w - 18.0) * 0.5, mid_y - 20.0, 18.0, 18.0), stage_clip, "eye.slash", 15.0, ICON_WEIGHT_REGULAR, dark.label_tertiary)
-        push_text(mut fb, mut tb, text_line(stage.x + DS_SPACE_5, mid_y + 12.0, hex_dsp.f32_max(stage.w - DS_SPACE_5 * 2.0, 0.0), DS_FONT_SUB), stage_clip, "Indicator hidden while dictating", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, dark.label_secondary)
+        push_text(mut fb, mut tb, text_line(stage.x + DS_SPACE_5, mid_y + 12.0, hex.dsp.f32_max(stage.w - DS_SPACE_5 * 2.0, 0.0), DS_FONT_SUB), stage_clip, "Indicator hidden while dictating", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, dark.label_secondary)
         return
     }
     let live = snap.live_preview

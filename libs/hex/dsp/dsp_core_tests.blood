@@ -1,0 +1,528 @@
+/// Unit and adversarial security/correctness tests for `hex.dsp` GGUF validator and
+/// TDT/CTC/LocalAgreement-2 ASR decoding primitives. Zero OS capabilities (`caps: []`).
+namespace hex.dsp
+
+priv fn push_u32(mut b: Vec<u8>, v: u32) {
+    b.push((v & 0xffu32).to_u8())
+    b.push(((v >> 8u32) & 0xffu32).to_u8())
+    b.push(((v >> 16u32) & 0xffu32).to_u8())
+    b.push(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn push_u64(mut b: Vec<u8>, v: u64) {
+    for s in 0..8u64 {
+        b.push(((v >> (s * 8)) & 0xff).to_u8())
+    }
+}
+
+priv fn push_gguf_str(mut b: Vec<u8>, s: str) {
+    push_u64(mut b, s.len())
+    for i in 0..s.len() { b.push(s.byte(i)) }
+}
+
+priv fn build_valid_test_gguf() -> Vec<u8> {
+    let b: Vec<u8> = []
+    push_u32(mut b, GGUF_MAGIC_LE)
+    push_u32(mut b, 3u32) // version 3
+    push_u64(mut b, 1)    // 1 tensor
+    push_u64(mut b, 4)    // 4 KV pairs
+    // KV 0: general.architecture = "parakeet"
+    push_gguf_str(mut b, "general.architecture")
+    push_u32(mut b, GGUF_TYPE_STRING)
+    push_gguf_str(mut b, "parakeet")
+    // KV 1: general.name = "Parakeet 0.6B"
+    push_gguf_str(mut b, "general.name")
+    push_u32(mut b, GGUF_TYPE_STRING)
+    push_gguf_str(mut b, "Parakeet 0.6B")
+    // KV 2: general.alignment = 64
+    push_gguf_str(mut b, "general.alignment")
+    push_u32(mut b, GGUF_TYPE_UINT32)
+    push_u32(mut b, 64u32)
+    // KV 3: scores array of 4 float32 (scalar O(1) skip path)
+    push_gguf_str(mut b, "tokenizer.scores")
+    push_u32(mut b, GGUF_TYPE_ARRAY)
+    push_u32(mut b, GGUF_TYPE_FLOAT32)
+    push_u64(mut b, 4)
+    for _ in 0..4u64 { push_u32(mut b, 0x3f80_0000u32) }
+    // Tensor 0: "enc.weight", 2D [128, 64], F32 (type 0), offset 0
+    push_gguf_str(mut b, "enc.weight")
+    push_u32(mut b, 2u32)
+    push_u64(mut b, 128)
+    push_u64(mut b, 64)
+    push_u32(mut b, 0u32)
+    push_u64(mut b, 0)
+    b
+}
+
+test "C decimator rejects undersized output without changing history and handles stale claims" {
+    let h = hex.dsp.c.c_decim48_open()
+    assert h != 0
+    let pcm: Vec<f32> = [1.0, 1.0, 1.0, 1.0]
+    provide { Arena } {
+        let out: [f32] = std.slice.new<f32>(2, 9.0)
+        assert hex.dsp.c.c_decim48_process(h, pcm.view_of(), mut out[0..1]) == -2
+        assert out[0] == 9.0
+        // A wrong-type close must leave the real handle usable.
+        hex.dsp.c.c_pause_close(h)
+        assert hex.dsp.c.c_mel_n_mels(h) == 0
+        assert hex.dsp.c.c_decim48_process(h, pcm.view_of(), mut out) == 2
+        // The second output sees inputs 0..3 under the four newest taps.
+        let fresh = Decimator48To16.new()
+        let k = fresh.s.table.view_of()
+        assert out[1] != 0.0 && std.f32.abs(out[1] - (k[92] + k[93] + k[94] + k[95])) < 1.0e-9
+        hex.dsp.c.c_decim48_close(h)
+        hex.dsp.c.c_decim48_reset(h)
+        assert hex.dsp.c.c_decim48_process(h, pcm.view_of(), mut out) == -1
+        hex.dsp.c.c_decim48_close(h)
+    }
+}
+
+test "pause cuts stop at capacity before advancing the next frame" {
+    let seg = PauseSegmenter.new(PauseThresholds {
+        minimum_piece_ms: 20, pause_ms: 20, long_piece_ms: 20, long_piece_pause_ms: 20,
+    })
+    provide { Arena } {
+        // Establish silence, then two speech/quiet pairs with a cut in each quiet frame.
+        let pcm: [f32] = std.slice.new<f32>(5 * FRAME_SAMPLES, 0.0)
+        for i in 0..FRAME_SAMPLES {
+            let x: f32 = if (i & 1) == 0 { 0.5 } else { -0.5 }
+            pcm[FRAME_SAMPLES + i] = x
+            pcm[3 * FRAME_SAMPLES + i] = x
+        }
+        let out: [u64] = std.slice.new<u64>(1, 0)
+        assert seg.push_cuts(pcm, mut out[0..0]) == 0
+        assert seg.position == 0 && seg.frame_len == 0
+        assert seg.push_cuts(pcm, mut out) == 1
+        assert out[0] == 800 && seg.position == 960 && seg.frame_len == 0
+        assert seg.push_cuts(pcm[960..1600], mut out) == 1
+        assert out[0] == 1440 && seg.position == 1600
+    }
+}
+
+test "gguf_inspect validates GGUF v3 metadata, alignment, tensor table & truncated files" {
+    let hdr = build_valid_test_gguf()
+    let info = gguf_inspect(hdr.view_of(), hdr.len() + 65_536)
+    assert info.status == GGUF_OK
+    assert info.version == 3u32 && info.tensor_count == 1 && info.kv_count == 4 && info.kv_parsed == 4
+    assert info.alignment == 64 && info.tensors_checked == 1u32
+    assert (info.data_offset & 63) == 0 && info.data_offset >= info.header_end
+    assert info.arch_len == 8 && info.name_len == 13
+    assert hdr[info.arch_off] == 'p' && hdr[info.name_off] == 'P'
+
+    // Prefix truncation right after KV 0 (24 + 8+20 + 4 + 8+8 = 72 bytes) preserves parsed arch span!
+    let short_info = gguf_inspect(hdr.view_of()[0..80], 0)
+    assert short_info.status == GGUF_NEED_MORE_BYTES && short_info.version == 3u32 && short_info.arch_len == 8
+
+    // On-disk file smaller than aligned data_offset -> TRUNCATED_FILE.
+    let trunc_info = gguf_inspect(hdr.view_of(), info.data_offset - 1)
+    assert trunc_info.status == GGUF_ERR_TRUNCATED_FILE
+}
+
+test "gguf_inspect checks the entire final tensor including quantization block bytes" {
+    let hdr = build_valid_test_gguf()
+    let data = gguf_inspect(hdr.view_of(), 0).data_offset
+    let end = data + 128 * 64 * 4
+    assert gguf_inspect(hdr.view_of(), end).status == GGUF_OK
+    assert gguf_inspect(hdr.view_of(), end - 1).status == GGUF_ERR_TRUNCATED_FILE
+
+    // Replace the last descriptor's F32 type and offset with Q4_0 at offset 64.
+    let ty = hdr.len() - 12
+    hdr[ty] = 2u8
+    hdr[ty + 4] = 64u8
+    let q_end = data + 64 + 128 / 32 * 64 * 18
+    assert gguf_inspect(hdr.view_of(), q_end).status == GGUF_OK
+    assert gguf_inspect(hdr.view_of(), q_end - 1).status == GGUF_ERR_TRUNCATED_FILE
+    // The product alone is block-aligned even when an individual row is not.
+    hdr[ty - 16] = 127u8
+    assert gguf_inspect(hdr.view_of(), q_end).status == GGUF_ERR_BAD_TENSOR
+    hdr[ty - 16] = 128u8
+    hdr[ty + 4] = 0xc0u8
+    for i in 5..12u64 { hdr[ty + i] = 0xffu8 }
+    assert gguf_inspect(hdr.view_of(), q_end).status == GGUF_ERR_TRUNCATED_FILE
+}
+
+test "gguf_inspect rejects bad magic, versions, non-pow2 alignment, length bombs & depth bombs" {
+    let bad_magic: Vec<u8> = [0x00u8, 0x01u8, 0x02u8, 0x03u8, 3u8, 0u8, 0u8, 0u8]
+    assert gguf_inspect(bad_magic.view_of(), 0).status == GGUF_ERR_BAD_MAGIC
+
+    let bad_ver: Vec<u8> = []
+    push_u32(mut bad_ver, GGUF_MAGIC_LE)
+    push_u32(mut bad_ver, 99u32)
+    assert gguf_inspect(bad_ver.view_of(), 0).status == GGUF_ERR_BAD_VERSION
+
+    // Overflow / huge tensor_count bomb
+    let bomb: Vec<u8> = []
+    push_u32(mut bomb, GGUF_MAGIC_LE)
+    push_u32(mut bomb, 3u32)
+    push_u64(mut bomb, 0xffff_ffff_ffff_ffff)
+    push_u64(mut bomb, 0)
+    assert gguf_inspect(bomb.view_of(), 0).status == GGUF_ERR_LIMIT
+
+    // Non-power-of-two general.alignment (e.g. 48)
+    let bad_al: Vec<u8> = []
+    push_u32(mut bad_al, GGUF_MAGIC_LE)
+    push_u32(mut bad_al, 3u32)
+    push_u64(mut bad_al, 0)
+    push_u64(mut bad_al, 1)
+    push_gguf_str(mut bad_al, "general.alignment")
+    push_u32(mut bad_al, GGUF_TYPE_UINT32)
+    push_u32(mut bad_al, 48u32)
+    assert gguf_inspect(bad_al.view_of(), 0).status == GGUF_ERR_BAD_ALIGN
+
+    // Nested array depth bomb (> GGUF_MAX_ARRAY_DEPTH)
+    let deep: Vec<u8> = []
+    push_u32(mut deep, GGUF_MAGIC_LE)
+    push_u32(mut deep, 3u32)
+    push_u64(mut deep, 0)
+    push_u64(mut deep, 1)
+    push_gguf_str(mut deep, "x")
+    push_u32(mut deep, GGUF_TYPE_ARRAY)
+    for _ in 0..6u64 {
+        push_u32(mut deep, GGUF_TYPE_ARRAY)
+        push_u64(mut deep, 1)
+    }
+    assert gguf_inspect(deep.view_of(), 0).status == GGUF_ERR_LIMIT
+}
+
+test "argmax_f32 is NaN-safe and deterministic on ties across 4-wide lanes and tail" {
+    let nan = 0.0 / 0.0
+    let xs: Vec<f32> = [nan, -5.0, 2.5, nan, 2.5, -1.0, 2.5]
+    let r = argmax_f32(xs.view_of())
+    assert r.valid == 1u32 && r.index == 2u32 && r.value == 2.5
+
+    let all_nan: Vec<f32> = [nan, nan, nan]
+    assert argmax_f32(all_nan.view_of()).valid == 0u32
+
+    let neg_inf: f32 = -1.0 / 0.0
+    let only_ninf: Vec<f32> = [nan, neg_inf, neg_inf]
+    let rn = argmax_f32(only_ninf.view_of())
+    assert rn.valid == 1u32 && rn.index == 1u32 && rn.value == neg_inf
+
+    let empty: Vec<f32> = []
+    assert argmax_f32(empty.view_of()).valid == 0u32
+}
+
+test "tdt_greedy_step handles blank advance, zero-duration emit & infinite-loop guard" {
+    let durs: Vec<u32> = [0u32, 1u32, 2u32, 4u32]
+    // 1. Blank (id=3) with dur[0]=0 MUST still advance by 1 frame.
+    let v_blank: Vec<f32> = [0.1, 0.2, 0.3, 9.0]
+    let d_zero: Vec<f32> = [5.0, 1.0, 0.0, -1.0]
+    let s1 = tdt_greedy_step(v_blank.view_of(), d_zero.view_of(), 3u32, durs.view_of(), 10u32, 4u32, 2u32)
+    assert s1.valid == 1u32 && s1.emitted == 0u32 && s1.step_dur == 1u32 && s1.next_t == 11u32 && s1.next_emitted_at_t == 0u32
+
+    // 2. Non-blank (id=1) with dur[0]=0 emits and stays on same frame while under max_symbols_per_step.
+    let v_tok: Vec<f32> = [0.1, 8.0, 0.3, 0.2]
+    let s2 = tdt_greedy_step(v_tok.view_of(), d_zero.view_of(), 3u32, durs.view_of(), 10u32, 3u32, 1u32)
+    assert s2.valid == 1u32 && s2.emitted == 1u32 && s2.token_id == 1u32 && s2.step_dur == 0u32 && s2.next_t == 10u32 && s2.next_emitted_at_t == 2u32
+
+    // 3. Hitting max_symbols_per_step forces step_dur=1 advance to break infinite loops.
+    let s3 = tdt_greedy_step(v_tok.view_of(), d_zero.view_of(), 3u32, durs.view_of(), 10u32, 3u32, 2u32)
+    assert s3.valid == 1u32 && s3.emitted == 1u32 && s3.step_dur == 1u32 && s3.next_t == 11u32 && s3.next_emitted_at_t == 0u32
+
+    // 4. Positive duration (dur[3]=4) skips ahead 4 encoder frames directly.
+    let d_four: Vec<f32> = [0.0, 0.0, 0.0, 9.0]
+    let s4 = tdt_greedy_step(v_tok.view_of(), d_four.view_of(), 3u32, durs.view_of(), 10u32, 3u32, 0u32)
+    assert s4.valid == 1u32 && s4.emitted == 1u32 && s4.step_dur == 4u32 && s4.next_t == 14u32
+    let um = std.u32.MAX
+    let s5 = tdt_greedy_step(v_blank.view_of(), d_four.view_of(), 3u32, durs.view_of(), um - 1u32, 3u32, 0u32)
+    assert s5.valid == 1u32 && s5.step_dur == 4u32 && s5.next_t == um
+    let s6 = tdt_greedy_step(v_tok.view_of(), d_zero.view_of(), 3u32, durs.view_of(), um, um, um)
+    assert s6.valid == 1u32 && s6.step_dur == 1u32 && s6.next_t == um && s6.next_emitted_at_t == 0u32
+    let empty_f: Vec<f32> = []
+    assert tdt_greedy_step(empty_f.view_of(), d_zero.view_of(), 3u32, durs.view_of(), um, 3u32, 0u32).next_t == um
+}
+
+test "ctc_greedy_collapse, StreamAgreement (LocalAgreement-2) & suppress_token_loops" {
+    // CTC: frames [1, 1, blank(0), 1, 2, 2, 0] -> tokens [1, 1, 2] at frames [0, 3, 4].
+    let logits: Vec<f32> = [
+        0.0, 9.0, 0.0,
+        0.0, 9.0, 0.0,
+        9.0, 0.0, 0.0,
+        0.0, 9.0, 0.0,
+        0.0, 0.0, 9.0,
+        0.0, 0.0, 9.0,
+        9.0, 0.0, 0.0,
+    ]
+    let ok_ctc = provide { Arena } {
+        let ot: [u32] = std.slice.new<u32>(8, 0u32)
+        let of: [u32] = std.slice.new<u32>(8, 0u32)
+        let n = ctc_greedy_collapse(logits.view_of(), 7, 3, 0u32, mut ot, mut of)
+        n == 3 && ot[0] == 1u32 && ot[1] == 1u32 && ot[2] == 2u32 && of[0] == 0u32 && of[1] == 3u32 && of[2] == 4u32
+    }
+    assert ok_ctc
+
+    // LocalAgreement-2 streaming committer
+    let sa = StreamAgreement.new()
+    let h1: Vec<u32> = [10u32, 20u32, 30u32]
+    let h2: Vec<u32> = [10u32, 20u32, 31u32, 40u32]
+    let h3: Vec<u32> = [10u32, 20u32, 31u32, 40u32, 50u32]
+    let ok_sa = provide { Arena } {
+        let buf: [u32] = std.slice.new<u32>(8, 0u32)
+        let n1 = sa.update(h1.view_of(), mut buf) // first hyp commits nothing
+        let n2 = sa.update(h2.view_of(), mut buf) // agrees on [10, 20]
+        let c0 = buf[0]
+        let c1 = buf[1]
+        let n3 = sa.update(h3.view_of(), mut buf) // agrees on [31, 40]
+        let c2 = buf[0]
+        let c3 = buf[1]
+        let nf = sa.flush(mut buf)                // flushes [50]
+        let c4 = buf[0]
+        n1 == 0 && n2 == 2 && c0 == 10u32 && c1 == 20u32 && n3 == 2 && c2 == 31u32 && c3 == 40u32 && nf == 1 && c4 == 50u32
+    }
+    assert ok_sa
+
+    // Hallucination loop trimmer keeps double words (max_repeats=2) and trims 3rd+ copy.
+    let rep: Vec<u32> = [5u32, 7u32, 7u32, 7u32, 7u32, 9u32, 10u32, 9u32, 10u32, 9u32, 10u32, 9u32, 10u32]
+    let ok_loop = provide { Arena } {
+        let out: [u32] = std.slice.new<u32>(16, 0u32)
+        let nw = suppress_token_loops(rep.view_of(), 4, 2, mut out)
+        // [5, 7, 7, 9, 10, 9, 10] -> 7 tokens
+        nw == 7 && out[0] == 5u32 && out[1] == 7u32 && out[2] == 7u32 && out[3] == 9u32 && out[4] == 10u32 && out[5] == 9u32 && out[6] == 10u32
+    }
+    assert ok_loop
+}
+
+@overflow(wrap)
+priv fn lcg_next(s: u64) -> u64 {
+    (s * 6_364_136_223_846_793_005) + 1_442_695_040_888_963_407
+}
+
+test "sim: gguf_inspect never traps on arbitrary seeded mutated headers" (seed: u64) {
+    let st = lcg_next(seed ^ 0x9e37_79b9_7f4a_7c15)
+    let len = 4 + ((st >> 40) % 252)
+    let buf: Vec<u8> = Vec.with_capacity(len)
+    // Start with real GGUF magic on 75% of seeds to hammer deep KV/array/tensor parser branches.
+    if (st & 3) != 0 {
+        buf.push('G')
+        buf.push('G')
+        buf.push('U')
+        buf.push('F')
+        for _ in 4..len {
+            st = lcg_next(st)
+            buf.push(((st >> 32) & 0xff).to_u8())
+        }
+        if len >= 8 {
+            buf[4] = if (seed & 1) == 0 { 2u8 } else { 3u8 }
+            buf[5] = 0u8
+            buf[6] = 0u8
+            buf[7] = 0u8
+        }
+        if len >= 24 && (seed & 2) == 0 {
+            // Force small tensor/kv counts so we exercise string/array/tensor loops deeply.
+            for k in 8..24u64 { buf[k] = 0u8 }
+            buf[8] = ((seed >> 2) & 7).to_u8()
+            buf[16] = ((seed >> 5) & 7).to_u8()
+        }
+    } else {
+        for _ in 0..len {
+            st = lcg_next(st)
+            buf.push(((st >> 32) & 0xff).to_u8())
+        }
+    }
+    let info = gguf_inspect(buf.view_of(), (seed & 0xffff) + len)
+    assert info.status == GGUF_OK || (info.status <= GGUF_ERR_BAD_MAGIC && info.status >= GGUF_NEED_MORE_BYTES)
+    assert info.kv_parsed <= info.kv_count || info.status != GGUF_OK
+    if info.status == GGUF_OK {
+        assert info.alignment > 0 && (info.alignment & (info.alignment - 1)) == 0
+        assert info.data_offset >= info.header_end && (info.data_offset & (info.alignment - 1)) == 0
+    }
+}
+
+test "sim: argmax_f32 and tdt_greedy_step invariants hold under random NaN-laced logits" (seed: u64) {
+    let st = lcg_next(seed ^ 0xa076_1d64_78bd_642f)
+    let n = 1 + ((st >> 48) % 63)
+    let nan: f32 = 0.0 / 0.0
+    let xs: Vec<f32> = Vec.with_capacity(n)
+    let exp_has = false
+    let exp_i: u32 = 0u32
+    let exp_v: f32 = 0.0
+    for i in 0..n {
+        st = lcg_next(st)
+        let bucket = (st >> 40) & 15
+        let v: f32 = if bucket == 0 {
+            nan
+        } else {
+            (((st >> 32) & 31).to_i32() - 16).to_f32() * 0.5
+        }
+        xs.push(v)
+        if v == v && (!exp_has || v > exp_v) {
+            exp_has = true
+            exp_v = v
+            exp_i = i.to_u32()
+        }
+    }
+    let got = argmax_f32(xs.view_of())
+    assert (got.valid == 1u32) == exp_has
+    if exp_has {
+        assert got.index == exp_i && got.value == exp_v
+    }
+    let durs: Vec<u32> = [0u32, 1u32, 2u32, 4u32]
+    let dlog: Vec<f32> = [((st & 7).to_f32()), (((st >> 3) & 7).to_f32()), (((st >> 6) & 7).to_f32()), (((st >> 9) & 7).to_f32())]
+    let emitted_at = ((seed >> 4) % 5).to_u32()
+    let step = tdt_greedy_step(xs.view_of(), dlog.view_of(), 0u32, durs.view_of(), 100u32, 4u32, emitted_at)
+    assert step.next_t >= 100u32
+    if step.emitted == 0u32 || emitted_at + 1u32 >= 4u32 {
+        assert step.step_dur >= 1u32 && step.next_emitted_at_t == 0u32
+    }
+}
+
+test "LiveVadEndpoint hysteresis & tail_settled grace timer" {
+    let ep = LiveVadEndpoint.new(0.5, 0.35, 32u32)
+    assert !ep.tail_settled(120u32)
+    assert ep.step(0.42) == 0u32 // below threshold -> stays silent
+    assert ep.step(0.80) == 1u32 // triggers speech
+    assert ep.step(0.40) == 1u32 // above neg_threshold -> stays in speech (hysteresis!)
+    assert ep.step(0.10) == 0u32 // drops out of speech (32 ms silence)
+    assert !ep.tail_settled(120u32)
+    for _ in 0..3u64 { let _ = ep.step(0.05) } // 128 ms silence
+    assert ep.tail_settled(120u32)
+}
+
+test "sim: vad_probs_to_segments produces ordered, non-overlapping, in-bounds segments" (seed: u64) {
+    let st = lcg_next(seed ^ 0xd1b5_4a32_d192_ed03)
+    let n_probs = 1 + ((st >> 48) % 120)
+    let probs: Vec<f32> = Vec.with_capacity(n_probs)
+    for _ in 0..n_probs {
+        st = lcg_next(st)
+        probs.push(((st >> 40) & 255).to_f32() / 255.0)
+    }
+    let frame_samples: i64 = 512
+    let n_samples = n_probs.to_i64() * frame_samples
+    let p = VadParams.silero_default()
+    p.min_speech_ms = ((seed % 5) * 64).to_u32()
+    p.min_silence_ms = ((seed % 4) * 64).to_u32()
+    p.speech_pad_ms = ((seed % 4) * 30).to_u32()
+    if (seed & 1) == 1 { p.max_speech_ms = 600u32 }
+    let ok = provide { Arena } {
+        let s: [i64] = std.slice.new<i64>(64, 0)
+        let e: [i64] = std.slice.new<i64>(64, 0)
+        let n = vad_probs_to_segments(probs.view_of(), n_samples, frame_samples, p, mut s, mut e)
+        if n < 0 {
+            false
+        } else {
+            let good = true
+            let nu = n.to_u64()
+            for i in 0..nu {
+                if s[i] < 0 || e[i] > n_samples || s[i] > e[i] { good = false }
+                if i > 0 && s[i] < e[i - 1] { good = false }
+            }
+            good
+        }
+    }
+    assert ok
+}
+test "suppress_token_loops avoids overflow and preserves large max_repeats" {
+    let toks: [u32; 3] = [7u32, 7u32, 7u32]
+    let out_t: [u32; 4] = [0u32; 4]
+    assert suppress_token_loops(toks, 0, 0xFFFF_FFFF_FFFF_FFFFu64, mut out_t) == 3
+    assert suppress_token_loops(toks, 0, 2u64, mut out_t) == 2
+    let many: [u32; 1030] = [5u32; 1030]
+    let many_out: [u32; 1030] = [0u32; 1030]
+    assert suppress_token_loops(many, 1, 2000u64, mut many_out) == 1030
+}
+
+priv fn dt_push_u32(mut b: Vec<u8>, v: u32) {
+    b.push((v & 0xffu32).to_u8())
+    b.push(((v >> 8u32) & 0xffu32).to_u8())
+    b.push(((v >> 16u32) & 0xffu32).to_u8())
+    b.push(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn dt_push_u64(mut b: Vec<u8>, v: u64) {
+    for s in 0..8u64 { b.push(((v >> (s * 8)) & 0xff).to_u8()) }
+}
+
+priv fn dt_push_str(mut b: Vec<u8>, s: str) {
+    dt_push_u64(mut b, s.len())
+    for i in 0..s.len() { b.push(s.byte(i)) }
+}
+
+priv fn dt_gguf_hdr(n_kv: u64) -> Vec<u8> {
+    let b: Vec<u8> = []
+    dt_push_u32(mut b, GGUF_MAGIC_LE)
+    dt_push_u32(mut b, 3u32)
+    dt_push_u64(mut b, 0)
+    dt_push_u64(mut b, n_kv)
+    b
+}
+
+test "gguf KV getters, byte lookup, u32/i32 coercion & array span validation" {
+    let g = dt_gguf_hdr(4)
+    dt_push_str(mut g, "k.u32")
+    dt_push_u32(mut g, GGUF_TYPE_UINT32)
+    dt_push_u32(mut g, 42u32)
+    dt_push_str(mut g, "k.i32_pos")
+    dt_push_u32(mut g, GGUF_TYPE_INT32)
+    dt_push_u32(mut g, 7u32)
+    dt_push_str(mut g, "k.i32_neg")
+    dt_push_u32(mut g, GGUF_TYPE_INT32)
+    dt_push_u32(mut g, 0xffff_ffffu32)
+    dt_push_str(mut g, "k.arr")
+    dt_push_u32(mut g, GGUF_TYPE_ARRAY)
+    dt_push_u32(mut g, GGUF_TYPE_FLOAT32)
+    dt_push_u64(mut g, 3)
+    dt_push_u32(mut g, 0x3f80_0000u32)
+    dt_push_u32(mut g, 0x4000_0000u32)
+    dt_push_u32(mut g, 0x4040_0000u32)
+
+    let gv = g.view_of()
+    let found = gguf_find_kv(gv, "k.u32")
+    let .Some((fty, foff)) = found else {
+        assert false
+        return
+    }
+    assert fty == GGUF_TYPE_UINT32 && foff > 24
+    assert gguf_find_kv(gv, "missing") is .None
+    let kb = std.bytes.of_str("k.u32")
+    let km = std.bytes.of_str("k.nope")
+    assert gguf_find_kv_bytes(gv, kb.view_of()) == found
+    assert gguf_find_kv_bytes(gv, km.view_of()) is .None
+    assert gguf_find_kv(gv[0..23], "k.u32") is .None
+
+    assert gguf_get_u32(gv, "k.u32") == .Some(42u32)
+    assert gguf_get_u32(gv, "k.i32_pos") == .Some(7u32)
+    assert gguf_get_u32(gv, "k.i32_neg") is .None
+    assert gguf_get_u32(gv, "k.arr") is .None
+
+    let .Some((ety, cnt, aoff)) = gguf_get_array_info(gv, "k.arr") else {
+        assert false
+        return
+    }
+    assert ety == GGUF_TYPE_FLOAT32 && cnt == 3 && aoff + 12 == g.len()
+    assert gguf_get_array_info(gv, "k.u32") is .None
+    // Truncated scalar array payload or header must be rejected.
+    assert gguf_get_array_info(gv[0..(g.len() - 1)], "k.arr") is .None
+    assert gguf_get_array_info(gv[0..(g.len() - 13)], "k.arr") is .None
+
+    // Truncated string array element must be rejected.
+    let sa = dt_gguf_hdr(1)
+    dt_push_str(mut sa, "k.sarr")
+    dt_push_u32(mut sa, GGUF_TYPE_ARRAY)
+    dt_push_u32(mut sa, GGUF_TYPE_STRING)
+    dt_push_u64(mut sa, 2)
+    dt_push_str(mut sa, "hi")
+    dt_push_str(mut sa, "world")
+    let .Some((sety, scnt, _soff)) = gguf_get_array_info(sa.view_of(), "k.sarr") else {
+        assert false
+        return
+    }
+    assert sety == GGUF_TYPE_STRING && scnt == 2
+    assert gguf_get_array_info(sa.view_of()[0..(sa.len() - 1)], "k.sarr") is .None
+
+    // Unknown elem_ty (even with count 0) and invalid bool element must be rejected.
+    let bad_ty = dt_gguf_hdr(1)
+    dt_push_str(mut bad_ty, "k.bad")
+    dt_push_u32(mut bad_ty, GGUF_TYPE_ARRAY)
+    dt_push_u32(mut bad_ty, 99u32)
+    dt_push_u64(mut bad_ty, 0)
+    assert gguf_get_array_info(bad_ty.view_of(), "k.bad") is .None
+
+    let bad_bool = dt_gguf_hdr(1)
+    dt_push_str(mut bad_bool, "k.bool")
+    dt_push_u32(mut bad_bool, GGUF_TYPE_ARRAY)
+    dt_push_u32(mut bad_bool, GGUF_TYPE_BOOL)
+    dt_push_u64(mut bad_bool, 2)
+    bad_bool.push(1u8)
+    bad_bool.push(2u8)
+    assert gguf_get_array_info(bad_bool.view_of(), "k.bool") is .None
+}

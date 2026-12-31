@@ -11,7 +11,7 @@ test "cleanup deadline is per utterance and caps at one second" {
 
 test "cleanup v3 real CoreML bundle end-to-end parity (when installed)" {
     if !std.os.macos() { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.CleanupHost, hex_host.AsrHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.CleanupHost, hex.host.AsrHost } {
         let dir = default_cleanup_v3_dir()
         if dir.len() == 0 { return }
         let has_rt: bool = try {
@@ -207,7 +207,7 @@ priv fn test_cleanup_config(prefix_tokens: bool) -> hex.core.CleanupConfig {
 }
 
 test "cleanup_prepare handles empty input, missing prefix tokens, and valid windows" {
-    provide { hex_host.AsrHost } {
+    provide { hex.host.AsrHost } {
         let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
             .Ok(v) => v
             .Err(e) => {
@@ -241,7 +241,7 @@ test "cleanup_prepare handles empty input, missing prefix tokens, and valid wind
 }
 
 test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job == 0 and clean paths" {
-    provide { std.sys.Stdio.Null, hex_host.AsrHost, hex_host.CleanupHost } {
+    provide { std.sys.Stdio.Null, hex.host.AsrHost, hex.host.CleanupHost } {
         let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
             .Ok(v) => v
             .Err(e) => {

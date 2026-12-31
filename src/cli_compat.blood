@@ -237,7 +237,7 @@ priv fn format_compat_outcome(action: CompatAction, reply: HostCtlReply, json: b
 }
 
 /// Runs one Hex 3-compatible control CLI subcommand against the running app's control socket.
-priv fn cmd_cli_compat(cmd: CompatCommand, sock_path: str) -> u8 needs { hex_net.Ctl, std.sys.Stdio } {
+priv fn cmd_cli_compat(cmd: CompatCommand, sock_path: str) -> u8 needs { hex.net.Ctl, std.sys.Stdio } {
     let line = compat_ctl_line(cmd.action)
     let reply = host_ctl_request(sock_path, line, CLI_COMPAT_MAX_REPLY, CLI_COMPAT_TIMEOUT_MS)
     let outcome = format_compat_outcome(cmd.action, reply, cmd.json)

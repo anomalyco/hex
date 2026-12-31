@@ -1,4 +1,4 @@
-/// Thin macOS host seam — the ONLY file in `src/` allowed to call `hex_host.*` functions/services
+/// Thin macOS host seam — the ONLY file in `src/` allowed to call `hex.host.*` functions/services
 /// (enforced by test in `src/core_purity_tests.blood`).
 /// Drives upstream `pkg/ui` unified cross-platform `WindowShell` / `WindowHost` / `Capabilities`
 /// and wraps ASR, CoreAudio capture, active/passive hotkey tap, pasteboard, status item, and ctl.
@@ -86,7 +86,7 @@ priv fn host_shader_status_line(sh: ui.Window) -> str needs { ui.WindowHost } {
         let mlen = st.msg_len.to_u64()
         if mlen > 0 {
             let n = if mlen < buf.len() { mlen } else { buf.len() }
-            let msg = hex_host.slice_to_str(buf, n)
+            let msg = hex.host.slice_to_str(buf, n)
             "status=${tag} gen=${st.gen} elapsed_ms=${st.elapsed_ms} msg=${msg}\n"
         } else {
             "status=${tag} gen=${st.gen} elapsed_ms=${st.elapsed_ms}\n"
@@ -94,72 +94,72 @@ priv fn host_shader_status_line(sh: ui.Window) -> str needs { ui.WindowHost } {
     }
 }
 
-priv fn host_asr_init_logging(verbose: bool) needs { hex_host.AsrHost } {
-    hex_host.AsrHost.init_logging(if verbose { 1 } else { 0 })
+priv fn host_asr_init_logging(verbose: bool) needs { hex.host.AsrHost } {
+    hex.host.AsrHost.init_logging(if verbose { 1 } else { 0 })
 }
 
-priv fn host_now_ns() -> u64 needs { hex_host.AsrHost } {
-    hex_host.AsrHost.now_ns()
+priv fn host_now_ns() -> u64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.now_ns()
 }
 
-priv fn host_epoch_ms() -> i64 needs { hex_host.AsrHost } {
-    hex_host.AsrHost.epoch_ms().to_i64()
+priv fn host_epoch_ms() -> i64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.epoch_ms().to_i64()
 }
 
-priv fn host_local_tz_offset_secs(epoch_ms: u64) -> i64 needs { hex_host.AsrHost } {
-    hex_host.AsrHost.local_tz_offset_secs((epoch_ms / 1_000).to_i64())
+priv fn host_local_tz_offset_secs(epoch_ms: u64) -> i64 needs { hex.host.AsrHost } {
+    hex.host.AsrHost.local_tz_offset_secs((epoch_ms / 1_000).to_i64())
 }
 
-priv fn host_sleep_ms(ms: u64) needs { hex_host.AsrHost } {
-    hex_host.AsrHost.sleep_ms(ms)
+priv fn host_sleep_ms(ms: u64) needs { hex.host.AsrHost } {
+    hex.host.AsrHost.sleep_ms(ms)
 }
 
-priv fn host_asr_load(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex_host.AsrHost } {
-    hex_host.asr_load(path, use_gpu, n_threads)
+priv fn host_asr_load(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
+    hex.host.asr_load(path, use_gpu, n_threads)
 }
 
-priv fn host_asr_load_async(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex_host.AsrHost } {
-    hex_host.asr_load_async(path, use_gpu, n_threads)
+priv fn host_asr_load_async(path: str, use_gpu: bool, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
+    hex.host.asr_load_async(path, use_gpu, n_threads)
 }
 
-priv fn host_asr_ready_state(handle: u64) -> AsrReadyState needs { hex_host.AsrHost } {
+priv fn host_asr_ready_state(handle: u64) -> AsrReadyState needs { hex.host.AsrHost } {
     if handle == 0 { return .Failed }
-    let raw = hex_host.AsrHost.is_ready(handle)
-    if raw == hex_host.ASR_STATE_READY {
+    let raw = hex.host.AsrHost.is_ready(handle)
+    if raw == hex.host.ASR_STATE_READY {
         .Ready
-    } else if raw == hex_host.ASR_STATE_LOADING {
+    } else if raw == hex.host.ASR_STATE_LOADING {
         .Loading
-    } else if raw == hex_host.ASR_STATE_FAILED {
+    } else if raw == hex.host.ASR_STATE_FAILED {
         .Failed
     } else {
         .Failed
     }
 }
 
-priv fn host_asr_supports_streaming(handle: u64) -> bool needs { hex_host.AsrHost } {
-    handle != 0 && hex_host.AsrHost.supports_streaming(handle) == 1
+priv fn host_asr_supports_streaming(handle: u64) -> bool needs { hex.host.AsrHost } {
+    handle != 0 && hex.host.AsrHost.supports_streaming(handle) == 1
 }
 
-priv fn host_asr_free(handle: u64) needs { hex_host.AsrHost } {
-    if handle != 0 { let _ = hex_host.AsrHost.free_model(handle) }
+priv fn host_asr_free(handle: u64) needs { hex.host.AsrHost } {
+    if handle != 0 { let _ = hex.host.AsrHost.free_model(handle) }
 }
 
-priv fn host_asr_shutdown() needs { hex_host.AsrHost } {
-    hex_host.AsrHost.shutdown()
+priv fn host_asr_shutdown() needs { hex.host.AsrHost } {
+    hex.host.AsrHost.shutdown()
 }
 
-priv fn host_asr_last_error() -> str needs { hex_host.AsrHost } {
-    hex_host.asr_last_error()
+priv fn host_asr_last_error() -> str needs { hex.host.AsrHost } {
+    hex.host.asr_last_error()
 }
 
-priv fn host_asr_offline(handle: u64, pcm: [f32]) -> Result<str, str> needs { hex_host.AsrHost } {
-    hex_host.asr_run_offline(handle, pcm)
+priv fn host_asr_offline(handle: u64, pcm: [f32]) -> Result<str, str> needs { hex.host.AsrHost } {
+    hex.host.asr_run_offline(handle, pcm)
 }
 
-priv fn host_asr_stream_wav(handle: u64, pcm: [f32], chunk_samples: u64) -> Result<(str, u64), str> needs { hex_host.AsrHost } {
+priv fn host_asr_stream_wav(handle: u64, pcm: [f32], chunk_samples: u64) -> Result<(str, u64), str> needs { hex.host.AsrHost } {
     if handle == 0 { return .Err("ASR model not loaded") }
-    if hex_host.AsrHost.stream_begin(handle) == 0 {
-        return .Err(hex_host.asr_last_error())
+    if hex.host.AsrHost.stream_begin(handle) == 0 {
+        return .Err(hex.host.asr_last_error())
     }
     let step = if chunk_samples == 0 { 3200 } else { chunk_samples }
     let updates: u64 = 0
@@ -169,75 +169,75 @@ priv fn host_asr_stream_wav(handle: u64, pcm: [f32], chunk_samples: u64) -> Resu
         while pos < pcm.len() {
             let rem = pcm.len() - pos
             let take = if rem < step { rem } else { step }
-            let n = hex_host.AsrHost.stream_feed(handle, pcm[pos..(pos + take)], mut out_buf)
+            let n = hex.host.AsrHost.stream_feed(handle, pcm[pos..(pos + take)], mut out_buf)
             if n < 0 {
-                let _ = hex_host.AsrHost.stream_reset(handle)
-                return .Err(hex_host.asr_last_error())
+                let _ = hex.host.AsrHost.stream_reset(handle)
+                return .Err(hex.host.asr_last_error())
             }
             if n > 0 { updates += 1 }
             pos += take
         }
-        let fn_len = hex_host.AsrHost.stream_finalize(handle, mut out_buf)
+        let fn_len = hex.host.AsrHost.stream_finalize(handle, mut out_buf)
         if fn_len < 0 {
-            let _ = hex_host.AsrHost.stream_reset(handle)
-            return .Err(hex_host.asr_last_error())
+            let _ = hex.host.AsrHost.stream_reset(handle)
+            return .Err(hex.host.asr_last_error())
         }
-        let txt = hex_host.slice_to_str(out_buf, fn_len.to_u64())
+        let txt = hex.host.slice_to_str(out_buf, fn_len.to_u64())
         .Ok((txt, updates))
     }
 }
 
-priv fn host_asr_submit_offline(handle: u64, job_id: u64, pcm: [f32]) -> bool needs { hex_host.AsrHost } {
-    handle != 0 && hex_host.AsrHost.submit_offline(handle, job_id, pcm) == 1
+priv fn host_asr_submit_offline(handle: u64, job_id: u64, pcm: [f32]) -> bool needs { hex.host.AsrHost } {
+    handle != 0 && hex.host.AsrHost.submit_offline(handle, job_id, pcm) == 1
 }
 
-priv fn host_asr_submit_offline_timed(handle: u64, job_id: u64, pcm: [f32]) -> bool needs { hex_host.AsrHost } {
-    handle != 0 && hex_host.AsrHost.submit_offline_timed(handle, job_id, pcm) == 1
+priv fn host_asr_submit_offline_timed(handle: u64, job_id: u64, pcm: [f32]) -> bool needs { hex.host.AsrHost } {
+    handle != 0 && hex.host.AsrHost.submit_offline_timed(handle, job_id, pcm) == 1
 }
 
 /// Losslessly takes the tagged TSV timing sidecar for a just-polled timed offline job.
-priv fn host_asr_take_timings(handle: u64, job_id: u64) -> str needs { hex_host.AsrHost } {
+priv fn host_asr_take_timings(handle: u64, job_id: u64) -> str needs { hex.host.AsrHost } {
     if handle == 0 || job_id == 0 { return "" }
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(32_768, 0u8)
-        let rc = hex_host.AsrHost.take_timings(handle, job_id, mut buf)
+        let rc = hex.host.AsrHost.take_timings(handle, job_id, mut buf)
         if rc > 0 {
             let n = rc.to_u64()
-            return if n <= buf.len() { hex_host.slice_to_str_exact(buf, n) ?? "" } else { "" }
+            return if n <= buf.len() { hex.host.slice_to_str_exact(buf, n) ?? "" } else { "" }
         }
         if rc < 0 {
             let need = std.i64.unsigned_abs(rc)
             if need == 0 || need > 4_194_304 { return "" }
             let big: [u8] = std.slice.new<u8>(need, 0u8)
-            let rc2 = hex_host.AsrHost.take_timings(handle, job_id, mut big)
+            let rc2 = hex.host.AsrHost.take_timings(handle, job_id, mut big)
             if rc2 > 0 && rc2.to_u64() <= big.len() {
-                return hex_host.slice_to_str_exact(big, rc2.to_u64()) ?? ""
+                return hex.host.slice_to_str_exact(big, rc2.to_u64()) ?? ""
             }
         }
         ""
     }
 }
 
-priv fn host_asr_submit_stream_begin(handle: u64, job_id: u64) -> bool needs { hex_host.AsrHost } {
-    handle != 0 && hex_host.AsrHost.submit_stream_begin(handle, job_id) == 1
+priv fn host_asr_submit_stream_begin(handle: u64, job_id: u64) -> bool needs { hex.host.AsrHost } {
+    handle != 0 && hex.host.AsrHost.submit_stream_begin(handle, job_id) == 1
 }
 
-priv fn host_asr_submit_stream_feed(handle: u64, job_id: u64, pcm: [f32]) -> bool needs { hex_host.AsrHost } {
-    handle != 0 && hex_host.AsrHost.submit_stream_feed(handle, job_id, pcm) == 1
+priv fn host_asr_submit_stream_feed(handle: u64, job_id: u64, pcm: [f32]) -> bool needs { hex.host.AsrHost } {
+    handle != 0 && hex.host.AsrHost.submit_stream_feed(handle, job_id, pcm) == 1
 }
 
-priv fn host_asr_submit_stream_finalize(handle: u64, job_id: u64) -> bool needs { hex_host.AsrHost } {
-    handle != 0 && hex_host.AsrHost.submit_stream_finalize(handle, job_id) == 1
+priv fn host_asr_submit_stream_finalize(handle: u64, job_id: u64) -> bool needs { hex.host.AsrHost } {
+    handle != 0 && hex.host.AsrHost.submit_stream_finalize(handle, job_id) == 1
 }
 
 /// Cancels ONLY streaming jobs `<= job_id` (preserves any fallback `RunOffline { job_id }`).
-priv fn host_asr_cancel_stream(handle: u64, job_id: u64) needs { hex_host.AsrHost } {
-    if handle != 0 { let _ = hex_host.AsrHost.cancel_stream(handle, job_id) }
+priv fn host_asr_cancel_stream(handle: u64, job_id: u64) needs { hex.host.AsrHost } {
+    if handle != 0 { let _ = hex.host.AsrHost.cancel_stream(handle, job_id) }
 }
 
 /// Cancels BOTH streaming and offline jobs `<= job_id`.
-priv fn host_asr_cancel_all(handle: u64, job_id: u64) needs { hex_host.AsrHost } {
-    if handle != 0 { let _ = hex_host.AsrHost.cancel(handle, job_id) }
+priv fn host_asr_cancel_all(handle: u64, job_id: u64) needs { hex.host.AsrHost } {
+    if handle != 0 { let _ = hex.host.AsrHost.cancel(handle, job_id) }
 }
 
 @derive(Copy, Eq, Show)
@@ -259,23 +259,23 @@ priv struct HostAsrEvent {
     text: str
 }
 
-priv fn host_asr_poll(handle: u64) -> Option<HostAsrEvent> needs { hex_host.AsrHost } {
-    match hex_host.asr_poll(handle) {
+priv fn host_asr_poll(handle: u64) -> Option<HostAsrEvent> needs { hex.host.AsrHost } {
+    match hex.host.asr_poll(handle) {
         .None => .None
         .Some(r) => {
-            let k = if r.kind == hex_host.ASR_RES_STREAM_PARTIAL {
+            let k = if r.kind == hex.host.ASR_RES_STREAM_PARTIAL {
                 HostAsrKind.StreamPartial
-            } else if r.kind == hex_host.ASR_RES_STREAM_FINAL {
+            } else if r.kind == hex.host.ASR_RES_STREAM_FINAL {
                 HostAsrKind.StreamFinal
-            } else if r.kind == hex_host.ASR_RES_OFFLINE_FINAL {
+            } else if r.kind == hex.host.ASR_RES_OFFLINE_FINAL {
                 HostAsrKind.OfflineFinal
-            } else if r.kind == hex_host.ASR_RES_STREAM_ERROR {
+            } else if r.kind == hex.host.ASR_RES_STREAM_ERROR {
                 HostAsrKind.StreamError
-            } else if r.kind == hex_host.ASR_RES_MODEL_READY {
+            } else if r.kind == hex.host.ASR_RES_MODEL_READY {
                 HostAsrKind.ModelReady
-            } else if r.kind == hex_host.ASR_RES_MODEL_ERROR {
+            } else if r.kind == hex.host.ASR_RES_MODEL_ERROR {
                 HostAsrKind.ModelError
-            } else if r.kind == hex_host.ASR_RES_OFFLINE_ERROR {
+            } else if r.kind == hex.host.ASR_RES_OFFLINE_ERROR {
                 HostAsrKind.OfflineError
             } else {
                 HostAsrKind.OfflineError
@@ -293,8 +293,8 @@ priv enum MicAuth {
     Authorized
 }
 
-priv fn host_mic_auth() -> MicAuth needs { hex_host.AudioHost } {
-    let raw = hex_host.AudioHost.mic_auth_status()
+priv fn host_mic_auth() -> MicAuth needs { hex.host.AudioHost } {
+    let raw = hex.host.AudioHost.mic_auth_status()
     if raw == 3 {
         .Authorized
     } else if raw == 2 {
@@ -306,61 +306,61 @@ priv fn host_mic_auth() -> MicAuth needs { hex_host.AudioHost } {
     }
 }
 
-priv fn host_mic_request_auth() needs { hex_host.AudioHost } {
-    let _ = hex_host.AudioHost.mic_request_auth()
+priv fn host_mic_request_auth() needs { hex.host.AudioHost } {
+    let _ = hex.host.AudioHost.mic_request_auth()
 }
 
-priv fn host_audio_open_device(uid: str) -> (u64, u32) needs { hex_host.AudioHost } {
-    let h = hex_host.audio_open_device(uid)
-    if h == 0 { (0, 0u32) } else { (h, hex_host.AudioHost.sample_rate(h).to_u32()) }
+priv fn host_audio_open_device(uid: str) -> (u64, u32) needs { hex.host.AudioHost } {
+    let h = hex.host.audio_open_device(uid)
+    if h == 0 { (0, 0u32) } else { (h, hex.host.AudioHost.sample_rate(h).to_u32()) }
 }
 
-priv fn host_audio_list_inputs() -> Vec<AudioDevice> needs { hex_host.AudioHost } {
-    parse_audio_devices(hex_host.audio_list_inputs())
+priv fn host_audio_list_inputs() -> Vec<AudioDevice> needs { hex.host.AudioHost } {
+    parse_audio_devices(hex.host.audio_list_inputs())
 }
 
-priv fn host_hotkey_trusted() -> bool needs { hex_host.HotkeyHost } {
-    hex_host.HotkeyHost.trusted() == 1
+priv fn host_hotkey_trusted() -> bool needs { hex.host.HotkeyHost } {
+    hex.host.HotkeyHost.trusted() == 1
 }
 
-priv fn host_hotkey_listen_access() -> bool needs { hex_host.HotkeyHost } {
-    hex_host.HotkeyHost.listen_access() == 1
+priv fn host_hotkey_listen_access() -> bool needs { hex.host.HotkeyHost } {
+    hex.host.HotkeyHost.listen_access() == 1
 }
 
-priv fn host_hotkey_is_active(h: u64) -> bool needs { hex_host.HotkeyHost } {
-    h != 0 && hex_host.HotkeyHost.is_active(h) == 1
+priv fn host_hotkey_is_active(h: u64) -> bool needs { hex.host.HotkeyHost } {
+    h != 0 && hex.host.HotkeyHost.is_active(h) == 1
 }
 
-priv fn host_hotkey_has_key_events(h: u64) -> bool needs { hex_host.HotkeyHost } {
-    h != 0 && hex_host.HotkeyHost.has_key_events(h) == 1
+priv fn host_hotkey_has_key_events(h: u64) -> bool needs { hex.host.HotkeyHost } {
+    h != 0 && hex.host.HotkeyHost.has_key_events(h) == 1
 }
 
-priv fn host_audio_close(h: u64) needs { hex_host.AudioHost } {
-    if h != 0 { let _ = hex_host.AudioHost.close(h) }
+priv fn host_audio_close(h: u64) needs { hex.host.AudioHost } {
+    if h != 0 { let _ = hex.host.AudioHost.close(h) }
 }
 
-priv fn host_audio_drain(h: u64, mut out: [f32]) -> u64 needs { hex_host.AudioHost } {
-    if h == 0 { 0 } else { hex_host.AudioHost.drain(h, mut out) }
+priv fn host_audio_drain(h: u64, mut out: [f32]) -> u64 needs { hex.host.AudioHost } {
+    if h == 0 { 0 } else { hex.host.AudioHost.drain(h, mut out) }
 }
 
-priv fn host_audio_route_dirty(h: u64) -> bool needs { hex_host.AudioHost } {
-    h != 0 && hex_host.AudioHost.route_dirty(h) == 1
+priv fn host_audio_route_dirty(h: u64) -> bool needs { hex.host.AudioHost } {
+    h != 0 && hex.host.AudioHost.route_dirty(h) == 1
 }
 
-priv fn host_hotkey_start() -> u64 needs { hex_host.HotkeyHost } {
-    hex_host.HotkeyHost.start()
+priv fn host_hotkey_start() -> u64 needs { hex.host.HotkeyHost } {
+    hex.host.HotkeyHost.start()
 }
 
-priv fn host_hotkey_stop(h: u64) needs { hex_host.HotkeyHost } {
-    if h != 0 { let _ = hex_host.HotkeyHost.stop(h) }
+priv fn host_hotkey_stop(h: u64) needs { hex.host.HotkeyHost } {
+    if h != 0 { let _ = hex.host.HotkeyHost.stop(h) }
 }
 
-priv fn host_hotkey_set_active(h: u64, active: bool) needs { hex_host.HotkeyHost } {
-    if h != 0 { let _ = hex_host.HotkeyHost.set_active(h, if active { 1 } else { 0 }) }
+priv fn host_hotkey_set_active(h: u64, active: bool) needs { hex.host.HotkeyHost } {
+    if h != 0 { let _ = hex.host.HotkeyHost.set_active(h, if active { 1 } else { 0 }) }
 }
 
-priv fn host_hotkey_post_chord_breaker(mod_bits: u32) needs { hex_host.HotkeyHost } {
-    let _ = hex_host.HotkeyHost.post_chord_breaker(mod_bits.to_u64())
+priv fn host_hotkey_post_chord_breaker(mod_bits: u32) needs { hex.host.HotkeyHost } {
+    let _ = hex.host.HotkeyHost.post_chord_breaker(mod_bits.to_u64())
 }
 
 @derive(Copy)
@@ -369,35 +369,35 @@ priv struct AuxTriggerFlags {
     middle_mouse: bool = false
 }
 
-priv fn host_hotkey_set_aux_triggers(h: u64, cfg: AuxTriggerFlags) needs { hex_host.HotkeyHost } {
+priv fn host_hotkey_set_aux_triggers(h: u64, cfg: AuxTriggerFlags) needs { hex.host.HotkeyHost } {
     if h != 0 {
-        let _ = hex_host.HotkeyHost.set_aux_triggers(h, if cfg.caps_lock { 1u64 } else { 0u64 }, if cfg.middle_mouse { 1u64 } else { 0u64 })
+        let _ = hex.host.HotkeyHost.set_aux_triggers(h, if cfg.caps_lock { 1u64 } else { 0u64 }, if cfg.middle_mouse { 1u64 } else { 0u64 })
     }
 }
 
-priv fn host_hotkey_set_wake_filter(h: u64, f: HotkeyWakeFilter) needs { hex_host.HotkeyHost } {
+priv fn host_hotkey_set_wake_filter(h: u64, f: HotkeyWakeFilter) needs { hex.host.HotkeyHost } {
     if h != 0 {
-        let _ = hex_host.HotkeyHost.set_wake_filter(h, if f.wake_all { 1u64 } else { 0u64 }, f.mod_keys_lo, f.mod_keys_hi, f.plain_keys_lo, f.plain_keys_hi, f.bare_mod_spec)
+        let _ = hex.host.HotkeyHost.set_wake_filter(h, if f.wake_all { 1u64 } else { 0u64 }, f.mod_keys_lo, f.mod_keys_hi, f.plain_keys_lo, f.plain_keys_hi, f.bare_mod_spec)
     }
 }
 
-priv fn host_hotkey_set_swallow_chords(h: u64, s: HotkeySwallowChords) needs { hex_host.HotkeyHost } {
+priv fn host_hotkey_set_swallow_chords(h: u64, s: HotkeySwallowChords) needs { hex.host.HotkeyHost } {
     if h != 0 {
-        let _ = hex_host.HotkeyHost.set_swallow_chords(h, s.c0, s.c1, s.c2, s.c3, s.c4, s.c5, s.c6, s.c7, s.c8, s.c9, s.c10, s.c11, s.c12, s.c13, s.c14)
+        let _ = hex.host.HotkeyHost.set_swallow_chords(h, s.c0, s.c1, s.c2, s.c3, s.c4, s.c5, s.c6, s.c7, s.c8, s.c9, s.c10, s.c11, s.c12, s.c13, s.c14)
     }
 }
 
-priv fn host_hotkey_reset_caps_lock(h: u64) -> bool needs { hex_host.HotkeyHost } {
+priv fn host_hotkey_reset_caps_lock(h: u64) -> bool needs { hex.host.HotkeyHost } {
     if h == 0 { return false }
-    hex_host.HotkeyHost.reset_caps_lock(h) != 0
+    hex.host.HotkeyHost.reset_caps_lock(h) != 0
 }
 
-priv fn host_hotkey_poll_ordered(h: u64) -> Vec<PolledHotkeyEvent> needs { hex_host.HotkeyHost } {
+priv fn host_hotkey_poll_ordered(h: u64) -> Vec<PolledHotkeyEvent> needs { hex.host.HotkeyHost } {
     let out: Vec<PolledHotkeyEvent> = []
     if h == 0 { return out }
     provide { Arena } {
         let words: [u64] = std.slice.new<u64>(128, 0)
-        let raw_n = hex_host.HotkeyHost.poll(h, mut words)
+        let raw_n = hex.host.HotkeyHost.poll(h, mut words)
         let max_ev = words.len() / 4
         let n = if raw_n > max_ev { max_ev } else { raw_n }
         for i in 0..n {
@@ -405,27 +405,27 @@ priv fn host_hotkey_poll_ordered(h: u64) -> Vec<PolledHotkeyEvent> needs { hex_h
             let code = words[i * 4 + 1].to_u16()
             let mask = words[i * 4 + 2].to_u32()
             let t_ns = words[i * 4 + 3]
-            if kind == hex_host.HK_EV_KEY_DOWN {
+            if kind == hex.host.HK_EV_KEY_DOWN {
                 out.push(.Key { ev: RawKeyEvent.KeyDown { code, mask, is_repeat: false, t_ns } })
-            } else if kind == hex_host.HK_EV_KEY_REPEAT {
+            } else if kind == hex.host.HK_EV_KEY_REPEAT {
                 out.push(.Key { ev: RawKeyEvent.KeyDown { code, mask, is_repeat: true, t_ns } })
-            } else if kind == hex_host.HK_EV_KEY_UP {
+            } else if kind == hex.host.HK_EV_KEY_UP {
                 out.push(.Key { ev: RawKeyEvent.KeyUp { code, mask, t_ns } })
-            } else if kind == hex_host.HK_EV_MODS {
+            } else if kind == hex.host.HK_EV_MODS {
                 out.push(.Key { ev: RawKeyEvent.ModifiersChanged { mask, t_ns } })
-            } else if kind == hex_host.HK_EV_POINTER_DOWN {
+            } else if kind == hex.host.HK_EV_POINTER_DOWN {
                 out.push(.Key { ev: RawKeyEvent.PointerDown { t_ns } })
-            } else if kind == hex_host.HK_EV_POINTER_DRAG {
+            } else if kind == hex.host.HK_EV_POINTER_DRAG {
                 out.push(.Key { ev: RawKeyEvent.PointerDrag { t_ns } })
-            } else if kind == hex_host.HK_EV_POINTER_CLICK {
+            } else if kind == hex.host.HK_EV_POINTER_CLICK {
                 out.push(.Key { ev: RawKeyEvent.PointerClick { t_ns, preserve_dictation: false } })
-            } else if kind == hex_host.HK_EV_CAPS_LOCK {
+            } else if kind == hex.host.HK_EV_CAPS_LOCK {
                 out.push(.Aux { ev: AuxTriggerEvent.CapsLock { on: code != 0u16, t_ns } })
-            } else if kind == hex_host.HK_EV_MIDDLE_MOUSE {
+            } else if kind == hex.host.HK_EV_MIDDLE_MOUSE {
                 if code == 0u16 { out.push(.Aux { ev: AuxTriggerEvent.MiddleDown { t_ns } }) }
                 else if code == 1u16 { out.push(.Aux { ev: AuxTriggerEvent.MiddleDrag { t_ns } }) }
                 else if code == 2u16 { out.push(.Aux { ev: AuxTriggerEvent.MiddleUp { t_ns } }) }
-            } else if kind == hex_host.HK_EV_RESET {
+            } else if kind == hex.host.HK_EV_RESET {
                 out.push(.Aux { ev: AuxTriggerEvent.Reset })
             }
         }
@@ -433,130 +433,130 @@ priv fn host_hotkey_poll_ordered(h: u64) -> Vec<PolledHotkeyEvent> needs { hex_h
     out
 }
 
-priv fn host_paste_ax_trusted() -> bool needs { hex_host.PasteHost } {
-    hex_host.PasteHost.ax_trusted() == 1
+priv fn host_paste_ax_trusted() -> bool needs { hex.host.PasteHost } {
+    hex.host.PasteHost.ax_trusted() == 1
 }
 
-priv fn host_paste_snapshot() -> u64 needs { hex_host.PasteHost } {
-    hex_host.PasteHost.snapshot()
+priv fn host_paste_snapshot() -> u64 needs { hex.host.PasteHost } {
+    hex.host.PasteHost.snapshot()
 }
 
-priv fn host_paste_restore(snap: u64) needs { hex_host.PasteHost } {
-    if snap != 0 { let _ = hex_host.PasteHost.restore(snap) }
+priv fn host_paste_restore(snap: u64) needs { hex.host.PasteHost } {
+    if snap != 0 { let _ = hex.host.PasteHost.restore(snap) }
 }
 
-priv fn host_paste_drop(snap: u64) needs { hex_host.PasteHost } {
-    if snap != 0 { let _ = hex_host.PasteHost.drop_snap(snap) }
+priv fn host_paste_drop(snap: u64) needs { hex.host.PasteHost } {
+    if snap != 0 { let _ = hex.host.PasteHost.drop_snap(snap) }
 }
 
-priv fn host_paste_change_count() -> i64 needs { hex_host.PasteHost } {
-    hex_host.PasteHost.change_count()
+priv fn host_paste_change_count() -> i64 needs { hex.host.PasteHost } {
+    hex.host.PasteHost.change_count()
 }
 
 /// Transient dictation paste (`TransientType` + `AutoGeneratedType` so clipboard managers ignore it).
 /// Returns `(cmd_v_sent, post_write_change_count)`. When AX is untrusted, writes user-visible text
 /// instead of transient text so the transcript remains recoverable with manual Cmd+V.
-priv fn host_paste_perform(text: str) -> (bool, i64) needs { hex_host.PasteHost } {
+priv fn host_paste_perform(text: str) -> (bool, i64) needs { hex.host.PasteHost } {
     if !host_paste_ax_trusted() {
-        let _ = hex_host.paste_write_user_text(text)
-        return (false, hex_host.PasteHost.change_count())
+        let _ = hex.host.paste_write_user_text(text)
+        return (false, hex.host.PasteHost.change_count())
     }
-    let wrote = hex_host.paste_write_text(text)
-    let cc = hex_host.PasteHost.change_count()
-    let sent = if wrote { hex_host.PasteHost.send_cmd_v() == 1 } else { false }
+    let wrote = hex.host.paste_write_text(text)
+    let cc = hex.host.PasteHost.change_count()
+    let sent = if wrote { hex.host.PasteHost.send_cmd_v() == 1 } else { false }
     (wrote && sent, cc)
 }
 
 /// Sends a clean synthetic Cmd+V keystroke (private source, tagged synthetic).
-priv fn host_paste_send_cmd_v() -> bool needs { hex_host.PasteHost } {
-    host_paste_ax_trusted() && hex_host.PasteHost.send_cmd_v() == 1
+priv fn host_paste_send_cmd_v() -> bool needs { hex.host.PasteHost } {
+    host_paste_ax_trusted() && hex.host.PasteHost.send_cmd_v() == 1
 }
 
 /// Sends a clean synthetic Return keystroke (private source, zero modifiers, tagged synthetic).
-priv fn host_paste_send_return() -> bool needs { hex_host.PasteHost } {
+priv fn host_paste_send_return() -> bool needs { hex.host.PasteHost } {
     if !host_paste_ax_trusted() { return false }
-    hex_host.PasteHost.send_return() == 1
+    hex.host.PasteHost.send_return() == 1
 }
 
 /// Explicit user copy from History window (visible to clipboard managers).
-priv fn host_paste_copy_user(text: str) -> bool needs { hex_host.PasteHost } {
-    hex_host.paste_write_user_text(text)
+priv fn host_paste_copy_user(text: str) -> bool needs { hex.host.PasteHost } {
+    hex.host.paste_write_user_text(text)
 }
 
-priv fn host_frontmost_bundle() -> str needs { hex_host.PasteHost } {
-    hex_host.frontmost_app_bundle().0
+priv fn host_frontmost_bundle() -> str needs { hex.host.PasteHost } {
+    hex.host.frontmost_app_bundle().0
 }
 
-priv fn host_frontmost_app_name() -> str needs { hex_host.PasteHost } {
-    hex_host.frontmost_app_name()
+priv fn host_frontmost_app_name() -> str needs { hex.host.PasteHost } {
+    hex.host.frontmost_app_name()
 }
 
-priv fn host_activate_bundle(bundle: str) -> bool needs { hex_host.PasteHost } {
-    hex_host.activate_app_bundle(bundle)
+priv fn host_activate_bundle(bundle: str) -> bool needs { hex.host.PasteHost } {
+    hex.host.activate_app_bundle(bundle)
 }
 
-priv fn host_paste_read_text() -> str needs { hex_host.PasteHost } {
-    hex_host.paste_read_text(16_384)
+priv fn host_paste_read_text() -> str needs { hex.host.PasteHost } {
+    hex.host.paste_read_text(16_384)
 }
 
-priv fn host_open_settings_pane(pane: PrivacyPane) -> bool needs { hex_host.PasteHost } {
+priv fn host_open_settings_pane(pane: PrivacyPane) -> bool needs { hex.host.PasteHost } {
     let code: u64 = match pane {
         PrivacyPane.Microphone => 0
         PrivacyPane.Accessibility => 1
         PrivacyPane.InputMonitoring => 2
     }
-    hex_host.PasteHost.open_settings_pane(code) == 1
+    hex.host.PasteHost.open_settings_pane(code) == 1
 }
 
-priv fn host_open_system_audio_settings() -> bool needs { hex_host.PasteHost } {
-    hex_host.PasteHost.open_settings_pane(4) == 1
+priv fn host_open_system_audio_settings() -> bool needs { hex.host.PasteHost } {
+    hex.host.PasteHost.open_settings_pane(4) == 1
 }
 
-priv fn host_open_calendar_settings() -> bool needs { hex_host.PasteHost } {
-    hex_host.PasteHost.open_settings_pane(5) == 1
+priv fn host_open_calendar_settings() -> bool needs { hex.host.PasteHost } {
+    hex.host.PasteHost.open_settings_pane(5) == 1
 }
 
-priv fn host_open_opencode_site() -> bool needs { hex_host.PasteHost } {
-    hex_host.PasteHost.open_settings_pane(3) == 1
+priv fn host_open_opencode_site() -> bool needs { hex.host.PasteHost } {
+    hex.host.PasteHost.open_settings_pane(3) == 1
 }
 
-priv fn host_login_item_raw() -> u64 needs { hex_host.PasteHost } {
-    hex_host.PasteHost.login_item_status()
+priv fn host_login_item_raw() -> u64 needs { hex.host.PasteHost } {
+    hex.host.PasteHost.login_item_status()
 }
 
-priv fn host_login_item_enabled() -> bool needs { hex_host.PasteHost } {
-    let s = hex_host.PasteHost.login_item_status()
+priv fn host_login_item_enabled() -> bool needs { hex.host.PasteHost } {
+    let s = hex.host.PasteHost.login_item_status()
     s == 1 || s == 5
 }
 
-priv fn host_login_item_available() -> bool needs { hex_host.PasteHost } {
-    hex_host.PasteHost.login_item_status() != 3
+priv fn host_login_item_available() -> bool needs { hex.host.PasteHost } {
+    hex.host.PasteHost.login_item_status() != 3
 }
 
-priv fn host_login_item_set(enable: bool) -> bool needs { hex_host.PasteHost } {
-    hex_host.PasteHost.login_item_set(if enable { 1 } else { 0 }) == 1
+priv fn host_login_item_set(enable: bool) -> bool needs { hex.host.PasteHost } {
+    hex.host.PasteHost.login_item_set(if enable { 1 } else { 0 }) == 1
 }
 
 /// Copies `path` and `bytes` and writes atomically on a background serial queue off the UI thread.
-priv fn host_write_file_async(path: str, bytes: [u8]) -> bool needs { hex_host.PasteHost } {
+priv fn host_write_file_async(path: str, bytes: [u8]) -> bool needs { hex.host.PasteHost } {
     if path.len() == 0 { return false }
-    hex_host.PasteHost.write_file_async(path, bytes) != 0
+    hex.host.PasteHost.write_file_async(path, bytes) != 0
 }
 
-priv fn host_load_app_icon(mut sh: ui.Window, slug: str, size: u64) -> ui.ImageId needs { ui.WindowHost, hex_host.StatusHost } {
+priv fn host_load_app_icon(mut sh: ui.Window, slug: str, size: u64) -> ui.ImageId needs { ui.WindowHost, hex.host.StatusHost } {
     provide { Arena } {
         let pixels: [u8] = std.slice.new<u8>(size * size * 4, 0)
-        if hex_host.StatusHost.icon_rgba(slug, size, mut pixels) == 0 { return ui.ImageId.none() }
+        if hex.host.StatusHost.icon_rgba(slug, size, mut pixels) == 0 { return ui.ImageId.none() }
         sh.upload_image(pixels, size, size)
     }
 }
 
-priv fn host_apply_app_icon(handle: u64, slug: str) -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.set_icon(handle, slug) != 0
+priv fn host_apply_app_icon(handle: u64, slug: str) -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.set_icon(handle, slug) != 0
 }
 
-priv fn host_status_open() -> u64 needs { hex_host.StatusHost } {
-    hex_host.StatusHost.open()
+priv fn host_status_open() -> u64 needs { hex.host.StatusHost } {
+    hex.host.StatusHost.open()
 }
 
 @derive(Copy)
@@ -567,26 +567,26 @@ priv enum MeetingIndicator {
     ScreenRecording
 }
 
-priv fn host_status_meeting(h: u64, indicator: MeetingIndicator) needs { hex_host.StatusHost } {
+priv fn host_status_meeting(h: u64, indicator: MeetingIndicator) needs { hex.host.StatusHost } {
     let code: u64 = match indicator {
         MeetingIndicator.Hidden => 0
         MeetingIndicator.Recording => 4
         MeetingIndicator.CallDetected => 5
         MeetingIndicator.ScreenRecording => 6
     }
-    if h != 0 { let _ = hex_host.StatusHost.set_mode(h, code) }
+    if h != 0 { let _ = hex.host.StatusHost.set_mode(h, code) }
 }
 
-priv fn host_status_set_visible(h: u64, visible: bool) -> bool needs { hex_host.StatusHost } {
+priv fn host_status_set_visible(h: u64, visible: bool) -> bool needs { hex.host.StatusHost } {
     if h == 0 { return false }
-    hex_host.StatusHost.set_visible(h, if visible { 1 } else { 0 }) != 0
+    hex.host.StatusHost.set_visible(h, if visible { 1 } else { 0 }) != 0
 }
 
-priv fn host_status_set_title(h: u64, title: str) needs { hex_host.StatusHost } {
-    if h != 0 { let _ = hex_host.StatusHost.set_title(h, title) }
+priv fn host_status_set_title(h: u64, title: str) needs { hex.host.StatusHost } {
+    if h != 0 { let _ = hex.host.StatusHost.set_title(h, title) }
 }
 
-priv fn host_status_set_mode(h: u64, mode: HudMode) needs { hex_host.StatusHost } {
+priv fn host_status_set_mode(h: u64, mode: HudMode) needs { hex.host.StatusHost } {
     if h == 0 { return }
     let code: u64 = match mode {
         HudMode.Listening => 1
@@ -594,11 +594,11 @@ priv fn host_status_set_mode(h: u64, mode: HudMode) needs { hex_host.StatusHost 
         HudMode.Error => 3
         HudMode.Hidden => 0
     }
-    let _ = hex_host.StatusHost.set_mode(h, code)
+    let _ = hex.host.StatusHost.set_mode(h, code)
 }
 
-priv fn host_status_close(h: u64) needs { hex_host.StatusHost } {
-    if h != 0 { let _ = hex_host.StatusHost.close(h) }
+priv fn host_status_close(h: u64) needs { hex.host.StatusHost } {
+    if h != 0 { let _ = hex.host.StatusHost.close(h) }
 }
 
 priv enum HostAnnotBatchPoll {
@@ -614,15 +614,15 @@ priv struct HostAnnotBatchRequest {
     title: str
 }
 
-priv fn host_annot_batch_submit(req: HostAnnotBatchRequest) -> u64 needs { hex_host.StatusHost } {
-    hex_host.StatusHost.annot_batch_submit(req.video_path, req.spec_tsv, req.sheet_png, req.title)
+priv fn host_annot_batch_submit(req: HostAnnotBatchRequest) -> u64 needs { hex.host.StatusHost } {
+    hex.host.StatusHost.annot_batch_submit(req.video_path, req.spec_tsv, req.sheet_png, req.title)
 }
 
-priv fn host_annot_batch_poll(token: u64) -> HostAnnotBatchPoll needs { hex_host.StatusHost } {
+priv fn host_annot_batch_poll(token: u64) -> HostAnnotBatchPoll needs { hex.host.StatusHost } {
     if token == 0 { return .Failed }
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(257, 0u8)
-        let rc = hex_host.StatusHost.annot_batch_poll(token, mut buf)
+        let rc = hex.host.StatusHost.annot_batch_poll(token, mut buf)
         if rc == 0 { return .Pending }
         if rc < 1 { return .Failed }
         let n = rc.to_u64()
@@ -636,18 +636,18 @@ priv fn host_annot_batch_poll(token: u64) -> HostAnnotBatchPoll needs { hex_host
     }
 }
 
-priv fn host_annot_batch_cancel(token: u64, mode: u64) needs { hex_host.StatusHost } {
-    if token != 0 { let _ = hex_host.StatusHost.annot_batch_cancel(token, mode) }
+priv fn host_annot_batch_cancel(token: u64, mode: u64) needs { hex.host.StatusHost } {
+    if token != 0 { let _ = hex.host.StatusHost.annot_batch_cancel(token, mode) }
 }
 
-priv fn host_ctl_open(path: str) -> u64 needs { hex_net.Ctl } {
-    hex_net.Ctl.open(path)
+priv fn host_ctl_open(path: str) -> u64 needs { hex.net.Ctl } {
+    hex.net.Ctl.open(path)
 }
 
 /// Asks an existing Blood Hex instance on `path` to open Settings.
 /// Returns 1 if it replied, 2 if alive but timed out, 0 if no listener is bound.
-priv fn host_ctl_focus_existing(path: str, timeout_ms: u64) -> u64 needs { hex_net.Ctl } {
-    hex_net.ctl_send_str(path, "settings\n", timeout_ms).code()
+priv fn host_ctl_focus_existing(path: str, timeout_ms: u64) -> u64 needs { hex.net.Ctl } {
+    hex.net.ctl_send_str(path, "settings\n", timeout_ms).code()
 }
 
 @derive(Eq, Show)
@@ -658,8 +658,8 @@ priv enum HostCtlReply {
 }
 
 /// Sends one newline-terminated command to an existing control socket and reads the reply.
-priv fn host_ctl_request(path: str, cmd: str, max_reply: u64, timeout_ms: u64) -> HostCtlReply needs { hex_net.Ctl } {
-    match hex_net.ctl_request_str(path, cmd, max_reply, timeout_ms) {
+priv fn host_ctl_request(path: str, cmd: str, max_reply: u64, timeout_ms: u64) -> HostCtlReply needs { hex.net.Ctl } {
+    match hex.net.ctl_request_str(path, cmd, max_reply, timeout_ms) {
         .Unreachable => .Unreachable
         .NoReply => .NoReply
         .Replied { bytes } => {
@@ -669,28 +669,28 @@ priv fn host_ctl_request(path: str, cmd: str, max_reply: u64, timeout_ms: u64) -
     }
 }
 
-priv fn host_ctl_poll(h: u64) -> Option<str> needs { hex_net.Ctl } {
-    hex_net.ctl_poll(h)
+priv fn host_ctl_poll(h: u64) -> Option<str> needs { hex.net.Ctl } {
+    hex.net.ctl_poll(h)
 }
 
-priv fn host_ctl_reply(h: u64, resp: str) needs { hex_net.Ctl } {
-    let _ = hex_net.ctl_reply(h, resp)
+priv fn host_ctl_reply(h: u64, resp: str) needs { hex.net.Ctl } {
+    let _ = hex.net.ctl_reply(h, resp)
 }
 
-priv fn host_ctl_close(h: u64) needs { hex_net.Ctl } {
-    if h != 0 { let _ = hex_net.Ctl.close(h) }
+priv fn host_ctl_close(h: u64) needs { hex.net.Ctl } {
+    if h != 0 { let _ = hex.net.Ctl.close(h) }
 }
 
-priv fn host_cleanup_open_async(folder: str) -> u64 needs { hex_host.CleanupHost } {
-    hex_host.cleanup_open_async(folder)
+priv fn host_cleanup_open_async(folder: str) -> u64 needs { hex.host.CleanupHost } {
+    hex.host.cleanup_open_async(folder)
 }
 
-priv fn host_cleanup_poll(loader: u64) -> (u64, u64) needs { hex_host.CleanupHost } {
-    hex_host.cleanup_poll(loader)
+priv fn host_cleanup_poll(loader: u64) -> (u64, u64) needs { hex.host.CleanupHost } {
+    hex.host.cleanup_poll(loader)
 }
 
-priv fn host_cleanup_loader_close(loader: u64) needs { hex_host.CleanupHost } {
-    hex_host.cleanup_loader_close(loader)
+priv fn host_cleanup_loader_close(loader: u64) needs { hex.host.CleanupHost } {
+    hex.host.cleanup_loader_close(loader)
 }
 
 /// Runs one `[CLS]..[SEP]` window through `CleanupTaggerV3`, filling the 5 head logit slices.
@@ -703,34 +703,34 @@ priv fn host_cleanup_run_v3(
     mut right: [f32],
     mut casing: [f32],
     mut span: [f32],
-) -> bool needs { hex_host.CleanupHost } {
-    hex_host.cleanup_run_v3(handle, deadline_ns, ids, mut action, mut left, mut right, mut casing, mut span)
+) -> bool needs { hex.host.CleanupHost } {
+    hex.host.cleanup_run_v3(handle, deadline_ns, ids, mut action, mut left, mut right, mut casing, mut span)
 }
 
-priv fn host_cleanup_submit_v3(handle: u64, deadline_ns: u64, ids: [i32]) -> u64 needs { hex_host.CleanupHost } {
-    hex_host.cleanup_submit_v3(handle, deadline_ns, ids)
+priv fn host_cleanup_submit_v3(handle: u64, deadline_ns: u64, ids: [i32]) -> u64 needs { hex.host.CleanupHost } {
+    hex.host.cleanup_submit_v3(handle, deadline_ns, ids)
 }
 
-priv fn host_cleanup_job_state_v3(job_handle: u64) -> u64 needs { hex_host.CleanupHost } {
-    hex_host.cleanup_job_state_v3(job_handle)
+priv fn host_cleanup_job_state_v3(job_handle: u64) -> u64 needs { hex.host.CleanupHost } {
+    hex.host.cleanup_job_state_v3(job_handle)
 }
 
-priv fn host_cleanup_poll_v3(job_handle: u64, mut action: [f32], mut left: [f32], mut right: [f32], mut casing: [f32], mut span: [f32]) -> u64 needs { hex_host.CleanupHost } {
-    hex_host.cleanup_poll_v3(job_handle, mut action, mut left, mut right, mut casing, mut span)
+priv fn host_cleanup_poll_v3(job_handle: u64, mut action: [f32], mut left: [f32], mut right: [f32], mut casing: [f32], mut span: [f32]) -> u64 needs { hex.host.CleanupHost } {
+    hex.host.cleanup_poll_v3(job_handle, mut action, mut left, mut right, mut casing, mut span)
 }
 
-priv fn host_cleanup_cancel_v3(job_handle: u64) needs { hex_host.CleanupHost } {
-    hex_host.cleanup_cancel_v3(job_handle)
+priv fn host_cleanup_cancel_v3(job_handle: u64) needs { hex.host.CleanupHost } {
+    hex.host.cleanup_cancel_v3(job_handle)
 }
 
-priv fn host_cleanup_warm_v3() -> u64 needs { hex_host.CleanupHost } {
-    hex_host.cleanup_warm_v3()
+priv fn host_cleanup_warm_v3() -> u64 needs { hex.host.CleanupHost } {
+    hex.host.cleanup_warm_v3()
 }
 
-priv fn host_cleanup_close(handle: u64) needs { hex_host.CleanupHost } {
-    hex_host.cleanup_close(handle)
+priv fn host_cleanup_close(handle: u64) needs { hex.host.CleanupHost } {
+    hex.host.cleanup_close(handle)
 }
 
-priv fn host_cleanup_last_error() -> str needs { hex_host.CleanupHost } {
-    hex_host.cleanup_last_error()
+priv fn host_cleanup_last_error() -> str needs { hex.host.CleanupHost } {
+    hex.host.cleanup_last_error()
 }

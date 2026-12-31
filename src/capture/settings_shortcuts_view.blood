@@ -2,7 +2,7 @@
 /// `⇧⌘3/4/5` notice, and a fold holding the direct shortcuts and the opt-in macOS replacement.
 /// Rows show inline conflicts, a muted-ghost `Reset` button beside cleared or customized
 /// shortcuts that have a platform default (#4100), and a `Reset to <default>` hover hint.
-/// Semantic `Palette` tokens and `DS_*` constants only, zero `hex_host` imports.
+/// Semantic `Palette` tokens and `DS_*` constants only, zero `hex.host` imports.
 namespace hex
 
 priv const CSV_RESET_SYM_W: f32 = 14.0
@@ -120,14 +120,14 @@ priv fn csv_draw_shortcut_reset_tooltip(
 ) {
     let tw = approx_text_w(hint, DS_FONT_MICRO) * 1.08 + DS_SPACE_2 * 2.0
     let min_x = clip.x + DS_SPACE_2
-    let max_x = hex_dsp.f32_max(clip.x + clip.w - tw - DS_SPACE_2, min_x)
-    let tx = hex_dsp.f32_clamp(anchor.x + (anchor.w - tw) * 0.5, min_x, max_x)
+    let max_x = hex.dsp.f32_max(clip.x + clip.w - tw - DS_SPACE_2, min_x)
+    let tx = hex.dsp.f32_clamp(anchor.x + (anchor.w - tw) * 0.5, min_x, max_x)
     let above_y = anchor.y - CSV_RESET_TIP_H - DS_SPACE_1
     let ty = if above_y >= clip.y { above_y } else { anchor.y + anchor.h + DS_SPACE_1 }
     let tr = ui.Rect.new(tx, ty, tw, CSV_RESET_TIP_H)
     let mk = se_fb_mark(fb)
     fb.quads.push(ui.engine.quad(tr, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 1.0, pal.group_bg, pal.modal_rim, 10.0, 4.0, pal.modal_shadow.a * 0.65, 1.0))
-    push_text(mut fb, mut tb, ui.Rect.new(tr.x + DS_SPACE_1, text_top(tr.y, tr.h, DS_FONT_MICRO), hex_dsp.f32_max(tr.w - DS_SPACE_2, 0.0), 15.0), clip, hint, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
+    push_text(mut fb, mut tb, ui.Rect.new(tr.x + DS_SPACE_1, text_top(tr.y, tr.h, DS_FONT_MICRO), hex.dsp.f32_max(tr.w - DS_SPACE_2, 0.0), 15.0), clip, hint, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_primary)
     se_stamp_band(mut fb, mk, 1u32)
 }
 
@@ -144,9 +144,9 @@ priv fn csv_draw_shortcut_reset_btn(
     }
     let ink = if fx is .Hover { pal.label_primary } else { pal.label_secondary }
     let est_w = approx_text_w("Reset", DS_FONT_CONTROL) * 1.02
-    let x0 = r.x + hex_dsp.f32_max((r.w - (CSV_RESET_SYM_W + est_w)) * 0.5, DS_SPACE_1)
+    let x0 = r.x + hex.dsp.f32_max((r.w - (CSV_RESET_SYM_W + est_w)) * 0.5, DS_SPACE_1)
     push_symbol(mut fb, mut tb, ui.Rect.new(x0, r.y + (r.h - 11.0) * 0.5, 11.0, 11.0), clip, "arrow.counterclockwise", 9.5, ICON_WEIGHT_MEDIUM, ink)
-    let text_w = hex_dsp.f32_max(r.x + r.w - x0 - CSV_RESET_SYM_W - 2.0, 0.0)
+    let text_w = hex.dsp.f32_max(r.x + r.w - x0 - CSV_RESET_SYM_W - 2.0, 0.0)
     push_text(mut fb, mut tb, ui.Rect.new(x0 + CSV_RESET_SYM_W, text_top(r.y, r.h, DS_FONT_CONTROL), text_w, 17.0), clip, "Reset", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
     if fx is .Hover {
         let hint = csv_shortcut_reset_hint_for(def, KeycapPlatform.current())
@@ -169,7 +169,7 @@ priv fn csv_sc_draw_slot_row(
         .Some(rr) => rr.x
         .None => br.x
     }
-    let tw = hex_dsp.f32_max(left_ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
+    let tw = hex.dsp.f32_max(left_ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
     let sub = csv_sc_subtitle(data.conflicts, slot)
     let ink = csv_sc_tone_ink(csv_sc_tone(data.conflicts, slot), pal)
     csv_sc_draw_text(mut fb, mut tb, row, tw, clip, "", pal.label_tertiary, csv_sc_title(slot), sub, ink, pal)
@@ -235,7 +235,7 @@ priv fn csv_draw_sym_hotkeys_row(
         SymHotkeysConfirm.None => {
             let lbl = if data.sym_hotkeys_has_backup { "Restore…" } else { "Set up…" }
             let br = csv_button_rect(row, "", lbl)
-            let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
+            let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
             draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
             draw_push_button(mut fb, mut tb, br, clip, "", lbl, ButtonTone.Plain, p.on(br), pal)
         }
@@ -243,7 +243,7 @@ priv fn csv_draw_sym_hotkeys_row(
             let clbl = if data.sym_hotkeys_confirm is .Restore { "Restore" } else { "Replace" }
             let (cancel_r, confirm_r) = csv_sym_confirm_rects(row, clbl)
             let controls_w = (confirm_r.x + confirm_r.w) - cancel_r.x
-            let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - controls_w, 40.0)
+            let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - controls_w, 40.0)
             draw_row_text(mut fb, mut tb, row, tw, clip, title, sub, pal)
             draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.Plain, p.on(cancel_r), pal)
             draw_push_button(mut fb, mut tb, confirm_r, clip, "", clbl, ButtonTone.Danger, p.on(confirm_r), pal)
@@ -433,7 +433,7 @@ priv fn csv_sc_draw_text(
     }
     let icon_w: f32 = if symbol.len() > 0 { DS_ROW_ICON_W } else { 0.0 }
     let x = row.x + DS_ROW_PX + icon_w
-    let w = hex_dsp.f32_max(text_w - icon_w, 40.0)
+    let w = hex.dsp.f32_max(text_w - icon_w, 40.0)
     let top = row.y + (row.h - 33.0) * 0.5
     if symbol.len() > 0 {
         push_symbol(mut fb, mut tb, ui.Rect.new(row.x + DS_ROW_PX, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0), clip, symbol, 13.0, ICON_WEIGHT_REGULAR, icon_ink)
@@ -447,7 +447,7 @@ priv fn csv_sc_draw_notice_row(
     p: Pointer, clip: ui.Rect, pal: Palette,
 ) {
     let br = csv_button_rect(row, "", "Set up…")
-    let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
+    let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
     csv_sc_draw_text(
         mut fb, mut tb, row, tw, clip, "exclamationmark.triangle.fill", pal.warning,
         "macOS takes this shortcut first", "Replace ⇧⌘3, ⇧⌘4, and ⇧⌘5 in Hex, or pick another key", pal.warning, pal,

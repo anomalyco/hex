@@ -4,7 +4,7 @@
 /// inset concentric hover pills, and the recessed shortcut stage.
 /// Selection state is continuous (0..1 blends, fractional thumb positions) so `CompanionAnim`
 /// springs drive every transition; pointer feedback is the per-control `Interact` state. All
-/// geometry comes from `design_system.blood`. Pure geometry + `ui.FrameBuffers`; zero hex_host imports.
+/// geometry comes from `design_system.blood`. Pure geometry + `ui.FrameBuffers`; zero hex.host imports.
 namespace hex
 
 /// Pointer position in window points, whether it is inside the window, and whether the primary
@@ -66,11 +66,11 @@ priv fn rect_contains(r: ui.Rect, x: f32, y: f32) -> bool {
 /// Overlap of two rects (zero-size when disjoint).
 @budget(max_heap_allocs: 0)
 priv fn rect_intersect(a: ui.Rect, b: ui.Rect) -> ui.Rect {
-    let x0 = hex_dsp.f32_max(a.x, b.x)
-    let y0 = hex_dsp.f32_max(a.y, b.y)
+    let x0 = hex.dsp.f32_max(a.x, b.x)
+    let y0 = hex.dsp.f32_max(a.y, b.y)
     let x1 = min_f32(a.x + a.w, b.x + b.w)
     let y1 = min_f32(a.y + a.h, b.y + b.h)
-    ui.Rect.new(x0, y0, hex_dsp.f32_max(x1 - x0, 0.0), hex_dsp.f32_max(y1 - y0, 0.0))
+    ui.Rect.new(x0, y0, hex.dsp.f32_max(x1 - x0, 0.0), hex.dsp.f32_max(y1 - y0, 0.0))
 }
 
 /// Generous click target around a small control (macOS hit slop).
@@ -234,7 +234,7 @@ priv fn draw_row_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.R
 priv fn draw_row_icon_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, text_w: f32, clip: ui.Rect, symbol: str, title: str, detail: str, pal: Palette) {
     let has_ic = symbol.len() > 0
     let x = row.x + DS_ROW_PX + (if has_ic { DS_ROW_ICON_W } else { 0.0 })
-    let w = hex_dsp.f32_max(text_w - (if has_ic { DS_ROW_ICON_W } else { 0.0 }), 40.0)
+    let w = hex.dsp.f32_max(text_w - (if has_ic { DS_ROW_ICON_W } else { 0.0 }), 40.0)
     if detail.len() == 0 {
         if has_ic {
             push_symbol(mut fb, mut tb, ui.Rect.new(row.x + DS_ROW_PX, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0), clip, symbol, 13.0, ICON_WEIGHT_REGULAR, pal.label_tertiary)
@@ -254,7 +254,7 @@ priv fn draw_row_icon_text(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row:
 /// crossfading gray to accent, a concentric capsule knob that warms from soft gray to white and
 /// stretches up to 2.5 pt mid-flight (Tahoe), with a soft drop shadow. Hover brightens the track.
 priv fn draw_switch(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, t: f32, vel: f32, fx: Interact, pal: Palette) {
-    let k = hex_dsp.f32_clamp(t, 0.0, 1.0)
+    let k = hex.dsp.f32_clamp(t, 0.0, 1.0)
     let track = color_lerp(pal.switch_off, pal.accent, k)
     let light = pal_is_light(pal)
     let lift = match fx {
@@ -291,7 +291,7 @@ priv fn draw_segmented(
     if n == 0 { return }
     let rad = DS_R_CONTROL
     fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, 1.0, well, pal.group_border, 0.0, 0.0, 0.0, 1.0))
-    let t = hex_dsp.f32_clamp(thumb, 0.0, (n - 1).to_f32())
+    let t = hex.dsp.f32_clamp(thumb, 0.0, (n - 1).to_f32())
     let i0 = std.f32.floor(t).to_u64()
     let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
     let f = t - i0.to_f32()
@@ -308,9 +308,9 @@ priv fn draw_segmented(
     for i in 0..n {
         let sx = segment_x(r, labels, i)
         let is_disabled = disabled == .Some(i)
-        let lit = hex_dsp.f32_clamp(1.0 - std.f32.abs(t - i.to_f32()), 0.0, 1.0)
+        let lit = hex.dsp.f32_clamp(1.0 - std.f32.abs(t - i.to_f32()), 0.0, 1.0)
         let hot = if hover == .Some(i) && !is_disabled { 0.55 } else { 0.0 }
-        let col = if is_disabled { pal.label_tertiary } else { color_lerp(pal.label_secondary, pal.label_primary, hex_dsp.f32_max(lit, hot)) }
+        let col = if is_disabled { pal.label_tertiary } else { color_lerp(pal.label_secondary, pal.label_primary, hex.dsp.f32_max(lit, hot)) }
         let face = if lit > 0.5 && !is_disabled { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
         push_text(mut fb, mut tb, ui.Rect.new(sx, text_top(r.y, r.h, DS_FONT_SUB), segment_w(labels[i]), 16.0), clip, labels[i], DS_FONT_SUB, face, TEXT_ALIGN_CENTER, col)
     }
@@ -321,7 +321,7 @@ priv fn draw_segmented(
 priv fn draw_radio(mut fb: ui.engine.FrameBuffers, cx: f32, cy: f32, on: f32, fx: Interact, clip: ui.Rect, pal: Palette) {
     let d = DS_RADIO_D
     let r = ui.Rect.new(cx - d * 0.5, cy - d * 0.5, d, d)
-    let t = hex_dsp.f32_clamp(on, 0.0, 1.0)
+    let t = hex.dsp.f32_clamp(on, 0.0, 1.0)
     let ring_base = match fx {
         Interact.Idle => pal.switch_off
         Interact.Hover => color_lerp(pal.switch_off, pal.label_secondary, 0.35)
@@ -362,7 +362,7 @@ priv fn draw_push_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.
     }
     let top = text_top(r.y, r.h, DS_FONT_CONTROL)
     if symbol.len() == 0 {
-        let bounds = ui.Rect.new(r.x + 4.0, top, hex_dsp.f32_max(r.w - 8.0, 0.0), 17.0)
+        let bounds = ui.Rect.new(r.x + 4.0, top, hex.dsp.f32_max(r.w - 8.0, 0.0), 17.0)
         push_text(mut fb, mut tb, bounds, clip, label, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
         return
     }
@@ -370,9 +370,9 @@ priv fn draw_push_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.
     let sym_w: f32 = 15.0
     let est_text_w = approx_text_w(label, DS_FONT_CONTROL) * 1.02
     let content_w = sym_w + est_text_w
-    let x0 = r.x + hex_dsp.f32_max((r.w - content_w) * 0.5, DS_SPACE_2)
+    let x0 = r.x + hex.dsp.f32_max((r.w - content_w) * 0.5, DS_SPACE_2)
     push_symbol(mut fb, mut tb, ui.Rect.new(x0, r.y + (r.h - 11.0) * 0.5, 11.0, 11.0), clip, symbol, 9.5, ICON_WEIGHT_MEDIUM, ink)
-    let text_w = hex_dsp.f32_max(r.x + r.w - x0 - sym_w - 4.0, 0.0)
+    let text_w = hex.dsp.f32_max(r.x + r.w - x0 - sym_w - 4.0, 0.0)
     push_text(mut fb, mut tb, ui.Rect.new(x0 + sym_w, top, text_w, 17.0), clip, label, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
 }
 
@@ -430,7 +430,7 @@ priv const MODAL_FIELD_FONT_PT: f32 = 14.0
 /// Unpadded text viewport inside a modal filter header, stopping clear of the trailing `Esc` chip.
 @budget(max_heap_allocs: 0)
 priv fn modal_header_field_rect(card: ui.Rect) -> ui.Rect {
-    ui.Rect.new(card.x + 40.0, card.y + 14.0, hex_dsp.f32_max(card.w - 92.0, 0.0), 20.0)
+    ui.Rect.new(card.x + 40.0, card.y + 14.0, hex.dsp.f32_max(card.w - 92.0, 0.0), 20.0)
 }
 
 /// Modal filter header shared by Quick Find and Keyboard Shortcuts: leading symbol, the live

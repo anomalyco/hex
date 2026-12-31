@@ -291,7 +291,7 @@ priv fn rec_step_companion_scene(
 priv fn rec_run_companion(
     mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
     w: f32, h: f32, style: ScopeStyle, hotkey: HotkeyBinding, m_lbl: str, demo: CompanionDemo,
-) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> bool needs { ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let st = HistoryUiState.new()
     if sh.caps.has(ui.CAP_SHADER_RELOAD) {
         if !load_companion_shader(mut sh, host_bundle_resources_dir() ?? "") || !await_hud_shader(sh) {
@@ -375,7 +375,7 @@ priv fn rec_run_companion(
 priv fn rec_run_onboarding(
     mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
     w: f32, h: f32, style: ScopeStyle, hotkey: HotkeyBinding, m_lbl: str, demo: CompanionDemo,
-) -> bool needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+) -> bool needs { ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     let st = HistoryUiState.new()
     if sh.caps.has(ui.CAP_SHADER_RELOAD) {
         if !load_companion_shader(mut sh, host_bundle_resources_dir() ?? "") || !await_hud_shader(sh) {
@@ -400,7 +400,7 @@ priv fn rec_run_onboarding(
     apply_companion_demo(mut st, mut snap, d, m_lbl, REC_NOW_MS)
     if scene == "onb-demo-melt" {
         let start: f32 = if st.onboarding.stage.play is .Some(play) {
-            hex_dsp.f32_max(play.voice - 1.8, 0.0)
+            hex.dsp.f32_max(play.voice - 1.8, 0.0)
         } else {
             0.0
         }

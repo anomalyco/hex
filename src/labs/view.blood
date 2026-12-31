@@ -1,7 +1,7 @@
 /// Pure cross-platform `Labs` tab (`WindowTab.Labs`, `Cmd+9`): grouped experimental & power-user
 /// preferences with inline editable text fields for signature and clipboard trigger phrase.
 /// Shared layout geometry for rendering and hit-testing; strictly clipped to `page_clip`.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 priv const lv_row_h: f32 = DS_DESC_ROW_H
@@ -168,12 +168,12 @@ priv fn labs_reset_confirm_rects(w_pt: f32) -> (ui.Rect, ui.Rect) {
 
 @budget(max_heap_allocs: 0)
 priv fn labs_field_w_for(w_pt: f32) -> f32 {
-    hex_dsp.f32_clamp(pane_content_w(w_pt) * 0.44, 150.0, lv_field_w)
+    hex.dsp.f32_clamp(pane_content_w(w_pt) * 0.44, 150.0, lv_field_w)
 }
 
 @budget(max_heap_allocs: 0)
 priv fn lv_field_rect(row: ui.Rect) -> ui.Rect {
-    let fw = hex_dsp.f32_clamp(row.w * 0.44, 150.0, lv_field_w)
+    let fw = hex.dsp.f32_clamp(row.w * 0.44, 150.0, lv_field_w)
     ui.Rect.new(row.x + row.w - DS_ROW_PX - fw, row.y + (row.h - DS_FIELD_H) * 0.5, fw, DS_FIELD_H)
 }
 
@@ -186,7 +186,7 @@ priv fn labs_sync_field_rects(mut st: HistoryUiState, snap: SettingsSnap) {
 
 priv fn lv_stop_btn_rect(row: ui.Rect, phrase: str) -> ui.Rect {
     let lbl = if phrase.trim().len() > 0 { phrase.clone() } else { DEFAULT_STOP_PHRASE.clone() }
-    let bw = hex_dsp.f32_clamp(push_button_w("", lbl), 84.0, 220.0)
+    let bw = hex.dsp.f32_clamp(push_button_w("", lbl), 84.0, 220.0)
     ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H)
 }
 
@@ -202,7 +202,7 @@ priv fn lv_hud_gap_rects(row: ui.Rect) -> LabsHudGapRects {
     let plus = ui.Rect.new(right - LV_STEP_BTN_W, by, LV_STEP_BTN_W, DS_BUTTON_H)
     let minus = ui.Rect.new(plus.x - 6.0 - LV_STEP_BTN_W, by, LV_STEP_BTN_W, DS_BUTTON_H)
     let readout = ui.Rect.new(minus.x - 8.0 - LV_GAP_READOUT_W, by, LV_GAP_READOUT_W, DS_BUTTON_H)
-    let sw = hex_dsp.f32_clamp(row.w - 310.0, 96.0, LV_SLIDER_W)
+    let sw = hex.dsp.f32_clamp(row.w - 310.0, 96.0, LV_SLIDER_W)
     let slider = ui.Rect.new(readout.x - 8.0 - sw, by, sw, DS_BUTTON_H)
     LabsHudGapRects { slider, readout, minus, plus }
 }
@@ -210,7 +210,7 @@ priv fn lv_hud_gap_rects(row: ui.Rect) -> LabsHudGapRects {
 @budget(max_heap_allocs: 0)
 priv fn lv_hud_gap_at_x(slider: ui.Rect, x: f32) -> u32 {
     let k = LV_SLIDER_KNOB
-    let usable = hex_dsp.f32_max(slider.w - k, 1.0)
+    let usable = hex.dsp.f32_max(slider.w - k, 1.0)
     let frac = ui.clamp01((x - (slider.x + k * 0.5)) / usable)
     clamp_hud_bottom_gap(std.f32.round(frac * HUD_BOTTOM_GAP_MAX.to_f32()).to_u32())
 }
@@ -408,7 +408,7 @@ priv fn lv_draw_toggle(
     let row = group_row_rect(card, idx, lv_row_h)
     if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
     let sw = row_switch_rect(row)
-    let text_w = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 80.0)
+    let text_w = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 80.0)
     draw_row_icon_text(mut fb, mut tb, row, text_w, clip, symbol, title, detail, pal)
     draw_switch(mut fb, sw, clip, if on { 1.0f32 } else { 0.0f32 }, 0.0f32, ptr.on(slop(sw, 6.0)), pal)
 }
@@ -432,7 +432,7 @@ priv fn lv_draw_field_row(
     let row = group_row_rect(card, idx, lv_row_h)
     if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
     let fr = lv_field_rect(row)
-    let text_w = hex_dsp.f32_max(fr.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+    let text_w = hex.dsp.f32_max(fr.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
     draw_row_icon_text(mut fb, mut tb, row, text_w, clip, symbol, title, detail, pal)
     draw_text_field(mut fb, mut tb, fr, clip, field, placeholder, st.blink.focus(st.window_active && focused), ptr.on(fr), pal)
 }
@@ -449,11 +449,11 @@ priv fn lv_draw_hud_gap_row(
     if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
     let clamped = clamp_hud_bottom_gap(gap)
     let gr = lv_hud_gap_rects(row)
-    let tw = hex_dsp.f32_max(gr.slider.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+    let tw = hex.dsp.f32_max(gr.slider.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
     draw_row_icon_text(mut fb, mut tb, row, tw, clip, "arrow.down.to.line", "Height", "Gap above the Dock in points", pal)
     let frac = ui.clamp01(clamped.to_f32() / HUD_BOTTOM_GAP_MAX.to_f32())
     let k = LV_SLIDER_KNOB
-    let usable = hex_dsp.f32_max(gr.slider.w - k, 1.0)
+    let usable = hex.dsp.f32_max(gr.slider.w - k, 1.0)
     let ty = gr.slider.y + gr.slider.h * 0.5 - 2.0
     fb.quads.push(ui.engine.quad(
         ui.Rect.new(gr.slider.x + k * 0.5, ty, usable, 4.0), clip, ui.engine.QUAD_RECT, 0u32,
@@ -512,7 +512,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
             let labels = labs_unload_labels()
             let seg = row_segmented_rect(row, labels)
-            let tw = hex_dsp.f32_max(seg.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+            let tw = hex.dsp.f32_max(seg.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
             draw_row_icon_text(mut fb, mut tb, row, tw, clip, "timer", "Idle timeout", "Unload after this long without dictation", pal)
             let hov: Option<u64> = if ptr.on(seg) is .Idle { .None } else { segment_at(seg, labels, ptr.hover_x, ptr.hover_y) }
             draw_segmented(mut fb, mut tb, seg, clip, labels, labs_unload_index(l.unload_idle_minutes).to_f32(), Option<u64>.None, hov, pal.control_well, pal)
@@ -544,7 +544,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
         if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
             let lbl = if st.stop_phrase_text.trim().len() > 0 { st.stop_phrase_text.clone() } else { DEFAULT_STOP_PHRASE.clone() }
             let btn = lv_stop_btn_rect(row, lbl)
-            let tw = hex_dsp.f32_max(btn.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
+            let tw = hex.dsp.f32_max(btn.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
             draw_row_icon_text(mut fb, mut tb, row, tw, clip, "quote.bubble", "Stop phrase", "Click to cycle preset phrases", pal)
             draw_push_button(mut fb, mut tb, btn, clip, "", lbl, ButtonTone.Plain, ptr.on(btn), pal)
         }

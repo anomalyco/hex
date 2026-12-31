@@ -1,5 +1,5 @@
 /// Idle-wake filter and exact key-chord swallow table pushed to the native hotkey tap.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 /// Snapshot of the idle-wake filter pushed to `hotkey_mac.m` so unrelated typing/clicks stay

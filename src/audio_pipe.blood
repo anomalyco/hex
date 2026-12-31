@@ -1,7 +1,7 @@
-/// Streaming microphone capture pipeline bridging `host_audio_*` into `hex_dsp` resampling,
+/// Streaming microphone capture pipeline bridging `host_audio_*` into `hex.dsp` resampling,
 /// Butterworth anti-aliasing, adaptive live voice gating, pre-roll buffering,
 /// `coreaudiod`-restart route generation tracking, exponential reopen backoff, and idle-gated
-/// 1.5 s zero-frame stall recovery. Never calls `hex_host.*` directly.
+/// 1.5 s zero-frame stall recovery. Never calls `hex.host.*` directly.
 namespace hex
 
 /// Keep at least a ~1.36 s catch-up window at <= 192 kHz (covering coalesced 500 ms idle sleeps),
@@ -98,26 +98,26 @@ pub struct LiveVoiceGate {
 /// - `ambiguous`: trailing consonants / soft speech between quiet & speech (NEVER shortens the tail!)
 /// - `speech`: unmistakable voice above room & utterance floor (extends ReleaseTail past base)
 @budget(max_heap_allocs: 0)
-pub fn LiveVoiceGate.classify(mut gate: LiveVoiceGate, rms: f32, count: u64, recording: bool) -> hex_dsp.FrameLevel {
+pub fn LiveVoiceGate.classify(mut gate: LiveVoiceGate, rms: f32, count: u64, recording: bool) -> hex.dsp.FrameLevel {
     if !recording {
         gate.speech_rms = 0.0
     }
     if count == 0 || !std.f32.is_finite(rms) || rms < 0.0f32 {
-        return hex_dsp.FrameLevel { quiet: false, speech: false }
+        return hex.dsp.FrameLevel { quiet: false, speech: false }
     }
     if rms < 0.000001f32 {
         // Pure digital silence (muted mic, hard noise gate, or silent OS buffer) counts as quiet
         // without pulling the learned room or idle noise floor down toward zero.
-        return hex_dsp.FrameLevel { quiet: true, speech: false }
+        return hex.dsp.FrameLevel { quiet: true, speech: false }
     }
     // Cap the estimated background so speech already in progress at open is detected.
-    let observed = hex_dsp.f32_clamp(rms, 0.0, 0.012)
-    let quiet_thresh = hex_dsp.f32_max(1.55f32 * gate.room_rms, 0.0045)
-    let room_thresh = hex_dsp.f32_max(2.4f32 * gate.room_rms, 0.007)
+    let observed = hex.dsp.f32_clamp(rms, 0.0, 0.012)
+    let quiet_thresh = hex.dsp.f32_max(1.55f32 * gate.room_rms, 0.0045)
+    let room_thresh = hex.dsp.f32_max(2.4f32 * gate.room_rms, 0.007)
     // Only apply speech-relative threshold when deciding whether voice continues past base tail,
     // never to misclassify soft trailing syllables (rms=0.012..0.020) as quiet silence!
     let rel_thresh = if recording && gate.speech_rms > 0.015f32 { 0.20f32 * gate.speech_rms } else { 0.0f32 }
-    let speech = rms > hex_dsp.f32_max(room_thresh, rel_thresh)
+    let speech = rms > hex.dsp.f32_max(room_thresh, rel_thresh)
     let quiet = !speech && rms <= quiet_thresh
     if speech && recording {
         let atk = count.to_f32() / (800.0f32 + count.to_f32())
@@ -136,7 +136,7 @@ pub fn LiveVoiceGate.classify(mut gate: LiveVoiceGate, rms: f32, count: u64, rec
         let iw = count.to_f32() / (2560.0f32 + count.to_f32())
         gate.idle_rms += (rms - gate.idle_rms) * iw
     }
-    hex_dsp.FrameLevel { quiet, speech }
+    hex.dsp.FrameLevel { quiet, speech }
 }
 
 /// Classify the same DC-removed 16 kHz audio that feeds the recognizer.
@@ -145,12 +145,12 @@ priv fn live_levels(mut gate: LiveVoiceGate, samples: [f32], recording: bool, no
     let latest_rms: f32 = 0.0
     // Split evenly: a one-sample remainder would always look like silence after
     // DC removal. Classify the current audio, never a stale preceding VAD frame.
-    let parts = (cn + hex_dsp.FRAME_SAMPLES - 1) / hex_dsp.FRAME_SAMPLES
+    let parts = (cn + hex.dsp.FRAME_SAMPLES - 1) / hex.dsp.FRAME_SAMPLES
     for part in 0..parts {
         let off = cn * part / parts
         let end = cn * (part + 1) / parts
         let chunk = samples[off..end]
-        let m = hex_dsp.measure_chunk(chunk)
+        let m = hex.dsp.measure_chunk(chunk)
         if m.rms > latest_rms { latest_rms = m.rms }
         let fl = gate.classify(m.rms, end - off, recording)
         if recording {
@@ -175,7 +175,7 @@ priv enum TakePhase {
 
 pub struct FullBandTake {
     priv phase: TakePhase = .Off
-    priv head: hex_dsp.AudioRing
+    priv head: hex.dsp.AudioRing
     priv pcm: Vec<f32> = []
 }
 
@@ -234,7 +234,7 @@ pub struct AudioPipeline {
     priv sample_rate: u32 = 48_000u32
     priv auth_requested: bool = false
     priv take: FullBandTake
-    priv pre_roll: hex_dsp.AudioRing
+    priv pre_roll: hex.dsp.AudioRing
     priv captured_16k: Vec<f32> = []
     priv tap_open: bool = false
     priv tap_16k: Vec<f32> = []
@@ -242,10 +242,10 @@ pub struct AudioPipeline {
     /// pass so steady-state capture never allocates a fresh chunk vector.
     priv scratch_16k: Vec<f32> = []
     priv stream_cursor: u64 = 0
-    priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
-    priv rs441: hex_dsp.Resampler441To16 = hex_dsp.Resampler441To16.for_rate(48_000u32)
-    priv lpf: hex_dsp.BiquadLowpass
-    priv resamp: hex_dsp.LinearResampler
+    priv dec48: hex.dsp.Decimator48To16 = hex.dsp.Decimator48To16.new()
+    priv rs441: hex.dsp.Resampler441To16 = hex.dsp.Resampler441To16.for_rate(48_000u32)
+    priv lpf: hex.dsp.BiquadLowpass
+    priv resamp: hex.dsp.LinearResampler
     priv voice: LiveVoiceGate = LiveVoiceGate {}
     priv last_rms: f32 = 0.0
     priv last_audio_ns: u64 = 0
@@ -263,10 +263,10 @@ pub struct AudioPipeline {
 
 pub fn AudioPipeline.new() -> AudioPipeline {
     AudioPipeline {
-        take: FullBandTake { head: hex_dsp.AudioRing.new(16_384) },
-        pre_roll: hex_dsp.AudioRing.new(16_384),
-        lpf: hex_dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32),
-        resamp: hex_dsp.LinearResampler.new(48_000u32, 16_000u32),
+        take: FullBandTake { head: hex.dsp.AudioRing.new(16_384) },
+        pre_roll: hex.dsp.AudioRing.new(16_384),
+        lpf: hex.dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32),
+        resamp: hex.dsp.LinearResampler.new(48_000u32, 16_000u32),
         scratch_16k: Vec.with_capacity(2_048),
         backup: BackupMicState.new(),
     }
@@ -286,9 +286,9 @@ priv fn audio_configure_rate(mut ap: AudioPipeline, sr: u32, now_ns: u64) {
     let valid_sr = if sr >= 8_000u32 { sr } else { 48_000u32 }
     ap.sample_rate = valid_sr
     ap.dec48.reset()
-    ap.rs441 = hex_dsp.Resampler441To16.for_rate(valid_sr)
-    ap.lpf = hex_dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
-    ap.resamp = hex_dsp.LinearResampler.new(valid_sr, 16_000u32)
+    ap.rs441 = hex.dsp.Resampler441To16.for_rate(valid_sr)
+    ap.lpf = hex.dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
+    ap.resamp = hex.dsp.LinearResampler.new(valid_sr, 16_000u32)
     ap.voice = LiveVoiceGate {}
     ap.take.reset()
     ap.pre_roll.clear()
@@ -320,7 +320,7 @@ priv service AudioDevIo {
     fn close(handle: u64)
 }
 
-priv layer LiveAudioDevIo: AudioDevIo needs { hex_host.AudioHost } {
+priv layer LiveAudioDevIo: AudioDevIo needs { hex.host.AudioHost } {
     fn mic_auth() -> MicAuth { host_mic_auth() }
     fn mic_request_auth() { host_mic_request_auth() }
     fn route_gen() -> u64 { host_audio_route_gen() }
@@ -498,12 +498,12 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
 
 /// Ensures CoreAudio capture stays open across first-launch TCC grant, `coreaudiod` restarts,
 /// route switches, and idle 1.5 s zero-frame stalls — with bounded exponential backoff on failure.
-priv fn audio_ensure_open_at(mut ap: AudioPipeline, recording: bool, now_ns: u64) -> MicAuth needs { hex_host.AudioHost } {
+priv fn audio_ensure_open_at(mut ap: AudioPipeline, recording: bool, now_ns: u64) -> MicAuth needs { hex.host.AudioHost } {
     provide { LiveAudioDevIo } { audio_ensure_open_io(mut ap, recording, now_ns) }
 }
 
 /// Backward-compatible wrapper when caller has no timestamp/recording context.
-priv fn audio_ensure_open(mut ap: AudioPipeline) -> MicAuth needs { hex_host.AudioHost, hex_host.AsrHost } {
+priv fn audio_ensure_open(mut ap: AudioPipeline) -> MicAuth needs { hex.host.AudioHost, hex.host.AsrHost } {
     audio_ensure_open_at(mut ap, false, host_now_ns())
 }
 
@@ -544,7 +544,7 @@ priv fn audio_close_idle_io(mut ap: AudioPipeline) needs { AudioDevIo } {
     ap.reopen_after_ns = 0
 }
 
-priv fn audio_close_idle(mut ap: AudioPipeline) needs { hex_host.AudioHost } {
+priv fn audio_close_idle(mut ap: AudioPipeline) needs { hex.host.AudioHost } {
     provide { LiveAudioDevIo } { audio_close_idle_io(mut ap) }
 }
 
@@ -566,7 +566,7 @@ priv fn audio_start_error_io(mut ap: AudioPipeline, mic_auth: MicAuth, now_ns: u
     })
 }
 
-priv fn audio_start_error(mut ap: AudioPipeline, mic_auth: MicAuth, now_ns: u64) -> Option<str> needs { hex_host.AudioHost } {
+priv fn audio_start_error(mut ap: AudioPipeline, mic_auth: MicAuth, now_ns: u64) -> Option<str> needs { hex.host.AudioHost } {
     provide { LiveAudioDevIo } { audio_start_error_io(mut ap, mic_auth, now_ns) }
 }
 
@@ -612,7 +612,7 @@ priv fn audio_on_avoid_bt_changed_io(mut ap: AudioPipeline, active: bool, now_ns
     let _ = audio_rebind_device_io(mut ap, "", now_ns)
 }
 
-priv fn audio_on_avoid_bt_changed(mut ap: AudioPipeline, active: bool) needs { hex_host.AudioHost, hex_host.AsrHost } {
+priv fn audio_on_avoid_bt_changed(mut ap: AudioPipeline, active: bool) needs { hex.host.AudioHost, hex.host.AsrHost } {
     let now_ns = host_now_ns()
     provide { LiveAudioDevIo } { audio_on_avoid_bt_changed_io(mut ap, active, now_ns) }
 }
@@ -652,7 +652,7 @@ priv fn audio_select_device_io(mut ap: AudioPipeline, uid: str, now_ns: u64) -> 
     audio_rebind_device_io(mut ap, uid, now_ns)
 }
 
-priv fn audio_select_device(mut ap: AudioPipeline, uid: str) -> bool needs { hex_host.AudioHost, hex_host.AsrHost } {
+priv fn audio_select_device(mut ap: AudioPipeline, uid: str) -> bool needs { hex.host.AudioHost, hex.host.AsrHost } {
     let now_ns = host_now_ns()
     provide { LiveAudioDevIo } { audio_select_device_io(mut ap, uid, now_ns) }
 }
@@ -682,7 +682,7 @@ priv fn audio_drain_tick(
     recording: bool,
     now_ns: u64,
     mut events: Vec<Event>,
-) -> f32 needs { hex_host.AudioHost, std.sys.Stdio } {
+) -> f32 needs { hex.host.AudioHost, std.sys.Stdio } {
     ap.tap_16k.clear()
     bt_silence_flush_notice(mut ap.bt_silence, ap.opened_uid)
     if ap.handle == 0 {

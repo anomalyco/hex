@@ -53,9 +53,9 @@ priv fn draw_capsule_plate(
     let r = (if w < h { w } else { h }) * 0.5
     let sm = if scale_x < scale_y { scale_x } else { scale_y }
     let pill = ui.Rect.new(cx - w * 0.5, cy - h * 0.5, w, h)
-    let sf = hex_dsp.f32_clamp(pose.soft_k, 0.0, 1.0)
-    let fk = hex_dsp.f32_clamp(pose.fill_k, 0.0, 1.0)
-    let sh_op = op * hex_dsp.f32_clamp(scale_y * pose.shadow_k, 0.0, 1.0)
+    let sf = hex.dsp.f32_clamp(pose.soft_k, 0.0, 1.0)
+    let fk = hex.dsp.f32_clamp(pose.fill_k, 0.0, 1.0)
+    let sh_op = op * hex.dsp.f32_clamp(scale_y * pose.shadow_k, 0.0, 1.0)
     if !native_glass && sh_op > 0.004 {
         fb.quads.push(ui.engine.quad(pill, clip, ui.engine.QUAD_RECT, 0u32, r, 0.0, ui.Color.clear(), ui.Color.clear(), 7.5 * scale_x, 2.0 * scale_y, 0.34, sh_op))
     }
@@ -63,9 +63,9 @@ priv fn draw_capsule_plate(
         // Optical defocus halo as the sharp Liquid Glass edge melts out of focus.
         fb.quads.push(ui.engine.glow_quad(cx, cy, w * (0.55 + 0.16 * sf), h * (0.64 + 0.28 * sf), clip, 0u32, pal.pill_rim, 0.36, 0.16 * sf * op))
     }
-    let rf = hex_dsp.f32_clamp(pose.rim_flash, 0.0, 1.0)
-    let pb = hex_dsp.f32_clamp(pose.prism_boost, 0.0, 1.0)
-    let rim_energy = hex_dsp.f32_clamp(u.energy * 0.85 + rf * 0.85, 0.0, 1.0)
+    let rf = hex.dsp.f32_clamp(pose.rim_flash, 0.0, 1.0)
+    let pb = hex.dsp.f32_clamp(pose.prism_boost, 0.0, 1.0)
+    let rim_energy = hex.dsp.f32_clamp(u.energy * 0.85 + rf * 0.85, 0.0, 1.0)
     let rim_raw = color_lerp(color_lerp(pal.pill_rim, pal.pill_rim_active, rim_energy), pal.pill_rim_error, u.fail)
     let rim_col = color_with_alpha(rim_raw, rim_raw.a * (1.0 - 0.40 * sf))
     // When real macOS 26 NSGlassEffectView sits behind the pill, let Apple's native continuous squircle
@@ -73,7 +73,7 @@ priv fn draw_capsule_plate(
     if !native_glass {
         let fill_col = color_with_alpha(pal.pill_fill, pal.pill_fill.a * fk * (1.0 - 0.60 * sf))
         let rim = ui.GlassRim {
-            width: (0.55 + 0.42 * rf + 0.22 * pb + 0.85 * sf) * hex_dsp.f32_max(sm, 0.5),
+            width: (0.55 + 0.42 * rf + 0.22 * pb + 0.85 * sf) * hex.dsp.f32_max(sm, 0.5),
             glow_spread: (4.5 + 3.2 * rf + 8.5 * sf) * scale_x,
             glow: 0.03 + u.energy * 0.025 + rf * 0.24 + pb * 0.08 + sf * 0.10,
             prism: 0.06 + rf * 0.12 + pb * 0.42,
@@ -83,10 +83,10 @@ priv fn draw_capsule_plate(
         }
         fb.quads.push(ui.engine.glass_quad(pill, clip, ui.engine.QUAD_GLASS_PILL, 0u32, r, fill_col, rim_col, rim, op))
     }
-    let glow_level = hex_dsp.f32_max(u.glow, u.fail * 0.85) * fk
+    let glow_level = hex.dsp.f32_max(u.glow, u.fail * 0.85) * fk
     if glow_level > 0.02 && h > 4.0 {
         let reach = (30.0 + 20.0 * glow_level) * scale_x
-        let str_a = (0.11 + 0.07 * u.fail) * hex_dsp.f32_clamp(glow_level, 0.0, 1.0) * op
+        let str_a = (0.11 + 0.07 * u.fail) * hex.dsp.f32_clamp(glow_level, 0.0, 1.0) * op
         fb.quads.push(ui.engine.glow_quad(cx, cy, reach, h * 0.48, pill, 0u32, glow_col, 0.52, str_a))
     }
 }
@@ -113,7 +113,7 @@ priv fn draw_dot_matrix_dots(
     let pitch = u.spacing_pt
     let hx = u.width_pt * 0.5
     let hy = u.height_pt * 0.5
-    let presence = 0.5 + 0.5 * hex_dsp.f32_max(u.live, u.cool)
+    let presence = 0.5 + 0.5 * hex.dsp.f32_max(u.live, u.cool)
     let is_ghost = style is .GhostMatrix
     let is_ember = style is .HexEmber
     let use_fill_floor = !is_ghost && fill_glass
@@ -134,28 +134,28 @@ priv fn draw_dot_matrix_dots(
             let rev_m = 1.0 - smoothstep_f32(pose.reveal_r - 0.14, pose.reveal_r + 0.06, d.x_frac)
             if rev_m <= 0.01 { continue }
             let crest = smoothstep_f32(pose.reveal_r - 0.22, pose.reveal_r - 0.04, d.x_frac) * rev_m
-            power = hex_dsp.f32_clamp(power * rev_m + crest * 0.45, 0.0, 1.0)
-            fresh = hex_dsp.f32_max(fresh, crest * 0.85)
+            power = hex.dsp.f32_clamp(power * rev_m + crest * 0.45, 0.0, 1.0)
+            fresh = hex.dsp.f32_max(fresh, crest * 0.85)
         }
         if pose.scan_alpha > 0.01 {
             let ds = std.f32.abs(d.nx - pose.scan_x)
             let band = std.f32.exp(0.0 - (ds * ds) / 0.042) * pose.scan_alpha
-            power = hex_dsp.f32_clamp(power + band * 0.62, 0.0, 1.0)
-            fresh = hex_dsp.f32_max(fresh, band * 0.90)
+            power = hex.dsp.f32_clamp(power + band * 0.62, 0.0, 1.0)
+            fresh = hex.dsp.f32_max(fresh, band * 0.90)
         }
         if pose.ripple_alpha > 0.01 {
             let ring_d = std.f32.abs(d.dr_ripple - pose.ripple_r)
             let ring = std.f32.exp(0.0 - (ring_d * ring_d) / 0.022) * pose.ripple_alpha
-            power = hex_dsp.f32_clamp(power + ring * 0.68, 0.0, 1.0)
-            fresh = hex_dsp.f32_max(fresh, ring * 0.92)
+            power = hex.dsp.f32_clamp(power + ring * 0.68, 0.0, 1.0)
+            fresh = hex.dsp.f32_max(fresh, ring * 0.92)
         }
         let clr_m: f32 = 1.0
         if pose.clear_r > 0.005 {
             clr_m = smoothstep_f32(pose.clear_r - 0.14, pose.clear_r + 0.10, d.dr_clear)
             if clr_m <= 0.01 { continue }
             let crest = smoothstep_f32(pose.clear_r - 0.06, pose.clear_r + 0.08, d.dr_clear) * (1.0 - smoothstep_f32(pose.clear_r + 0.08, pose.clear_r + 0.24, d.dr_clear))
-            power = hex_dsp.f32_clamp(power * clr_m + crest * 0.36, 0.0, 1.0)
-            fresh = hex_dsp.f32_max(fresh, crest * 0.82)
+            power = hex.dsp.f32_clamp(power * clr_m + crest * 0.36, 0.0, 1.0)
+            fresh = hex.dsp.f32_max(fresh, crest * 0.82)
         }
 
         let floor_a = (if use_fill_floor { fill_floor } else { d.floor_base * presence }) * clr_m
@@ -167,7 +167,7 @@ priv fn draw_dot_matrix_dots(
         let r_pow = if power > 1.0e-4 { pow06_approx(power) } else { 0.0 }
         let fresh_mul = 1.0 + ((0.82 + 0.18 * fresh) - 1.0) * smoothstep_f32(0.03, 0.20, power)
         let dr = (0.24 + 0.17 * r_pow) * fresh_mul * pitch * dot_scale
-        let core_k = hex_dsp.f32_clamp(power * power * 1.15, 0.0, 0.92) * (0.30 + 0.70 * fresh)
+        let core_k = hex.dsp.f32_clamp(power * power * 1.15, 0.0, 0.92) * (0.30 + 0.70 * fresh)
         let col = color_lerp(base_col, core_col, core_k)
         let dx = cx + d.local_x * scale_x
         let dy = cy + d.local_y * scale_y
@@ -228,7 +228,7 @@ priv fn draw_ribbon_glow(
 ) {
     let taps: u64 = 24
     let margin: f32 = 5.0
-    let span = hex_dsp.f32_max(width_pt - margin * 2.0, 12.0)
+    let span = hex.dsp.f32_max(width_pt - margin * 2.0, 12.0)
     let half_span = span * 0.5
     let dx = span / (taps - 1).to_f32()
     let pill_clip = ui.Rect.new(
@@ -240,10 +240,10 @@ priv fn draw_ribbon_glow(
     for i in 0..taps {
         let x = 0.0 - half_span + i.to_f32() * dx
         let (yr, br) = scope.sample_ribbon(trace_idx, x, feather_pt)
-        let u_pos = std.f32.abs(x) / hex_dsp.f32_max(half_span, 1.0)
-        let edge_raw = hex_dsp.f32_clamp(1.0 - smoothstep_f32(0.55, 1.0, u_pos), 0.0, 1.0)
+        let u_pos = std.f32.abs(x) / hex.dsp.f32_max(half_span, 1.0)
+        let edge_raw = hex.dsp.f32_clamp(1.0 - smoothstep_f32(0.55, 1.0, u_pos), 0.0, 1.0)
         let edge = std.f32.pow(edge_raw, end_power)
-        let a = base_alpha * (0.40 + 0.60 * hex_dsp.f32_clamp(br * 1.45, 0.0, 1.0)) * edge * op
+        let a = base_alpha * (0.40 + 0.60 * hex.dsp.f32_clamp(br * 1.45, 0.0, 1.0)) * edge * op
         if a <= 0.004 { continue }
         let r = radius_pt * (0.55 + 0.45 * edge_raw) * scale_mul
         fb.quads.push(ui.engine.glow_quad(cx + x * scale_mul, cy + yr * amp_scale * scale_mul, r * 1.45, r, pill_clip, 0u32, col, 0.42, a))
@@ -272,7 +272,7 @@ priv fn draw_bezier_trace(
 ) {
     let segs: u64 = 36
     let margin: f32 = 5.0
-    let span = hex_dsp.f32_max(width_pt - margin * 2.0, 12.0)
+    let span = hex.dsp.f32_max(width_pt - margin * 2.0, 12.0)
     let x_start = 0.0 - span * 0.5
     let dx = span / segs.to_f32()
     let half_span = span * 0.5
@@ -290,11 +290,11 @@ priv fn draw_bezier_trace(
         let ym = cy + ym_r * amp_scale * scale_mul
         let yc = 2.0 * ym - 0.5 * (ya + yb)
 
-        let u_mid = std.f32.abs(xm) / hex_dsp.f32_max(half_span, 1.0)
-        let edge_raw = hex_dsp.f32_clamp(1.0 - smoothstep_f32(0.55, 1.0, u_mid), 0.0, 1.0)
+        let u_mid = std.f32.abs(xm) / hex.dsp.f32_max(half_span, 1.0)
+        let edge_raw = hex.dsp.f32_clamp(1.0 - smoothstep_f32(0.55, 1.0, u_mid), 0.0, 1.0)
         let edge = std.f32.pow(edge_raw, end_power)
         let avg_b = (ba + 2.0 * bm + bb) * 0.25
-        let seg_a = base_alpha * (0.42 + 0.58 * hex_dsp.f32_clamp(avg_b * 1.45, 0.0, 1.0)) * edge * op
+        let seg_a = base_alpha * (0.42 + 0.58 * hex.dsp.f32_clamp(avg_b * 1.45, 0.0, 1.0)) * edge * op
         if seg_a <= 0.005 { continue }
 
         let p0x = cx + xa * scale_mul
@@ -343,8 +343,8 @@ priv fn draw_hud_pill_ex(
     extra_w: f32,
 ) {
     let u = scope.uniforms(backing_scale)
-    let op = hex_dsp.f32_clamp(pose.op, 0.0, 1.0)
-    let after = hex_dsp.f32_clamp(pose.afterglow, 0.0, 1.0)
+    let op = hex.dsp.f32_clamp(pose.op, 0.0, 1.0)
+    let after = hex.dsp.f32_clamp(pose.afterglow, 0.0, 1.0)
     if op <= 0.004 && after <= 0.004 { return }
 
     let eff_sx = scale_mul * pose.sx
@@ -362,8 +362,8 @@ priv fn draw_hud_pill_ex(
         }
         // Symmetric horizontal glints strictly inside the pill inner span (Heartbeat / Prism / Aperture).
         if pose.twin_alpha > 0.01 && ph > 6.0 {
-            let ta = hex_dsp.f32_clamp(pose.twin_alpha, 0.0, 1.0) * op
-            let half_in = hex_dsp.f32_max(pw * 0.5 - pr * 0.72, 2.0)
+            let ta = hex.dsp.f32_clamp(pose.twin_alpha, 0.0, 1.0) * op
+            let half_in = hex.dsp.f32_max(pw * 0.5 - pr * 0.72, 2.0)
             let dx_g = pose.twin_pos * half_in
             let hr = 5.5 * scale_mul
             let dr = 1.25 * scale_mul
@@ -373,10 +373,10 @@ priv fn draw_hud_pill_ex(
             fb.quads.push(ui.engine.quad(ui.Rect.new(cx + dx_g - dr, cy - dr, dr * 2.0, dr * 2.0), clip, ui.engine.QUAD_RECT, 0u32, dr, 0.0, core_col, ui.Color.clear(), 0.0, 0.0, 0.0, ta * 0.85))
         }
         // Luminous center horizontal filament (CRT power-on / Aperture lock / CRT TV-off scanline).
-        let fil = hex_dsp.f32_max(pose.filament, if pose.sy < 0.38 { smoothstep_f32(0.38, 0.07, pose.sy) } else { 0.0 }) * op
+        let fil = hex.dsp.f32_max(pose.filament, if pose.sy < 0.38 { smoothstep_f32(0.38, 0.07, pose.sy) } else { 0.0 }) * op
         if fil > 0.01 {
-            let lw = hex_dsp.f32_max(pw * 0.78, 2.0)
-            let lh = hex_dsp.f32_max(1.35 * scale_mul, ph * 0.07)
+            let lw = hex.dsp.f32_max(pw * 0.78, 2.0)
+            let lh = hex.dsp.f32_max(1.35 * scale_mul, ph * 0.07)
             let lrect = ui.Rect.new(cx - lw * 0.5, cy - lh * 0.5, lw, lh)
             fb.quads.push(ui.engine.glow_quad(cx, cy, lw * 0.55, lh * 3.0, clip, 0u32, glow_col, 0.45, 0.45 * fil))
             fb.quads.push(ui.engine.quad(lrect, clip, ui.engine.QUAD_RECT, 0u32, lh * 0.5, 0.0, core_col, ui.Color.clear(), 0.0, 0.0, 0.0, 0.88 * fil))
@@ -408,13 +408,13 @@ priv fn draw_hud_pill_ex(
         }
         ScopeStyle.HorizonLine => {
             // Whisper-faint dissolved center horizon axis + velvety Gaussian halo + single crisp CRT filament.
-            let axis_half = hex_dsp.f32_max(u.width_pt * 0.5 - 12.0, 6.0) * eff_scale
+            let axis_half = hex.dsp.f32_max(u.width_pt * 0.5 - 12.0, 6.0) * eff_scale
             let axis_segs: u64 = 16
             let adx = (axis_half * 2.0) / axis_segs.to_f32()
             for i in 0..axis_segs {
                 let ax0 = cx - axis_half + i.to_f32() * adx
                 let ax1 = ax0 + adx
-                let u_m = std.f32.abs((ax0 + ax1) * 0.5 - cx) / hex_dsp.f32_max(axis_half, 1.0)
+                let u_m = std.f32.abs((ax0 + ax1) * 0.5 - cx) / hex.dsp.f32_max(axis_half, 1.0)
                 let a = 0.24 * (1.0 - smoothstep_f32(0.15, 1.0, u_m)) * op
                 if a > 0.008 {
                     fb.strokes.push(ui.engine.stroke_inst(
@@ -443,7 +443,7 @@ priv fn draw_hud_pill(
     backing_scale: f32,
     clip: ui.Rect,
 ) {
-    let pose = HudMotionPose { op: hex_dsp.f32_clamp(scope.opacity, 0.0, 1.0) }
+    let pose = HudMotionPose { op: hex.dsp.f32_clamp(scope.opacity, 0.0, 1.0) }
     draw_hud_pill_live(mut fb, scope, style, pal, cx, cy, scale_mul, pose, backing_scale, clip)
 }
 
@@ -485,7 +485,7 @@ priv fn seed_demo_scope(mode: HudMode, voice_active: bool) -> DotScope {
 /// Whole-surface opacity for `NSWindow.alphaValue` on live `OverlayHud` panels.
 @budget(max_heap_allocs: 0)
 priv fn hud_window_alpha(pose: HudMotionPose) -> f32 {
-    if pose.afterglow > 0.004 { 1.0 } else { hex_dsp.f32_clamp(pose.op, 0.0, 1.0) }
+    if pose.afterglow > 0.004 { 1.0 } else { hex.dsp.f32_clamp(pose.op, 0.0, 1.0) }
 }
 
 @derive(Copy, Eq, Show)
@@ -501,7 +501,7 @@ priv enum PillSurface {
 /// Leave room for CoreText advances that exceed the per-character estimate.
 @budget(max_heap_allocs: 0)
 priv fn hud_toast_width(caption: str, w_pt: f32) -> f32 {
-    hex_dsp.f32_clamp(36.0 + approx_text_w(caption, DS_FONT_SUB) * 1.10, 68.0, w_pt - 24.0)
+    hex.dsp.f32_clamp(36.0 + approx_text_w(caption, DS_FONT_SUB) * 1.10, 68.0, w_pt - 24.0)
 }
 
 test "HUD toasts fit the permission message and preserve the canvas margins" {
@@ -558,7 +558,7 @@ priv fn build_single_pill_frame_ex(
         HUD_PILL_EDGE_INSET_PT + pill_half_h
     }
     let pose = if opaque_backdrop {
-        HudMotionPose { op: hex_dsp.f32_clamp(scope.opacity, 0.0, 1.0) }
+        HudMotionPose { op: hex.dsp.f32_clamp(scope.opacity, 0.0, 1.0) }
     } else {
         scope.motion_pose()
     }
@@ -594,7 +594,7 @@ priv fn build_single_pill_frame_ex(
     if show_toast && live_text.len() > 0 && cap_a > 0.01 && h_pt >= 68.0 {
         let u = scope.uniforms(backing_scale)
         let caption = if scope.mode is .Error { format_single_line(live_text, 48) } else { format_live_line(live_text, 56) }
-        let slide = (1.0 - hex_dsp.f32_clamp(cap_a, 0.0, 1.0)) * 5.0
+        let slide = (1.0 - hex.dsp.f32_clamp(cap_a, 0.0, 1.0)) * 5.0
         let toast_h: f32 = 28.0
         let gap: f32 = 10.0
         let toast_y = if caption_above {
@@ -684,7 +684,7 @@ priv fn build_hud_showcase_frame(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>
     let fy = h_pt - 25.0
     fb.quads.push(ui.engine.quad(ui.Rect.new(pad, fy - 11.0, w_pt - pad * 2.0, 0.75), full, ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, pal.divider, ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
     let right_w: f32 = 136.0
-    let left_w = hex_dsp.f32_max(min_f32(520.0, w_pt - pad * 2.0 - right_w - 4.0), 0.0)
+    let left_w = hex.dsp.f32_max(min_f32(520.0, w_pt - pad * 2.0 - right_w - 4.0), 0.0)
     push_text(mut fb, mut tb, ui.Rect.new(pad, fy, left_w, 14.0), full, "blood-hex --setting scope hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line", 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, pal.ink_muted)
     let gpu_lbl = if std.os.windows() { "D3D12" } else if std.os.linux() { "wgpu" } else { "Metal" }
     push_text(mut fb, mut tb, ui.Rect.new(w_pt - pad - right_w, fy, right_w, 14.0), full, "240 Hz sim · 120 Hz ${gpu_lbl}", 8.6, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, pal.ink_muted)

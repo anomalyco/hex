@@ -264,7 +264,7 @@ pub fn MediaGuard.end_at(
 }
 
 /// Applies a `MediaAction` through the thin host shim unless `silent_gate` is true.
-priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool, is_start: bool) -> bool needs { hex_host.AudioHost } {
+priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool, is_start: bool) -> bool needs { hex.host.AudioHost } {
     if silent_gate { return false }
     match act {
         MediaAction.None => false
@@ -279,7 +279,7 @@ priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool
     }
 }
 
-priv fn media_guard_on_start(mut mg: MediaGuard, policy: MediaPolicy, silent_gate: bool, now_ns: u64) needs { hex_host.AudioHost } {
+priv fn media_guard_on_start(mut mg: MediaGuard, policy: MediaPolicy, silent_gate: bool, now_ns: u64) needs { hex.host.AudioHost } {
     if silent_gate || policy is .DoNothing { return }
     let vol: Option<f32> = if policy is .MuteOutput || policy is .DuckOutput { host_output_get_volume() } else { .None }
     let muted: Option<bool> = if policy is .MuteOutput { host_output_get_muted() } else { .None }
@@ -304,7 +304,7 @@ priv fn media_guard_on_start(mut mg: MediaGuard, policy: MediaPolicy, silent_gat
     }
 }
 
-priv fn media_guard_on_stop(mut mg: MediaGuard, silent_gate: bool, now_ns: u64) needs { hex_host.AudioHost } {
+priv fn media_guard_on_stop(mut mg: MediaGuard, silent_gate: bool, now_ns: u64) needs { hex.host.AudioHost } {
     if !mg.is_engaged() { return }
     let vol: Option<f32> = if mg.applied_volume >= 0.0f32 { host_output_get_volume() } else { .None }
     let muted: Option<bool> = if mg.did_mute { host_output_get_muted() } else { .None }

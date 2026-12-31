@@ -34,7 +34,7 @@ priv fn labs_sync_hud_bottom_gap(mut app: LiveRuntime) {
     }
 }
 
-priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     sync_matcher_flags(mut app.settings)
     app.machine.cfg.toggle_stop_immediately = app.settings.labs.toggle_stop_immediately
     app.history.labs_ui.sync_from(app.settings.labs_texts)
@@ -46,7 +46,7 @@ priv fn labs_sync_runtime(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     app.menu.last_refresh_ns = 0
 }
 
-priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex_host.StatusHost } {
+priv fn labs_set_setting_runtime(mut app: LiveRuntime, key: str, canon: str) -> bool needs { hex.host.StatusHost } {
     if !labs_set_setting(mut app.settings.labs, mut app.settings.labs_texts, key, canon) {
         return false
     }
@@ -107,7 +107,7 @@ priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsText
 }
 
 priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mut db: bsqlite.Database)
-    needs { ui.WindowHost, hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let haptic = true
     let toggle_key = ""
@@ -238,7 +238,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
 
 /// Runs idle-only housekeeping: Cleanup v3 startup polling, optional idle ASR unload, and menu sync.
 priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Database)
-    needs { hex_host.AsrHost, hex_host.StatusHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.AsrHost, hex.host.StatusHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     poll_cleanup_startup(mut app)
     reconcile_login_item(mut app.settings, mut app.menu, mut app.history, now_ns)
@@ -276,7 +276,7 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
 }
 /// Restarts async model loading ONLY if the model was intentionally unloaded while idle
 /// (so `--no-model` launches never trigger an unexpected load). Returns true if a reload started.
-priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
+priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex.host.AsrHost, std.sys.Fs } {
     app.settings.last_activity_ns = now_ns
     if !app.models.unloaded_idle || app.models.active_handle != 0 || app.models.is_warming() || app.settings.model_path.len() == 0 { return false }
     if validate_gguf_model_file(app.settings.model_path) is .Err {
@@ -302,7 +302,7 @@ priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool need
 }
 
 /// Routes meeting track capture while optionally muting mic audio during active dictation.
-priv fn labs_capture_meeting_tracks(mut app: LiveRuntime, is_rec: bool, now_ns: u64) needs { std.sys.Fs, hex_host.AudioHost } {
+priv fn labs_capture_meeting_tracks(mut app: LiveRuntime, is_rec: bool, now_ns: u64) needs { std.sys.Fs, hex.host.AudioHost } {
     let n = app.audio.tap_16k.len()
     if is_rec && app.settings.labs.meeting_exclude_dictation && n > 0 {
         let silence: Vec<f32> = Vec.filled(n, 0.0f32)
@@ -320,7 +320,7 @@ priv fn labs_record_cancelled_if_enabled(
     started_ns: u64,
     now_ns: u64,
     mut db: bsqlite.Database,
-) needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
+) needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if !app.settings.labs.keep_cancelled_words || app.settings.retention.is_disabled() { return }
     let raw = partial.trim()
     if !live_text_has_word(raw) { return }
@@ -340,7 +340,7 @@ priv fn labs_record_cancelled_if_enabled(
 
 /// Returns the user's plain-text clipboard only when the clipboard phrase feature is enabled
 /// and the transcript actually mentions the trigger phrase.
-priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex_host.PasteHost } {
+priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex.host.PasteHost } {
     if !settings.labs.clipboard_phrase_enabled { return "" }
     if !labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
     host_paste_read_text()
@@ -356,7 +356,7 @@ priv enum ReturnToAppCheck {
 
 /// Ensures `start_bundle` is frontmost when `return_to_app` is enabled, waiting up to 500 ms
 /// after requesting activation before falling back to clipboard-only copy.
-priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: str, now_ns: u64) -> ReturnToAppCheck needs { hex_host.PasteHost } {
+priv fn labs_check_return_to_app(mut settings: LiveSettings, fallback_bundle: str, now_ns: u64) -> ReturnToAppCheck needs { hex.host.PasteHost } {
     if !settings.labs.return_to_app {
         settings.return_deadline_ns = 0
         return .Proceed

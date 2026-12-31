@@ -752,7 +752,7 @@ priv fn draw_symbol_fallback(
     let u = side / 16.0
     let base_sw = if weight >= ICON_WEIGHT_MEDIUM { 1.48 * u } else { 1.24 * u }
     let floor_sw = if weight >= ICON_WEIGHT_MEDIUM { 1.05 } else { 0.92 }
-    let sw = min_f32(hex_dsp.f32_max(base_sw, floor_sw), side * 0.16)
+    let sw = min_f32(hex.dsp.f32_max(base_sw, floor_sw), side * 0.16)
     let p = IconPen {
         ox: rect.x + (rect.w - side) * 0.5,
         oy: rect.y + (rect.h - side) * 0.5,

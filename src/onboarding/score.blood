@@ -56,7 +56,7 @@ priv fn onb_score_card(g: OnbGame, said: [OnbSaid]) -> OnbScoreCard {
     let signed_y = y
     if signature.len() > 0 { y += 32.0 + GAP }
     let h = y + ONB_BUTTON_H + PAD
-    let top = hex_dsp.f32_max((ONB_GAME_H - h) * 0.5, 16.0)
+    let top = hex.dsp.f32_max((ONB_GAME_H - h) * 0.5, 16.0)
     OnbScoreCard { r: ui.Rect.new((ONB_GAME_W - CARD_W) * 0.5, top, CARD_W, h), said_y, said_h, said_all: all, signed_y, actions_y: y, signature }
 }
 
@@ -137,7 +137,7 @@ priv fn draw_content(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbPain
     let high = s.burnt > s.best
     onb_text(mut fb, mut tb, v, what, 107.0, s.verdict(), if high { ONB_SMALL_MEDIUM } else { ONB_SMALL }, if high { c.ember_tone(0.7) } else { c.muted })
     onb_fill(mut fb, v, ui.Rect.new(PAD, 154.0, INNER_W, 1.0), 0.0, c.border_weak)
-    let tenths = (hex_dsp.f32_max(s.at - g.began, 0.0) * 10.0 + 0.5).to_u64()
+    let tenths = (hex.dsp.f32_max(s.at - g.began, 0.0) * 10.0 + 0.5).to_u64()
     let stats: [(str, str); 3] = [("${g.words}", "words said"), ("${g.keys}", "keys typed"), ("${tenths / 10}.${tenths % 10} s", "start to finish")]
     for i in 0..3u64 {
         let (value, label) = stats[i]
@@ -193,7 +193,7 @@ priv fn draw_onb_score(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPa
     if !still && count > 0 {
         let y = (count.to_f32() - 1.0) / total
         let turn = 0.5 - std.f32.sin(std.f32.asin(1.0 - 2.0 * y) / 3.0)
-        kick = std.f32.exp(-hex_dsp.f32_max(age - 0.15 - 0.6 * turn, 0.0) * 9.0)
+        kick = std.f32.exp(-hex.dsp.f32_max(age - 0.15 - 0.6 * turn, 0.0) * 9.0)
     }
     let all = onb_mark(fb)
     let to = onb_tally_rect(s.burnt)

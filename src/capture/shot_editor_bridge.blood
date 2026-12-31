@@ -135,7 +135,7 @@ priv fn seb_find_session(sessions: [OpenCodeSession], session_id: str) -> (str, 
 }
 
 priv fn seb_handle_request_sessions(mut br: ShotEditorBridge)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery }
 {
     br.probe_tok = 0
     br.fetch_tok = 0
@@ -154,7 +154,7 @@ priv fn seb_handle_request_sessions(mut br: ShotEditorBridge)
 }
 
 priv fn seb_handle_send_session(mut br: ShotEditorBridge, payload: str)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let .Some((sid, png_path, note)) = shot_editor_parse_send_payload(payload) else {
         host_shot_editor_set_send_state(SE_SEND_FAILED, "Invalid send request")
@@ -200,7 +200,7 @@ priv fn seb_handle_send_session(mut br: ShotEditorBridge, payload: str)
 }
 
 priv fn seb_handle_delete_file(mut app: LiveRuntime, path: str)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let root = capture_root_dir(app.capture)
     let allowed = !path.is_empty() && capture_can_trash_path(root, app.capture.base_dir, path)
@@ -218,7 +218,7 @@ priv fn seb_handle_delete_file(mut app: LiveRuntime, path: str)
 }
 
 priv fn seb_poll_http(mut br: ShotEditorBridge)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs }
 {
     if br.probe_tok != 0 {
         let probe_res = host_loopback_http_poll(br.probe_tok)
@@ -295,7 +295,7 @@ priv fn seb_poll_http(mut br: ShotEditorBridge)
 /// Syncs config flags, drains up to 8 queued native Shot Editor events, and
 /// advances any in-flight OpenCode probe, session-list, or screenshot-send request.
 priv fn step_native_shot_editor(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let narrate_avail = app.capture.settings.enabled && host_overlays_supported()
     let flags = shot_editor_config_flags(

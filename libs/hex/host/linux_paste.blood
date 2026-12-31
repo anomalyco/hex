@@ -1,0 +1,603 @@
+/// Pure-Blood Linux clipboard snapshot/restore (`wl-copy`/`wl-paste` on Wayland, `xclip`/`xsel` on
+/// X11), terminal-aware paste injection (`wtype` / RemoteDesktop portal / `ydotool` on Wayland, `XTest` via `LinuxShim` /
+/// `xdotool` on X11), and honest AX/window-title hooks (replaces `linux/paste_linux.c`).
+///
+/// Snapshot handles are generational, type-tagged `std.hot` shared boxes (`LinuxPbSnapshot`),
+/// preserving both MIME type and raw bytes without raw `malloc` pointer casts or double-free hazards.
+namespace hex.host
+
+priv const LINUX_PB_MAX_BYTES: u64 = 1024 * 1024
+priv const LINUX_PB_SNAP_MAX_BYTES: u64 = 8 * 1024 * 1024
+priv const LINUX_PB_TYPES_MAX_BYTES: u64 = 4096
+
+priv struct LinuxPbSnapshot {
+    mime: str
+    data: Vec<u8>
+}
+
+@derive(Copy)
+priv struct LinuxPbBackend {
+    is_wayland: bool = false
+    has_wl_copy: bool = false
+    is_x11: bool = false
+    has_xclip: bool = false
+    has_xsel: bool = false
+}
+
+// ---- Terminal detection (Ctrl+Shift+V vs Ctrl+V) ----
+
+priv fn linux_is_terminal_app(app_id: str) -> bool {
+    if app_id.is_empty() { return false }
+    if linux_eq_ascii_ci(app_id, "st") { return true }
+    let terms: [str; 32] = [
+        "alacritty", "kitty", "wezterm", "ghostty", "foot", "gnome-terminal",
+        "org.gnome.terminal", "org.gnome.console",
+        "kgx", "konsole", "xfce4-terminal", "tilix", "terminator", "xterm",
+        "urxvt", "rxvt", "rio", "warp", "tabby", "hyper", "sakura",
+        "lxterminal", "mate-terminal", "qterminal", "yakuake", "guake",
+        "ptyxis", "blackbox", "contour", "cool-retro-term", "termit", "st-256color",
+    ]
+    for t in terms {
+        if linux_contains_ascii_ci(app_id, t) { return true }
+    }
+    false
+}
+
+priv fn linux_should_paste_with_shift() -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim }
+{
+    if std.sys.Env.var_non_empty("BLOOD_HEX_PASTE_SHIFT") is .Some(ov) {
+        if ov.byte(0) == '1' { return true }
+        if ov.byte(0) == '0' { return false }
+    }
+    let info = linux_active_window_info()
+    info.has_app && linux_is_terminal_app(info.app)
+}
+
+// ---- Clipboard read/write/snapshot/restore ----
+
+/// Ordered plain-text MIME types and X11 atoms shared by classification and selection.
+priv fn linux_pb_text_mimes() -> [str; 6] {
+    [
+        "text/plain;charset=utf-8",
+        "text/plain; charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+        "TEXT",
+        "STRING",
+    ]
+}
+
+priv fn linux_pb_is_plain_text_mime(mime: str) -> bool {
+    for want in linux_pb_text_mimes() {
+        let matched = if want.contains("/") { linux_eq_ascii_ci(mime, want) } else { mime == want }
+        if matched { return true }
+    }
+    false
+}
+
+priv fn linux_pb_types_are_secret(types: str) -> bool {
+    types.contains("x-kde-passwordManagerHint") || types.contains("org.nspasteboard.ConcealedType")
+}
+
+priv fn linux_pb_find_type(types: str, want: str) -> Option<str> {
+    let is_mime = want.contains("/")
+    for line in types.lines() {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let matched = if is_mime { linux_eq_ascii_ci(t, want) } else { t == want }
+        if matched { return .Some(t) }
+    }
+    .None
+}
+
+/// Selects a plain-text MIME/atom from `wl-paste --list-types` or `xclip -t TARGETS` output.
+/// Returns `.None` for secret, empty, or non-text-only clipboards (never falls back to untyped reads).
+priv fn linux_pb_select_text_mime(types: str) -> Option<str> {
+    if linux_pb_types_are_secret(types) { return .None }
+    for want in linux_pb_text_mimes() {
+        if linux_pb_find_type(types, want) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+/// Selects the MIME/atom to snapshot before a transient paste: prefers plain text when offered,
+/// otherwise preserves known non-text image and URI-list formats under their exact offered MIME.
+priv fn linux_pb_select_snapshot_mime(types: str) -> Option<str> {
+    if linux_pb_types_are_secret(types) { return .None }
+    if linux_pb_select_text_mime(types) is .Some(txt) { return .Some(txt) }
+    let non_text: [str; 7] = [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/svg+xml",
+        "text/uri-list",
+    ]
+    for want in non_text {
+        if linux_pb_find_type(types, want) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
+/// Builds `xclip` write arguments for `mime`. Plain text omits `-t` so `xclip` defaults to
+/// `UTF8_STRING` and standard X11 text targets (Alacritty ignores `-t text/plain;charset=utf-8`);
+/// non-text payloads such as `image/png` and `text/uri-list` keep `-t <mime>`.
+priv fn linux_xclip_write_args(mime: str) -> Vec<str> {
+    if linux_pb_is_plain_text_mime(mime) {
+        return ["-selection", "clipboard", "-i"]
+    }
+    ["-selection", "clipboard", "-t", mime.clone(), "-i"]
+}
+
+priv fn linux_pb_write_plan(be: LinuxPbBackend, mime: str) -> Option<(str, Vec<str>)> {
+    if mime.is_empty() { return .None }
+    if be.is_wayland && be.has_wl_copy {
+        let wl_mime = if linux_pb_is_plain_text_mime(mime) && !mime.contains("/") {
+            "text/plain;charset=utf-8"
+        } else {
+            mime.clone()
+        }
+        return .Some(("wl-copy", ["--type", wl_mime]))
+    }
+    if be.is_x11 && be.has_xclip {
+        return .Some(("xclip", linux_xclip_write_args(mime)))
+    }
+    if be.is_x11 && be.has_xsel && linux_pb_is_plain_text_mime(mime) {
+        return .Some(("xsel", ["--clipboard", "--input"]))
+    }
+    .None
+}
+
+priv fn linux_pb_list_types() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let raw_opt: Option<Vec<u8>> = if linux_is_wayland() && linux_has_cmd("wl-paste") {
+        let args: [str; 1] = ["--list-types"]
+        linux_spawn_capture("wl-paste", args, LINUX_PB_TYPES_MAX_BYTES, 800)
+    } else if linux_is_x11() && linux_has_cmd("xclip") {
+        let args: [str; 5] = ["-selection", "clipboard", "-o", "-t", "TARGETS"]
+        linux_spawn_capture("xclip", args, LINUX_PB_TYPES_MAX_BYTES, 800)
+    } else {
+        .None
+    }
+    let .Some(raw) = raw_opt else { return .None }
+    match try std.text.from_utf8(raw) {
+        .Ok(types) => .Some(types)
+        .Err(_) => .None
+    }
+}
+
+priv fn linux_pb_read_mime(mime: str, max_bytes: u64) -> Option<Vec<u8>>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    if max_bytes == 0 || mime.is_empty() { return .None }
+    if linux_is_wayland() && linux_has_cmd("wl-paste") {
+        // `--no-newline` prevents wl-paste from appending `\n` and never strips existing bytes.
+        let args: [str; 3] = ["--no-newline", "--type", mime.clone()]
+        return linux_spawn_capture("wl-paste", args, max_bytes, 1500)
+    }
+    if linux_is_x11() && linux_has_cmd("xclip") {
+        let args: [str; 5] = ["-selection", "clipboard", "-o", "-t", mime.clone()]
+        return linux_spawn_capture("xclip", args, max_bytes, 1500)
+    }
+    .None
+}
+
+/// Reads plain text only from the clipboard; never falls back to untyped `wl-paste`.
+priv fn linux_pb_read_text_raw(max_bytes: u64) -> Option<Vec<u8>>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    if max_bytes == 0 { return .None }
+    if (linux_is_wayland() && linux_has_cmd("wl-paste")) || (linux_is_x11() && linux_has_cmd("xclip")) {
+        let .Some(types) = linux_pb_list_types() else { return .None }
+        let .Some(mime) = linux_pb_select_text_mime(types) else { return .None }
+        return linux_pb_read_mime(mime, max_bytes)
+    }
+    if linux_is_x11() && linux_has_cmd("xsel") {
+        let args: [str; 2] = ["--clipboard", "--output"]
+        return linux_spawn_capture("xsel", args, max_bytes, 1500)
+    }
+    .None
+}
+
+priv fn linux_pb_read_snapshot(max_bytes: u64) -> Option<LinuxPbSnapshot>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    if max_bytes == 0 { return .None }
+    let cap = if max_bytes < std.u64.MAX { max_bytes + 1 } else { max_bytes }
+    if (linux_is_wayland() && linux_has_cmd("wl-paste")) || (linux_is_x11() && linux_has_cmd("xclip")) {
+        let .Some(types) = linux_pb_list_types() else { return .None }
+        let .Some(mime) = linux_pb_select_snapshot_mime(types) else { return .None }
+        let .Some(data) = linux_pb_read_mime(mime, cap) else { return .None }
+        if data.is_empty() || data.len() > max_bytes { return .None }
+        return .Some(LinuxPbSnapshot { mime: move mime, data: move data })
+    }
+    if linux_is_x11() && linux_has_cmd("xsel") {
+        let args: [str; 2] = ["--clipboard", "--output"]
+        let .Some(data) = linux_spawn_capture("xsel", args, cap, 1500) else { return .None }
+        if data.is_empty() || data.len() > max_bytes { return .None }
+        return .Some(LinuxPbSnapshot { mime: "text/plain;charset=utf-8", data: move data })
+    }
+    .None
+}
+
+priv fn linux_pb_write_mime_raw(mime: str, data: [u8]) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let is_wl = linux_is_wayland()
+    let is_x = linux_is_x11()
+    let be = LinuxPbBackend {
+        is_wayland: is_wl,
+        has_wl_copy: is_wl && linux_has_cmd("wl-copy"),
+        is_x11: is_x,
+        has_xclip: is_x && linux_has_cmd("xclip"),
+        has_xsel: is_x && linux_has_cmd("xsel"),
+    }
+    let .Some((prog, args)) = linux_pb_write_plan(be, mime) else { return false }
+    let timeout_ms: u64 = if data.len() > LINUX_PB_MAX_BYTES { 5000 } else { 2000 }
+    linux_spawn_write_stdin(prog, args.view_of(), data, timeout_ms)
+}
+
+priv fn linux_pb_record_write(track_transient: bool, hash: u64) needs { LinuxShim } {
+    if linux_state_take() is .Some((box_id, st)) {
+        st.pb_have_last = track_transient
+        st.pb_last_hash = hash
+        st.pb_change += 1
+        linux_state_put(box_id, move st)
+    }
+}
+
+/// Writes `data` under `mime` and bumps `pb_change` so paste-gate restore tracking sees MIME writes.
+priv fn linux_pb_write_mime(mime: str, data: [u8]) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim }
+{
+    if !linux_pb_write_mime_raw(mime, data) { return false }
+    linux_pb_record_write(false, 0u64)
+    true
+}
+
+/// Formats an absolute POSIX path as a single percent-encoded `text/uri-list` line.
+priv fn linux_pb_file_uri(path: str) -> Option<str> {
+    if path.is_empty() || path.len() >= LINUX_PATH_MAX || !path.starts_with("/") { return .None }
+    .Some("file://${linux_percent_encode_path(path)}\r\n")
+}
+
+/// Returns `"image/png"` or `"image/jpeg"` for `.png`/`.jpg`/`.jpeg` paths (ASCII case-insensitive),
+/// or `.None` for other extensions (which `linux_pb_write_file` writes as `text/uri-list`).
+priv fn linux_pb_image_mime(path: str) -> Option<str> {
+    let n = path.len()
+    if n >= 4 && matches_ascii_ci(path, n - 4, n, ".png") { return .Some("image/png") }
+    if (n >= 4 && matches_ascii_ci(path, n - 4, n, ".jpg"))
+        || (n >= 5 && matches_ascii_ci(path, n - 5, n, ".jpeg"))
+    {
+        return .Some("image/jpeg")
+    }
+    .None
+}
+
+/// Reads a non-empty, regular, non-symlink image file bounded to `max_bytes` for clipboard copy.
+priv fn linux_pb_read_image_payload(path: str, mime: str, max_bytes: u64) -> Option<LinuxPbSnapshot>
+    needs { std.sys.Fs }
+{
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, max_bytes) else {
+        return .None
+    }
+    if raw.is_empty() { return .None }
+    .Some(LinuxPbSnapshot { mime: mime.clone(), data: std.bytes.Bytes.into_vec(move raw) })
+}
+
+/// Resolves the clipboard MIME and payload for `linux_pb_write_file`: raw image bytes for
+/// `.png`/`.jpg`/`.jpeg` (failing closed on symlinks, non-regular, empty, missing, or oversized
+/// files), and a percent-encoded `text/uri-list` line for non-image files.
+priv fn linux_pb_file_payload(path: str, max_image_bytes: u64) -> Option<LinuxPbSnapshot>
+    needs { std.sys.Fs }
+{
+    let .Some(uri) = linux_pb_file_uri(path) else { return .None }
+    if linux_pb_image_mime(path) is .Some(mime) {
+        return linux_pb_read_image_payload(path, mime, max_image_bytes)
+    }
+    .Some(LinuxPbSnapshot { mime: "text/uri-list", data: std.bytes.of_str(uri) })
+}
+
+priv fn linux_pb_write_file_impl(path: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim }
+{
+    let .Some(payload) = linux_pb_file_payload(path, LINUX_CAPTURE_CLIP_MAX_BYTES) else { return false }
+    linux_pb_write_mime(payload.mime, payload.data.view_of())
+}
+
+priv fn linux_pb_write_text_impl(utf8: [u8], track_transient: bool) -> u64
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim }
+{
+    if utf8.len() > LINUX_PB_MAX_BYTES { return 0 }
+    if !linux_pb_write_mime_raw("text/plain;charset=utf-8", utf8) { return 0 }
+    let hash = if track_transient { linux_fnv1a(utf8) } else { 0u64 }
+    linux_pb_record_write(track_transient, hash)
+    1
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_change_count")
+pub fn linux_pb_change_count() -> i64 {
+    provide { LinuxShim } {
+        let .Some((box_id, st)) = linux_state_take() else { return 1 }
+        let c = st.pb_change
+        linux_state_put(box_id, move st)
+        c
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_snapshot")
+pub fn linux_pb_snapshot() -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let .Some(snap) = linux_pb_read_snapshot(LINUX_PB_SNAP_MAX_BYTES) else { return 0 }
+        if snap.data.is_empty() { return 0 }
+        match std.hot.try_box_new_shared<LinuxPbSnapshot>(move snap) {
+            .Ok(id) => id
+            .Err(_) => 0
+        }
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_drop")
+pub fn linux_pb_drop(snap: u64) -> u64 {
+    if snap == 0 { return 0 }
+    if std.hot.try_box_drop<LinuxPbSnapshot>(snap) { 1 } else { 0 }
+}
+
+/// Returns `true` only when restoring a saved clipboard snapshot is safe.
+/// Fails closed when a transient write is tracked and the current clipboard is
+/// secret, non-text, or unreadable (`.None`), or no longer matches the transient payload hash.
+priv fn linux_pb_restore_allowed(had_transient: bool, expected_hash: u64, current: Option<Vec<u8>>) -> bool {
+    if !had_transient { return true }
+    match current {
+        .Some(cur) => linux_fnv1a(cur.view_of()) == expected_hash
+        .None => false
+    }
+}
+
+priv fn linux_pb_restore_impl(had_transient: bool, expected_hash: u64, saved: LinuxPbSnapshot) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let current: Option<Vec<u8>> = if had_transient {
+        linux_pb_read_text_raw(LINUX_PB_MAX_BYTES)
+    } else {
+        .None
+    }
+    if !linux_pb_restore_allowed(had_transient, expected_hash, current) { return false }
+    let mime = if saved.mime.is_empty() { "text/plain;charset=utf-8" } else { saved.mime.clone() }
+    linux_pb_write_mime_raw(mime, saved.data.view_of())
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_restore")
+pub fn linux_pb_restore(snap: u64) -> u64 {
+    if snap == 0 { return 0 }
+    let .Some(saved) = std.hot.try_box_into_inner<LinuxPbSnapshot>(snap) else { return 0 }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        let .Some((box_id, st)) = linux_state_take() else { return 0 }
+        let had = st.pb_have_last
+        let expect = st.pb_last_hash
+        linux_state_put(box_id, move st)
+        if !linux_pb_restore_impl(had, expect, saved) { return 0 }
+        linux_pb_record_write(false, 0u64)
+        1
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_write_text")
+pub fn linux_pb_write_text(utf8: [u8]) -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        linux_pb_write_text_impl(utf8, true)
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_write_user_text")
+pub fn linux_pb_write_user_text(utf8: [u8]) -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        linux_pb_write_text_impl(utf8, false)
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_read_text")
+pub fn linux_pb_read_text(mut out: [u8]) -> u64 {
+    if out.is_empty() { return 0 }
+    let limit = std.num.min(out.len(), LINUX_PB_MAX_BYTES)
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let .Some(buf) = linux_pb_read_text_raw(limit) else { return 0 }
+        let bytes = buf.view_of()
+        if bytes.is_empty() || bytes.len() > out.len() || has_nul_byte(bytes) { return 0 }
+        linux_write_utf8_bytes(bytes, mut out)
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_pb_write_file")
+pub fn linux_pb_write_file(path: [u8]) -> u64 {
+    let .Some(p) = linux_decode_cstr(path, LINUX_PATH_MAX - 1) else { return 0 }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        if linux_pb_write_file_impl(p) { 1 } else { 0 }
+    }
+}
+
+// ---- Key injection (wtype / RemoteDesktop portal / ydotool / XTest / xdotool) ----
+
+priv fn linux_send_chord(
+    ctrl: bool,
+    shift: bool,
+    xkeysym: u64,
+    evdev_code: u64,
+    wtype_key: str,
+    xdotool_spec: str,
+) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim } {
+    let c_flag: u64 = if ctrl { 1 } else { 0 }
+    let s_flag: u64 = if shift { 1 } else { 0 }
+    if linux_is_wayland() {
+        if linux_has_cmd("wtype") {
+            let args: Vec<str> = []
+            if ctrl {
+                args.push("-M")
+                args.push("ctrl")
+            }
+            if shift {
+                args.push("-M")
+                args.push("shift")
+            }
+            args.push("-k")
+            args.push(wtype_key.clone())
+            if shift {
+                args.push("-m")
+                args.push("shift")
+            }
+            if ctrl {
+                args.push("-m")
+                args.push("ctrl")
+            }
+            if linux_spawn_wait("wtype", args.view_of(), 2000) { return 1 }
+        }
+        // Prefer the XDG RemoteDesktop portal over ydotool on KWin/GNOME: it needs no extra
+        // daemon and bypasses evdev so injected Ctrl+V does not cancel auto-submit.
+        // 0 = not sent (safe to fall back), 1 = sent, 2 = ambiguous (may have been sent;
+        // return 0 without falling back to ydotool so we keep the clipboard and never duplicate).
+        let portal_rc = LinuxShim.portal_chord(c_flag, s_flag, evdev_code, xkeysym)
+        if portal_rc == 1 { return 1 }
+        if portal_rc != 0 { return 0 }
+        if linux_has_cmd("ydotool") {
+            let args: Vec<str> = ["key"]
+            if ctrl { args.push("29:1") }
+            if shift { args.push("42:1") }
+            args.push("${evdev_code}:1")
+            args.push("${evdev_code}:0")
+            if shift { args.push("42:0") }
+            if ctrl { args.push("29:0") }
+            if linux_spawn_wait("ydotool", args.view_of(), 2000) { return 1 }
+        }
+        // Do not fall through to XTest/xdotool on Wayland: matches linux_ax_trusted() and avoids
+        // injecting a paste/undo chord into a stale XWayland window instead of the focused app.
+        return 0
+    }
+    if LinuxShim.xtest_chord(c_flag, s_flag, xkeysym) != 0 { return 1 }
+    if linux_is_x11() && linux_has_cmd("xdotool") {
+        let args: [str; 3] = ["key", "--clearmodifiers", xdotool_spec.clone()]
+        if linux_spawn_wait("xdotool", args, 2000) { return 1 }
+    }
+    0
+}
+
+@target(os: "linux")
+@export("hex_mac_send_cmd_v")
+pub fn linux_send_cmd_v() -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        if linux_should_paste_with_shift() {
+            linux_send_chord(true, true, 0x0076, 47, "v", "ctrl+shift+v")
+        } else {
+            linux_send_chord(true, false, 0x0076, 47, "v", "ctrl+v")
+        }
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_send_undo")
+pub fn linux_send_undo() -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        linux_send_chord(true, false, 0x007a, 44, "z", "ctrl+z")
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_send_return")
+pub fn linux_send_return() -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        linux_send_chord(false, false, 0xff0d, 28, "Return", "Return")
+    }
+}
+
+// ---- Accessibility / active window title hooks ----
+
+@target(os: "linux")
+@export("hex_mac_ax_trusted")
+pub fn linux_ax_trusted() -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, LinuxShim } {
+        if linux_is_wayland() {
+            return if linux_has_cmd("wtype") || linux_has_cmd("ydotool") || LinuxShim.portal_paste_available() != 0 { 1 } else { 0 }
+        }
+        if linux_is_x11() { 1 } else { 0 }
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_ax_title_prefetch")
+pub fn linux_ax_title_prefetch() -> u64 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
+        let info = linux_active_window_info()
+        let title = if info.title.len() > 511 {
+            info.title[0..info.title.floor_char_boundary(511)].clone()
+        } else {
+            info.title
+        }
+        let .Some((box_id, st)) = linux_state_take() else { return 0 }
+        let tok = st.title_tok.wrapping_add(1)
+        let next_tok = if tok == 0 { 1u64 } else { tok }
+        st.title_tok = next_tok
+        st.title_buf = title
+        linux_state_put(box_id, move st)
+        next_tok
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_ax_title_read")
+pub fn linux_ax_title_read(token: u64, mut out: [u8]) -> u64 {
+    if out.is_empty() || token == 0 { return 0 }
+    provide { LinuxShim } {
+        let .Some((box_id, st)) = linux_state_take() else { return 0 }
+        let n = if token == st.title_tok { linux_write_utf8(st.title_buf, mut out) } else { 0u64 }
+        linux_state_put(box_id, move st)
+        n
+    }
+}
+
+@target(os: "linux")
+@export("hex_mac_ax_caret_prefetch")
+pub fn linux_ax_caret_prefetch(_mask: u32) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_caret_prefix")
+pub fn linux_ax_caret_prefix(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_screen_context")
+pub fn linux_ax_screen_context(mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_url_prefetch")
+pub fn linux_ax_url_prefetch() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_url_read")
+pub fn linux_ax_url_read(_token: u64, mut _out: [u8]) -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_correction_prefetch")
+pub fn linux_ax_correction_prefetch() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_correction_poll")
+pub fn linux_ax_correction_poll(mut _out: [u8]) -> i64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_click_begin")
+pub fn linux_ax_click_begin() -> u64 { 0 }
+
+@target(os: "linux")
+@export("hex_mac_ax_click_poll")
+pub fn linux_ax_click_poll(_ticket: u64) -> i64 { -1 }

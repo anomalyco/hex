@@ -1,6 +1,6 @@
 /// Pure cross-platform state, validation, and JSON serialization for the `Labs` tab (`Cmd+9`).
 /// Every flag here maps 1:1 to a persisted SQLite `settings` key and a live runtime behavior.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 priv const LABS_SIG_MAX_BYTES: u64 = 200

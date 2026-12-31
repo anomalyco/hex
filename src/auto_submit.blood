@@ -8,7 +8,7 @@
 ///     including input between release and a delayed paste.
 ///   - Verifies the frontmost app bundle still matches at Return fire time (switching apps aborts).
 ///   - Any new dictation, cancel, or newer paste cancels an older pending Return.
-///   - Zero `hex_host` imports; allocation-free hot polling.
+///   - Zero `hex.host` imports; allocation-free hot polling.
 namespace hex
 
 priv const AUTO_SUBMIT_SETTLE_NS: u64 = 100_000_000

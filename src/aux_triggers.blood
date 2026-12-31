@@ -1,5 +1,5 @@
 /// Pure caps-lock edge and middle-mouse long-press trigger decoding for dictation handoff.
-/// Zero hex_host imports; callers translate OS edge events into AuxTakeState.
+/// Zero hex.host imports; callers translate OS edge events into AuxTakeState.
 namespace hex
 
 priv const MIDDLE_LONG_PRESS_NS: u64 = 500_000_000

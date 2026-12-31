@@ -94,7 +94,7 @@ priv fn rpa_apply_picker_sessions(mut app: LiveRuntime, rdir: str, ctx: RouteInp
 }
 
 priv fn open_router_picker_for_bundle(mut app: LiveRuntime, bundle_dir: str)
-    needs { hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let ctx = if annot_read_dir(bundle_dir) is .Ok((pkg, _)) {
         router_context_from_target_with_home(pkg.annotation.target, "", app.settings.home_dir)
@@ -112,7 +112,7 @@ priv fn open_router_picker_for_bundle(mut app: LiveRuntime, bundle_dir: str)
 }
 
 priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction, now_ms: u64)
-    needs { ui.WindowHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let tick = app.hud.haptics_enabled
     match act {

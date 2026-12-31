@@ -49,7 +49,7 @@ pub fn OnbPlay.new() -> OnbPlay {
         let left = onb_text_w(REPLY[0..at], ONB_FIELD)
         let right = left + onb_text_w(REPLY[at..end], ONB_FIELD)
         let f = OnbFlight.new(PILL_X, PILL_Y, CARD_X + ONB_WORDS_X + (left + right) * 0.5, ONB_WORDS_Y + ONB_FIELD.line * 0.5, take + HEARD[i], 0.2, ONB_FIELD.size, i)
-        landed = hex_dsp.f32_max(landed, f.arrives() - take)
+        landed = hex.dsp.f32_max(landed, f.arrives() - take)
         flights.push(f)
         words.push((at, end, right))
         at = end + 1
@@ -93,7 +93,7 @@ pub fn OnbPill.follow(mut pill: OnbPill, play: OnbPlay, now: f32) {
         let dt = min_f32(now - pill.at, 0.016667)
         let (mode, level) = play.hearing(pill.at)
         let _ = pill.scope.step(dt, mode, level)
-        pill.at += hex_dsp.f32_max(dt, 0.0001)
+        pill.at += hex.dsp.f32_max(dt, 0.0001)
     }
 }
 

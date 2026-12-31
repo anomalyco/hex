@@ -190,7 +190,7 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
 
 /// Validates a trimmed `model_lang` value: `"auto"` or a lowercase-normalized ASCII
 /// BCP-47-style tag (2-3 letter primary subtag, optional `-`-separated 2-8 char
-/// alphanumeric subtags, at most 15 bytes to match `hex_asr.normalize_language`).
+/// alphanumeric subtags, at most 15 bytes to match `hex.asr.normalize_language`).
 priv fn validate_model_lang(val: str) -> Result<str, str> {
     let low = std.text.lower(val)
     if low == "auto" { return .Ok("auto") }

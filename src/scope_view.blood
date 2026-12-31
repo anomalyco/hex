@@ -267,8 +267,8 @@ priv fn scope_clip_emitted(mut fb: ui.engine.FrameBuffers, q0: u64, s0: u64, t0:
     for qi in q0..fb.quads.len() {
         let q = fb.quads[qi]
         let c = std.simd.f32x4.to_array(q.clip)
-        let ix0 = if c[2] > 0.0 || c[3] > 0.0 { hex_dsp.f32_max(c[0], clip.x) } else { clip.x }
-        let iy0 = if c[2] > 0.0 || c[3] > 0.0 { hex_dsp.f32_max(c[1], clip.y) } else { clip.y }
+        let ix0 = if c[2] > 0.0 || c[3] > 0.0 { hex.dsp.f32_max(c[0], clip.x) } else { clip.x }
+        let iy0 = if c[2] > 0.0 || c[3] > 0.0 { hex.dsp.f32_max(c[1], clip.y) } else { clip.y }
         let ix1 = if c[2] > 0.0 || c[3] > 0.0 { min_f32(c[0] + c[2], cx1) } else { cx1 }
         let iy1 = if c[2] > 0.0 || c[3] > 0.0 { min_f32(c[1] + c[3], cy1) } else { cy1 }
         if ix1 <= ix0 || iy1 <= iy0 {
@@ -318,7 +318,7 @@ priv fn draw_scope_styles(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
         let lead = DS_RADIO_D + DS_SPACE_3
         let text_row = ui.Rect.new(row.x + lead, row.y, row.w - lead, row.h)
         draw_row_text(mut fb, mut tb, text_row, row.w - 170.0, clip, scope_style_name(style), scope_style_blurb(style), pal)
-        let pill_clip = ui.Rect.new(row.x, hex_dsp.f32_max(row.y, clip.y), row.w, hex_dsp.f32_max(0.0, min_f32(row.y + row.h, clip.y + clip.h) - hex_dsp.f32_max(row.y, clip.y)))
+        let pill_clip = ui.Rect.new(row.x, hex.dsp.f32_max(row.y, clip.y), row.w, hex.dsp.f32_max(0.0, min_f32(row.y + row.h, clip.y + clip.h) - hex.dsp.f32_max(row.y, clip.y)))
         if pill_clip.h > 1.0 {
             let q0 = fb.quads.len()
             let s0 = fb.strokes.len()

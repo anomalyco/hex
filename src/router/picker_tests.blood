@@ -239,7 +239,7 @@ test "capsule send decode, TSV formatting, and posted message ID parsing" {
 }
 
 test "capsule Always rule persists config.json and auto-routes subsequent captures" {
-    provide { std.sys.Host, hex_host.StatusHost } {
+    provide { std.sys.Host, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-always-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let rdir = path_join(tmp.path(), "annotation-router")

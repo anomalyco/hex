@@ -79,7 +79,7 @@ priv fn draw_burst(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32
         let dy = std.f32.sin(a)
         let far = 18.0 + 7.0 * (n % 4).to_f32()
         let tip = far * reach
-        let tail = hex_dsp.f32_max(tip - hex_dsp.f32_max(far * 0.5 * left, 1.0), 0.0)
+        let tail = hex.dsp.f32_max(tip - hex.dsp.f32_max(far * 0.5 * left, 1.0), 0.0)
         let x = cx + dx * 82.0
         let y = cy + dy * 20.0 + 24.0 * t * t
         onb_line(mut fb, p, x + dx * tail, y + dy * tail, x + dx * tip, y + dy * tip, 2.0, color_with_alpha(hues[n % 5], left))

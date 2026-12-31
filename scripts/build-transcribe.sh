@@ -2,8 +2,8 @@
 # Build pinned anomalyco/transcribe.cpp static libraries for Blood Hex.
 # Outputs headers, static archives (.a on macOS/Linux, .lib on Windows), and transcribe-link.json
 # into --out (default: .build/transcribe-<target>), and optionally copies them into
-# libs/hex_host/vendor/transcribe with --install. Never commits .a/.lib binaries (both .build/
-# and libs/hex_host/vendor/ are gitignored).
+# libs/hex/host/vendor/transcribe with --install. Never commits .a/.lib binaries (both .build/
+# and libs/hex/host/vendor/ are gitignored).
 #
 # Usage:
 #   ./scripts/build-transcribe.sh <macos-arm64|macos-x86_64|linux-x86_64|linux-arm64|windows-x86_64> [options]
@@ -13,7 +13,7 @@
 #   --out DIR     Output prefix (default: .build/transcribe-<target>).
 #   --ref REV     Git ref/commit to fetch when cloning (default: pinned ref in install-toolchain.sh).
 #   --vulkan      Enable the Vulkan backend (Linux and Windows targets; requires Vulkan SDK/headers).
-#   --install     Copy the built include/, lib/, and optional metallib/ into libs/hex_host/vendor/transcribe.
+#   --install     Copy the built include/, lib/, and optional metallib/ into libs/hex/host/vendor/transcribe.
 #   --jobs N      Parallel build jobs (default: host CPU count).
 set -euo pipefail
 
@@ -182,7 +182,7 @@ case "$TARGET" in
     ;;
   macos-x86_64)
     [ "$(uname -s)" = "Darwin" ] || { echo "build-transcribe.sh: macos-x86_64 must be built on macOS" >&2; exit 1; }
-    # Keep Metal enabled so libggml-metal.a matches libs/hex_host/package.blood; Intel Macs
+    # Keep Metal enabled so libggml-metal.a matches libs/hex/host/package.blood; Intel Macs
     # on macOS 15 support Metal, and callers can still pass --cpu at runtime.
     CMAKE_ARGS+=(
       -DCMAKE_OSX_ARCHITECTURES=x86_64
@@ -357,7 +357,7 @@ echo "build-transcribe.sh: built $TARGET ($COMMIT) -> $OUT_DIR"
 
 PRIMARY_LIB="${LIB_PREFIX}transcribe.${LIB_EXT}"
 if [ "$DO_INSTALL" = "1" ]; then
-  VENDOR="$ROOT/libs/hex_host/vendor/transcribe"
+  VENDOR="$ROOT/libs/hex/host/vendor/transcribe"
   (
     stage="${VENDOR}.new"
     trap 'rm -rf "$stage"' EXIT

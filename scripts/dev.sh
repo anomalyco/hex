@@ -23,7 +23,7 @@ fi
 SOCK="${BLOOD_HEX_SOCKET:-$HOME/.blood-hex-dev/ctl.sock}"
 SHADERS=("${HEX_WATCHED_SHADERS[@]}")
 # Keep in exact sync with `watched_roots()` in tools/hot_dev/main.blood (checked by test).
-WATCH_ROOTS=(cmd/hex src libs/hex_dsp libs/hex_asr libs/hex/core libs/hex_net libs/hex_host)
+WATCH_ROOTS=(cmd/hex src libs/hex/dsp libs/hex/asr libs/hex/core libs/hex/net libs/hex/host)
 
 if [ "$(uname -s)" = "Darwin" ]; then
   STAT_MTIME_ARGS=(-f '%Fm')

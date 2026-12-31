@@ -1,6 +1,6 @@
 /// Pure-Blood Shot Editor document model, annotation geometry, hit-testing,
 /// undo/redo stack, crop/aspect math, and zoom/pan state.
-/// Zero `hex_host` references; shared by `editor_glyphs`, `editor_render`, `editor_view`, and `editor_win`.
+/// Zero `hex.host` references; shared by `editor_glyphs`, `editor_render`, `editor_view`, and `editor_win`.
 namespace hex
 
 priv const SE_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024
@@ -291,7 +291,7 @@ priv fn se_frame_name(preset: u64) -> str {
 
 @budget(max_heap_allocs: 0)
 priv fn se_frame_pad_px(w: f32, h: f32) -> f32 {
-    std.f32.round(hex_dsp.f32_clamp(min_f32(w, h) * 0.08, 24.0, 96.0))
+    std.f32.round(hex.dsp.f32_clamp(min_f32(w, h) * 0.08, 24.0, 96.0))
 }
 
 priv fn se_opacity_label(op: u8) -> str {
@@ -602,7 +602,7 @@ priv fn se_nudge_selected(mut st: ShotEditorState, dx: f32, dy: f32) -> bool {
     let ih = st.img.h.to_f32()
     for k in 0..st.marks[i].pts.len() {
         let p = st.marks[i].pts[k]
-        st.marks[i].pts[k] = ShotPt { x: hex_dsp.f32_clamp(p.x + dx, 0.0, iw), y: hex_dsp.f32_clamp(p.y + dy, 0.0, ih) }
+        st.marks[i].pts[k] = ShotPt { x: hex.dsp.f32_clamp(p.x + dx, 0.0, iw), y: hex.dsp.f32_clamp(p.y + dy, 0.0, ih) }
     }
     se_bump_raster_if_needed(mut st, mt, st.sel)
     st.ui_dirty = true
@@ -617,7 +617,7 @@ priv fn se_set_toast(mut st: ShotEditorState, msg: str, now_ms: u64) {
 
 @budget(max_heap_allocs: 0)
 priv fn se_step_radius(s: ShotStyle, sf: f32) -> f32 {
-    (11.0 + hex_dsp.f32_clamp(s.size.to_f32(), 1.0, 24.0) * 0.9) * sf
+    (11.0 + hex.dsp.f32_clamp(s.size.to_f32(), 1.0, 24.0) * 0.9) * sf
 }
 
 @budget(max_heap_allocs: 0)
@@ -686,7 +686,7 @@ priv fn se_dist_seg(p: ShotPt, a: ShotPt, b: ShotPt) -> f32 {
     let dy = b.y - a.y
     let l2 = dx * dx + dy * dy
     if l2 <= 0.0001 { return std.f32.hypot(p.x - a.x, p.y - a.y) }
-    let t = hex_dsp.f32_clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0.0, 1.0)
+    let t = hex.dsp.f32_clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0.0, 1.0)
     std.f32.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
 }
 
@@ -733,7 +733,7 @@ priv fn se_box_handles(r: ShotRect) -> [ShotPt; 8] {
 }
 
 priv fn se_hit_mark_handle(m: ShotMark, p: ShotPt, fit: f32, scale: f32) -> i64 {
-    let reach = 9.0 / hex_dsp.f32_max(fit, 0.05)
+    let reach = 9.0 / hex.dsp.f32_max(fit, 0.05)
     if m.tool is .Line || m.tool is .Arrow {
         if m.pts.len() < 2 { return -1 }
         if std.f32.hypot(p.x - m.pts[0].x, p.y - m.pts[0].y) <= reach { return 0 }
@@ -752,7 +752,7 @@ priv fn se_hit_mark_handle(m: ShotMark, p: ShotPt, fit: f32, scale: f32) -> i64 
 /// Returns `0..7` for the 8 crop handles, `8` for inside (move), `-1` for outside (new drag).
 @budget(max_heap_allocs: 0)
 priv fn se_hit_crop_handle(crop: ShotRect, p: ShotPt, fit: f32) -> i64 {
-    let reach = 12.0 / hex_dsp.f32_max(fit, 0.05)
+    let reach = 12.0 / hex.dsp.f32_max(fit, 0.05)
     let hs = se_box_handles(crop)
     for i in 0..8u64 {
         if std.f32.hypot(p.x - hs[i].x, p.y - hs[i].y) <= reach { return i.to_i64() }

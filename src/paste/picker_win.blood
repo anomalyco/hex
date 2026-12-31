@@ -1,7 +1,7 @@
 /// Pure-Blood `pkg/ui` window lifecycle and event dispatch for the floating Paste Last picker.
 /// Opens a centered Wayland layer-shell surface (`OnDemand` keyboard) on Linux and a
 /// `FloatingPanel` on X11, macOS, and Windows, or an in-memory `ui.Window.headless` in
-/// headless/test runs. Zero `hex_host` references.
+/// headless/test runs. Zero `hex.host` references.
 namespace hex
 
 priv const PP_KEY_TAB: i32 = 9
@@ -68,8 +68,8 @@ priv fn paste_picker_center_origin(dm: ui.DisplayMetrics, w: f32, h: f32) -> (f3
     let vy = if hd.vis_h > 0.0 { hd.vis_y } else { hd.frame_y }
     let max_x = if vw > w { vx + vw - w } else { vx }
     let max_y = if vh > h { vy + vh - h } else { vy }
-    let ox = std.f32.round(hex_dsp.f32_clamp(vx + (vw - w) * 0.5, vx, max_x))
-    let oy = std.f32.round(hex_dsp.f32_clamp(vy + (vh - h) * 0.5, vy, max_y))
+    let ox = std.f32.round(hex.dsp.f32_clamp(vx + (vw - w) * 0.5, vx, max_x))
+    let oy = std.f32.round(hex.dsp.f32_clamp(vy + (vh - h) * 0.5, vy, max_y))
     (ox, hex_origin_to_panel_y(dm, hd, oy, h))
 }
 
@@ -99,7 +99,7 @@ priv fn paste_picker_row_at(st: PastePickerView, card: ui.Rect, x: f32, y: f32) 
     let ly = y - (card.y + PP_SH)
     if lx < PP_IN || lx > PP_RW - PP_IN || ly < 0.0 || ly >= PP_BH { return -1i64 }
     let (pin_day, push) = ppv_sticky_at(st, st.rail_scroll)
-    if pin_day >= 0 && ly < hex_dsp.f32_max(0.0, PP_DH + push) { return -1i64 }
+    if pin_day >= 0 && ly < hex.dsp.f32_max(0.0, PP_DH + push) { return -1i64 }
     let cy = ly + st.rail_scroll
     for sl in st.slots {
         if cy >= sl.y && cy < sl.y + sl.h {
@@ -405,15 +405,15 @@ priv fn paste_picker_dispatch_for(
         let in_insp = st.pointer.pointer_inside && rect_contains(lay.insp_r, st.pointer.hover_x, st.pointer.hover_y)
         let is_txt = if st.cur_item_idx() is .Some(ii) { st.items[ii].kind == 0 } else { false }
         if in_insp && is_txt {
-            let mx = hex_dsp.f32_max(0.0, st.insp_text_h() - lay.insp_body_r.h)
-            let nxt = hex_dsp.f32_clamp(st.insp_scroll - dy, 0.0, mx)
+            let mx = hex.dsp.f32_max(0.0, st.insp_text_h() - lay.insp_body_r.h)
+            let nxt = hex.dsp.f32_clamp(st.insp_scroll - dy, 0.0, mx)
             if nxt != st.insp_scroll {
                 st.insp_scroll = nxt
                 st.dirty = true
             }
         } else {
             let mx = st.max_rail_scroll()
-            let nxt = hex_dsp.f32_clamp(st.rail_scroll - dy, 0.0, mx)
+            let nxt = hex.dsp.f32_clamp(st.rail_scroll - dy, 0.0, mx)
             if nxt != st.rail_scroll {
                 st.rail_scroll = nxt
                 st.dirty = true

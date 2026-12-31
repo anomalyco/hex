@@ -113,7 +113,7 @@ priv fn OnbKeyMaterial.of(c: OnbColors) -> OnbKeyMaterial {
 
 @budget(max_heap_allocs: 0)
 priv fn onb_keycap_w(label: str, size: OnbKeySize) -> f32 {
-    hex_dsp.f32_max(onb_text_w(label, size.font) + 2.0 * (size.pad + ONB_KEY_RIM), size.h)
+    hex.dsp.f32_max(onb_text_w(label, size.font) + 2.0 * (size.pad + ONB_KEY_RIM), size.h)
 }
 
 /// One key at (`x`, `y`), pushed down by `press` (0 up, 1 down).
@@ -306,7 +306,7 @@ priv fn onb_hex_meter(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f3
 
 /// A closed hexagon outline with its corners rounded by `corner`.
 priv fn onb_round_hex(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, corner: f32, pen: f32, ink: ui.Color) {
-    let cut = min_f32(corner / hex_dsp.f32_max(radius, 0.01), 0.4)
+    let cut = min_f32(corner / hex.dsp.f32_max(radius, 0.01), 0.4)
     for i in 0..6u64 {
         let (px, py) = onb_hex_corner(i + 5, cx, cy, radius)
         let (x, y) = onb_hex_corner(i, cx, cy, radius)
@@ -345,7 +345,7 @@ priv fn onb_hex_logo(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f
 
 /// A filled hexagon with its corners rounded by `corner`: a fan of triangles from the middle.
 priv fn onb_solid_hex(mut fb: ui.engine.FrameBuffers, p: OnbPaint, cx: f32, cy: f32, radius: f32, corner: f32, ink: ui.Color) {
-    let cut = min_f32(corner / hex_dsp.f32_max(radius, 0.01), 0.4)
+    let cut = min_f32(corner / hex.dsp.f32_max(radius, 0.01), 0.4)
     let steps: u64 = 6
     let (lx, ly) = onb_hex_corner(5, cx, cy, radius)
     let (sx, sy) = onb_hex_corner(0, cx, cy, radius)

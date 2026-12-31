@@ -1,7 +1,7 @@
 /// Speech language catalog, per-model language-set filtering, runtime hint translation
 /// (including Nemotron 3.5 locales, Qwen3-ASR Mandarin code-switching, Whisper aliases, and
 /// fixed-language fine-tunes), and the General Settings inline Language picker UI.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 /// All 46 languages Hex lists in catalog order (`auto` first).
@@ -302,7 +302,7 @@ priv fn effective_picker_language(model_path_or_name: str, model_lang: str) -> s
 }
 
 /// Translates the user's saved `model_lang` into the runtime hint sent to `host_asr_set_language`
-/// (`"auto"` clears the hint inside `hex_asr.normalize_language`).
+/// (`"auto"` clears the hint inside `hex.asr.normalize_language`).
 priv fn runtime_language_for_model(model_path_or_name: str, model_lang: str) -> str {
     if catalog_model_by_filename(model_path_or_name) is .Some(m) {
         if !m.accepts_language_hint { return "auto" }

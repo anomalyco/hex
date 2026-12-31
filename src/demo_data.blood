@@ -1,6 +1,6 @@
 /// Deterministic sample data and inspection states for offscreen companion renders
 /// (`--headless-render PNG --settings-view --demo model,banner --pointer 420,180`). Nothing here
-/// touches the user's history, models or devices. Zero hex_host imports.
+/// touches the user's history, models or devices. Zero hex.host imports.
 namespace hex
 
 /// Optional UI states to show in an offscreen companion render.
@@ -254,7 +254,7 @@ priv fn apply_mic_backup_demo(mut st: HistoryUiState, snap: SettingsSnap, kind: 
         st.picker = .Mic
         let lay = general_layout(st.width, snap, general_open_target(st))
         if kind == 3 {
-            st.page_scroll = hex_dsp.f32_max(lay.prefs.y - DS_HEADER_H - 22.0, 0.0)
+            st.page_scroll = hex.dsp.f32_max(lay.prefs.y - DS_HEADER_H - 22.0, 0.0)
             clamp_page_scroll(mut st, snap)
             st.backup_menu.open_reset()
         } else if lay.mic_list.y + lay.mic_list.h + 48.0 > st.height {
@@ -306,7 +306,7 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
 /// Scrolls a Captures › Settings card to the top of the page, keeping its section label visible.
 priv fn demo_scroll_to_card(mut st: HistoryUiState, card: Option<ui.Rect>) {
     let .Some(r) = card else { return }
-    st.page_scroll = hex_dsp.f32_max(r.y - (DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2), 0.0)
+    st.page_scroll = hex.dsp.f32_max(r.y - (DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2), 0.0)
 }
 
 priv fn demo_seed_capture_hotkeys(mut cfg: CaptureSettings) {
@@ -367,7 +367,7 @@ priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
         } else if demo.cap_popup {
             demo_scroll_to_card(mut st, lay.recording)
         } else if demo.confirm {
-            if lay.after is .Some(r) { st.page_scroll = hex_dsp.f32_max(r.y + r.h + DS_BOTTOM_MARGIN - st.height, 0.0) }
+            if lay.after is .Some(r) { st.page_scroll = hex.dsp.f32_max(r.y + r.h + DS_BOTTOM_MARGIN - st.height, 0.0) }
         } else if demo.cap_scroll == 1 {
             demo_scroll_to_card(mut st, lay.screenshots)
         } else if demo.cap_scroll == 2 {
@@ -390,7 +390,7 @@ priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
 }
 
 priv fn demo_chan_u8(v: f32) -> u8 {
-    (hex_dsp.f32_clamp(v, 0.0, 1.0) * 255.0).to_u8()
+    (hex.dsp.f32_clamp(v, 0.0, 1.0) * 255.0).to_u8()
 }
 
 /// Uploads deterministic synthetic preview textures (derived from `Palette` tokens) for offscreen

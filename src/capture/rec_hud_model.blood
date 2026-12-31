@@ -262,7 +262,7 @@ priv fn cap_rec_hud_global_rect(io: RecHudIo) -> bool {
     if io.in_memory { io.global_rect } else { !std.os.windows() }
 }
 
-priv fn cap_rec_hud_set_rect_io(mut io: RecHudIo, x: f64, y: f64, w: f64, h: f64) needs { hex_host.StatusHost } {
+priv fn cap_rec_hud_set_rect_io(mut io: RecHudIo, x: f64, y: f64, w: f64, h: f64) needs { hex.host.StatusHost } {
     if io.in_memory {
         io.hud_rx = x
         io.hud_ry = y
@@ -274,7 +274,7 @@ priv fn cap_rec_hud_set_rect_io(mut io: RecHudIo, x: f64, y: f64, w: f64, h: f64
     }
 }
 
-priv fn cap_rec_hud_get_rect_io(io: RecHudIo) -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+priv fn cap_rec_hud_get_rect_io(io: RecHudIo) -> (bool, f64, f64, f64, f64) needs { hex.host.StatusHost } {
     if io.in_memory {
         (io.hud_rect_valid, io.hud_rx, io.hud_ry, io.hud_rw, io.hud_rh)
     } else {
@@ -282,11 +282,11 @@ priv fn cap_rec_hud_get_rect_io(io: RecHudIo) -> (bool, f64, f64, f64, f64) need
     }
 }
 
-priv fn cap_rec_hud_set_display_io(mut io: RecHudIo, did: u64) needs { hex_host.StatusHost } {
+priv fn cap_rec_hud_set_display_io(mut io: RecHudIo, did: u64) needs { hex.host.StatusHost } {
     if io.in_memory { io.hud_display_id = did } else { host_rec_hud_set_display(did) }
 }
 
-priv fn cap_display_rect_io(io: RecHudIo, did: u64) -> (bool, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+priv fn cap_display_rect_io(io: RecHudIo, did: u64) -> (bool, f64, f64, f64, f64) needs { hex.host.StatusHost } {
     if io.in_memory {
         (io.disp_ok && did != 0, io.disp_x, io.disp_y, io.disp_w, io.disp_h)
     } else {
@@ -294,7 +294,7 @@ priv fn cap_display_rect_io(io: RecHudIo, did: u64) -> (bool, f64, f64, f64, f64
     }
 }
 
-priv fn cap_cursor_display_rect_io(io: RecHudIo) -> (u64, f64, f64, f64, f64) needs { hex_host.StatusHost } {
+priv fn cap_cursor_display_rect_io(io: RecHudIo) -> (u64, f64, f64, f64, f64) needs { hex.host.StatusHost } {
     if io.in_memory {
         if io.disp_ok { (io.disp_id, io.disp_x, io.disp_y, io.disp_w, io.disp_h) } else { (0u64, 0.0, 0.0, 0.0, 0.0) }
     } else {
@@ -302,7 +302,7 @@ priv fn cap_cursor_display_rect_io(io: RecHudIo) -> (u64, f64, f64, f64, f64) ne
     }
 }
 
-priv fn cap_cam_pip_set_io(mut io: RecHudIo, visible: bool, frame: u64) -> bool needs { hex_host.StatusHost } {
+priv fn cap_cam_pip_set_io(mut io: RecHudIo, visible: bool, frame: u64) -> bool needs { hex.host.StatusHost } {
     if io.in_memory {
         if !visible {
             io.last_cam_visible = false
@@ -321,11 +321,11 @@ priv fn cap_cam_pip_set_io(mut io: RecHudIo, visible: bool, frame: u64) -> bool 
     }
 }
 
-priv fn cap_set_effects_io(mut io: RecHudIo, flags: u64) needs { hex_host.StatusHost } {
+priv fn cap_set_effects_io(mut io: RecHudIo, flags: u64) needs { hex.host.StatusHost } {
     if io.in_memory { io.last_effects = flags } else { host_screen_rec_set_effects_flags(flags) }
 }
 
-priv fn cap_rec_hud_close_if_open_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
+priv fn cap_rec_hud_close_if_open_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex.host.StatusHost } {
     if rt.rec_hud_shown_kind != 0 {
         if io.in_memory { io.hud_closes += 1 } else { host_rec_hud_close() }
         rt.rec_hud_shown_kind = 0
@@ -335,12 +335,12 @@ priv fn cap_rec_hud_close_if_open_with(mut rt: LiveCaptureRuntime, mut io: RecHu
     }
 }
 
-priv fn cap_rec_hud_close_if_open(mut rt: LiveCaptureRuntime) needs { hex_host.StatusHost } {
+priv fn cap_rec_hud_close_if_open(mut rt: LiveCaptureRuntime) needs { hex.host.StatusHost } {
     let io = RecHudIo {}
     cap_rec_hud_close_if_open_with(mut rt, mut io)
 }
 
-priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
+priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex.host.StatusHost } {
     rt.rec_hud_mic_muted = false
     rt.rec_hud_sys_muted = false
     if rt.rec_hud_cam_on {
@@ -372,12 +372,12 @@ priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo
     cap_rec_hud_set_rect_io(mut io, 0.0, 0.0, 0.0, 0.0)
 }
 
-priv fn cap_reset_rec_controls(mut rt: LiveCaptureRuntime) needs { hex_host.StatusHost } {
+priv fn cap_reset_rec_controls(mut rt: LiveCaptureRuntime) needs { hex.host.StatusHost } {
     let io = RecHudIo {}
     cap_reset_rec_controls_with(mut rt, mut io)
 }
 
-priv fn cap_cancel_rec_setup_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex_host.StatusHost } {
+priv fn cap_cancel_rec_setup_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo) needs { hex.host.StatusHost } {
     cap_reset_rec_controls_with(mut rt, mut io)
     rt.rec_hud_display_id = 0
     cap_rec_hud_close_if_open_with(mut rt, mut io)

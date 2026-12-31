@@ -1,5 +1,5 @@
 /// Capture settings, persistence, file naming/listing, and capture flow state.
-/// Zero `hex_host` imports.
+/// Zero `hex.host` imports.
 namespace hex
 
 @derive(Copy, Eq, Show)

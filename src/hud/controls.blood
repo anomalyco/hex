@@ -51,7 +51,7 @@ priv fn hud_hover_body(cap: LiveCaptionState, words: bool, w: f32, cy: f32, u: H
 
 @budget(max_heap_allocs: 0)
 pub fn HudPillControls.wing(c: HudPillControls) -> f32 {
-    ui.clamp01(c.reveal.x) * hex_dsp.f32_clamp(c.glass.h, 26.0, HUD_WING)
+    ui.clamp01(c.reveal.x) * hex.dsp.f32_clamp(c.glass.h, 26.0, HUD_WING)
 }
 
 @budget(max_heap_allocs: 0)
@@ -102,8 +102,8 @@ priv fn HudPillControls.steady(mut c: HudPillControls, dt: f32, pill: ui.Rect, h
     }
     let left = hit is .Cancel
     let gap = if left { c.glass.x - pill.x } else { pill.x + pill.w - c.glass.x - c.glass.w }
-    let hold = hex_dsp.f32_max(0.0, gap + c.wing())
-    let other = hex_dsp.f32_clamp(pill.w - hold - 132.0, 0.0, hold)
+    let hold = hex.dsp.f32_max(0.0, gap + c.wing())
+    let other = hex.dsp.f32_clamp(pill.w - hold - 132.0, 0.0, hold)
     c.inset_left = Spring { x: if left { hold } else { other } }
     c.inset_right = Spring { x: if left { other } else { hold } }
     false
@@ -111,9 +111,9 @@ priv fn HudPillControls.steady(mut c: HudPillControls, dt: f32, pill: ui.Rect, h
 
 @budget(max_heap_allocs: 0)
 pub fn HudPillControls.lane(c: HudPillControls, pill: ui.Rect) -> ui.Rect {
-    let free = hex_dsp.f32_max(0.0, pill.w - pill.h)
-    let left = hex_dsp.f32_clamp(c.inset_left.x, 0.0, free)
-    let right = hex_dsp.f32_clamp(c.inset_right.x, 0.0, free - left)
+    let free = hex.dsp.f32_max(0.0, pill.w - pill.h)
+    let left = hex.dsp.f32_clamp(c.inset_left.x, 0.0, free)
+    let right = hex.dsp.f32_clamp(c.inset_right.x, 0.0, free - left)
     ui.Rect.new(pill.x + left, pill.y, pill.w - left - right, pill.h)
 }
 
@@ -127,13 +127,13 @@ pub fn HudPillControls.step(
     let near = if c.reveal.x > 0.02 { last } else { pill }
     let halo: f32 = if c.reveal.x > 0.02 { 7.0 } else { 2.0 }
     let over = x >= near.x - halo && x <= near.x + near.w + halo && std.f32.abs(y - cy) <= near.h * 0.5 + halo
-    c.guard_s = hex_dsp.f32_max(0.0, c.guard_s - dt)
+    c.guard_s = hex.dsp.f32_max(0.0, c.guard_s - dt)
     if mode is .Inactive {
         c.grace_s = 0.0
         c.pressed = .None
     } else {
         c.locked = mode is .HandsFree || mode is .Tap
-        c.grace_s = if over { 0.085 } else { hex_dsp.f32_max(0.0, c.grace_s - dt) }
+        c.grace_s = if over { 0.085 } else { hex.dsp.f32_max(0.0, c.grace_s - dt) }
     }
     let open = mode is .HandsFree || c.grace_s > 0.0
     let aim = if words && open { c.target(x, y) } else { HudPillAction.None }
@@ -147,7 +147,7 @@ pub fn HudPillControls.step(
     if hit is .None { c.pressed = .None }
     let a = c.cancel_hover.step(if hit is .Cancel { 1.0 } else { 0.0 }, 47.0, dt)
     let b = c.lock_hover.step(if hit is .StopLocked || hit is .LockHandsFree { 1.0 } else { 0.0 }, 47.0, dt)
-    let tilt = if hit is .None { 0.0 } else { hex_dsp.f32_clamp((y - cy) / 18.0, -1.0, 1.0) }
+    let tilt = if hit is .None { 0.0 } else { hex.dsp.f32_clamp((y - cy) / 18.0, -1.0, 1.0) }
     let tracking = c.tilt.step(tilt, 40.0, dt)
     moving || catchup || a || b || tracking || c.guard_s > 0.0 || (c.grace_s > 0.0 && !over)
 }
@@ -188,7 +188,7 @@ priv fn draw_hud_pill_controls(
         let accent = if right { pal.pure_pearl } else { color_lerp(pal.pure_pearl, pal.coral_core, 0.74) }
         let ink = color_lerp(pal.pearl_core, accent, if right && c.locked { 1.0 } else { hot })
         let k = if right && c.locked { 0.98 } else { 0.72 + 0.28 * hot }
-        let size = (if right { 12.5 } else { 11.0 }) * hex_dsp.f32_clamp(r.h / 34.0, 0.80, 1.0)
+        let size = (if right { 12.5 } else { 11.0 }) * hex.dsp.f32_clamp(r.h / 34.0, 0.80, 1.0)
         let box = ui.Rect.new(cx - 8.0, r.y + r.h * 0.5 - 8.0, 16.0, 16.0)
         push_symbol(mut fb, mut tb, box, clip, symbol, size, ICON_WEIGHT_MEDIUM, color_with_alpha(ink, k * op))
     }

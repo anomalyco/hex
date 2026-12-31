@@ -67,13 +67,13 @@ sha256_file() {
   fi
 }
 
-# Verifies libs/hex_host/vendor/transcribe/.sha256 so an unstamped or stale transcribe.cpp
+# Verifies libs/hex/host/vendor/transcribe/.sha256 so an unstamped or stale transcribe.cpp
 # sidecar is rejected. Accepts either the pinned install-toolchain.sh archive digest
 # (macos-arm64, windows-x86_64) or a verified `local:<target>:<commit>:<libtranscribe-sha256>`
 # stamp from build-transcribe.sh --install.
 check_transcribe_stamp() {
   local target="$1"
-  local vendor_dir="$ROOT/libs/hex_host/vendor/transcribe"
+  local vendor_dir="$ROOT/libs/hex/host/vendor/transcribe"
   local stamp_file="$vendor_dir/.sha256"
   local tc_lib="libtranscribe.a"
   local hint="./scripts/build-transcribe.sh $target --install"
@@ -138,7 +138,7 @@ check_transcribe_stamp() {
 
 check_macos_transcribe_arch() {
   local want="$1"
-  local lib_dir="$ROOT/libs/hex_host/vendor/transcribe/lib"
+  local lib_dir="$ROOT/libs/hex/host/vendor/transcribe/lib"
   local hint="./scripts/build-transcribe.sh macos-$want --install"
   if [ "$want" = "arm64" ]; then
     hint="bash scripts/install-toolchain.sh (or ./scripts/build-transcribe.sh macos-arm64 --install)"
@@ -163,7 +163,7 @@ check_macos_transcribe_arch() {
 }
 
 check_linux_transcribe() {
-  local lib_dir="$ROOT/libs/hex_host/vendor/transcribe/lib"
+  local lib_dir="$ROOT/libs/hex/host/vendor/transcribe/lib"
   local lib
   for lib in libtranscribe.a libggml.a libggml-base.a libggml-cpu.a; do
     if [ ! -f "$lib_dir/$lib" ]; then
@@ -175,7 +175,7 @@ check_linux_transcribe() {
 }
 
 check_windows_transcribe() {
-  local lib_dir="$ROOT/libs/hex_host/vendor/transcribe/lib"
+  local lib_dir="$ROOT/libs/hex/host/vendor/transcribe/lib"
   local hint="bash scripts/install-toolchain.sh (or ./scripts/build-transcribe.sh windows-$ARCH --vulkan --install)"
   local lib
   for lib in transcribe.lib ggml.lib ggml-base.lib ggml-cpu.lib; do
@@ -187,7 +187,7 @@ check_windows_transcribe() {
   for lib in ggml-vulkan.lib vulkan-1.lib; do
     if [ ! -f "$lib_dir/$lib" ]; then
       echo "build.sh: missing $lib_dir/$lib for Windows (CPU-only transcribe.cpp bundle detected)." >&2
-      echo "build.sh: libs/hex_host/package.blood links the Vulkan + CPU bundle and delay-loads vulkan-1.dll so one binary also runs on CPU-only PCs." >&2
+      echo "build.sh: libs/hex/host/package.blood links the Vulkan + CPU bundle and delay-loads vulkan-1.dll so one binary also runs on CPU-only PCs." >&2
       echo "build.sh: install or rebuild with: $hint" >&2
       exit 1
     fi
@@ -338,7 +338,7 @@ if [ "$CDYLIB_ONLY" = "1" ]; then
   fi
   T0="$(hex_now_ms)"
   # Blood 0.0.23 --emit cdylib stamps @rpath/<name> and ad-hoc signs the Mach-O dylib directly.
-  "$BLOOD" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
   T1="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1 - T0)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
   exit 0
@@ -350,7 +350,7 @@ ICON_STAGE=""
 if [ "$HOST_OS" = "Darwin" ]; then
   check_macos_transcribe_arch "$ARCH"
   # Compile the asset catalog in parallel with blood build hex_cmd.main (independent of the Blood store).
-  # Keep hex_dsp.c sequential after hex_cmd.main: Blood's store rejects concurrent build owners.
+  # Keep hex.dsp.c sequential after hex_cmd.main: Blood's store rejects concurrent build owners.
   if [ -d "$ROOT/resources/AppIcon.icon" ] && xcrun --find actool >/dev/null 2>&1; then
     ICON_STAGE="$ROOT/.build/app-icon"
     ACTOOL_LOG="$ROOT/.build/app-icon.log"
@@ -400,7 +400,7 @@ if [ "$HOST_OS" = "Linux" ]; then
     unset BLOOD_CC
   fi
   DSP_OUT="$ROOT/.build/libhex_dsp.so"
-  "$BLOOD" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib -o "$DSP_OUT"
   LIN_RES="$ROOT/.build/resources"
   rm -rf "$LIN_RES"
   mkdir -p "$LIN_RES/shaders"
@@ -440,7 +440,7 @@ if hex_is_windows; then
   unset _LINK_ || true
   DSP_OUT="$ROOT/.build/hex_dsp.dll"
   T0_DSP="$(hex_now_ms)"
-  "$BLOOD" build hex_dsp.c --emit cdylib -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib -o "$DSP_OUT"
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 
@@ -571,15 +571,15 @@ rm -rf "$APP_DIR"
 DSP_OUT="$ROOT/.build/libhex_dsp.dylib"
 if [ "$HOST_OS" = "Darwin" ]; then
   T0_DSP="$(hex_now_ms)"
-  "$BLOOD" build hex_dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
+  "$BLOOD" build hex.dsp.c --emit cdylib ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} -o "$DSP_OUT"
   T1_DSP="$(hex_now_ms)"
   echo "build.sh: compiled $DSP_OUT in $((T1_DSP - T0_DSP)) ms ($(du -h "$DSP_OUT" | awk '{print $1}'))"
 fi
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Frameworks"
 cp "$ROOT/shaders/hex_hud.metal" "$ROOT/shaders/keycap.metal" "$ROOT/shaders/app_icon.metal" "$ROOT/pkg/ui/mac/"{ui_types,shaders}.metal.inc "$APP_DIR/Contents/Resources/"
-if [ -d "$ROOT/libs/hex_host/vendor/transcribe/metallib" ]; then
-  for mtl in "$ROOT/libs/hex_host/vendor/transcribe/metallib/"*.metallib; do
+if [ -d "$ROOT/libs/hex/host/vendor/transcribe/metallib" ]; then
+  for mtl in "$ROOT/libs/hex/host/vendor/transcribe/metallib/"*.metallib; do
     [ -f "$mtl" ] || continue
     cp -f "$mtl" "$APP_DIR/Contents/Resources/"
   done

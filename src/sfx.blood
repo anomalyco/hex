@@ -340,7 +340,7 @@ priv fn sfx_try_load_wav(path: str, volume: f32) -> Option<(Vec<f32>, u32)> need
             if clip.samples.len() == 0 || clip.sample_rate < 8_000 || clip.sample_rate > 192_000 { return .None }
             let out = move clip.samples
             for sample in mut out {
-                sample = hex_dsp.f32_clamp(sample * volume, -0.98f32, 0.98f32)
+                sample = hex.dsp.f32_clamp(sample * volume, -0.98f32, 0.98f32)
             }
             .Some((out, clip.sample_rate))
         }
@@ -436,7 +436,7 @@ pub fn SfxSet.index(bank: SfxSet, cue: CueKind) -> Option<u64> {
     fallback
 }
 
-pub fn SfxSet.play(bank: SfxSet, cue: CueKind) -> bool needs { hex_host.AudioHost } {
+pub fn SfxSet.play(bank: SfxSet, cue: CueKind) -> bool needs { hex.host.AudioHost } {
     let .Some(i) = bank.index(cue) else { return false }
     host_play_pcm_f32(bank.clips[i].pcm.view_of(), bank.clips[i].rate)
 }

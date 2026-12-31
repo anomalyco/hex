@@ -1,0 +1,127 @@
+/// Additive C11 ABI exports for the pure-Blood INT8 (`std.simd.i8x16.sdot`) RNN-T/TDT
+/// decoder and quantization kernels. Keeps all 56 original exports in `c_abi.blood` intact.
+namespace hex.dsp.c
+
+/// Symmetric per-vector INT8 quantization into `[-127, 127]`. Returns the scale (`0.0` on
+/// zero, `±Inf`, or undersized input); non-finite lanes quantize to `0`.
+@export("hex_dsp_quantize_vec_i8")
+pub fn c_quantize_vec_i8(x: [f32], mut xq: [i8], cols: u64) -> f32 {
+    hex.dsp.quantize_vec_i8(x, mut xq, cols)
+}
+
+/// Quantizes `src_a[rows, cols_a]` (or concatenated `[src_a | src_b]` when `src_b` is non-empty)
+/// with one shared scale per row. When `pack_m64 != 0`, rows `[0, rows & ~63)` use the
+/// `[rows/64, total_cols/4, 64, 4]` panel layout (requires `cols_a % 16 == 0 && rows >= 64`).
+/// Returns `0` on success, `-3` on invalid/undersized slices.
+@export("hex_dsp_quantize_matrix_i8")
+pub fn c_quantize_matrix_i8(
+    src_a: [f32], src_b: [f32], mut dst_q: [i8], mut dst_s: [f32],
+    rows: u64, cols_a: u64, pack_m64: u32,
+) -> i32 {
+    if hex.dsp.quantize_matrix_i8(src_a, src_b, mut dst_q, mut dst_s, rows, cols_a, pack_m64 != 0u32) {
+        0i32
+    } else {
+        -3i32
+    }
+}
+
+/// Row-major INT8 `sdot` GEMV: `out[r] = fma(dot(wq[r], xq), ws[r] * xs, bias[r])`.
+/// Pass an empty `bias` slice for zero bias. Returns `0` on success, `-3` on invalid input.
+@export("hex_dsp_matvec_i8")
+pub fn c_matvec_i8(
+    wq: [i8], ws: [f32], xq: [i8], xs: f32, bias: [f32], mut out: [f32],
+    rows: u64, cols: u64,
+) -> i32 {
+    if hex.dsp.matvec_i8_sdot(wq, ws, xq, xs, bias, mut out, rows, cols) { 0i32 } else { -3i32 }
+}
+
+/// Batched INT8 `sdot` GEMM for `nb` frames (`1..=4`): `out[b, r] = fma(dot(wq[r], xq[b]), ws[r] * xs[b], bias[r])`.
+/// Returns `0` on success, `-3` on invalid input.
+@export("hex_dsp_gemm_i8_batch4")
+pub fn c_gemm_i8_batch4(
+    wq: [i8], ws: [f32], xq: [i8], xs: [f32], bias: [f32], mut out: [f32],
+    nb: u64, jn: u64, jh: u64,
+) -> i32 {
+    if hex.dsp.gemm_i8_sdot_batch4(wq, ws, xq, xs, bias, mut out, nb, jn, jh) { 0i32 } else { -3i32 }
+}
+
+/// Opens a stateful 3-slot INT8 RNN-T/TDT decoder handle. Serialize calls per handle.
+@export("hex_dsp_rnnt_i8_open")
+pub fn c_rnnt_i8_open() -> u64 {
+    std.hot.box_new_shared<hex.dsp.RnntI8Decoder>(hex.dsp.RnntI8Decoder.new())
+}
+
+/// Releases an INT8 RNN-T/TDT decoder handle (`0` is a no-op).
+@export("hex_dsp_rnnt_i8_close")
+pub fn c_rnnt_i8_close(handle: u64) {
+    let _ = std.hot.try_box_drop<hex.dsp.RnntI8Decoder>(handle)
+}
+
+/// Clears all cached quantized weights and scratch buffers in an INT8 decoder handle.
+@export("hex_dsp_rnnt_i8_reset")
+pub fn c_rnnt_i8_reset(handle: u64) {
+    if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return }
+    let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
+    d.reset()
+    std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
+}
+
+/// Prepares a slot for `(model_key, cfg)`. Returns `1` on cache hit, `0` on miss (caller
+/// must call `set_layer` for each layer and `set_joint`), `-1` on bad handle, `-3` on bad input.
+@export("hex_dsp_rnnt_i8_prepare")
+pub fn c_rnnt_i8_prepare(handle: u64, model_key: u64, cfg: hex.dsp.RnntConfig) -> i32 {
+    if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return -1i32 }
+    let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
+    let r = d.prepare(model_key, cfg)
+    std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
+    r
+}
+
+/// Quantizes one LSTM layer `(wx, wh, b)` into the slot prepared for `model_key`.
+@export("hex_dsp_rnnt_i8_set_layer")
+pub fn c_rnnt_i8_set_layer(
+    handle: u64, model_key: u64, layer: u64, wx: [f32], wh: [f32], b: [f32],
+) -> i32 {
+    if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return -1i32 }
+    let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
+    let ok = d.set_layer(model_key, layer, wx, wh, b)
+    std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
+    if ok { 0i32 } else { -3i32 }
+}
+
+/// Quantizes `joint_pred_w` and `joint_out_w` (plus optional biases) and marks the slot ready.
+@export("hex_dsp_rnnt_i8_set_joint")
+pub fn c_rnnt_i8_set_joint(
+    handle: u64, model_key: u64, pred_w: [f32], pred_b: [f32], out_w: [f32], out_b: [f32],
+) -> i32 {
+    if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return -1i32 }
+    let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
+    let ok = d.set_joint(model_key, pred_w, pred_b, out_w, out_b)
+    std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
+    if ok { 0i32 } else { -3i32 }
+}
+
+/// Runs greedy INT8 TDT/RNN-T decoding from precomputed `enc_proj[t_enc, joint_h]`.
+/// Returns emitted token count (`>= 0`), `-1` (bad handle), `-2` (buffer), or `-3` (input).
+@export("hex_dsp_rnnt_i8_decode_proj")
+pub fn c_rnnt_i8_decode_proj(
+    handle: u64, model_key: u64, cfg: hex.dsp.RnntConfig,
+    embed_w: [f32], tdt_durations: [i32], enc_proj: [f32], t_enc: u64,
+    streaming: u32, compute_conf: u32, frame_offset: i32,
+    mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
+    mut out_tokens: [hex.dsp.RnntToken],
+) -> i64 {
+    if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return ERR_HANDLE }
+    let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
+    let opts = hex.dsp.RnntI8Options {
+        streaming: streaming != 0u32,
+        compute_conf: compute_conf != 0u32,
+        frame_offset,
+    }
+    let res = d.decode_from_enc_proj(
+        model_key, cfg, embed_w, tdt_durations, enc_proj, t_enc, opts,
+        mut io_h, mut io_c, mut io_last_token, mut out_tokens,
+    )
+    std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
+    res
+}

@@ -73,7 +73,7 @@ priv struct ListenWorker {
 /// A clipped monosyllable can produce no tokens at all. On the board only,
 /// give a blank short take a single slower pass, keeping the onset aligned.
 /// Never reinterpret words, and only recover complete direction names.
-priv fn decode_listen(asr: u64, mode: ListenMode, mut take: Vec<f32>) -> Result<str, str> needs { hex_host.AsrHost } {
+priv fn decode_listen(asr: u64, mode: ListenMode, mut take: Vec<f32>) -> Result<str, str> needs { hex.host.AsrHost } {
     let n = take.len()
     let want = offline_padded_len(n)
     if take.len() < want {
@@ -84,7 +84,7 @@ priv fn decode_listen(asr: u64, mode: ListenMode, mut take: Vec<f32>) -> Result<
     if mode != .Board || first.trim().len() > 0 || n > LISTEN_PRE + 8_000 { return .Ok(first) }
     provide { Arena } {
         let slower: [f32] = std.slice.new<f32>(want, 0.0)
-        let rs = hex_dsp.LinearResampler.new(12_800, 16_000)
+        let rs = hex.dsp.LinearResampler.new(12_800, 16_000)
         let _ = rs.process(take.view_of()[(LISTEN_PRE / 5)..n], mut slower)
         let second = host_asr_offline(asr, slower)?
         match listen_intent(mode, second) {
@@ -96,7 +96,7 @@ priv fn decode_listen(asr: u64, mode: ListenMode, mut take: Vec<f32>) -> Result<
 
 /// Standalone captions are text only: one plain offline pass, with no Board
 /// retry, vocabulary plan or intent.
-priv fn decode_caption(asr: u64, mut take: Vec<f32>) -> Result<str, str> needs { hex_host.AsrHost } {
+priv fn decode_caption(asr: u64, mut take: Vec<f32>) -> Result<str, str> needs { hex.host.AsrHost } {
     let want = offline_padded_len(take.len())
     if take.len() < want {
         take.reserve(want - take.len())
@@ -107,7 +107,7 @@ priv fn decode_caption(asr: u64, mut take: Vec<f32>) -> Result<str, str> needs {
 
 /// A complete @JSON line is legal only between PCM packets. A new catalog
 /// invalidates any in-flight utterance, even if the surface byte is unchanged.
-priv fn ListenWorker.bind(mut w: ListenWorker, asr: u64) -> bool needs { hex_host.AsrHost } {
+priv fn ListenWorker.bind(mut w: ListenWorker, asr: u64) -> bool needs { hex.host.AsrHost } {
     let v = std.json.decode_bytes<Lexicon>(w.catalog.view_of()) ?? return false
     if !v.valid() { return false }
     if v.hints.len() > 0 || w.lexicon.hints.len() > 0 {
@@ -125,7 +125,7 @@ priv fn ListenWorker.bind(mut w: ListenWorker, asr: u64) -> bool needs { hex_hos
 
 /// A bounded decode in continuous speech can light the gesture strip. It
 /// never enters the finalization cache and has no dispatch authority.
-priv fn ListenWorker.peek(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex_host.AsrHost } {
+priv fn ListenWorker.peek(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex.host.AsrHost } {
     let n = w.gate.take.len()
     let t = host_now_ns()
     let want = offline_padded_len(n)
@@ -152,7 +152,7 @@ priv fn ListenWorker.peek(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, 
 /// Plain text only: caption previews decode the current chunk and never
 /// consult the lexicon. Adaptive spacing bounds update work during sustained
 /// speech; blank decodes are ignored.
-priv fn ListenWorker.caption_suggest(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex_host.AsrHost } {
+priv fn ListenWorker.caption_suggest(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex.host.AsrHost } {
     let n = w.gate.take.len()
     let t0 = host_now_ns()
     let result = decode_caption(asr, mut w.gate.take)
@@ -170,7 +170,7 @@ priv fn ListenWorker.caption_suggest(mut w: ListenWorker, asr: u64) needs { std.
 /// At the 12 s capture window a caption take cuts over to a fresh decode
 /// chunk. Earlier words stay in caption_prefix; commands never take this
 /// path and non-caption utterances still overflow-discard.
-priv fn ListenWorker.caption_cut(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex_host.AsrHost } {
+priv fn ListenWorker.caption_cut(mut w: ListenWorker, asr: u64) needs { std.sys.Stdio, hex.host.AsrHost } {
     let n = w.gate.take.len()
     let t0 = host_now_ns()
     let result = decode_caption(asr, mut w.gate.take)
@@ -190,7 +190,7 @@ priv fn ListenWorker.caption_cut(mut w: ListenWorker, asr: u64) needs { std.sys.
         text: move clean, asr_us: elapsed }))
 }
 
-priv fn ListenWorker.feed(mut w: ListenWorker, asr: u64, bytes: [u8]) -> bool needs { std.sys.Stdio, hex_host.AsrHost } {
+priv fn ListenWorker.feed(mut w: ListenWorker, asr: u64, bytes: [u8]) -> bool needs { std.sys.Stdio, hex.host.AsrHost } {
     for b in bytes {
         if w.want_tag {
             if w.reading {
@@ -352,7 +352,7 @@ priv fn ListenWorker.feed(mut w: ListenWorker, asr: u64, bytes: [u8]) -> bool ne
     true
 }
 
-priv fn cmd_voice_pcm(source: ListenSource, model_path: str, use_gpu: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, hex_host.AsrHost } {
+priv fn cmd_voice_pcm(source: ListenSource, model_path: str, use_gpu: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, hex.host.AsrHost } {
     if validate_gguf_model_file(model_path) is .Err(reason) {
         eprintln("error: invalid model: ${reason}")
         return 1u8

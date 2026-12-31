@@ -83,7 +83,7 @@ test "cap_last_area_valid rejects disconnected, moved, resized, and out-of-bound
 }
 
 test "repeat area trigger captures remembered rect or falls back to barless Area picker" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-repeat-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -149,7 +149,7 @@ test "repeat area trigger captures remembered rect or falls back to barless Area
 }
 
 test "repeat area trigger guards disabled, RecSetup, and countdown, and works during recording" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-cap-repeat-guard-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

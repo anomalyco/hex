@@ -1,5 +1,5 @@
-/// Blood Hex workspace: pure Blood DSP (`hex_dsp`), ASR worker (`hex_asr`) & loopback IPC/HTTP (`hex_net`),
-/// thin OS host (`hex_host`), synced upstream `pkg/*` (gitignored, never forked),
+/// Blood Hex workspace: pure Blood DSP (`hex.dsp`), ASR worker (`hex.asr`) & loopback IPC/HTTP (`hex.net`),
+/// thin OS host (`hex.host`), synced upstream `pkg/*` (gitignored, never forked),
 /// vendored updater (`vendor/release`), `.Net`-free app core (`src`), binary root (`cmd/hex`), and standalone tools.
 Workspace {
     toolchain: "0.0.28"
@@ -19,11 +19,11 @@ Workspace {
         "pkg/verify",
         "pkg/image",
         "vendor/release",
-        "libs/hex_asr",
+        "libs/hex/asr",
         "libs/hex/core",
-        "libs/hex_dsp",
-        "libs/hex_host",
-        "libs/hex_net",
+        "libs/hex/dsp",
+        "libs/hex/host",
+        "libs/hex/net",
         "src",
         "cmd/hex",
         "tools/bench_ledger",

@@ -102,7 +102,7 @@ priv fn onb_permits(v: OnbCanvas, onb: OnboardingState, perms: PermissionsSnap, 
         let w = if grant is .Ready { 33.0 + onb_text_w(ALLOWED, ONB_UI_MEDIUM) } else { look.width(label) }
         let desc = permit_copy(pane, grant, perms, brand)
         let lines = onb_wrap(desc, ONB_SMALL, ONB_SMALL.size, ONB_CARD_W - 72.0 - w)
-        let h = hex_dsp.f32_max(38.0 + lines.len().to_f32() * ONB_SMALL.line, 58.0)
+        let h = hex.dsp.f32_max(38.0 + lines.len().to_f32() * ONB_SMALL.line, 58.0)
         if i > 0 { y += 0.5 }
         let act = if grant is .Stale { OnboardingAction.FixGrant } else { OnboardingAction.Grant { pane } }
         rows.push(OnbPermit {

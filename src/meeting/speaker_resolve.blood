@@ -1,6 +1,6 @@
 /// Floor transition tracking, conservative speaker-timeline resolution, and live
 /// meeting speaker-watcher hooks for Blood Hex Meetings.
-/// Calls `host_*` wrappers only; zero direct `hex_host.*` calls.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
 namespace hex
 
 // --- `FloorTransitionTracker` (mirrors Rust Hex `speakers/watch.rs`) -------------------------
@@ -488,7 +488,7 @@ pub fn LiveMeetingSpeakers.new() -> LiveMeetingSpeakers {
     LiveMeetingSpeakers {}
 }
 
-priv fn meeting_speakers_start(mut rt: LiveMeetingRuntime, provider_key: str) needs { hex_host.AudioHost } {
+priv fn meeting_speakers_start(mut rt: LiveMeetingRuntime, provider_key: str) needs { hex.host.AudioHost } {
     rt.speakers = LiveMeetingSpeakers.new()
     if !rt.settings.speaker_names { return }
     if provider_key == SLACK_BUNDLE_ID {
@@ -500,7 +500,7 @@ priv fn meeting_speakers_start(mut rt: LiveMeetingRuntime, provider_key: str) ne
     }
 }
 
-priv fn meeting_speakers_drain(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, hex_host.AudioHost } {
+priv fn meeting_speakers_drain(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, hex.host.AudioHost } {
     for _ in 0..16u64 {
         let raw = host_slack_speakers_poll()
         if raw.len() == 0 { break }
@@ -525,7 +525,7 @@ priv fn meeting_speakers_drain(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, h
     }
 }
 
-priv fn meeting_speakers_stop(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, hex_host.AudioHost } {
+priv fn meeting_speakers_stop(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, hex.host.AudioHost } {
     if rt.speakers.watcher_running {
         if rt.settings.speaker_names && rt.active_dir.len() > 0 {
             meeting_speakers_drain(mut rt)
@@ -537,7 +537,7 @@ priv fn meeting_speakers_stop(mut rt: LiveMeetingRuntime) needs { std.sys.Fs, he
     rt.speakers.eligible = false
 }
 
-priv fn meeting_speakers_step(mut rt: LiveMeetingRuntime, now_ns: u64) needs { std.sys.Fs, hex_host.AudioHost } {
+priv fn meeting_speakers_step(mut rt: LiveMeetingRuntime, now_ns: u64) needs { std.sys.Fs, hex.host.AudioHost } {
     if !(rt.menu_state is .Recording) || !rt.settings.speaker_names {
         if rt.speakers.watcher_running { meeting_speakers_stop(mut rt) }
         return

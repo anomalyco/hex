@@ -555,10 +555,10 @@ priv fn mmcp_handle_frame_tz(frame: MmcpFrame, meetings_root: str, now_ms: u64, 
     }
 }
 
-priv fn meeting_mcp_handle_line_live(line: str, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
+priv fn meeting_mcp_handle_line_live(line: str, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex.host.AsrHost } {
     meeting_mcp_handle_line_tz(line, meetings_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
 }
 
-priv fn mmcp_handle_frame_live(frame: MmcpFrame, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex_host.AsrHost } {
+priv fn mmcp_handle_frame_live(frame: MmcpFrame, meetings_root: str, now_ms: u64) -> Option<str> needs { std.sys.Fs, hex.host.AsrHost } {
     mmcp_handle_frame_tz(frame, meetings_root, now_ms, { ms => host_local_tz_offset_secs(ms) })
 }

@@ -40,45 +40,45 @@ priv const CH_EVT_REQUEST_SESSIONS: u64 = 15
 priv const CH_EVT_SEND_SESSION: u64 = 16
 priv const CH_EVT_OPEN_COMP_SETTINGS: u64 = 17
 
-priv fn host_image_ocr_start(path: str) -> u64 needs { hex_host.PasteHost } {
+priv fn host_image_ocr_start(path: str) -> u64 needs { hex.host.PasteHost } {
     if path.is_empty() { return 0 }
     let pb = std.bytes.of_str(path)
-    hex_host.PasteHost.image_ocr_start(pb.view_of())
+    hex.host.PasteHost.image_ocr_start(pb.view_of())
 }
 
-priv fn host_capture_history_open() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.capture_history_open() != 0
+priv fn host_capture_history_open() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.capture_history_open() != 0
 }
 
-priv fn host_capture_history_is_open() -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.capture_history_is_open() != 0
+priv fn host_capture_history_is_open() -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.capture_history_is_open() != 0
 }
 
-priv fn host_capture_history_close() needs { hex_host.StatusHost } {
-    hex_host.StatusHost.capture_history_close()
+priv fn host_capture_history_close() needs { hex.host.StatusHost } {
+    hex.host.StatusHost.capture_history_close()
 }
 
-priv fn host_capture_history_set_config(flags: u64, retention_days: u64, used_bytes: u64, cap_bytes: u64) -> bool needs { hex_host.StatusHost } {
-    hex_host.StatusHost.capture_history_set_config(flags, retention_days, used_bytes, cap_bytes) != 0
+priv fn host_capture_history_set_config(flags: u64, retention_days: u64, used_bytes: u64, cap_bytes: u64) -> bool needs { hex.host.StatusHost } {
+    hex.host.StatusHost.capture_history_set_config(flags, retention_days, used_bytes, cap_bytes) != 0
 }
 
-priv fn host_capture_history_set_items(json: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_capture_history_set_items(json: str) -> bool needs { hex.host.StatusHost } {
     let jb = std.bytes.of_str(json)
-    hex_host.StatusHost.capture_history_set_items(jb.view_of()) != 0
+    hex.host.StatusHost.capture_history_set_items(jb.view_of()) != 0
 }
 
-priv fn host_capture_history_set_state(kind: u64, code: u64, payload: str) -> bool needs { hex_host.StatusHost } {
+priv fn host_capture_history_set_state(kind: u64, code: u64, payload: str) -> bool needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(payload)
-    hex_host.StatusHost.capture_history_set_state(kind, code, pb.view_of()) != 0
+    hex.host.StatusHost.capture_history_set_state(kind, code, pb.view_of()) != 0
 }
 
-priv fn host_capture_history_poll() -> (u64, str) needs { hex_host.StatusHost } {
+priv fn host_capture_history_poll() -> (u64, str) needs { hex.host.StatusHost } {
     provide { Arena } {
         let act: [u64] = std.slice.new<u64>(1, 0u64)
         let buf: [u8] = std.slice.new<u8>(16_384, 0u8)
-        let raw_n = hex_host.StatusHost.capture_history_poll(mut act, mut buf)
+        let raw_n = hex.host.StatusHost.capture_history_poll(mut act, mut buf)
         let n = if raw_n > buf.len() { buf.len() } else { raw_n }
         if act[0] == 0 { return (0u64, "") }
-        (act[0], hex_host.slice_to_str_exact(buf, n) ?? "")
+        (act[0], hex.host.slice_to_str_exact(buf, n) ?? "")
     }
 }

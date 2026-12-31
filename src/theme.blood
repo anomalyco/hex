@@ -363,7 +363,7 @@ priv fn companion_palette(st: HistoryUiState) -> Palette {
 
 @budget(max_heap_allocs: 0)
 priv fn color_lerp(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
-    let k = hex_dsp.f32_clamp(t, 0.0, 1.0)
+    let k = hex.dsp.f32_clamp(t, 0.0, 1.0)
     let inv = 1.0 - k
     ui.Color {
         r: a.r * inv + b.r * k,
@@ -381,18 +381,18 @@ priv fn color_with_alpha(c: ui.Color, alpha: f32) -> ui.Color {
 /// Converts a linear RGB channel in `ui.Color` back to perceptual sRGB `0..255` for `TextRun`/`IconRun`.
 @budget(max_heap_allocs: 0)
 priv fn linear_to_srgb_u8(v: f32) -> u8 {
-    let cl = hex_dsp.f32_clamp(v, 0.0, 1.0)
+    let cl = hex.dsp.f32_clamp(v, 0.0, 1.0)
     let enc = if cl <= 0.0031308 {
         cl * 12.92
     } else {
         1.055 * std.f32.pow(cl, 1.0 / 2.4) - 0.055
     }
-    (hex_dsp.f32_clamp(enc, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    (hex.dsp.f32_clamp(enc, 0.0, 1.0) * 255.0 + 0.5).to_u8()
 }
 
 @budget(max_heap_allocs: 0)
 priv fn alpha_to_u8(a: f32) -> u8 {
-    (hex_dsp.f32_clamp(a, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+    (hex.dsp.f32_clamp(a, 0.0, 1.0) * 255.0 + 0.5).to_u8()
 }
 
 /// Appends `text` bytes to `tb` and pushes a `ui.TextRun` tinted with semantic color `col`.

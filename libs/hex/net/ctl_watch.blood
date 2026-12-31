@@ -1,0 +1,362 @@
+/// Dedicated one-shot readiness watcher thread for `Ctl` listeners (Unix-domain on POSIX,
+/// loopback TCP on Windows).
+///
+/// `std.sys.Unix` is not `shareable` in Blood `0.0.23`, so all `listen_with_mode`, `accept`, and
+/// `close` calls stay on the caller thread. This watcher thread only uses `std.sys.Poll`
+/// (level-triggered; never `InterestFlag.Edge`), `std.sys.Waker`, and `Wake`.
+///
+/// Before the caller closes a listener descriptor, `ctl_watch_remove` synchronously waits until
+/// the watcher has deregistered `raw_fd` from its `Poller`, preventing fd-reuse races.
+namespace hex.net
+
+@derive(Copy, Eq)
+priv struct CtlWatchEntry {
+    priv id: u64
+    priv raw_fd: i32
+    priv armed: bool
+    priv removing: bool
+}
+
+priv linear struct CtlWatchState {
+    priv stop: bool
+    priv dead: bool
+    priv entries: Vec<CtlWatchEntry>
+    priv waiters: Vec<std.sync.Shared<std.sync.WaitFlag>>
+    priv waiter_ids: Vec<u64>
+}
+
+priv linear struct CtlWatchArg {
+    priv poller: std.sys.Poller
+    priv state: std.sync.Shared<std.sync.Mutex<CtlWatchState>>
+    priv wakes: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+priv linear struct CtlWatchHandle {
+    priv state: std.sync.Shared<std.sync.Mutex<CtlWatchState>>
+    priv wakes: std.sync.Shared<std.sync.Atomic<u64>>
+    priv waker: Option<std.sys.Waker>
+    priv thread: Option<std.sys.Thread<u64>>
+}
+
+priv fn notify_and_drain_flags(move flags: Vec<std.sync.Shared<std.sync.WaitFlag>>) {
+    std.Vec.drain_with(move flags, { move f =>
+        std.sync.Shared.with(f, { wf => wf.notify_all() })
+        release_wait_flag(move f)
+    })
+}
+
+priv fn release_watch_state(move s: std.sync.Shared<std.sync.Mutex<CtlWatchState>>) {
+    std.sync.Shared.release_mutex_with(move s, { move st =>
+        let CtlWatchState { waiters, .. } = move st
+        notify_and_drain_flags(move waiters)
+    })
+}
+
+priv fn reg_find(regs: [(u64, i32)], id: u64) -> Option<u64> {
+    for i in 0..regs.len() {
+        if regs[i].0 == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn ctl_watch_main(move arg: CtlWatchArg) -> u64 needs { std.sys.Poll, Wake } {
+    let CtlWatchArg { poller, state, wakes } = move arg
+    let p = move poller
+    let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(8)
+    let regs: Vec<(u64, i32)> = []
+    loop {
+        let (should_stop, to_unreg, to_reg, done_flags) = std.sync.Shared.with_mutex(state, { mut st =>
+            if st.stop {
+                st.dead = true
+                let all_w = std.mem.replace(mut st.waiters, Vec.new_linear())
+                st.waiter_ids.clear()
+                let empty_u: Vec<i32> = []
+                let empty_r: Vec<(u64, i32)> = []
+                (true, empty_u, empty_r, move all_w)
+            } else {
+                let unreg: Vec<i32> = []
+                let add: Vec<(u64, i32)> = []
+                let kept: Vec<CtlWatchEntry> = []
+                let removed_ids: Vec<u64> = []
+                for i in 0..st.entries.len() {
+                    let e = st.entries[i]
+                    let is_reg = reg_find(regs.view_of(), e.id) is .Some
+                    if e.removing {
+                        if is_reg {
+                            unreg.push(e.raw_fd)
+                        }
+                        removed_ids.push(e.id)
+                    } else {
+                        if !e.armed && is_reg {
+                            unreg.push(e.raw_fd)
+                        } else if e.armed && !is_reg {
+                            add.push((e.id, e.raw_fd))
+                        }
+                        kept.push(e)
+                    }
+                }
+                st.entries = kept
+                let old_w = std.mem.replace(mut st.waiters, Vec.new_linear())
+                let old_ids = std.mem.replace(mut st.waiter_ids, [])
+                let notify_w = Vec.new_linear<std.sync.Shared<std.sync.WaitFlag>>()
+                let keep_w = Vec.new_linear<std.sync.Shared<std.sync.WaitFlag>>()
+                let keep_ids: Vec<u64> = []
+                let wi: u64 = 0
+                let w_cur = move old_w
+                while !w_cur.is_empty_linear() {
+                    let popped = try w_cur.pop_linear()
+                    let idx = old_ids.len() - 1 - wi
+                    wi += 1
+                    let wid = old_ids[idx]
+                    match move popped {
+                        .Ok(f) => {
+                            if removed_ids.contains(wid) {
+                                notify_w.push_linear(move f)
+                            } else {
+                                keep_w.push_linear(move f)
+                                keep_ids.push(wid)
+                            }
+                        }
+                        .Err(_) => {}
+                    }
+                }
+                notify_and_drain_flags(move w_cur)
+                let empty_w = std.mem.replace(mut st.waiters, move keep_w)
+                notify_and_drain_flags(move empty_w)
+                st.waiter_ids = keep_ids
+                (false, unreg, add, move notify_w)
+            }
+        })
+
+        if should_stop {
+            for i in 0..regs.len() {
+                deregister_quiet(mut p, regs[i].1)
+            }
+            notify_and_drain_flags(move done_flags)
+            break
+        }
+
+        for i in 0..to_unreg.len() {
+            let rfd = to_unreg[i]
+            deregister_quiet(mut p, rfd)
+            let next_regs: Vec<(u64, i32)> = []
+            for j in 0..regs.len() {
+                if regs[j].1 != rfd {
+                    next_regs.push(regs[j])
+                }
+            }
+            regs = next_regs
+        }
+        // Safe to unblock `ctl_watch_remove` now that every removed fd is deregistered.
+        notify_and_drain_flags(move done_flags)
+
+        let readable = std.sys.Interest.of(.Readable)
+        for i in 0..to_reg.len() {
+            let (id, rfd) = to_reg[i]
+            let r = try std.sys.Poll.register(mut p, rfd, std.sys.Token { raw: id }, readable)
+            if r is .Ok {
+                regs.push((id, rfd))
+            }
+        }
+
+        let wait_res = try std.sys.Poll.wait(mut p, mut evs, .None)
+        let n = match wait_res {
+            .Ok(c) => c
+            .Err(e) => {
+                if is_interrupted(e) {
+                    continue
+                }
+                let pending = std.sync.Shared.with_mutex(state, { mut st =>
+                    st.dead = true
+                    st.waiter_ids.clear()
+                    std.mem.replace(mut st.waiters, Vec.new_linear())
+                })
+                notify_and_drain_flags(move pending)
+                break
+            }
+        }
+        if n == 0 {
+            continue
+        }
+        let wake_count: u64 = 0
+        for i in 0..evs.len() {
+            let ev = evs[i]
+            if ev.token.raw == WAKE_TOKEN_RAW {
+                continue
+            }
+            if ev.readable || ev.error || ev.hangup {
+                let fired = std.sync.Shared.with_mutex(state, { mut st =>
+                    let hit = false
+                    for j in 0..st.entries.len() {
+                        let e = st.entries[j]
+                        if e.id == ev.token.raw && e.armed && !e.removing {
+                            // One-shot disarm prevents level-triggered spin before `accept`.
+                            st.entries[j] = CtlWatchEntry { id: e.id, raw_fd: e.raw_fd, armed: false, removing: false }
+                            hit = true
+                        }
+                    }
+                    hit
+                })
+                if fired {
+                    wake_count += 1
+                }
+            }
+        }
+        for _k in 0..wake_count {
+            emit_wake(wakes)
+        }
+    }
+    close_poller_quiet(mut p)
+    release_watch_state(move state)
+    std.sync.Shared.release_atomic(move wakes)
+    0
+}
+
+priv fn ctl_watch_start() -> CtlWatchHandle needs { std.sys.Poll, std.sys.Threads, Wake } {
+    let state = std.sync.Shared.new_mutex(CtlWatchState {
+        stop: false,
+        dead: false,
+        entries: [],
+        waiters: Vec.new_linear(),
+        waiter_ids: [],
+    })
+    let wakes = std.sync.Shared.new_atomic<u64>(0)
+    if std.os.target() is .Wasm {
+        std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
+        return CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
+    }
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => {
+            std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
+            return CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
+        }
+    }
+    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
+    let waker = match move w_res {
+        .Ok(w) => w
+        .Err(_) => {
+            close_poller_quiet(mut p)
+            std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
+            return CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
+        }
+    }
+    let arg = CtlWatchArg { poller: move p, state: state.share(), wakes: wakes.share() }
+    let opts = std.sys.Thread.Options { name: .Some("hex-ctl-wake") }
+    match std.sys.Thread.spawn(move arg, opts, { move a => ctl_watch_main(move a) }) {
+        .Ok(th) => CtlWatchHandle {
+            state: move state,
+            wakes: move wakes,
+            waker: .Some(move waker),
+            thread: .Some(move th),
+        }
+        .Err(err) => {
+            let CtlWatchArg { poller: p2, state: s2, wakes: wk2 } = move err.arg
+            let pm = move p2
+            close_poller_quiet(mut pm)
+            release_watch_state(move s2)
+            std.sync.Shared.release_atomic(move wk2)
+            std.sys.Waker.release(move waker)
+            std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
+            CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
+        }
+    }
+}
+
+priv fn ctl_watch_ping(wh: CtlWatchHandle) {
+    if wh.waker is .Some(w) {
+        std.sys.Waker.wake(w)
+    }
+}
+
+priv fn ctl_watch_add(wh: CtlWatchHandle, id: u64, raw_fd: i32) {
+    let added = std.sync.Shared.with_mutex(wh.state, { mut st =>
+        if st.dead || st.stop {
+            false
+        } else {
+            st.entries.push(CtlWatchEntry { id, raw_fd, armed: true, removing: false })
+            true
+        }
+    })
+    if added {
+        ctl_watch_ping(wh)
+    }
+}
+
+priv fn ctl_watch_arm(wh: CtlWatchHandle, id: u64) {
+    let need_wake = std.sync.Shared.with_mutex(wh.state, { mut st =>
+        if st.dead || st.stop {
+            false
+        } else {
+            let changed = false
+            for i in 0..st.entries.len() {
+                let e = st.entries[i]
+                if e.id == id && !e.armed && !e.removing {
+                    st.entries[i] = CtlWatchEntry { id: e.id, raw_fd: e.raw_fd, armed: true, removing: false }
+                    changed = true
+                }
+            }
+            changed
+        }
+    })
+    if need_wake {
+        ctl_watch_ping(wh)
+    }
+}
+
+/// Marks `id` for removal and blocks until the watcher thread has deregistered its descriptor.
+priv fn ctl_watch_remove(wh: CtlWatchHandle, id: u64) {
+    let flag_opt: Option<std.sync.Shared<std.sync.WaitFlag>> = std.sync.Shared.with_mutex(wh.state, { mut st =>
+        if st.dead || st.stop {
+            .None
+        } else {
+            let found = false
+            for i in 0..st.entries.len() {
+                let e = st.entries[i]
+                if e.id == id {
+                    st.entries[i] = CtlWatchEntry { id: e.id, raw_fd: e.raw_fd, armed: false, removing: true }
+                    found = true
+                }
+            }
+            if found {
+                let f = std.sync.Shared.new(std.sync.WaitFlag.new())
+                st.waiters.push_linear(f.share())
+                st.waiter_ids.push(id)
+                .Some(move f)
+            } else {
+                .None
+            }
+        }
+    })
+    match move flag_opt {
+        .Some(f) => {
+            ctl_watch_ping(wh)
+            loop {
+                let done = std.sync.Shared.with(f, { wf => wf.wait_timeout(200_000_000) })
+                if done {
+                    break
+                }
+                let is_dead = std.sync.Shared.with_mutex(wh.state, { mut st => st.dead })
+                if is_dead {
+                    break
+                }
+            }
+            release_wait_flag(move f)
+        }
+        .None => {}
+    }
+}
+
+priv fn ctl_watch_stop(move wh: CtlWatchHandle) {
+    let CtlWatchHandle { state, wakes, waker, thread } = move wh
+    std.sync.Shared.with_mutex(state, { mut st =>
+        st.stop = true
+    })
+    wake_and_release(move waker)
+    join_opt_thread(move thread)
+    release_watch_state(move state)
+    std.sync.Shared.release_atomic(move wakes)
+}

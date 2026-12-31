@@ -523,7 +523,7 @@ priv fn ch_join_note(note: str, text: str) -> str {
 }
 
 /// Builds the OpenCode prompt body for a file row.
-priv fn ch_build_send_body(row: CapturesUiRow, note: str, busy: bool) -> Result<str, str> needs { std.sys.Fs, hex_host.StatusHost } {
+priv fn ch_build_send_body(row: CapturesUiRow, note: str, busy: bool) -> Result<str, str> needs { std.sys.Fs, hex.host.StatusHost } {
     match row.kind {
         CaptureKind.Screenshot => shot_send_build_from_file(row.path, note, busy)
         CaptureKind.Recording => .Ok(rec_send_format_prompt_body(row.path, row.duration_ms, "", "", busy))
@@ -583,16 +583,16 @@ priv fn ch_http_body(res: AsyncHttpPoll) -> Option<str> {
 // Send to OpenCode (reuses the Shot Editor bridge's endpoint and HTTP state)
 // ---------------------------------------------------------------------------
 
-priv fn ch_sessions(code: u64, tsv: str) needs { hex_host.StatusHost } { ch_state(CH_STATE_SESSIONS, code, tsv) }
+priv fn ch_sessions(code: u64, tsv: str) needs { hex.host.StatusHost } { ch_state(CH_STATE_SESSIONS, code, tsv) }
 
-priv fn ch_send_state(code: u64, msg: str) needs { hex_host.StatusHost } { ch_state(CH_STATE_SEND, code, msg) }
+priv fn ch_send_state(code: u64, msg: str) needs { hex.host.StatusHost } { ch_state(CH_STATE_SEND, code, msg) }
 
-priv fn ch_submit(br: ShotEditorBridge, path: str, body: str, timeout_ms: u64) -> u64 needs { hex_net.LoopbackHttp } {
+priv fn ch_submit(br: ShotEditorBridge, path: str, body: str, timeout_ms: u64) -> u64 needs { hex.net.LoopbackHttp } {
     let method = if body.is_empty() { "GET" } else { "POST" }
     host_loopback_http_submit(method, br.ep_host, br.ep_port, path, br.ep_auth, body, timeout_ms)
 }
 
-priv fn ch_request_sessions(mut br: ShotEditorBridge) needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery } {
+priv fn ch_request_sessions(mut br: ShotEditorBridge) needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery } {
     br.fetch_tok = 0
     br.probe_tok = 0
     if seb_store_endpoint(mut br, router_discover_endpoint()) {
@@ -601,7 +601,7 @@ priv fn ch_request_sessions(mut br: ShotEditorBridge) needs { hex_host.StatusHos
     ch_sessions(if br.probe_tok == 0 { SE_SEND_DISCONNECTED } else { SE_SEND_LOADING }, "")
 }
 
-priv fn ch_poll_http(mut br: ShotEditorBridge, open: bool) needs { hex_host.StatusHost, hex_net.LoopbackHttp } {
+priv fn ch_poll_http(mut br: ShotEditorBridge, open: bool) needs { hex.host.StatusHost, hex.net.LoopbackHttp } {
     if br.probe_tok != 0 {
         let res = host_loopback_http_poll(br.probe_tok)
         if !(res is AsyncHttpPoll.Pending) {

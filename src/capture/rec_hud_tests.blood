@@ -23,7 +23,7 @@ test "rec hud: device TSV parsing and serialization sanitize fields and track se
 }
 
 test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and maps coords cleanly" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rh-setup-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -136,7 +136,7 @@ test "rec hud: picker enters RecSetup for Area, Screen, and Window (flag 4) and 
 }
 
 test "rec hud: wires actions 3..21, mode switching clears stale targets, and quality persists" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rh-acts-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -284,7 +284,7 @@ test "rec hud: mic selection persists across init, reset, and start" {
     cap_init_rec_hud_from_settings(mut rt)
     assert rt.rec_hud.mic_uid == "uid-a"
 
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-rh-mic-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

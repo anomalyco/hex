@@ -238,7 +238,7 @@ export default {
     }
     assert bundle_res is .Ok
     if std.os.target_os() == 1u8 && bundle_res is .Ok(bundle_json) {
-        provide { hex_host.StatusHost } {
+        provide { hex.host.StatusHost } {
             defer { host_jsc_unload() }
             let (ok, _st) = host_jsc_load_bundle(HostJscLoadReq {
                 bundle_json,

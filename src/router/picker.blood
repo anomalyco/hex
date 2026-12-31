@@ -127,7 +127,7 @@ priv fn rpv_row_button_rect(row: ui.Rect, label: str) -> ui.Rect {
 
 priv fn rpv_header_text_w(card: ui.Rect, rp: RouterPickerState) -> f32 {
     let leftmost: f32 = if rp.sessions.len() > 0u64 { rpv_hdr_refresh_rect(card, rp).x } else if rpv_has_skip(rp) { rpv_skip_rect(card).x } else { rpv_dismiss_rect(card).x }
-    hex_dsp.f32_max(leftmost - card.x - DS_ROW_PX * 3.0, 40.0)
+    hex.dsp.f32_max(leftmost - card.x - DS_ROW_PX * 3.0, 40.0)
 }
 
 priv fn rpv_session_detail(id: str, directory: str, busy: bool, sug: str) -> str {
@@ -185,7 +185,7 @@ priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
         draw_hairline(mut fb, card.x + DS_ROW_PX, row.y, card.w - DS_ROW_PX * 2.0, clip, pal.row_sep)
         if empty {
             let refresh = rpv_row_button_rect(row, "Refresh")
-            let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - refresh.w, 40.0)
+            let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - refresh.w, 40.0)
             draw_row_text(mut fb, mut tb, row, tw, clip, "No active OpenCode sessions", "Start OpenCode locally and refresh.", pal)
             draw_push_button(mut fb, mut tb, refresh, clip, "", "Refresh", ButtonTone.Plain, p.on(refresh), pal)
         } else {
@@ -193,7 +193,7 @@ priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
             let title = format_single_line(raw_title, 64)
             let row_detail = rpv_session_detail(rp.sessions[i].id.trim(), rp.sessions[i].directory, rp.sessions[i].busy, sug)
             let send = rpv_row_button_rect(row, "Send")
-            let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - send.w, 40.0)
+            let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - send.w, 40.0)
             draw_row_text(mut fb, mut tb, row, tw, clip, title, row_detail, pal)
             let is_sug = sug.len() > 0 && rp.sessions[i].id.trim() == sug
             let tone = if is_sug { ButtonTone.Entry } else { ButtonTone.Plain }
@@ -204,7 +204,7 @@ priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     if rpv_has_footer(rp) {
         let row = rpv_row_rect(card, body_n)
         draw_hairline(mut fb, card.x + DS_ROW_PX, row.y, card.w - DS_ROW_PX * 2.0, clip, pal.row_sep)
-        let tw = hex_dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 40.0)
+        let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 40.0)
         let foot_text = "Always send captures from ${format_single_line(rpv_scope_label(rp), 36)} here"
         draw_row_text(mut fb, mut tb, row, tw, clip, foot_text, "", pal)
         let sw = row_switch_rect(row)

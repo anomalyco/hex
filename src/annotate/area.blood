@@ -6,7 +6,7 @@ namespace hex
 priv const ANNOT_MIN_AREA_PT: f64 = 36.0
 
 priv fn aact_check_start_guards(mut app: LiveRuntime, now_ms: u64) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     if !app.capture.settings.enabled { return false }
     if !(app.annot.phase is .Idle) { return false }
@@ -29,7 +29,7 @@ priv fn aact_check_start_guards(mut app: LiveRuntime, now_ms: u64) -> bool
 }
 
 priv fn aact_start_live_annotate(mut app: LiveRuntime, mode: u64, display_id: u64, x: f64, y: f64, w: f64, h: f64, now_ms: u64) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let fw = if mode == 2u64 { std.f64.round(w).to_u64() } else if w >= 100.0 { w.to_u64() } else { ANNOT_DEFAULT_FRAME_W }
     let fh = if mode == 2u64 { std.f64.round(h).to_u64() } else if h >= 100.0 { h.to_u64() } else { ANNOT_DEFAULT_FRAME_H }
@@ -102,7 +102,7 @@ priv fn aact_start_live_annotate(mut app: LiveRuntime, mode: u64, display_id: u6
 }
 
 priv fn trigger_live_annotate_area(mut app: LiveRuntime, display_id: u64, x: f64, y: f64, w: f64, h: f64, now_ms: u64) -> bool
-    needs { hex_host.AsrHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(w) || !std.f64.is_finite(h) {
         return false

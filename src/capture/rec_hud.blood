@@ -4,7 +4,7 @@
 namespace hex
 
 priv fn cap_refresh_rec_hud_devices_with(mut rt: LiveCaptureRuntime, io: RecHudIo)
-    needs { hex_host.AudioHost, hex_host.StatusHost }
+    needs { hex.host.AudioHost, hex.host.StatusHost }
 {
     rt.rec_hud.mic_names.clear()
     rt.rec_hud.mic_uids.clear()
@@ -46,7 +46,7 @@ priv fn cap_enter_rec_setup_with(
     flags: u64,
     preserve_controls: bool,
     mut io: RecHudIo,
-) needs { hex_host.AudioHost, hex_host.StatusHost } {
+) needs { hex.host.AudioHost, hex.host.StatusHost } {
     let prev_did = app.capture.rec_hud_display_id
     if !preserve_controls {
         cap_reset_rec_controls_with(mut app.capture, mut io)
@@ -120,7 +120,7 @@ priv fn cap_enter_rec_setup_with(
 }
 
 priv fn cap_reopen_rec_picker_with(mut app: LiveRuntime, want_window: bool, mut io: RecHudIo) -> bool
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     let pmode = if want_window {
         if std.os.macos() || io.in_memory { PICKER_MODE_RECORD_WINDOW } else { CaptureMode.Window.code() }
@@ -154,7 +154,7 @@ priv fn cap_reopen_rec_picker_with(mut app: LiveRuntime, want_window: bool, mut 
 /// Switches recording target mode during `RecSetup`, clearing any stale rect/window ID
 /// across Area/Window transitions while carrying the display and configured controls.
 priv fn cap_set_rec_setup_mode_with(mut app: LiveRuntime, next_mode: u64, mut io: RecHudIo)
-    needs { hex_host.StatusHost }
+    needs { hex.host.StatusHost }
 {
     if next_mode > RH_MODE_SCREEN { return }
     if next_mode == app.capture.rec_hud_mode {
@@ -201,7 +201,7 @@ priv fn cap_set_rec_setup_mode_with(mut app: LiveRuntime, next_mode: u64, mut io
 }
 
 priv fn cap_start_rec_from_setup_with(mut app: LiveRuntime, now_ms: u64, mut io: RecHudIo) -> bool
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let want_tmp = !app.capture.settings.record_save_file
     if !capture_record_has_destination(app.capture.settings) {
@@ -335,7 +335,7 @@ priv fn cap_handle_picked_record_with(
     preserve_controls: bool,
     now_ms: u64,
     mut io: RecHudIo,
-) -> bool needs { hex_host.AsrHost, hex_host.AudioHost, hex_host.StatusHost, std.sys.Fs } {
+) -> bool needs { hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs } {
     cap_enter_rec_setup_with(mut app, tid, x, y, w, h, flags, preserve_controls, mut io)
     let has_hud = if io.in_memory { io.overlays_ok } else { host_overlays_supported() }
     if has_hud { return false }
@@ -347,7 +347,7 @@ priv fn cap_handle_picked_record_with(
 }
 
 priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, now_ms: u64, mut io: RecHudIo)
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     let in_setup = app.capture.phase is .RecSetup
     if act == RH_ACT_STOP || act == RH_ACT_DISCARD {
@@ -564,7 +564,7 @@ priv fn cap_apply_rec_hud_action_with(mut app: LiveRuntime, act: u64, arg: u64, 
     }
 }
 
-priv fn cap_sync_rec_hud(mut app: LiveRuntime, now_ms: u64) needs { hex_host.StatusHost } {
+priv fn cap_sync_rec_hud(mut app: LiveRuntime, now_ms: u64) needs { hex.host.StatusHost } {
     let want_kind = cap_rec_hud_want_kind(app.capture)
     if want_kind == RH_KIND_HIDDEN {
         cap_rec_hud_close_if_open(mut app.capture)
@@ -614,7 +614,7 @@ priv fn cap_sync_rec_hud(mut app: LiveRuntime, now_ms: u64) needs { hex_host.Sta
 }
 
 priv fn cap_poll_rec_hud(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.AsrHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.AsrHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.capture.rec_hud_shown_kind == 0 && !(app.capture.phase is .RecSetup) && !cap_phase_rec_active(app.capture.phase) {
         return

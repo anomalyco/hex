@@ -8,7 +8,7 @@
 //     Active materials in src/: 5 (GLASS_OBSIDIAN_CLEAN), 27 (Pearl), 46..50 (Split, Prism,
 //     Garnet, Sanguine, Flare), and 60 (GLASS_ACTIONS). Also keeps 0 (single sheen),
 //     glass_look 1..7/10/13/14/15, and orb_wrap_optics 26..31, matching shaders/hex_hud.wgsl and
-//     shaders/hex_hud.hlsl. The macOS glass islands (libs/hex_host/mac/hex_glass_rim_mac.m) compile the
+//     shaders/hex_hud.hlsl. The macOS glass islands (libs/hex/host/mac/hex_glass_rim_mac.m) compile the
 //     optics down to HEX_HUD_QUADS by themselves, so nothing above it may use pkg/ui types.
 //   - glyph_vs / glyph_fs  : continuous-field convex loupe for Live Words. One displacement field in
 //     capsule space bends whole words like one sheet of glass (no per-glyph scaling, no doubling).

@@ -16,7 +16,7 @@ priv fn ct_push_zeros(mut dst: Vec<f32>, duration_ms: u64) {
 }
 
 priv fn ct_new_sealed_app(mut db: bsqlite.Database, home: str, move pcm: Vec<f32>, sealed_end: u64) -> LiveRuntime
-    needs { hex_host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 {
     let app = tx_new_finalizing_app(mut db, home, "")
     let total = pcm.len()
@@ -73,7 +73,7 @@ test "chunk_tail_is_silent skips silence and quiet room tone but keeps short sof
 }
 
 test "live_run_offline skips silent and room-tone tails when earlier chunks are finished" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ct-done-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -108,7 +108,7 @@ test "live_run_offline skips silent and room-tone tails when earlier chunks are 
 }
 
 test "live_run_offline skips silent tail while an earlier chunk is in flight and finishes on completion" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ct-flight-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -142,7 +142,7 @@ test "live_run_offline skips silent tail while an earlier chunk is in flight and
 }
 
 test "live_run_offline still submits a quiet short trailing pulse and reports submit failure" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ct-soft-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -179,7 +179,7 @@ test "live_run_offline still submits a quiet short trailing pulse and reports su
 }
 
 test "live_run_offline keeps question-seam whole-clip retry when skipping a silent tail" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ct-q-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?
@@ -228,7 +228,7 @@ test "live_run_offline keeps question-seam whole-clip retry when skipping a sile
 }
 
 test "live_run_offline does not emit empty OfflineFinished when release-time pause seal fails" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_host.CleanupHost } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
         let tmp = std.r#test.TempDir.with_prefix("bh-ct-err-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db = history_open_memory()?

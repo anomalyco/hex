@@ -208,7 +208,7 @@ priv fn qa_step_thumb_editor_mark(mut rt: LiveCaptureRuntime, path: str) -> Opti
 }
 
 /// Marks `path` as open in its editor so its Quick Access card pauses auto-close.
-priv fn qa_mark_thumb_editor_open(mut rt: LiveCaptureRuntime, path: str) needs { hex_host.StatusHost } {
+priv fn qa_mark_thumb_editor_open(mut rt: LiveCaptureRuntime, path: str) needs { hex.host.StatusHost } {
     let .Some((_, prev)) = qa_step_thumb_editor_mark(mut rt, path) else { return }
     if prev.len() > 0 { host_thumb_set_editor_open(prev, false) }
     host_thumb_set_editor_open(path.trim(), true)
@@ -231,7 +231,7 @@ priv fn qa_step_thumb_editor_open(mut rt: LiveCaptureRuntime, shot_open: bool, r
 
 /// Releases Quick Access editor-open holds once their editor closes. Zero host calls while idle.
 priv fn qa_poll_thumb_editor_open(mut rt: LiveCaptureRuntime)
-    needs { hex_host.StatusHost, hex_host.PasteHost, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.host.PasteHost, std.sys.Fs }
 {
     if rt.thumb_open_shot_path.len() == 0 && rt.thumb_open_rec_path.len() == 0 { return }
     let shot_open = if rt.thumb_open_shot_path.len() > 0 {
@@ -250,13 +250,13 @@ priv fn qa_poll_thumb_editor_open(mut rt: LiveCaptureRuntime)
     }
 }
 
-priv fn qa_sync_thumb_settings(settings: CaptureSettings) needs { hex_host.StatusHost } {
+priv fn qa_sync_thumb_settings(settings: CaptureSettings) needs { hex.host.StatusHost } {
     host_thumb_set_stack_order(settings.stack_order.code())
     host_thumb_set_auto_close(settings.auto_close)
 }
 
 priv fn qa_handle_thumb_extra_action(mut app: LiveRuntime, act: u64, path: str)
-    needs { hex_host.PasteHost, hex_host.StatusHost }
+    needs { hex.host.PasteHost, hex.host.StatusHost }
 {
     match qa_route_thumb_action(act, path) {
         ThumbActionRoute.Play => {

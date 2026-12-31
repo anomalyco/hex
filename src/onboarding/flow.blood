@@ -275,7 +275,7 @@ pub fn OnboardingState.poll(mut s: OnboardingState, env: OnboardingEnv, now_ns: 
 /// `voice` (a linear level); returns whether it still moves.
 @budget(max_heap_allocs: 0)
 pub fn OnboardingState.step_stage(mut s: OnboardingState, dt: f32, download: ModelDownloadSnap, voice: f32) -> bool {
-    s.active && s.stage.step(hex_dsp.f32_clamp(dt, 0.0, 0.05), download.is_active_slot(s.selected_slot), voice)
+    s.active && s.stage.step(hex.dsp.f32_clamp(dt, 0.0, 0.05), download.is_active_slot(s.selected_slot), voice)
 }
 
 /// The chosen model can't be had as things stand: its download stopped, or it wouldn't load.

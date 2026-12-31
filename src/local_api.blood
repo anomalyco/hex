@@ -1,5 +1,5 @@
 /// Pure-Blood HTTP API v6 request router, strict JSON control parser, semver comparator,
-/// and offline transcript JSON v1 formatters. Zero `hex_host` imports.
+/// and offline transcript JSON v1 formatters. Zero `hex.host` imports.
 namespace hex
 
 priv const LOCAL_API_VERSION: u64 = 6

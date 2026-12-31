@@ -1,6 +1,6 @@
 /// Pure-Blood RGBA8 pixel compositor, 4-mode destructive redaction engine,
 /// optional gradient frame/shadow exporter, and `pkg/image` PNG/JPEG I/O.
-/// Zero `hex_host` references; redactions genuinely overwrite underlying RGBA pixels.
+/// Zero `hex.host` references; redactions genuinely overwrite underlying RGBA pixels.
 namespace hex
 
 priv fn se_scan_has_alpha(px: [u8]) -> bool {
@@ -197,10 +197,10 @@ priv fn se_px_blend(mut img: ShotImage, x: u64, y: u64, rgb: u32, alpha: f32) {
     let dg = img.pixels[off + 1].to_f32()
     let db = img.pixels[off + 2].to_f32()
     let w_d = da * inv
-    img.pixels[off] = hex_dsp.f32_clamp((sr * sa + dr * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
-    img.pixels[off + 1] = hex_dsp.f32_clamp((sg * sa + dg * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
-    img.pixels[off + 2] = hex_dsp.f32_clamp((sb * sa + db * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
-    img.pixels[off + 3] = hex_dsp.f32_clamp(oa * 255.0 + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off] = hex.dsp.f32_clamp((sr * sa + dr * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off + 1] = hex.dsp.f32_clamp((sg * sa + dg * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off + 2] = hex.dsp.f32_clamp((sb * sa + db * w_d) / oa + 0.5, 0.0, 255.0).to_u8()
+    img.pixels[off + 3] = hex.dsp.f32_clamp(oa * 255.0 + 0.5, 0.0, 255.0).to_u8()
 }
 
 @budget(max_heap_allocs: 0)
@@ -217,9 +217,9 @@ priv fn se_bounds_i64(x0: f32, y0: f32, x1: f32, y1: f32, w: u32, h: u32) -> (u6
 /// Anti-aliased round-cap capsule segment (used for lines, arrows, pen strokes, and export glyphs).
 priv fn se_px_capsule(mut img: ShotImage, ax: f32, ay: f32, bx: f32, by: f32, rad: f32, rgb: u32, alpha: f32) {
     if img.w == 0 || img.h == 0 || alpha <= 0.002 { return }
-    let r = hex_dsp.f32_max(rad, 0.4)
+    let r = hex.dsp.f32_max(rad, 0.4)
     let pad = r + 1.5
-    let (x0, y0, x1, y1) = se_bounds_i64(min_f32(ax, bx) - pad, min_f32(ay, by) - pad, hex_dsp.f32_max(ax, bx) + pad, hex_dsp.f32_max(ay, by) + pad, img.w, img.h)
+    let (x0, y0, x1, y1) = se_bounds_i64(min_f32(ax, bx) - pad, min_f32(ay, by) - pad, hex.dsp.f32_max(ax, bx) + pad, hex.dsp.f32_max(ay, by) + pad, img.w, img.h)
     let dx = bx - ax
     let dy = by - ay
     let l2 = dx * dx + dy * dy
@@ -227,7 +227,7 @@ priv fn se_px_capsule(mut img: ShotImage, ax: f32, ay: f32, bx: f32, by: f32, ra
         let py = y.to_f32() + 0.5
         for x in x0..x1 {
             let px = x.to_f32() + 0.5
-            let t = if l2 <= 0.0001 { 0.0 } else { hex_dsp.f32_clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0.0, 1.0) }
+            let t = if l2 <= 0.0001 { 0.0 } else { hex.dsp.f32_clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0.0, 1.0) }
             let d = std.f32.hypot(px - (ax + t * dx), py - (ay + t * dy)) - r
             let cov = ui.clamp01(0.5 - d)
             if cov > 0.0 { se_px_blend(mut img, x, y, rgb, alpha * cov) }
@@ -237,17 +237,17 @@ priv fn se_px_capsule(mut img: ShotImage, ax: f32, ay: f32, bx: f32, by: f32, ra
 
 @budget(max_heap_allocs: 0)
 priv fn se_sdf_rrect(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, rad: f32) -> f32 {
-    let r = min_f32(hex_dsp.f32_max(rad, 0.0), min_f32(hx, hy))
+    let r = min_f32(hex.dsp.f32_max(rad, 0.0), min_f32(hx, hy))
     let qx = std.f32.abs(px - cx) - (hx - r)
     let qy = std.f32.abs(py - cy) - (hy - r)
-    let ox = hex_dsp.f32_max(qx, 0.0)
-    let oy = hex_dsp.f32_max(qy, 0.0)
-    std.f32.hypot(ox, oy) + min_f32(hex_dsp.f32_max(qx, qy), 0.0) - r
+    let ox = hex.dsp.f32_max(qx, 0.0)
+    let oy = hex.dsp.f32_max(qy, 0.0)
+    std.f32.hypot(ox, oy) + min_f32(hex.dsp.f32_max(qx, qy), 0.0) - r
 }
 
 priv fn se_px_rrect(mut img: ShotImage, rect: ShotRect, rad: f32, stroke_w: f32, filled: bool, rgb: u32, alpha: f32) {
     if rect.w <= 0.2 || rect.h <= 0.2 || alpha <= 0.002 { return }
-    let hw = if filled { 0.0 } else { hex_dsp.f32_max(stroke_w * 0.5, 0.5) }
+    let hw = if filled { 0.0 } else { hex.dsp.f32_max(stroke_w * 0.5, 0.5) }
     let pad = hw + 1.5
     let (x0, y0, x1, y1) = se_bounds_i64(rect.x - pad, rect.y - pad, rect.x + rect.w + pad, rect.y + rect.h + pad, img.w, img.h)
     let cx = rect.x + rect.w * 0.5
@@ -289,7 +289,7 @@ priv fn se_px_ellipse(mut img: ShotImage, rect: ShotRect, stroke_w: f32, filled:
     let ry = rect.h * 0.5
     let cx = rect.x + rx
     let cy = rect.y + ry
-    let hw = if filled { 0.0 } else { hex_dsp.f32_max(stroke_w * 0.5, 0.5) }
+    let hw = if filled { 0.0 } else { hex.dsp.f32_max(stroke_w * 0.5, 0.5) }
     let pad = hw + 1.5
     let (x0, y0, x1, y1) = se_bounds_i64(rect.x - pad, rect.y - pad, rect.x + rect.w + pad, rect.y + rect.h + pad, img.w, img.h)
     for y in y0..y1 {
@@ -301,7 +301,7 @@ priv fn se_px_ellipse(mut img: ShotImage, rect: ShotRect, stroke_w: f32, filled:
             let nx = dx / rx
             let k0 = std.f32.hypot(nx, ny)
             let d = if k0 <= 0.0001 { -min_f32(rx, ry) } else {
-                let k1 = hex_dsp.f32_max(std.f32.hypot(dx / (rx * rx), gy), 0.00001)
+                let k1 = hex.dsp.f32_max(std.f32.hypot(dx / (rx * rx), gy), 0.00001)
                 k0 * (k0 - 1.0) / k1
             }
             let cov = if filled { ui.clamp01(0.5 - d) } else { ui.clamp01(0.5 - (std.f32.abs(d) - hw)) }
@@ -311,14 +311,14 @@ priv fn se_px_ellipse(mut img: ShotImage, rect: ShotRect, stroke_w: f32, filled:
 }
 
 priv fn se_px_spotlight(mut img: ShotImage, hole: ShotRect, dim: u8) {
-    let a = hex_dsp.f32_clamp(dim.to_f32() / 100.0, 0.0, 0.95)
+    let a = hex.dsp.f32_clamp(dim.to_f32() / 100.0, 0.0, 0.95)
     if a <= 0.002 { return }
     let iw = img.w.to_u64()
     let ih = img.h.to_u64()
     let cx = hole.x + hole.w * 0.5
     let cy = hole.y + hole.h * 0.5
-    let hx = hex_dsp.f32_max(hole.w * 0.5, 0.0)
-    let hy = hex_dsp.f32_max(hole.h * 0.5, 0.0)
+    let hx = hex.dsp.f32_max(hole.w * 0.5, 0.0)
+    let hy = hex.dsp.f32_max(hole.h * 0.5, 0.0)
     let rad = min_f32(6.0, min_f32(hx, hy))
     for y in 0..ih {
         let py = y.to_f32() + 0.5
@@ -406,8 +406,8 @@ priv fn se_apply_redact(mut img: ShotImage, rect: ShotRect, mode: ShotRedactMode
     let rw = x1 - x0
     let rh = y1 - y0
     let iw = img.w.to_u64()
-    let str_f = hex_dsp.f32_clamp(strength.to_f32(), 1.0, 100.0)
-    let sc = hex_dsp.f32_max(scale, 1.0)
+    let str_f = hex.dsp.f32_clamp(strength.to_f32(), 1.0, 100.0)
+    let sc = hex.dsp.f32_max(scale, 1.0)
     if mode is .Black {
         for y in y0..y1 {
             for x in x0..x1 {
@@ -468,7 +468,7 @@ priv fn se_apply_redact(mut img: ShotImage, rect: ShotRect, mode: ShotRedactMode
     let buf_t: Vec<u8> = Vec.filled(n3, 0u8)
     let buf_b: Vec<u8> = Vec.filled(n3, 0u8)
     let rad = if mode is .Secure {
-        let step = hex_dsp.f32_max(12.0 * sc, 2.0)
+        let step = hex.dsp.f32_max(12.0 * sc, 2.0)
         let fh = rh.to_f32()
         for y in 0..rh {
             let yf = y.to_f32()
@@ -519,7 +519,7 @@ priv fn se_apply_redact(mut img: ShotImage, rect: ShotRect, mode: ShotRedactMode
 priv fn se_raster_mark(mut img: ShotImage, m: ShotMark, scale: f32, dim: u8) {
     if m.pts.is_empty() { return }
     let s = m.style
-    let lw = hex_dsp.f32_max(s.size.to_f32() * scale, 1.0)
+    let lw = hex.dsp.f32_max(s.size.to_f32() * scale, 1.0)
     match m.tool {
         .Select | .Crop => ()
         .Pen => {
@@ -551,7 +551,7 @@ priv fn se_raster_mark(mut img: ShotImage, m: ShotMark, scale: f32, dim: u8) {
         }
         .Highlight => {
             let r = se_mark_bounds(m, scale)
-            let op = hex_dsp.f32_clamp(s.opacity.to_f32() / 100.0, 0.0, 1.0)
+            let op = hex.dsp.f32_clamp(s.opacity.to_f32() / 100.0, 0.0, 1.0)
             se_px_rrect(mut img, r, min_f32(4.0 * scale, min_f32(r.w, r.h) * 0.25), 0.0, true, s.color, op)
         }
         .Spotlight => {
@@ -566,7 +566,7 @@ priv fn se_raster_mark(mut img: ShotImage, m: ShotMark, scale: f32, dim: u8) {
             let br = ShotRect { x: p.x - r, y: p.y - r, w: r * 2.0, h: r * 2.0 }
             se_px_rrect_shadow(mut img, br, r, 4.5 * scale, 1.5 * scale, 0.34)
             se_px_ellipse(mut img, br, 0.0, true, s.color, 1.0)
-            let ring_w = hex_dsp.f32_max(1.8 * scale, 1.0)
+            let ring_w = hex.dsp.f32_max(1.8 * scale, 1.0)
             let ring_c: u32 = if s.color == 0xffffff { 0x171717 } else { 0xffffff }
             let ir = ShotRect { x: br.x + ring_w * 0.5, y: br.y + ring_w * 0.5, w: br.w - ring_w, h: br.h - ring_w }
             se_px_ellipse(mut img, ir, ring_w, false, ring_c, 0.94)
@@ -574,18 +574,18 @@ priv fn se_raster_mark(mut img: ShotImage, m: ShotMark, scale: f32, dim: u8) {
             let lbl = "${num}"
             let fsz = r * (if num >= 10 { 0.92 } else { 1.12 })
             let tw = se_stroke_text_width(lbl, fsz, false)
-            let sr = hex_dsp.f32_max(fsz * 0.085, 0.8)
+            let sr = hex.dsp.f32_max(fsz * 0.085, 0.8)
             se_raster_stroke_text(mut img, lbl, p.x - tw * 0.5, p.y - fsz * 0.62, fsz, false, sr, se_contrast_ink(s.color), 1.0)
         }
         .Text => {
             if m.text.is_empty() { return }
             let p = m.pts[0]
-            let fsz = hex_dsp.f32_max(s.size.to_f32() * scale, 8.0)
+            let fsz = hex.dsp.f32_max(s.size.to_f32() * scale, 8.0)
             let mono = s.text is .Mono
             let tw = se_stroke_text_width(m.text, fsz, mono)
             let lh = fsz * 1.25
             let (px, py, rad) = se_text_pad(fsz, s.text)
-            let sr = hex_dsp.f32_max(fsz * (if mono { 0.058 } else { 0.068 }), 0.65)
+            let sr = hex.dsp.f32_max(fsz * (if mono { 0.058 } else { 0.068 }), 0.65)
             let ci = se_contrast_ink(s.color)
             if se_text_is_backed(s.text) {
                 let br = ShotRect { x: p.x - px, y: p.y - py, w: tw + px * 2.0, h: lh + py * 2.0 }
@@ -593,7 +593,7 @@ priv fn se_raster_mark(mut img: ShotImage, m: ShotMark, scale: f32, dim: u8) {
                 se_px_rrect(mut img, br, rad, 0.0, true, s.color, 1.0)
                 se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, mono, sr, ci, 1.0)
             } else if s.text is .Outlined {
-                se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, false, sr + hex_dsp.f32_max(fsz * 0.09, 1.5), ci, 1.0)
+                se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, false, sr + hex.dsp.f32_max(fsz * 0.09, 1.5), ci, 1.0)
                 se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, false, sr, s.color, 1.0)
             } else {
                 se_raster_stroke_text(mut img, m.text, p.x, p.y, fsz, mono, sr, s.color, 1.0)
@@ -631,7 +631,7 @@ priv fn se_frame_image(src: ShotImage, preset: u64) -> ShotImage {
     let g1 = ((c1 >> 8) & 255).to_f32()
     let b1 = (c1 & 255).to_f32()
     let px: Vec<u8> = Vec.filled(ow * oh * 4, 255u8)
-    let denom = hex_dsp.f32_max((ow + oh).to_f32() - 2.0, 1.0)
+    let denom = hex.dsp.f32_max((ow + oh).to_f32() - 2.0, 1.0)
     for y in 0..oh {
         for x in 0..ow {
             let t = (x + y).to_f32() / denom
@@ -724,7 +724,7 @@ priv fn se_raster_stroke_text(mut img: ShotImage, text: str, x: f32, y: f32, fsz
         let b = text.byte(i)
         if b >= 0x80 && b < 0xC0 { continue }
         let (adv, spec) = se_glyph_spec(if b < 0x80 { b } else { '?' })
-        let gx = if mono { cx + hex_dsp.f32_max((5.0 - adv) * 0.5, 0.0) * unit } else { cx }
+        let gx = if mono { cx + hex.dsp.f32_max((5.0 - adv) * 0.5, 0.0) * unit } else { cx }
         se_raster_glyph_spec(mut img, spec, gx, cy, unit, stroke_r, rgb, alpha)
         cx += (if mono { 5.4 } else { adv + 0.55 }) * unit
     }

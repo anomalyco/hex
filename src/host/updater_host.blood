@@ -3,9 +3,9 @@
 /// Authenticode-verified rename-aside swap) helper entrypoints.
 namespace hex
 
-priv fn host_updater_cleanup(install_dir: str) needs { hex_host.PasteHost } {
+priv fn host_updater_cleanup(install_dir: str) needs { hex.host.PasteHost } {
     if install_dir.is_empty() { return }
-    let _ = hex_host.PasteHost.updater_cleanup(install_dir)
+    let _ = hex.host.PasteHost.updater_cleanup(install_dir)
 }
 
 /// Spawns the updater helper subprocess with piped stdio.
@@ -196,34 +196,34 @@ priv fn updater_remove_quiet(path: str) needs { std.sys.Fs } {
 
 priv fn host_updater_stage_win(
     zip_path: str, install_dir: str, sha256_hex: str, expected_size: u64, expected_ver: str,
-) -> Result<str, str> needs { hex_host.PasteHost } {
+) -> Result<str, str> needs { hex.host.PasteHost } {
     provide { std.mem.Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let rc = hex_host.PasteHost.updater_stage(zip_path, install_dir, sha256_hex, expected_size, expected_ver, mut buf)
+        let rc = hex.host.PasteHost.updater_stage(zip_path, install_dir, sha256_hex, expected_size, expected_ver, mut buf)
         if rc > 0 {
             let n = rc.to_u64()
-            let .Some(dir) = hex_host.slice_to_str_exact(buf, n) else { return .Err("Invalid staging path") }
+            let .Some(dir) = hex.host.slice_to_str_exact(buf, n) else { return .Err("Invalid staging path") }
             return .Ok(dir)
         }
         let en = if rc < 0 { (-rc).to_u64() } else { 0u64 }
-        let msg = if en > 0 && en <= 4096 { hex_host.slice_to_str_exact(buf, en) ?? "Update staging failed" } else { "Update staging failed" }
+        let msg = if en > 0 && en <= 4096 { hex.host.slice_to_str_exact(buf, en) ?? "Update staging failed" } else { "Update staging failed" }
         .Err(msg)
     }
 }
 
 /// Returns `(0, "")` on success, `(2, backup_dir)` on rollback failure, `(1, err)` on clean failure.
-priv fn host_updater_apply_win(stage_dir: str, install_dir: str) -> (u8, str) needs { hex_host.PasteHost } {
+priv fn host_updater_apply_win(stage_dir: str, install_dir: str) -> (u8, str) needs { hex.host.PasteHost } {
     provide { std.mem.Arena } {
         let buf: [u8] = std.slice.new<u8>(4096u64, 0u8)
-        let rc = hex_host.PasteHost.updater_apply(stage_dir, install_dir, mut buf)
+        let rc = hex.host.PasteHost.updater_apply(stage_dir, install_dir, mut buf)
         if rc == 0 { return (0u8, "") }
         if rc > 0 {
             let n = rc.to_u64()
-            let dir = if n <= 4096 { hex_host.slice_to_str_exact(buf, n) ?? stage_dir.clone() } else { stage_dir.clone() }
+            let dir = if n <= 4096 { hex.host.slice_to_str_exact(buf, n) ?? stage_dir.clone() } else { stage_dir.clone() }
             return (2u8, dir)
         }
         let en = (-rc).to_u64()
-        let msg = if en > 0 && en <= 4096 { hex_host.slice_to_str_exact(buf, en) ?? "Could not apply update" } else { "Could not apply update" }
+        let msg = if en > 0 && en <= 4096 { hex.host.slice_to_str_exact(buf, en) ?? "Could not apply update" } else { "Could not apply update" }
         (1u8, msg)
     }
 }
@@ -234,7 +234,7 @@ priv fn host_updater_apply_win(stage_dir: str, install_dir: str) -> (u8, str) ne
 /// `--internal-update-check <version> <bucket> <scratch>`
 /// `--internal-update-stage <version> <bucket> <install_dir> <scratch> <expected_version>`
 priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, hex_host.PasteHost }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, hex.host.PasteHost }
 {
     let is_win = std.os.windows()
     let need = if is_stage { 5u64 } else { 3u64 }
@@ -285,7 +285,7 @@ priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
         return 1u8
     }
     let ua = cfg.user_agent()
-    if hex_host.PasteHost.updater_fetch(murl, ua, mpath, release.MAX_MANIFEST_BYTES, 60u64) == 0 {
+    if hex.host.PasteHost.updater_fetch(murl, ua, mpath, release.MAX_MANIFEST_BYTES, 60u64) == 0 {
         updater_remove_quiet(mpath)
         write_upd_line("ERROR\tCould not reach update server")
         return 1u8
@@ -355,7 +355,7 @@ priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
                 write_upd_line("ERROR\tCould not create download file")
                 return 1u8
             }
-            let fetched = hex_host.PasteHost.updater_fetch(durl, ua, zpath, tgt.size, 300u64) != 0
+            let fetched = hex.host.PasteHost.updater_fetch(durl, ua, zpath, tgt.size, 300u64) != 0
             if !fetched {
                 updater_remove_quiet(zpath)
                 write_upd_line("ERROR\tUpdate download failed")
@@ -372,7 +372,7 @@ priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
             }
             write_upd_line("STAGED\t${ver}")
             if !updater_read_apply_cmd() {
-                let _ = hex_host.PasteHost.updater_discard(stage_dir)
+                let _ = hex.host.PasteHost.updater_discard(stage_dir)
                 return 0u8
             }
             let (code, detail) = host_updater_apply_win(stage_dir, install_dir)
@@ -384,7 +384,7 @@ priv fn cmd_updater_internal_pkg(is_stage: bool, args: [str]) -> u8
                 write_upd_line("ROLLBACK\t${sanitize_upd_msg(detail)}")
                 return 1u8
             }
-            let _ = hex_host.PasteHost.updater_discard(stage_dir)
+            let _ = hex.host.PasteHost.updater_discard(stage_dir)
             write_upd_line("ERROR\t${sanitize_upd_msg(detail)}")
             1u8
         }

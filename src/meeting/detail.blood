@@ -43,7 +43,7 @@ priv fn meeting_master_x(w_pt: f32) -> f32 { meeting_pane_x(w_pt) }
 priv fn meeting_master_w(w_pt: f32) -> f32 {
     let pw = meeting_pane_w(w_pt)
     if !meeting_is_split(w_pt) { return pw }
-    hex_dsp.f32_clamp(pw * 0.40, 250.0, 316.0)
+    hex.dsp.f32_clamp(pw * 0.40, 250.0, 316.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -58,7 +58,7 @@ priv fn meeting_detail_rect(st: HistoryUiState) -> ui.Rect {
     let right = meeting_pane_x(st.width) + meeting_pane_w(st.width)
     let top = MEETING_SEARCH_Y
     let bot = meeting_card_bottom(st)
-    ui.Rect.new(dx, top, hex_dsp.f32_max(right - dx, 0.0), hex_dsp.f32_max(bot - top, 0.0))
+    ui.Rect.new(dx, top, hex.dsp.f32_max(right - dx, 0.0), hex.dsp.f32_max(bot - top, 0.0))
 }
 
 /// Side-by-side Recordings workspace (wide window, list subview, not first-run setup).
@@ -82,7 +82,7 @@ priv fn meeting_detail_visible(st: HistoryUiState) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn meeting_sheet_inner(st: HistoryUiState) -> ui.Rect {
     let s = page_body_rect(st.width, st.height)
-    ui.Rect.new(s.x + 1.0, s.y + 1.0, hex_dsp.f32_max(s.w - 2.0, 0.0), hex_dsp.f32_max(s.h - 2.0, 0.0))
+    ui.Rect.new(s.x + 1.0, s.y + 1.0, hex.dsp.f32_max(s.w - 2.0, 0.0), hex.dsp.f32_max(s.h - 2.0, 0.0))
 }
 
 @budget(max_heap_allocs: 0)
@@ -99,7 +99,7 @@ priv fn meeting_detail_bar_h(st: HistoryUiState) -> f32 {
 priv fn meeting_detail_body_clip(st: HistoryUiState) -> ui.Rect {
     let dr = meeting_detail_rect(st)
     let bh = meeting_detail_bar_h(st)
-    let body = ui.Rect.new(dr.x - 2.0, dr.y + bh, dr.w + 4.0, hex_dsp.f32_max(dr.h - bh, 0.0))
+    let body = ui.Rect.new(dr.x - 2.0, dr.y + bh, dr.w + 4.0, hex.dsp.f32_max(dr.h - bh, 0.0))
     rect_intersect(body, meeting_sheet_inner(st))
 }
 
@@ -207,7 +207,7 @@ priv fn meeting_rename_field_rect(st: HistoryUiState) -> ui.Rect {
     let y = meeting_detail_doc_top(st)
     let sw = push_button_w("", "Save")
     let cw = push_button_w("", "Cancel")
-    let fw = hex_dsp.f32_max(min_f32(w - sw - cw - 12.0, 320.0), 48.0)
+    let fw = hex.dsp.f32_max(min_f32(w - sw - cw - 12.0, 320.0), 48.0)
     ui.Rect.new(x, y, fw, MEETING_HDR_CTRL_H)
 }
 
@@ -230,7 +230,7 @@ priv fn meeting_detail_clip(st: HistoryUiState) -> ui.Rect {
     if meeting_split_active(st) { return meeting_detail_body_clip(st) }
     let inner = meeting_sheet_inner(st)
     let top = MEETING_SEARCH_Y - 2.0
-    ui.Rect.new(inner.x, top, inner.w, hex_dsp.f32_max(inner.y + inner.h - top, 0.0))
+    ui.Rect.new(inner.x, top, inner.w, hex.dsp.f32_max(inner.y + inner.h - top, 0.0))
 }
 
 
@@ -255,9 +255,9 @@ priv fn clamp_meeting_detail_scroll(mut st: HistoryUiState) {
         st.meetings.detail_scroll_y = 0.0
         return
     }
-    let body_h = hex_dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
-    let max_s = hex_dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
-    st.meetings.detail_scroll_y = hex_dsp.f32_clamp(st.meetings.detail_scroll_y, 0.0, max_s)
+    let body_h = hex.dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
+    let max_s = hex.dsp.f32_max(meeting_detail_content_height(st) - body_h, 0.0)
+    st.meetings.detail_scroll_y = hex.dsp.f32_clamp(st.meetings.detail_scroll_y, 0.0, max_s)
 }
 
 // --- Shared Document Measurement & Helpers ----------------------------------------------------
@@ -465,7 +465,7 @@ priv fn draw_meeting_meta_strip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
         meeting_draw_source_tile(mut fb, mut tb, tile, clip, 3.5, m.manifest.app, MeetingTileTone.Muted, pal)
         mx += MEETING_SOURCE_TILE + 6.0
     }
-    let avail = hex_dsp.f32_max(right_limit - mx, 0.0)
+    let avail = hex.dsp.f32_max(right_limit - mx, 0.0)
     if avail > 12.0 {
         if meeting_split_active(st) && st.meetings.detail_scroll_y > MEETING_TITLE_LH + 4.0 && !st.meetings.renaming {
             let title = flatten_single_line(meeting_display_title(m.manifest))
@@ -670,7 +670,7 @@ priv fn draw_meetings_split_detail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u
     let div_x = meeting_divider_x(st.width)
     let div_top = MEETING_SEARCH_Y - 2.0
     let div_bot = st.height - DS_BODY_INSET
-    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 1.0, hex_dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, color_with_alpha(pal.split_divider, 0.85))
+    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 1.0, hex.dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, color_with_alpha(pal.split_divider, 0.85))
 
     let dr = meeting_detail_rect(st)
     if dr.w < 120.0 || dr.h < 80.0 { return }

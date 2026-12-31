@@ -1,5 +1,5 @@
 /// Pure Cleanup v3 eligibility checks: English language (including auto + English-only models)
-/// and numbers-only bypass (exact port of Hex `dictation/numbers.rs`). Zero hex_host imports.
+/// and numbers-only bypass (exact port of Hex `dictation/numbers.rs`). Zero hex.host imports.
 namespace hex.core
 
 priv fn is_number_word(low: str) -> bool {

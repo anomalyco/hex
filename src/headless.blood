@@ -14,7 +14,7 @@ priv fn cmd_headless_render(
     model_path: str,
     hotkey: HotkeyBinding,
     demo: CompanionDemo,
-) -> u8 needs { ui.WindowHost, hex_host.AsrHost, std.sys.Stdio, std.sys.Fs, hex_host.PasteHost, hex_host.StatusHost } {
+) -> u8 needs { ui.WindowHost, hex.host.AsrHost, std.sys.Stdio, std.sys.Fs, hex.host.PasteHost, hex.host.StatusHost } {
     let mcap_demo: Option<MeetingCapsuleState> = match demo.meeting_capsule {
         .Some(shot) => .Some(mcap_seed_demo(shot, !demo.light))
         .None => .None
@@ -130,7 +130,7 @@ priv fn cmd_headless_render(
         let dt: f32 = 1.0 / 120.0
         for i in 0..165u64 {
             let sample_lvl = if mode is .Listening && level > 0.08 {
-                hex_dsp.f32_clamp(level * (0.45 + 0.85 * demo_voice_level(i.to_f32() * dt + 0.25)), 0.0, 1.0)
+                hex.dsp.f32_clamp(level * (0.45 + 0.85 * demo_voice_level(i.to_f32() * dt + 0.25)), 0.0, 1.0)
             } else {
                 level
             }
@@ -157,7 +157,7 @@ priv fn cmd_headless_daemon(
     db_path: str,
     preload_model: bool,
     cli_use_gpu: bool,
-) -> u8 needs { ui.WindowHost, hex_host.AsrHost, hex_host.PasteHost, hex_net.Ctl, std.sys.Fs, std.sys.Stdio } {
+) -> u8 needs { ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
     let db = try {
         history_open(db_path)?
     } catch {

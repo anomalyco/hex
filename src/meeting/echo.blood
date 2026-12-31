@@ -1,6 +1,6 @@
 /// Signal-level + text-evidence speaker echo suppression for Blood Hex Meetings
 /// (`Hex/src/meeting/echo.rs` and `echo_words.rs` parity).
-/// Zero `hex_host` imports; pure Blood + `hex_dsp`.
+/// Zero `hex.host` imports; pure Blood + `hex.dsp`.
 namespace hex
 
 priv const ECHO_FRAME_MS: u64 = 20
@@ -117,7 +117,7 @@ priv fn EchoTrack.push(mut t: EchoTrack, start_ms: u64, samples: [f32], rate: u3
     let r64 = rate.to_u64()
     let frame_len = if (r64 * ECHO_FRAME_MS) / 1_000 > 0 { (r64 * ECHO_FRAME_MS) / 1_000 } else { 1 }
     for i in 0..samples.len() {
-        let s = hex_dsp.f32_sanitize(samples[i]).to_f64()
+        let s = hex.dsp.f32_sanitize(samples[i]).to_f64()
         t.sum_sq += s * s
         t.count += 1
         t.samples_since_anchor += 1
@@ -127,7 +127,7 @@ priv fn EchoTrack.push(mut t: EchoTrack, start_ms: u64, samples: [f32], rate: u3
             // 10 * log10(mean_sq + 1e-10) = (10 / ln(10)) * ln(mean_sq + 1e-10)
             let mean_sq = t.sum_sq / frame_len.to_f64() + 1.0e-10
             let db = (4.342944819032518 * std.f64.ln(mean_sq)).to_f32()
-            if t.write_frame(idx, hex_dsp.f32_max(db, ECHO_SILENT_DB)) {
+            if t.write_frame(idx, hex.dsp.f32_max(db, ECHO_SILENT_DB)) {
                 rewound = true
             }
             t.sum_sq = 0.0
@@ -215,7 +215,7 @@ priv fn percentile_f32(mut vals: Vec<f32>, fraction: f32) -> Option<f32> {
     let n = vals.len()
     if n == 0 { return .None }
     sort_f32_asc(mut vals)
-    let pos_f = (n - 1).to_f32() * hex_dsp.f32_clamp(fraction, 0.0, 1.0)
+    let pos_f = (n - 1).to_f32() * hex.dsp.f32_clamp(fraction, 0.0, 1.0)
     let pos = std.f32.floor(pos_f + 0.5).to_u64()
     let clamped = if pos >= n { n - 1 } else { pos }
     .Some(vals[clamped])
@@ -359,7 +359,7 @@ priv fn EchoEnvelope.locality(env: EchoEnvelope, start_ms: u64, end_ms: u64) -> 
 
     let local_frames: Vec<i64> = []
     for af in active {
-        let predicted = hex_dsp.f32_max(gain + remote_reverb_at(env.system, af, lag), floor_db)
+        let predicted = hex.dsp.f32_max(gain + remote_reverb_at(env.system, af, lag), floor_db)
         if env.microphone.at(af) > predicted + ECHO_LOCAL_MARGIN_DB {
             local_frames.push(af)
         }

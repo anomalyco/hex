@@ -4,7 +4,7 @@
 ///   - `SpeakerPollState` (opaque `p1`, `p2` keys; Slack user IDs never leave memory)
 ///   - `FloorTransitionTracker` (800 ms hold, 2 s gap)
 ///   - Conservative floor-timeline resolver preserving `NameSource.User` renames
-///   - `LiveMeetingSpeakers` runtime hooks (calls `host_*` wrappers only; zero direct `hex_host.*` calls)
+///   - `LiveMeetingSpeakers` runtime hooks (calls `host_*` wrappers only; zero direct `hex.host.*` calls)
 namespace hex
 
 priv const SLACK_BUNDLE_ID: str = "com.tinyspeck.slackmacgap"

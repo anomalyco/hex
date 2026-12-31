@@ -55,11 +55,11 @@ priv struct ChOcrRequest {
     live_busy: bool
 }
 
-priv fn ch_state(kind: u64, code: u64, payload: str) needs { hex_host.StatusHost } {
+priv fn ch_state(kind: u64, code: u64, payload: str) needs { hex.host.StatusHost } {
     let _ = host_capture_history_set_state(kind, code, payload)
 }
 
-priv fn ch_toast(code: u64, msg: str) needs { hex_host.StatusHost } { ch_state(CH_STATE_TOAST, code, msg) }
+priv fn ch_toast(code: u64, msg: str) needs { hex.host.StatusHost } { ch_state(CH_STATE_TOAST, code, msg) }
 
 priv fn ch_http_busy(br: ShotEditorBridge) -> bool {
     br.probe_tok != 0 || br.fetch_tok != 0 || br.send_tok != 0
@@ -114,7 +114,7 @@ priv fn ch_clear_ocr_job(mut br: CaptureHistoryBridge) {
     br.ocr_job_deadline_ms = 0
 }
 
-priv fn ch_cancel_ocr_job(mut br: CaptureHistoryBridge) needs { hex_host.PasteHost } {
+priv fn ch_cancel_ocr_job(mut br: CaptureHistoryBridge) needs { hex.host.PasteHost } {
     if br.ocr_job_id == 0 { return }
     host_screen_ocr_cancel(br.ocr_job_id)
     if br.ocr_job_bg { br.ocr_index_pending = true }
@@ -122,7 +122,7 @@ priv fn ch_cancel_ocr_job(mut br: CaptureHistoryBridge) needs { hex_host.PasteHo
 }
 
 /// Frees the shared OCR slot for live `Copy Text (OCR)` and releases any waiting UI.
-priv fn ch_preempt_ocr_job(mut br: CaptureHistoryBridge) needs { hex_host.PasteHost, hex_host.StatusHost } {
+priv fn ch_preempt_ocr_job(mut br: CaptureHistoryBridge) needs { hex.host.PasteHost, hex.host.StatusHost } {
     if br.ocr_job_id == 0 { return }
     if !br.ocr_job_bg && br.open {
         ch_state(CH_STATE_OCR_RESULT, 0, br.ocr_job_path)
@@ -149,7 +149,7 @@ priv fn ch_lookup_ocr(br: CaptureHistoryBridge, mut db: bsqlite.Database, row: C
     if e.mtime_ms == row.at_ms && e.size_bytes == row.size_bytes { .Some(e.text) } else { .None }
 }
 
-priv fn ch_deliver_ocr(path: str, text: str, copy: bool) needs { hex_host.PasteHost, hex_host.StatusHost } {
+priv fn ch_deliver_ocr(path: str, text: str, copy: bool) needs { hex.host.PasteHost, hex.host.StatusHost } {
     if copy {
         if text.is_empty() {
             ch_toast(CH_TOAST_INFO, "No text found")
@@ -163,12 +163,12 @@ priv fn ch_deliver_ocr(path: str, text: str, copy: bool) needs { hex_host.PasteH
     ch_state(CH_STATE_OCR_RESULT, 1, "${path}\n${text}")
 }
 
-priv fn ch_fail_ocr(path: str, copy: bool, msg: str) needs { hex_host.StatusHost } {
+priv fn ch_fail_ocr(path: str, copy: bool, msg: str) needs { hex.host.StatusHost } {
     ch_state(CH_STATE_OCR_RESULT, 0, path)
     if copy { ch_toast(CH_TOAST_ERR, msg) }
 }
 
-priv fn ch_start_ocr(mut br: CaptureHistoryBridge, row: CapturesUiRow, persist: bool, now_ms: u64) -> bool needs { hex_host.PasteHost } {
+priv fn ch_start_ocr(mut br: CaptureHistoryBridge, row: CapturesUiRow, persist: bool, now_ms: u64) -> bool needs { hex.host.PasteHost } {
     let limit = ocr_timeout_ms(host_screen_ocr_is_cold()) + CH_OCR_GRACE_MS
     let job = host_image_ocr_start(row.path)
     if job == 0 { return false }
@@ -182,7 +182,7 @@ priv fn ch_start_ocr(mut br: CaptureHistoryBridge, row: CapturesUiRow, persist: 
 }
 
 priv fn ch_request_ocr(mut br: CaptureHistoryBridge, mut db: bsqlite.Database, row: CapturesUiRow, flags: ChOcrRequest, now_ms: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let copy = flags.copy
     if flags.mode is .Off {
@@ -243,7 +243,7 @@ priv fn ch_store_ocr(mut br: CaptureHistoryBridge, mut db: bsqlite.Database, st:
 }
 
 priv fn ch_poll_ocr(mut br: CaptureHistoryBridge, mut db: bsqlite.Database, now_ms: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if br.ocr_job_id == 0 { return }
     let (polled, raw) = host_screen_ocr_poll(br.ocr_job_id)
@@ -278,7 +278,7 @@ priv fn ch_next_index_row(br: CaptureHistoryBridge, cs: CapturesUiState, cache: 
 
 /// Starts at most one background indexing job while the window is open.
 priv fn ch_step_indexer(mut br: CaptureHistoryBridge, cs: CapturesUiState, mut db: bsqlite.Database, mode: CaptureOcrMode, now_ms: u64)
-    needs { hex_host.PasteHost, std.sys.Fs }
+    needs { hex.host.PasteHost, std.sys.Fs }
 {
     if !br.open || !br.ocr_index_pending { return }
     if !(mode is .Indexed) {
@@ -311,7 +311,7 @@ priv fn ch_step_indexer(mut br: CaptureHistoryBridge, cs: CapturesUiState, mut d
 }
 
 /// Leaving `.Indexed` drops the stored index; `.OnDemand` keeps it only for this session.
-priv fn ch_follow_ocr_mode(mut br: CaptureHistoryBridge, mut db: bsqlite.Database, mode: CaptureOcrMode) needs { hex_host.PasteHost, std.sys.Fs } {
+priv fn ch_follow_ocr_mode(mut br: CaptureHistoryBridge, mut db: bsqlite.Database, mode: CaptureOcrMode) needs { hex.host.PasteHost, std.sys.Fs } {
     if mode is .OnDemand { br.ocr_mem = cap_ocr_cache_list(mut db) }
     if mode is .Off { br.ocr_mem.clear() }
     if !(mode is .Indexed) { let _ = cap_ocr_cache_clear(mut db) }
@@ -359,7 +359,7 @@ priv fn ch_settle_file_del(mut app: LiveRuntime, mut db: bsqlite.Database) needs
     }
 }
 
-priv fn ch_flush_removals(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex_host.PasteHost, std.sys.Fs } {
+priv fn ch_flush_removals(mut app: LiveRuntime, mut db: bsqlite.Database) needs { hex.host.PasteHost, std.sys.Fs } {
     ch_commit_ocr_del(mut app.capture.history_bridge, mut db)
     ch_settle_file_del(mut app, mut db)
     if app.history.captures.pending_removal is .Some(pr) {
@@ -385,7 +385,7 @@ priv fn ch_sweep(mut rt: LiveCaptureRuntime, mut db: bsqlite.Database, now_ms: u
 }
 
 /// Database upkeep that runs whether or not the window is open.
-priv fn ch_maintain(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) needs { hex_host.PasteHost, std.sys.Fs } {
+priv fn ch_maintain(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) needs { hex.host.PasteHost, std.sys.Fs } {
     ch_drain_pending_ocr(mut app.capture, mut db)
     if app.capture.history_bridge.pending_ocr_del is .Some(p) && now_ms >= p.due_ms {
         ch_commit_ocr_del(mut app.capture.history_bridge, mut db)
@@ -406,7 +406,7 @@ priv fn ch_maintain(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64)
 // State sync
 // ---------------------------------------------------------------------------
 
-priv fn ch_sync_undo(mut app: LiveRuntime, now_ms: u64, force: bool) needs { hex_host.StatusHost } {
+priv fn ch_sync_undo(mut app: LiveRuntime, now_ms: u64, force: bool) needs { hex.host.StatusHost } {
     let (key, name, due) = if app.capture.history_bridge.pending_ocr_del is .Some(p) {
         ("ocr:${p.id}:${p.due_ms}", p.name.clone(), p.due_ms)
     } else if app.history.captures.pending_removal is .Some(pr) {
@@ -444,7 +444,7 @@ priv fn ch_build_items(app: LiveRuntime, mut db: bsqlite.Database) -> ChItemsInp
     inp
 }
 
-priv fn ch_sync_config(mut app: LiveRuntime) needs { hex_host.StatusHost } {
+priv fn ch_sync_config(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     let flags = ch_build_config_flags(app)
     let days = capture_normalize_history_days(app.capture.settings.history_days)
     let dir = ch_export_dir(app.capture.settings)
@@ -465,7 +465,7 @@ priv fn ch_sync_config(mut app: LiveRuntime) needs { hex_host.StatusHost } {
     app.capture.history_bridge.synced = true
 }
 
-priv fn ch_sync(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) needs { hex_host.PasteHost, std.sys.Fs, hex_host.StatusHost } {
+priv fn ch_sync(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) needs { hex.host.PasteHost, std.sys.Fs, hex.host.StatusHost } {
     ch_sync_undo(mut app, now_ms, false)
     let rev = app.history.captures.rows_rev
     let mode = app.capture.settings.history_ocr_mode
@@ -492,7 +492,7 @@ priv fn ch_sync(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) nee
 }
 
 /// Follows history settings changed from anywhere, including the CLI and the companion.
-priv fn ch_follow_settings(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) needs { hex_host.PasteHost, std.sys.Fs } {
+priv fn ch_follow_settings(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) needs { hex.host.PasteHost, std.sys.Fs } {
     let mask = CH_CFG_HISTORY_ENABLED | CH_CFG_SAVE_OCR_CAPTURES | CH_CFG_OCR_MODE_MASK
     let now_bits = ch_build_config_flags(app) & mask
     let old_bits = app.capture.history_bridge.last_cfg_flags & mask
@@ -516,12 +516,12 @@ priv fn ch_follow_settings(mut app: LiveRuntime, mut db: bsqlite.Database, now_m
 // Row actions
 // ---------------------------------------------------------------------------
 
-priv fn ch_copy_done(ok: bool, id: str) needs { hex_host.StatusHost } {
+priv fn ch_copy_done(ok: bool, id: str) needs { hex.host.StatusHost } {
     if ok { ch_state(CH_STATE_COPIED, 1, id) } else { ch_toast(CH_TOAST_ERR, "Couldn't copy to clipboard") }
 }
 
 priv fn ch_delete(mut app: LiveRuntime, mut db: bsqlite.Database, id: str, now_ms: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if ch_find_ocr(app.capture.history_bridge, mut db, id, app.capture.settings.history_save_ocr) is .Some(item) {
         ch_flush_removals(mut app, mut db)
@@ -552,7 +552,7 @@ priv fn ch_delete(mut app: LiveRuntime, mut db: bsqlite.Database, id: str, now_m
 }
 
 priv fn ch_apply_setting(mut app: LiveRuntime, mut db: bsqlite.Database, payload: str, now_ms: u64) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let .Some((key, canon)) = ch_parse_setting(payload) else { return false }
     if !capture_apply_live_setting(mut app, key, canon) { return false }
@@ -568,7 +568,7 @@ priv fn ch_apply_setting(mut app: LiveRuntime, mut db: bsqlite.Database, payload
 }
 
 priv fn ch_start_send(mut app: LiveRuntime, mut db: bsqlite.Database, payload: str) -> Result<(), str>
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let .Some((sid, id, note)) = shot_editor_parse_send_payload(payload) else { return .Err("Invalid send request") }
     if app.capture.history_bridge.send.send_tok != 0 { return .Err("Already sending a capture") }
@@ -597,7 +597,7 @@ priv fn ch_start_send(mut app: LiveRuntime, mut db: bsqlite.Database, payload: s
 // Lifecycle and event loop
 // ---------------------------------------------------------------------------
 
-priv fn ch_on_closed(mut br: CaptureHistoryBridge) needs { hex_host.PasteHost } {
+priv fn ch_on_closed(mut br: CaptureHistoryBridge) needs { hex.host.PasteHost } {
     ch_cancel_ocr_job(mut br)
     br.ocr_mem.clear()
     br.ocr_index_pending = false
@@ -618,7 +618,7 @@ priv fn ch_mark_open(mut br: CaptureHistoryBridge) {
 }
 
 priv fn open_native_capture_history(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64) -> bool
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if !std.os.macos() || !app.capture.shot_editor_allow_window || !app.panel.is_open() { return false }
     app.capture.disk_cache.invalidate()
@@ -639,7 +639,7 @@ priv fn open_native_capture_history(mut app: LiveRuntime, mut db: bsqlite.Databa
 
 /// Applies setting changes a closing window queued, so they survive an immediate reopen.
 priv fn ch_drain_closed(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     for _ in 0..64u64 {
         let (evt, payload) = host_capture_history_poll()
@@ -649,7 +649,7 @@ priv fn ch_drain_closed(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: 
 }
 
 priv fn ch_file_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64, idx: u64, now_ms: u64)
-    needs { ui.WindowHost, hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { ui.WindowHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     let row = app.history.captures.rows[idx].clone()
     if evt == CH_EVT_COPY {
@@ -674,7 +674,7 @@ priv fn ch_file_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64, 
 }
 
 priv fn ch_handle_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64, id: str, now_ms: u64)
-    needs { ui.WindowHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
 {
     if evt == CH_EVT_CLOSED {
         if !host_capture_history_is_open() { ch_on_closed(mut app.capture.history_bridge) }
@@ -733,13 +733,13 @@ priv fn ch_handle_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64
     }
 }
 
-priv fn ch_missing(mut br: CaptureHistoryBridge, evt: u64, id: str) needs { hex_host.StatusHost } {
+priv fn ch_missing(mut br: CaptureHistoryBridge, evt: u64, id: str) needs { hex.host.StatusHost } {
     br.dirty = true
     if evt == CH_EVT_COPY_OCR || evt == CH_EVT_EXTRACT_OCR { ch_fail_ocr(id, evt == CH_EVT_COPY_OCR, "Capture unavailable") }
 }
 
 priv fn step_native_capture_history(mut app: LiveRuntime, mut db: bsqlite.Database, now_ms: u64)
-    needs { ui.WindowHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
+    needs { ui.WindowHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
 {
     ch_maintain(mut app, mut db, now_ms)
     if !std.os.macos() { return }
@@ -761,7 +761,7 @@ priv fn step_native_capture_history(mut app: LiveRuntime, mut db: bsqlite.Databa
 }
 
 priv fn flush_and_close_native_capture_history(mut app: LiveRuntime, mut db: bsqlite.Database)
-    needs { hex_host.PasteHost, hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.capture.history_bridge.open { ch_drain_closed(mut app, mut db, app.capture.last_now_ms) }
     ch_maintain(mut app, mut db, app.capture.last_now_ms)

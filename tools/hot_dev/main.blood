@@ -207,7 +207,7 @@ priv fn walk_sources(base: str, mut blood: Map<str, i64>, mut native: i64) needs
 }
 
 priv fn watched_roots() -> Vec<str> {
-    ["cmd/hex", "src", "libs/hex_dsp", "libs/hex_asr", "libs/hex/core", "libs/hex_net", "libs/hex_host"]
+    ["cmd/hex", "src", "libs/hex/dsp", "libs/hex/asr", "libs/hex/core", "libs/hex/net", "libs/hex/host"]
 }
 
 priv fn take_snapshot(root: str, shaders: [str]) -> Snapshot needs { std.sys.Fs } {
@@ -384,7 +384,7 @@ priv fn run_watcher(root: str, sock: str, shaders: Vec<str>) -> u8 needs { std.s
         note("initial build failed; still watching for edits")
     }
     let snap = take_snapshot(root, shaders.view_of())
-    note("watching cmd/hex, src, libs/{hex_dsp,hex_asr,hex/core,hex_net,hex_host} and ${std.text.join(shaders, ", ")} (Ctrl-C to stop)")
+    note("watching cmd/hex, src, libs/hex/{dsp,asr,core,net,host} and ${std.text.join(shaders, ", ")} (Ctrl-C to stop)")
 
     while true {
         let got = try {
@@ -763,7 +763,7 @@ test "scripts/test.sh TEST_FILES globs collect every tracked *_tests.blood under
             }
         }
         assert count > 0
-        assert collected.contains("libs/hex_host/linux_tests.blood")
+        assert collected.contains("libs/hex/host/linux_tests.blood")
         assert missing.is_empty()
     }
 }

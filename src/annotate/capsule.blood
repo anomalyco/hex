@@ -68,7 +68,7 @@ priv fn annot_decode_always_save(act: u64, scope_count: u64, dest_count: u64) ->
 }
 
 /// Snapshots distinct visible on-screen user apps at capture start (non-blocking, no prompt).
-priv fn aact_snapshot_visible_apps() -> Vec<RouterAppOption> needs { hex_host.PasteHost } {
+priv fn aact_snapshot_visible_apps() -> Vec<RouterAppOption> needs { hex.host.PasteHost } {
     let tsv = host_screen_list_windows()
     router_parse_visible_apps_tsv(tsv, 8u64)
 }
@@ -173,7 +173,7 @@ priv fn aact_find_session_dir(sessions: [OpenCodeSession], session_id: str) -> s
     ""
 }
 
-priv fn aact_push_sent_capsule(sent: AnnotSentState, ctx: RouteInput, home_dir: str, undo_ms: u64) needs { hex_host.StatusHost } {
+priv fn aact_push_sent_capsule(sent: AnnotSentState, ctx: RouteInput, home_dir: str, undo_ms: u64) needs { hex.host.StatusHost } {
     let scope = router_scope_label(ctx, home_dir)
     let has_any = sent.scopes.len() > 0 || scope.len() > 0
     let always_state: u64 = if !has_any { 0u64 } else if sent.always_saved { 2u64 } else { 1u64 }
@@ -216,7 +216,7 @@ priv fn aact_init_sent_options(
 
 /// Saves an explicit "Always" routing rule to `rdir/config.json` (creating the directory/file if needed).
 priv fn annot_persist_always_rule(rdir: str, ctx: RouteInput, session: str, title: str, home_dir: str) -> bool
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     if router_scope_label(ctx, home_dir).len() == 0 || session.trim().len() == 0 { return false }
     let cfg = router_load_config(rdir)
@@ -230,7 +230,7 @@ priv fn aact_deliver_capsule(
     cfg: RouterConfig,
     ctx: RouteInput,
     now_ms: u64,
-) needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs } {
+) needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs } {
     let stitle = if dst.raw_title.len() > 0 { dst.raw_title.clone() } else { dst.session.clone() }
     let rec = RouterDeliveryRecord {
         capture_id: "",
@@ -275,7 +275,7 @@ priv fn aact_on_capsule_delivered(
     ctx: RouteInput,
     remember: bool,
     resp_body: str,
-) needs { hex_host.StatusHost } {
+) needs { hex.host.StatusHost } {
     let prev = std.mem.replace(mut app.annot.sent, AnnotSentState {})
     let saved = remember || prev.always_saved
     let undo_ms = if rec.undo_until_ms > rec.sent_at_ms { rec.undo_until_ms - rec.sent_at_ms } else { 0u64 }
@@ -302,13 +302,13 @@ priv fn aact_on_capsule_delivered(
 }
 
 /// Called by `ract_on_picker_deliver` when a capsule-initiated send fails.
-priv fn aact_on_capsule_failed(mut app: LiveRuntime, err: str) needs { hex_host.StatusHost } {
+priv fn aact_on_capsule_failed(mut app: LiveRuntime, err: str) needs { hex.host.StatusHost } {
     host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: err.clone() })
     aact_clear_result(mut app.annot)
 }
 
 priv fn aact_save_explicit_always(mut app: LiveRuntime, scope_idx: u64, dest_idx: u64, now_ms: u64)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     if !app.annot.sent.active { return }
     if scope_idx >= app.annot.sent.scopes.len() || dest_idx >= app.annot.sent.dests.len() { return }
@@ -339,7 +339,7 @@ priv fn aact_save_explicit_always(mut app: LiveRuntime, scope_idx: u64, dest_idx
 }
 
 priv fn aact_remove_post_send_always(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     if !app.annot.sent.active || !app.annot.sent.always_saved { return }
     let rdir = app.annot.sent.rdir.clone()
@@ -370,7 +370,7 @@ priv fn aact_remove_post_send_always(mut app: LiveRuntime, now_ms: u64)
 }
 
 priv fn aact_save_post_send_always(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     if !app.annot.sent.active || app.annot.sent.always_saved { return }
     if app.annot.sent.scopes.len() > 0 && app.annot.sent.dests.len() > 0 {
@@ -395,7 +395,7 @@ priv fn aact_save_post_send_always(mut app: LiveRuntime, now_ms: u64)
 }
 
 priv fn aact_finish_undo(mut app: LiveRuntime, kind: u64, title: str, action: str, detail: str, now_ms: u64)
-    needs { hex_host.StatusHost, std.sys.Fs }
+    needs { hex.host.StatusHost, std.sys.Fs }
 {
     let rdir = app.annot.sent.rdir.clone()
     let cid = app.annot.sent.capture_id.clone()
@@ -429,7 +429,7 @@ priv fn aact_prepare_repick(mut rt: LiveAnnotRuntime) -> bool {
 
 /// Logs a successful Undo and returns the capsule to the saved state so the user can pick another session.
 priv fn aact_reopen_after_undo(mut app: LiveRuntime, action: str, detail: str, now_ms: u64)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let rdir = app.annot.sent.rdir.clone()
     let cid = app.annot.sent.capture_id.clone()
@@ -480,7 +480,7 @@ priv fn annot_undo_click_ms(now_ms: u64, until_ms: u64) -> u64 {
 }
 
 priv fn aact_begin_capsule_undo(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if !app.annot.sent.active || app.annot.sent.undo_stage != 0 { return }
     let rdir = app.annot.sent.rdir.clone()
@@ -521,7 +521,7 @@ priv fn aact_begin_capsule_undo(mut app: LiveRuntime, now_ms: u64)
 }
 
 priv fn aact_step_capsule_undo(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let tok = app.annot.sent.undo_tok
     if tok == 0 { return }
@@ -599,7 +599,7 @@ priv fn aact_step_capsule_undo(mut app: LiveRuntime, now_ms: u64)
 }
 
 priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
-    needs { hex_host.PasteHost, hex_host.StatusHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+    needs { hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     if app.annot.sent.undo_tok != 0 {
         aact_step_capsule_undo(mut app, now_ms)

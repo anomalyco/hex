@@ -115,7 +115,7 @@ priv fn cleanup_load_bpe_cached(folder: str, tok_path: str, cache_dir: str) -> R
     .Ok(bpe)
 }
 
-pub fn CleanupRuntime.close(rt: CleanupRuntime) needs { hex_host.CleanupHost } {
+pub fn CleanupRuntime.close(rt: CleanupRuntime) needs { hex.host.CleanupHost } {
     host_cleanup_close(rt.handle)
 }
 
@@ -141,7 +141,7 @@ priv fn cleanup_prepare(
     text: str,
     asr: hex.core.CleanupAsr,
     casual: bool,
-) -> Result<Option<CleanupPrepared>, str> needs { hex_host.AsrHost } {
+) -> Result<Option<CleanupPrepared>, str> needs { hex.host.AsrHost } {
     if text.len() == 0 { return .Ok(.None) }
     let started_ns = host_now_ns()
     let atoms = hex.core.CleanupAtoms.split(text)
@@ -229,14 +229,14 @@ priv fn pending_cleanup_from_prepared(
     }
 }
 
-pub fn PendingCleanup.cancel(mut pc: PendingCleanup) needs { hex_host.CleanupHost } {
+pub fn PendingCleanup.cancel(mut pc: PendingCleanup) needs { hex.host.CleanupHost } {
     if pc.job != 0 {
         host_cleanup_cancel_v3(pc.job)
         pc.job = 0
     }
 }
 
-priv fn pending_cleanup_submit_next(mut pc: PendingCleanup, model_h: u64) -> Result<bool, str> needs { hex_host.CleanupHost } {
+priv fn pending_cleanup_submit_next(mut pc: PendingCleanup, model_h: u64) -> Result<bool, str> needs { hex.host.CleanupHost } {
     while pc.win_idx < pc.windows.len() && pc.windows[pc.win_idx].input_ids.len() == 0 {
         pc.win_idx += 1
     }
@@ -249,7 +249,7 @@ priv fn pending_cleanup_submit_next(mut pc: PendingCleanup, model_h: u64) -> Res
     .Ok(true)
 }
 
-priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: hex.core.CleanupConfig) -> Result<(str, i64), str> needs { hex_host.AsrHost } {
+priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: hex.core.CleanupConfig) -> Result<(str, i64), str> needs { hex.host.AsrHost } {
     for i in 0..pc.n_words {
         if pc.margins[i] == 0 { return .Err("cleanup v3 missing atom scores") }
     }
@@ -281,7 +281,7 @@ priv fn cleanup_start_async(
     style: DictationStyle,
     gen: u64,
     is_stream: bool,
-) -> CleanupStart needs { hex_host.AsrHost, hex_host.CleanupHost, std.sys.Stdio } {
+) -> CleanupStart needs { hex.host.AsrHost, hex.host.CleanupHost, std.sys.Stdio } {
     let asr = model_cleanup_asr(model_family)
     let prep = match cleanup_prepare(rt, raw, asr, style is .Casual) {
         .Ok(.Some(p)) => p
@@ -314,7 +314,7 @@ pub fn PendingCleanup.poll(
     mut pc: PendingCleanup,
     rt: CleanupRuntime,
     now_ns: u64,
-) -> CleanupPoll needs { hex_host.AsrHost, hex_host.CleanupHost, std.sys.Stdio } {
+) -> CleanupPoll needs { hex.host.AsrHost, hex.host.CleanupHost, std.sys.Stdio } {
     if now_ns >= pc.deadline_ns {
         pc.cancel()
         std.sys.Stdio.eprintln("warning: cleanup v3 skipped: cleanup v3 deadline exceeded")
@@ -368,7 +368,7 @@ pub fn CleanupRuntime.clean(
     text: str,
     asr: hex.core.CleanupAsr,
     casual: bool,
-) -> Result<str, str> needs { hex_host.CleanupHost, hex_host.AsrHost } {
+) -> Result<str, str> needs { hex.host.CleanupHost, hex.host.AsrHost } {
     let prep = match cleanup_prepare(rt, text, asr, casual) {
         .Ok(.Some(p)) => p
         .Ok(.None) => return .Ok(text.clone())
@@ -416,7 +416,7 @@ pub fn CleanupLoader.is_active(l: CleanupLoader) -> bool {
     l.handle != 0
 }
 
-pub fn CleanupLoader.close(mut l: CleanupLoader) needs { hex_host.CleanupHost } {
+pub fn CleanupLoader.close(mut l: CleanupLoader) needs { hex.host.CleanupHost } {
     if l.handle != 0 {
         host_cleanup_loader_close(l.handle)
         l.handle = 0
@@ -425,7 +425,7 @@ pub fn CleanupLoader.close(mut l: CleanupLoader) needs { hex_host.CleanupHost } 
 
 /// Starts non-blocking loading and warm-up of the shared `cleanup-v3` model if present on disk.
 /// Keeps startup off the main thread; until `cleanup_poll_loader` succeeds, live takes bypass cleanup.
-priv fn cleanup_start_default(no_model: bool) -> CleanupLoader needs { std.sys.Fs, std.sys.Env, hex_host.CleanupHost, std.sys.Stdio } {
+priv fn cleanup_start_default(no_model: bool) -> CleanupLoader needs { std.sys.Fs, std.sys.Env, hex.host.CleanupHost, std.sys.Stdio } {
     if no_model || !cleanup_model_download_supported() { return CleanupLoader {} }
     let dir = default_cleanup_v3_dir()
     if dir.len() == 0 { return CleanupLoader {} }
@@ -445,7 +445,7 @@ priv fn cleanup_start_default(no_model: bool) -> CleanupLoader needs { std.sys.F
 
 /// Polls an in-flight `CleanupLoader`. Once CoreML finishes warming, loads `runtime.json` and the
 /// cached `.btok` tokenizer, runs one end-to-end self-check, closes the loader, and returns `Some`.
-priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> needs { std.sys.Fs, std.sys.Env, hex_host.CleanupHost, hex_host.AsrHost, std.sys.Stdio } {
+priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> needs { std.sys.Fs, std.sys.Env, hex.host.CleanupHost, hex.host.AsrHost, std.sys.Stdio } {
     if l.handle == 0 { return .None }
     let (st, model_h) = host_cleanup_poll(l.handle)
     if st == 0 { return .None }

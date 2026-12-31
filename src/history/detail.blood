@@ -1,7 +1,7 @@
 /// Responsive History master-detail inspector (pure layout, rendering, word wrapping, and click
 /// hit-testing). Splits cleanly into a master transcript list and scrollable detail inspector
 /// at `HIST_SPLIT_MIN_W` (780 pt), collapsing back to a single-column list below that width.
-/// Zero hex_host imports.
+/// Zero hex.host imports.
 namespace hex
 
 priv const HIST_SPLIT_MIN_W: f32 = 780.0
@@ -23,13 +23,13 @@ priv fn hist_is_split(w_pt: f32) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn hist_pane_w(w_pt: f32) -> f32 {
     let cap = if hist_is_split(w_pt) { HIST_MAX_W } else { DS_MAX_COL_W }
-    hex_dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, cap)
+    hex.dsp.f32_clamp(w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0, 200.0, cap)
 }
 
 @budget(max_heap_allocs: 0)
 priv fn hist_pane_x(w_pt: f32) -> f32 {
     let spare = w_pt - DS_SIDEBAR_W - DS_BODY_INSET - DS_PAGE_PAD * 2.0 - hist_pane_w(w_pt)
-    DS_SIDEBAR_W + DS_PAGE_PAD + hex_dsp.f32_max(spare * 0.5, 0.0)
+    DS_SIDEBAR_W + DS_PAGE_PAD + hex.dsp.f32_max(spare * 0.5, 0.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -41,7 +41,7 @@ priv fn hist_master_x(w_pt: f32) -> f32 {
 priv fn hist_master_w(w_pt: f32) -> f32 {
     let pw = hist_pane_w(w_pt)
     if !hist_is_split(w_pt) { return pw }
-    hex_dsp.f32_clamp(pw * 0.44, 250.0, 360.0)
+    hex.dsp.f32_clamp(pw * 0.44, 250.0, 360.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -65,7 +65,7 @@ priv fn hist_detail_rect(st: HistoryUiState) -> ui.Rect {
     let right = hist_pane_x(st.width) + hist_pane_w(st.width)
     let top = DS_HEADER_H + history_sug_offset(st)
     let bot = history_card_bottom(st)
-    ui.Rect.new(dx, top, hex_dsp.f32_max(right - dx, 0.0), hex_dsp.f32_max(bot - top, 0.0))
+    ui.Rect.new(dx, top, hex.dsp.f32_max(right - dx, 0.0), hex.dsp.f32_max(bot - top, 0.0))
 }
 
 /// Conservative UTF-8 advance estimator for wrapped inspector text (treats 3–4 byte scalars such
@@ -112,7 +112,7 @@ priv fn hd_wrap_token(para: str, ws: u64, pos: u64, limit: f32, font_pt: f32, mu
 priv fn hist_wrap_lines(text: str, max_w: f32, font_pt: f32) -> Vec<str> {
     let out: Vec<str> = []
     if text.len() == 0 { return out }
-    let limit = hex_dsp.f32_max(max_w * 0.94, font_pt * 2.0)
+    let limit = hex.dsp.f32_max(max_w * 0.94, font_pt * 2.0)
     let sp_w = hd_text_w(" ", font_pt)
     let line_start: u64 = 0
     for i in 0..(text.len() + 1) {
@@ -269,7 +269,7 @@ priv fn hd_diff_spans(st: HistoryUiState, entry: TranscriptEntry) -> Vec<DiffSpa
 /// splits evenly into the neighbouring gaps instead of piling up at line ends.
 priv fn hd_diff_layout(spans: Vec<DiffSpan>, max_w: f32, font_pt: f32) -> Vec<HdDiffTok> {
     let out: Vec<HdDiffTok> = []
-    let limit = hex_dsp.f32_max(max_w * 0.97, font_pt * 2.0)
+    let limit = hex.dsp.f32_max(max_w * 0.97, font_pt * 2.0)
     // DejaVu Sans (and its Medium/Bold fallback) runs wider than SF Pro's approx_text_w table.
     let word_scale: f32 = if std.os.linux() { 1.18 } else { 1.06 }
     let sp_w = approx_text_w(" ", font_pt) * (if std.os.linux() { 1.45 } else { 1.1 })
@@ -312,7 +312,7 @@ priv fn draw_hd_diff(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, toks: Vec<
         push_text(mut fb, mut tb, text_line(bx.x - 8.0, cy, bx.w + 16.0, HD_BODY_FONT), clip, t.word, HD_BODY_FONT, if removed { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }, TEXT_ALIGN_CENTER, ink)
         if removed {
             let inset = HD_DIFF_PAD + 0.5
-            fill_rect(mut fb, ui.Rect.new(bx.x + inset, cy + 0.5, hex_dsp.f32_max(bx.w - inset * 2.0, 1.0), 1.0), clip, 0.0, color_with_alpha(ink, 0.8))
+            fill_rect(mut fb, ui.Rect.new(bx.x + inset, cy + 0.5, hex.dsp.f32_max(bx.w - inset * 2.0, 1.0), 1.0), clip, 0.0, color_with_alpha(ink, 0.8))
         }
     }
 }
@@ -410,10 +410,10 @@ priv fn clamp_history_detail_scroll(mut st: HistoryUiState) {
         return
     }
     let dr = hist_detail_rect(st)
-    let body_h = hex_dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
+    let body_h = hex.dsp.f32_max(dr.h - HD_HEADER_H, 40.0)
     let total = hd_content_height(st, st.entries[st.selected_idx], dr.w)
-    let max_s = hex_dsp.f32_max(total - body_h, 0.0)
-    st.detail_scroll_y = hex_dsp.f32_clamp(st.detail_scroll_y, 0.0, max_s)
+    let max_s = hex.dsp.f32_max(total - body_h, 0.0)
+    st.detail_scroll_y = hex.dsp.f32_clamp(st.detail_scroll_y, 0.0, max_s)
 }
 
 priv fn history_detail_click(mut st: HistoryUiState, x: f32, y: f32) -> Option<HistoryUiAction> {
@@ -452,7 +452,7 @@ priv fn draw_history_detail_pane(
     let div_x = hist_divider_x(st.width)
     let div_top = DS_PAGE_CLIP_Y
     let div_bot = history_card_bottom(st) + DS_SPACE_2
-    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 0.5, hex_dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, pal.split_divider)
+    fill_rect(mut fb, ui.Rect.new(div_x, div_top, 0.5, hex.dsp.f32_max(div_bot - div_top, 0.0)), full, 0.0, pal.split_divider)
 
     let dr = hist_detail_rect(st)
     if dr.w < 120.0 || dr.h < 80.0 { return }
@@ -489,7 +489,7 @@ priv fn draw_history_detail_pane(
         draw_icon_action(mut fb, mut tb, r, hdr_clip, if has_undo { "arrow.uturn.backward" } else { "arrow.clockwise" }, hptr.on(r), pal.label_secondary, pal)
     }
 
-    let body_clip = rect_intersect(ui.Rect.new(dr.x, dr.y + HD_HEADER_H, dr.w, hex_dsp.f32_max(dr.h - HD_HEADER_H, 0.0)), page_clip(st.width, st.height))
+    let body_clip = rect_intersect(ui.Rect.new(dr.x, dr.y + HD_HEADER_H, dr.w, hex.dsp.f32_max(dr.h - HD_HEADER_H, 0.0)), page_clip(st.width, st.height))
     let y = dr.y + HD_HEADER_H + DS_SPACE_1 - st.detail_scroll_y
     let dtoks: Vec<HdDiffTok> = if hd_diff_active(st, entry) { hd_diff_layout(hd_diff_spans(st, entry), dr.w, HD_BODY_FONT) } else { [] }
     let plines = if dtoks.len() > 0 { [] } else { hist_wrap_lines(hd_primary_text(st, entry), dr.w, HD_BODY_FONT) }
@@ -530,7 +530,7 @@ priv fn draw_history_detail_pane(
             let (k, v) = meta[i]
             let cy = ry + HD_META_ROW_H * 0.5
             push_text(mut fb, mut tb, text_line(dr.x, cy, key_w - DS_SPACE_2, DS_FONT_SUB), body_clip, k, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
-            push_text(mut fb, mut tb, text_line(dr.x + key_w, cy, hex_dsp.f32_max(dr.w - key_w, 40.0), DS_FONT_SUB), body_clip, v, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+            push_text(mut fb, mut tb, text_line(dr.x + key_w, cy, hex.dsp.f32_max(dr.w - key_w, 40.0), DS_FONT_SUB), body_clip, v, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
             if i + 1 < meta.len() {
                 draw_hairline(mut fb, dr.x, ry + HD_META_ROW_H, dr.w, body_clip, pal.row_sep)
             }
@@ -550,8 +550,8 @@ priv fn history_empty_clip(st: HistoryUiState, split: bool, show_controls: bool)
     ui.Rect.new(
         DS_SIDEBAR_W + 1.0,
         empty_top,
-        hex_dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
-        hex_dsp.f32_max(empty_bot - empty_top, 0.0),
+        hex.dsp.f32_max(st.width - DS_SIDEBAR_W - DS_BODY_INSET - 2.0, 0.0),
+        hex.dsp.f32_max(empty_bot - empty_top, 0.0),
     )
 }
 
