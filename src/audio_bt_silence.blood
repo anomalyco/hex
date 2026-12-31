@@ -4,13 +4,30 @@ namespace hex
 
 priv const AUDIO_BT_SILENCE_NS: u64 = 2_000_000_000
 priv const AUDIO_BT_SILENCE_MAX_REOPENS: u32 = 2u32
+priv const AUDIO_BT_SILENCE_PACED_MIN_NS: u64 = 15_000_000_000
+priv const AUDIO_BT_SILENCE_PACED_MAX_NS: u64 = 30_000_000_000
+
+/// Recovery lifecycle for an active Bluetooth input delivering exact all-zero PCM.
+@derive(Copy, Eq, Show)
+priv enum BtSilencePhase {
+    /// Initial fast-recovery budget (up to `AUDIO_BT_SILENCE_MAX_REOPENS` reopens after 2 s each).
+    Fast(u32)
+    /// Pinned Bluetooth input spent its fast budget; retries quietly at a capped backoff interval
+    /// while unbroken exact-zero PCM persists so late ownership handoff can recover.
+    Paced { interval_ns: u64 }
+    /// System Default switched to a non-Bluetooth, non-virtual mic until the next route change.
+    Fallback
+    /// System Default had no eligible fallback mic; waits for non-zero audio or a route change.
+    Exhausted
+}
 
 @derive(Copy, Eq, Show)
 priv enum BtSilenceAction {
     Keep
     Reopen
+    PacedReopen
     Fallback
-    GiveUp
+    EnterPaced
 }
 
 @derive(Copy, Eq, Show)
@@ -27,9 +44,7 @@ priv enum BtSilenceNotice {
 @derive(Copy)
 priv struct BtSilenceGuard {
     priv zero_since_ns: u64 = 0
-    priv reopens: u32 = 0
-    priv fallback_active: bool = false
-    priv exhausted: bool = false
+    priv phase: BtSilencePhase = .Fast(0u32)
     priv notice: BtSilenceNotice = .None
 }
 
@@ -37,10 +52,16 @@ priv struct BtSilenceGuard {
 @budget(max_heap_allocs: 0)
 priv fn bt_silence_reset(mut g: BtSilenceGuard) {
     g.zero_since_ns = 0
-    g.reopens = 0u32
-    g.fallback_active = false
-    g.exhausted = false
+    g.phase = .Fast(0u32)
     g.notice = .None
+}
+
+/// Doubles the paced retry interval, clamped to `[PACED_MIN_NS, PACED_MAX_NS]` without overflow.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_next_paced_ns(prev_ns: u64) -> u64 {
+    if prev_ns < AUDIO_BT_SILENCE_PACED_MIN_NS { return AUDIO_BT_SILENCE_PACED_MIN_NS }
+    if prev_ns >= AUDIO_BT_SILENCE_PACED_MAX_NS / 2 { return AUDIO_BT_SILENCE_PACED_MAX_NS }
+    prev_ns * 2
 }
 
 /// Records one drained batch of raw (pre-filter, pre-resample) input samples.
@@ -52,8 +73,7 @@ priv fn bt_silence_observe(mut g: BtSilenceGuard, is_bt: bool, all_zero: bool, n
     }
     if !all_zero {
         g.zero_since_ns = 0
-        g.reopens = 0u32
-        g.exhausted = false
+        g.phase = .Fast(0u32)
         return
     }
     if g.zero_since_ns == 0 {
@@ -62,7 +82,7 @@ priv fn bt_silence_observe(mut g: BtSilenceGuard, is_bt: bool, all_zero: bool, n
 }
 
 /// Decides whether a Bluetooth input delivering exact all-zero frames should stay open, reopen,
-/// fall back to a non-Bluetooth/non-virtual mic (System Default only), or stop retrying.
+/// fall back to a non-Bluetooth/non-virtual mic (System Default only), or enter paced retries.
 @budget(max_heap_allocs: 0)
 priv fn bt_silence_step(
     g: BtSilenceGuard,
@@ -71,19 +91,66 @@ priv fn bt_silence_step(
     now_ns: u64,
     reopen_after_ns: u64,
 ) -> BtSilenceAction {
-    if !is_bt || g.exhausted || g.zero_since_ns == 0 || now_ns < reopen_after_ns {
+    if !is_bt || g.zero_since_ns == 0 || now_ns < reopen_after_ns || now_ns < g.zero_since_ns {
         return .Keep
     }
-    if now_ns < g.zero_since_ns || now_ns - g.zero_since_ns < AUDIO_BT_SILENCE_NS {
-        return .Keep
+    let elapsed = now_ns - g.zero_since_ns
+    match g.phase {
+        .Fast(reopens) => {
+            if elapsed < AUDIO_BT_SILENCE_NS { return .Keep }
+            if reopens < AUDIO_BT_SILENCE_MAX_REOPENS { return .Reopen }
+            if !pinned { .Fallback } else { .EnterPaced }
+        }
+        .Paced { interval_ns } => {
+            if elapsed < interval_ns { return .Keep }
+            if !pinned { .Fallback } else { .PacedReopen }
+        }
+        .Fallback => .Keep
+        .Exhausted => .Keep
     }
-    if g.reopens < AUDIO_BT_SILENCE_MAX_REOPENS {
-        return .Reopen
+}
+
+/// Advances the guard after a fast or paced reopen decision.
+/// Paced reopens leave `notice` untouched so prolonged silence does not spam logs.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_record_reopen(mut g: BtSilenceGuard) {
+    g.zero_since_ns = 0
+    match g.phase {
+        .Fast(reopens) => {
+            let next = reopens + 1u32
+            g.phase = .Fast(next)
+            g.notice = .Reopened(next)
+        }
+        .Paced { interval_ns } => {
+            g.phase = .Paced { interval_ns: bt_silence_next_paced_ns(interval_ns) }
+        }
+        .Fallback => {}
+        .Exhausted => {}
     }
-    if !pinned {
-        return .Fallback
-    }
-    .GiveUp
+}
+
+/// Transitions a pinned Bluetooth input from fast retries to quiet paced backoff (one-time notice).
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_enter_paced(mut g: BtSilenceGuard) {
+    g.zero_since_ns = 0
+    g.phase = .Paced { interval_ns: AUDIO_BT_SILENCE_PACED_MIN_NS }
+    g.notice = .ExhaustedPinned
+}
+
+/// Transitions System Default to a route-scoped non-Bluetooth fallback mic.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_enter_fallback(mut g: BtSilenceGuard) {
+    g.zero_since_ns = 0
+    g.phase = .Fallback
+    g.notice = .FellBack
+}
+
+/// Marks System Default exhausted when no non-Bluetooth, non-virtual fallback mic exists.
+@budget(max_heap_allocs: 0)
+priv fn bt_silence_enter_exhausted(mut g: BtSilenceGuard) {
+    g.zero_since_ns = 0
+    g.phase = .Exhausted
+    g.notice = .ExhaustedNoFallback
 }
 
 /// Prints and clears any pending one-shot warning queued during `audio_ensure_open_io`.
@@ -91,6 +158,7 @@ priv fn bt_silence_flush_notice(mut g: BtSilenceGuard, opened_uid: str) needs { 
     if g.notice is .None { return }
     let notice = g.notice
     g.notice = .None
+    let max_s = AUDIO_BT_SILENCE_PACED_MAX_NS / 1_000_000_000
     match notice {
         .None => {}
         .Reopened(n) => std.sys.Stdio.eprintln(
@@ -100,7 +168,7 @@ priv fn bt_silence_flush_notice(mut g: BtSilenceGuard, opened_uid: str) needs { 
             "[blood-hex] audio: Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens; falling back to '${opened_uid}' until next route change",
         )
         .ExhaustedPinned => std.sys.Stdio.eprintln(
-            "[blood-hex] audio: pinned Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens; stopping retries",
+            "[blood-hex] audio: pinned Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens; retrying quietly with backoff (up to every ${max_s}s)",
         )
         .ExhaustedNoFallback => std.sys.Stdio.eprintln(
             "[blood-hex] audio: Bluetooth input stayed silent after ${AUDIO_BT_SILENCE_MAX_REOPENS} reopens and no non-Bluetooth fallback mic is available; stopping retries",

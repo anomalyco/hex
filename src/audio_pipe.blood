@@ -352,7 +352,7 @@ priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { Aud
             return (h, sr)
         }
     }
-    let avoid_bt = ap.avoid_bt_hfp || ap.bt_silence.fallback_active
+    let avoid_bt = ap.avoid_bt_hfp || (ap.bt_silence.phase is .Fallback)
     if avoid_bt || ap.device_uid.len() > 0 {
         loop {
             let cand = audio_next_fallback_uid(devs.view_of(), ap.device_uid, ap.backup.uid, ap.failed_auto_uids.view_of(), avoid_bt)
@@ -365,7 +365,7 @@ priv fn audio_open_effective_io(mut ap: AudioPipeline) -> (u64, u32) needs { Aud
             }
             if !audio_record_failed_uid(mut ap.failed_auto_uids, cand) { break }
         }
-        if ap.device_uid.len() > 0 || ap.bt_silence.fallback_active {
+        if ap.device_uid.len() > 0 || (ap.bt_silence.phase is .Fallback) {
             ap.opened_uid = ""
             ap.opened_is_bt = false
             return (0, 0u32)
@@ -420,29 +420,22 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
         if !do_reopen {
             match bt_silence_step(ap.bt_silence, ap.opened_is_bt, ap.device_uid.len() > 0, now_ns, ap.reopen_after_ns) {
                 .Keep => {}
-                .Reopen => {
-                    ap.bt_silence.reopens += 1u32
-                    ap.bt_silence.zero_since_ns = 0
-                    ap.bt_silence.notice = .Reopened(ap.bt_silence.reopens)
+                .Reopen | .PacedReopen => {
+                    bt_silence_record_reopen(mut ap.bt_silence)
                     do_reopen = true
                 }
                 .Fallback => {
                     let devs = AudioDevIo.list_inputs()
                     let fb = audio_fallback_uid_excluding(devs.view_of(), "", ap.failed_auto_uids.view_of(), true)
-                    ap.bt_silence.zero_since_ns = 0
                     if fb.len() > 0 {
-                        ap.bt_silence.fallback_active = true
-                        ap.bt_silence.notice = .FellBack
+                        bt_silence_enter_fallback(mut ap.bt_silence)
                         do_reopen = true
                     } else {
-                        ap.bt_silence.exhausted = true
-                        ap.bt_silence.notice = .ExhaustedNoFallback
+                        bt_silence_enter_exhausted(mut ap.bt_silence)
                     }
                 }
-                .GiveUp => {
-                    ap.bt_silence.zero_since_ns = 0
-                    ap.bt_silence.exhausted = true
-                    ap.bt_silence.notice = .ExhaustedPinned
+                .EnterPaced => {
+                    bt_silence_enter_paced(mut ap.bt_silence)
                 }
             }
         }
