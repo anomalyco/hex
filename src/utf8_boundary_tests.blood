@@ -166,3 +166,8 @@ test "utf8: onboarding script playback and avatar initial handle multi-byte UTF-
     let rendered = std.text.from_utf8(tb) ?? ""
     assert rendered == "É李🔥"
 }
+
+test "decode_utf8_at returns U+FFFD on stray continuation byte without reading past end" {
+    assert decode_utf8_at("é", 1) == (0xfffdu32, 2)
+    assert decode_utf8_at("é", 0) == (0x00e9u32, 2)
+}
