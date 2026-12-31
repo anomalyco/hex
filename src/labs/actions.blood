@@ -230,7 +230,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, toggle_key)
     }
     labs_sync_runtime(mut app)
-    let snap = companion_snap(app.hud, app.settings, app.models.active_handle, now_ns)
+    let snap = companion_snap(app.hud, app.settings, app.models, now_ns)
     clamp_scroll_bottom(mut app.history, labs_content_bottom(app.history.width, snap))
     app.history.dirty = true
     if haptic && app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
@@ -279,14 +279,25 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
 priv fn labs_ensure_model_loaded(mut app: LiveRuntime, now_ns: u64) -> bool needs { hex_host.AsrHost, std.sys.Fs } {
     app.settings.last_activity_ns = now_ns
     if !app.models.unloaded_idle || app.models.active_handle != 0 || app.models.is_warming() || app.settings.model_path.len() == 0 { return false }
-    if validate_gguf_model_file(app.settings.model_path) is .Err { return false }
+    if validate_gguf_model_file(app.settings.model_path) is .Err {
+        app.models.unloaded_idle = false
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+        return false
+    }
     let ah = host_asr_load_async(app.settings.model_path, app.settings.compute_device.use_gpu(), 0)
-    if ah == 0 { return false }
+    if ah == 0 {
+        app.models.unloaded_idle = false
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+        return false
+    }
     let _ = host_asr_set_language(ah, runtime_language_for_model(app.settings.model_path, app.settings.model_lang))
     app.models.finish_idle_reload(ah)
     app.settings.last_model_state = AsrReadyState.Loading
     if app.settings.live_preview { app.hud.preview_sync_pending = true }
     app.menu.last_refresh_ns = 0
+    app.history.dirty = true
     true
 }
 

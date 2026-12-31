@@ -104,7 +104,7 @@ priv fn apply_find_action(mut app: LiveRuntime, act: FindAction, mut db: bsqlite
         FindAction.SwitchTab { tab } => { let _ = set_tab(mut app.history, tab) }
         FindAction.OpenAppIcon => {
             let _ = set_tab(mut app.history, .AppIcon)
-            let snap = companion_snap(app.hud, app.settings, app.models.active_handle, host_now_ns())
+            let snap = companion_snap(app.hud, app.settings, app.models, host_now_ns())
             app.history.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
             clamp_page_scroll(mut app.history, snap)
         }

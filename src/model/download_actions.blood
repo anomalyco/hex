@@ -5,6 +5,7 @@ namespace hex
 priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSettings, mut hist_st: HistoryUiState) -> bool needs { hex_host.AsrHost, std.sys.Fs, std.sys.Stdio } {
     if swap.active_handle != 0 && path_eq(path, swap.active_path) && swap.active_device == ls.compute_device && !swap.is_warming() { return true }
     if validate_gguf_model_file(path) is .Err(reason) {
+        if swap.active_handle == 0 && path_eq(path, ls.model_path) { swap.unloaded_idle = false }
         std.sys.Stdio.eprintln("error: refused invalid model ${path}: ${reason}")
         hist_st.status_note = "Invalid model file"
         hist_st.dirty = true
@@ -12,6 +13,7 @@ priv fn stage_model_swap(path: str, mut swap: WarmModelPool, mut ls: LiveSetting
     }
     let next = host_asr_load_async(path, ls.compute_device.use_gpu(), 0)
     if next == 0 {
+        if swap.active_handle == 0 && path_eq(path, ls.model_path) { swap.unloaded_idle = false }
         hist_st.status_note = "Model load failed"
         hist_st.dirty = true
         return false
@@ -84,6 +86,10 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
                 let _ = host_asr_set_language(cpu_h, runtime_language_for_model(app.models.staging_path, app.settings.model_lang))
                 app.history.status_note = "Retrying ${model_display_name(app.models.staging_path)} on CPU…"
             } else {
+                if app.models.active_handle == 0 && path_eq(app.models.staging_path, app.settings.model_path) {
+                    app.models.unloaded_idle = false
+                    app.menu.last_refresh_ns = 0
+                }
                 let _ = app.models.clear_staging()
                 sync_installed_model_deletable(mut app.history, app.settings, app.models)
                 app.history.status_note = "Model load failed"
@@ -91,6 +97,10 @@ priv fn poll_model_swap(mut app: LiveRuntime, mut db: bsqlite.Database) needs { 
             app.history.dirty = true
         }
         SwapOutcome.Failed => {
+            if app.models.active_handle == 0 && path_eq(app.models.staging_path, app.settings.model_path) {
+                app.models.unloaded_idle = false
+                app.menu.last_refresh_ns = 0
+            }
             let dead = app.models.clear_staging()
             if dead != 0 { host_asr_free(dead) }
             sync_installed_model_deletable(mut app.history, app.settings, app.models)
@@ -254,6 +264,7 @@ priv fn apply_model_delete_action(mut app: LiveRuntime, path: str)
     let name = installed_model_label_for(app.history.models.view_of(), path)
     if host_trash_path(path) {
         app.history.models = discover_models_in(app.settings.model_path, ctx.hex_models_dir, app.settings.blood_hex_home)
+        if app.history.models.len() == 0 { app.models.unloaded_idle = false }
         sync_installed_model_deletable(mut app.history, app.settings, app.models)
         app.menu.last_refresh_ns = 0
         app.history.status_note = "Moved ${name} to ${bin}"

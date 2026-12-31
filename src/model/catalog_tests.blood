@@ -535,3 +535,133 @@ test "pending_draft_runtime_language syncs multilingual draft once per language 
     assert pool.draft_lang == ""
     assert pending_draft_runtime_language(pool, "tr") is .None
 }
+
+priv fn ct_color_eq(a: ui.Color, b: ui.Color) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+test "speech model row shows neutral Unloaded state after idle unload without masking failures" {
+    let models: Vec<InstalledModel> = [
+        InstalledModel {
+            path: "/m/cohere-transcribe-2.0-Q8_0.gguf",
+            filename: "cohere-transcribe-2.0-Q8_0.gguf",
+            display_name: "Cohere Transcribe 2.0",
+            size_mb: 2100,
+            active: true,
+        },
+    ]
+    let empty: Vec<InstalledModel> = []
+    let snap = SettingsSnap.of(ScopeStyle.HexPearl, HotkeyBinding.cmd_shift())
+
+    // Idle-unloaded with an installed model: neutral dot and "Unloaded" in both themes.
+    snap.model_state = .Failed
+    snap.model_unloaded_idle = true
+    assert model_row_is_idle_unloaded(snap, 1)
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Unloaded"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Unloaded"
+    for pal in [Palette.dark(), Palette.light()] {
+        let dot = model_row_dot_color(snap, 1, pal)
+        assert ct_color_eq(dot, pal.label_tertiary)
+        assert !ct_color_eq(dot, pal.danger)
+    }
+
+    // Smoke-render the row while idle-unloaded.
+    let st = HistoryUiState.new()
+    st.models = models.clone()
+    let lay = general_layout(st.width, snap, general_open_target(st))
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_model_row(mut fb, mut tb, st, lay, snap, 0.0, "cohere-transcribe-2.0-Q8_0.gguf", lay.model_row, Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Unloaded") && !drawn.contains("Unavailable")
+
+    // Zero installed models still reports "Not installed", never "Unloaded".
+    let dark = Palette.dark()
+    assert !model_row_is_idle_unloaded(snap, 0)
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 0) == "Not installed"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", empty.view_of()) == "Not installed"
+    assert ct_color_eq(model_row_dot_color(snap, 0, dark), dark.danger)
+
+    // Active speech download still overrides idle-unloaded label and dot.
+    snap.download = ModelDownloadSnap { state: DL_STATE_DOWNLOADING, slot: MODEL_SLOT_PARAKEET, bytes_done: 50, bytes_total: 100 }
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Downloading 50%"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Downloading 50%"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.warning)
+    snap.download = ModelDownloadSnap {}
+
+    // Genuine failure (not idle-unloaded) keeps red dot and "Unavailable".
+    snap.model_unloaded_idle = false
+    assert !model_row_is_idle_unloaded(snap, 1)
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Unavailable"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Unavailable"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.danger)
+
+    // Loading and Ready are unaffected even if model_unloaded_idle were set.
+    snap.model_unloaded_idle = true
+    snap.model_state = .Loading
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Loading…"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Loading…"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.warning)
+
+    snap.model_state = .Ready
+    assert model_row_display_label(snap, "cohere-transcribe-2.0-Q8_0.gguf", 1) == "Cohere Transcribe 2.0"
+    assert model_row_display_label_for(snap, "cohere-transcribe-2.0-Q8_0.gguf", models.view_of()) == "Cohere Transcribe 2.0"
+    assert ct_color_eq(model_row_dot_color(snap, 1, dark), dark.status_ok)
+
+    // Control-socket ASR tag matches.
+    assert ctl_asr_tag_for(.Ready, false) == "ready"
+    assert ctl_asr_tag_for(.Loading, true) == "loading"
+    assert ctl_asr_tag_for(.Failed, true) == "unloaded"
+    assert ctl_asr_tag_for(.Failed, false) == "unavailable"
+}
+
+test "idle-unloaded flag clears on promotion, failed reload, and failed active swap" {
+    let pool = WarmModelPool.new(0, "/m/a.gguf", .Auto, "auto")
+    assert !pool.is_idle_unloaded()
+    pool.unloaded_idle = true
+    assert pool.is_idle_unloaded()
+    let _ = pool.begin_stage(77, "/m/b.gguf", .Auto)
+    assert !pool.is_idle_unloaded()
+    assert pool.poll_stage(.Ready, "", true) == .Promoted { old_handle: 0 }
+    assert !pool.unloaded_idle && !pool.is_idle_unloaded()
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex_net.WakeNoop, hex_net.Live, ui.WindowHost, hex_host.AsrHost, hex_host.AudioHost, hex_host.HotkeyHost, hex_host.PasteHost, hex_host.CleanupHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-idle-unload-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let missing_active = path_join(tmp.path(), "missing-active.gguf")
+        let missing_other = path_join(tmp.path(), "missing-other.gguf")
+        app.settings.model_path = missing_active.clone()
+        app.models.active_handle = 0
+        app.models.unloaded_idle = true
+
+        // companion_snap and ctl_asr_tag report idle-unloaded, then Loading while staging.
+        let s0 = companion_snap(app.hud, app.settings, app.models, 1_000)
+        assert s0.model_state is .Failed && s0.model_unloaded_idle
+        assert ctl_asr_tag(app.models, 0) == "unloaded"
+
+        let _ = app.models.begin_stage(99, missing_other, .Auto)
+        let s1 = companion_snap(app.hud, app.settings, app.models, 2_000)
+        assert s1.model_state is .Loading && !s1.model_unloaded_idle
+        assert ctl_asr_tag(app.models, 0) == "loading"
+        let _ = app.models.clear_staging()
+
+        // Failing to stage a different model keeps the active model marked idle-unloaded.
+        assert !stage_model_swap(missing_other, mut app.models, mut app.settings, mut app.history)
+        assert app.models.unloaded_idle
+
+        // Failing to stage the active model clears unloaded_idle so the failure is visible.
+        assert !stage_model_swap(missing_active, mut app.models, mut app.settings, mut app.history)
+        assert !app.models.unloaded_idle
+        assert ctl_asr_tag(app.models, 0) == "unavailable"
+
+        // Failing to reload a missing/invalid active model in labs_ensure_model_loaded also clears it.
+        app.models.unloaded_idle = true
+        app.history.dirty = false
+        app.menu.last_refresh_ns = 123
+        assert !labs_ensure_model_loaded(mut app, 3_000)
+        assert !app.models.unloaded_idle && app.history.dirty && app.menu.last_refresh_ns == 0
+    }
+}

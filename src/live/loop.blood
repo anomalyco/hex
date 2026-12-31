@@ -639,7 +639,7 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
         app.menu.last_refresh_ns = 0
         app.history.dirty = true
     }
-    let fsnap = companion_snap(app.hud, app.settings, cur_asr, now_ns)
+    let fsnap = companion_snap(app.hud, app.settings, app.models, now_ns)
     let _ = app.history.tick_blink(now_ns)
     let wheel_live = companion_step_wheel_scroll(mut app.history, dt_s, fsnap)
     st.anim_live = app.history.step_anim(dt_s, fsnap) || wheel_live

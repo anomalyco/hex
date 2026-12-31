@@ -102,6 +102,7 @@ priv struct SettingsSnap {
     preview_active: bool = false
     perms: PermissionsSnap = PermissionsSnap {}
     model_state: AsrReadyState = AsrReadyState.Ready
+    model_unloaded_idle: bool = false
     cleanup_available: bool = false
     download: ModelDownloadSnap = ModelDownloadSnap {}
     updater: UpdaterSnap = UpdaterSnap {}
@@ -583,21 +584,33 @@ priv fn model_row_status_label(state: AsrReadyState, model_label: str, model_cou
     }
 }
 
-/// Speech model row: human name with a calm status dot (green ready, amber loading, red failed).
+@budget(max_heap_allocs: 0)
+priv fn model_row_is_idle_unloaded(snap: SettingsSnap, model_count: u64) -> bool {
+    snap.model_unloaded_idle && snap.model_state is .Failed && model_count > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn model_row_dot_color(snap: SettingsSnap, model_count: u64, pal: Palette) -> ui.Color {
+    if snap.download.is_speech_active() && (model_count == 0 || !(snap.model_state is .Ready)) {
+        return pal.warning
+    }
+    if model_row_is_idle_unloaded(snap, model_count) {
+        return pal.label_tertiary
+    }
+    match snap.model_state {
+        AsrReadyState.Ready => pal.status_ok
+        AsrReadyState.Loading => pal.warning
+        AsrReadyState.Failed => pal.danger
+    }
+}
+
+/// Speech model row: human name with a calm status dot (green ready, amber loading, neutral unloaded, red failed).
 priv fn draw_model_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, lay: GeneralLayout, snap: SettingsSnap, open: f32, model_label: str, clip: ui.Rect, pal: Palette) {
     let rm = lay.model_row
     draw_row_icon_text(mut fb, mut tb, rm, 160.0, clip, "waveform", "Speech model", "", pal)
     let end = draw_disclosure(mut fb, mut tb, rm, open, clip, pal)
     let value = model_row_display_label_for(snap, model_label, st.models.view_of())
-    let dot = if snap.download.is_speech_active() && (st.models.len() == 0 || !(snap.model_state is .Ready)) {
-        pal.warning
-    } else {
-        match snap.model_state {
-            AsrReadyState.Ready => pal.status_ok
-            AsrReadyState.Loading => pal.warning
-            AsrReadyState.Failed => pal.danger
-        }
-    }
+    let dot = model_row_dot_color(snap, st.models.len(), pal)
     let val_x = rm.x + 160.0 + DS_SPACE_2 + 6.0
     let max_val_w = hex_dsp.f32_max(end - val_x, 0.0)
     let raw_w = if st.model_value_w > 0.0 { st.model_value_w * 1.04 } else { approx_text_w(value, DS_FONT_BODY) * 1.05 }

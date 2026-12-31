@@ -1,16 +1,21 @@
 /// Live control-socket command handlers for state, settings, models, history, shaders, and capture.
 namespace hex
 
-priv fn ctl_asr_tag(asr: u64) -> str needs { hex_host.AsrHost } {
-    match host_asr_ready_state(asr) {
+priv fn ctl_asr_tag_for(state: AsrReadyState, unloaded_idle: bool) -> str {
+    match state {
         AsrReadyState.Ready => "ready"
         AsrReadyState.Loading => "loading"
-        AsrReadyState.Failed => "unavailable"
+        AsrReadyState.Failed => if unloaded_idle { "unloaded" } else { "unavailable" }
     }
 }
 
+priv fn ctl_asr_tag(models: WarmModelPool, asr: u64) -> str needs { hex_host.AsrHost } {
+    let state = if asr == 0 && models.is_warming() { AsrReadyState.Loading } else { host_asr_ready_state(asr) }
+    ctl_asr_tag_for(state, asr == 0 && models.is_idle_unloaded())
+}
+
 priv fn ctl_format_state_line(app: LiveRuntime, asr: u64, audio_sr: u32) -> str needs { hex_host.AsrHost } {
-    let asr_tag = ctl_asr_tag(asr)
+    let asr_tag = ctl_asr_tag(app.models, asr)
     "mode=${hud_mode_name(app.hud.mode)} draft_ready=${app.models.draft_ready} scope=${app.hud.scope_style.slug()} motion=${app.hud.motion_preset.slug()} height=${app.hud.pill_height_pt.to_i64()} visible=${app.hud.visible} history_open=${app.history_open} asr=${asr_tag} audio_sr=${audio_sr} hfp=${is_bluetooth_hfp_rate(audio_sr)} sfx=${app.settings.sfx.preset.slug()} media=${app.settings.media_policy.slug()} paste_last=${format_paste_last_setting(app.settings.paste_last_binding)} live_preview=${app.settings.live_preview} secure=${app.settings.secure_input_active} pause=${app.settings.pause.state.slug()}\n"
 }
 
@@ -65,7 +70,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         live_words_rim: app.settings.live_words_rim.slug(),
         visible: app.hud.visible,
         history_open: app.history_open,
-        asr_state: ctl_asr_tag(asr),
+        asr_state: ctl_asr_tag(app.models, asr),
         model: app.settings.model_label.clone(),
         audio_sr,
         secure_input: app.settings.secure_input_active,
