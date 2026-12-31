@@ -761,12 +761,14 @@ static void test_pinned_shortcut_icon_sync(void) {
     sc = 0u; CHECK(hx_sc_sync_dir(root, self_exe, ico_b_full, idir_full, false, 1u, &sc) == 2u);
     CHECK(read_test_lnk_icon(l_pin, got, &idx) && _wcsicmp(got, ico_b_full) == 0 && idx == 0);
     wcscpy_s(g_test_shortcut_dir, MAX_PATH, root);
+    g_test_shortcut_assoc_notifies = 0;
     hx_sync_pinned_shortcut_icons(ico_a_full, true);
+    CHECK(g_test_shortcut_assoc_notifies == 1);
     CHECK(read_test_lnk_icon(l_pin, got, &idx) && got[0] == L'\0' && idx == 0);
     CHECK(read_test_lnk_icon(l_sub, got, &idx) && got[0] == L'\0' && idx == 0);
     int prev_n = g_test_shortcut_notifies;
     hx_sync_pinned_shortcut_icons(ico_a_full, true);
-    CHECK(g_test_shortcut_notifies == prev_n);
+    CHECK(g_test_shortcut_notifies == prev_n && g_test_shortcut_assoc_notifies == 1);
     g_test_shortcut_dir[0] = L'\0';
     (void)DeleteFileW(l_pin); (void)DeleteFileW(l_sub); (void)DeleteFileW(l_user);
     (void)DeleteFileW(l_other); (void)DeleteFileW(other_exe);
