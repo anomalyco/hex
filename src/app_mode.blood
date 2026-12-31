@@ -9,7 +9,6 @@ priv enum AppDictationMode {
     Prose
 }
 
-
 /// Infers the natural dictation mode from the focused app's macOS bundle ID or Windows `.exe` name.
 /// Email, browsers, and note-taking apps fall through to `Prose`.
 priv fn detect_app_mode(bundle: str) -> AppDictationMode {
@@ -37,29 +36,32 @@ priv fn detect_app_mode(bundle: str) -> AppDictationMode {
     }
 }
 
+/// Whether `text` is a short single sentence (`<= 12` words, no internal sentence break or
+/// newline) ending in one lone period.
+priv fn has_lone_trailing_period(text: str) -> bool {
+    let n = text.len()
+    if n < 2 || text.byte(n - 1) != '.' { return false }
+    let words: u64 = 0
+    let in_w = false
+    for i in 0..(n - 1) {
+        let b = text.byte(i)
+        // Any internal `.` also covers ellipses (`...`) and abbreviations (`e.g.`).
+        if b == '\n' || is_sentence_punct(b) { return false }
+        let ws = is_blank_byte(b)
+        if !ws && !in_w {
+            words += 1
+            if words > 12 { return false }
+        }
+        in_w = !ws
+    }
+    true
+}
+
 /// Applies subtle app-appropriate surface formatting:
 /// - `Casual` (Messages / Slack / Discord): trims a lone trailing period on short single-sentence
 ///   utterances (`<= 12` words, no internal sentence break or newline) so quick chats read naturally.
 /// - `Code` / `Prose`: leaves text intact (Code receives screen-vocabulary priority earlier).
 priv fn apply_app_mode_formatting(text: str, mode: AppDictationMode) -> str {
-    if !(mode is .Casual) || text.len() < 2 { return text.clone() }
-    if text.byte(text.len() - 1) != '.' { return text.clone() }
-    // Keep ellipses (`...`) and abbreviations (`e.g.`) intact.
-    if text.len() >= 2 && text.byte(text.len() - 2) == '.' { return text.clone() }
-    if text.len() >= 3 && text.byte(text.len() - 3) == '.' { return text.clone() }
-    let words: u64 = 0
-    let in_w = false
-    for i in 0..(text.len() - 1) {
-        let b = text.byte(i)
-        if b == '\n' || b == '.' || b == '?' || b == '!' {
-            return text.clone()
-        }
-        let ws = b == ' ' || b == '\t'
-        if !ws && !in_w {
-            words += 1
-            in_w = true
-        } else if ws { in_w = false }
-    }
-    if words > 12 { return text.clone() }
-    text[0..(text.len() - 1)].clone()
+    if mode is .Casual && has_lone_trailing_period(text) { return text[0..(text.len() - 1)].clone() }
+    text.clone()
 }

@@ -42,10 +42,9 @@ priv fn slice_to_str_or(buf: [u8], len: u64, fallback: str) -> str {
 /// preserving explicit newlines.
 priv fn normalize_whitespace(input: str) -> str {
     if input.len() == 0 { return "" }
-    let src = std.bytes.of_str(input)
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(src.len(), 0u8)
-        let n = hex.dsp.text_normalize_ws(src.view_of(), mut out)
+        let out: [u8] = std.slice.new<u8>(input.len(), 0u8)
+        let n = hex.dsp.text_normalize_ws(input, mut out)
         if n == 0 { "" } else { slice_to_str_or(out, n, input) }
     }
 }
@@ -57,19 +56,21 @@ priv fn escape_rule_field(s: str) -> str {
     let start: u64 = 0
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == '\\' && i + 1 < s.len() {
-            let next = s.byte(i + 1)
-            if next != '\\' && next != ';' && next != 'n' && next != 'r' && next != '\n' && next != '\r' { continue }
-        } else if b != ';' && b != '\n' && b != '\r' && b != '\\' { continue }
+        if b == '\\' && i + 1 < s.len() && !byte_in(s.byte(i + 1), "\\;nr\n\r") { continue }
+        let esc = match b {
+            '\n' => "\\n"
+            '\r' => "\\r"
+            ';' => "\\;"
+            '\\' => "\\\\"
+            _ => continue
+        }
         out.push(s[start..i])
-        if b == '\n' { out.push("\\n") }
-        else if b == '\r' { out.push("\\r") }
-        else if b == ';' { out.push("\\;") }
-        else { out.push("\\\\") }
+        out.push(esc)
         start = i + 1
     }
+    if start == 0 { return s.trim() }
     out.push(s[start..s.len()])
-    out.trim().clone()
+    out.trim()
 }
 
 priv fn unescape_rule_field(s: str) -> str {
@@ -83,15 +84,17 @@ priv fn unescape_rule_field(s: str) -> str {
             continue
         }
         let b = s.byte(i + 1)
-        if b != '\\' && b != ';' && b != 'n' && b != 'r' {
+        if b != 'n' && b != 'r' && b != ';' && b != '\\' {
             i += 1
             continue
         }
         out.push(s[start..i])
-        if b == 'n' { out.push("\n") }
-        else if b == 'r' { out.push("\r") }
-        else if b == ';' { out.push(";") }
-        else { out.push("\\") }
+        match b {
+            'n' => out.push_byte('\n')
+            'r' => out.push_byte('\r')
+            ';' => out.push_byte(';')
+            _ => out.push_byte('\\')
+        }
         i += 2
         start = i
     }
@@ -138,16 +141,11 @@ priv fn parse_replacements_setting(raw: str) -> Vec<Replacement> {
 priv fn replacement_word_at(s: str, at: u64) -> bool {
     let b = s.byte(at)
     if b < 0x80 { return std.text.is_ascii_alnum(b) || b == '_' }
-    let d = std.text.decode_char_bounded(s, at, s.len())
-    std.text.is_alphanumeric(d.c)
+    std.text.is_alphanumeric(std.text.decode_char(s, at).c)
 }
 
 priv fn replacement_word_before(s: str, at: u64) -> bool {
-    let prev = s.byte(at - 1)
-    if prev < 0x80 { return std.text.is_ascii_alnum(prev) || prev == '_' }
-    let start = s.floor_char_boundary(at - 1)
-    let d = std.text.decode_char_bounded(s, start, at)
-    std.text.is_alphanumeric(d.c)
+    replacement_word_at(s, std.text.char_start_before(s, at))
 }
 
 /// Decodes the scalar at `at` and returns its Unicode simple case-folded code point plus byte
@@ -156,10 +154,9 @@ priv fn replacement_word_before(s: str, at: u64) -> bool {
 priv fn folded_scalar_at(s: str, at: u64) -> (u32, u64) {
     let b = s.byte(at)
     if b < 0x80 { return (std.text.ascii_lower(b).to_u32(), 1) }
-    let d = std.text.decode_char_bounded(s, at, s.len())
-    let step = if d.len == 0 { 1 } else { d.len }
+    let d = std.text.decode_char(s, at)
     let folded: u32 = std.text.fold_char(d.c)
-    (folded, step)
+    (folded, d.len)
 }
 
 /// Matches `find` at byte offset `at` in `input` using Unicode simple case folding, returning
@@ -186,18 +183,35 @@ priv fn replacement_match_end(input: str, at: u64, find: str, whole: bool) -> Op
 /// replacement text never becomes input to a later rule.
 priv fn apply_replacements(input: str, rules: [Replacement]) -> str {
     if rules.len() == 0 || input.len() == 0 { return input.clone() }
+    // Fold each rule's first scalar once and index the ASCII ones in a 128-bit set.
+    let firsts: Vec<u32> = Vec.with_capacity(rules.len())
+    let ascii_firsts: [u64; 2] = [0; 2]
+    let all_whole = true
+    for r in rules {
+        if r.find.len() == 0 {
+            firsts.push(std.u32.MAX)
+            continue
+        }
+        let (first, _) = folded_scalar_at(r.find, 0)
+        firsts.push(first)
+        if first < 0x80 { ascii_firsts[(first / 64).to_u64()] |= 1u64 << (first % 64).to_u64() }
+        if !r.whole_word { all_whole = false }
+    }
     let out = std.text.with_capacity(input.len())
     let start: u64 = 0
     let i: u64 = 0
     while i < input.len() {
+        let (first_cp, step) = folded_scalar_at(input, i)
+        let candidate = first_cp >= 0x80 || ((ascii_firsts[(first_cp / 64).to_u64()] >> (first_cp % 64).to_u64()) & 1) != 0
+        if !candidate || (all_whole && i > 0 && replacement_word_before(input, i)) {
+            i += step
+            continue
+        }
         let best = rules.len()
         let longest: u64 = 0
-        let (first_cp, step) = folded_scalar_at(input, i)
         for ri in 0..rules.len() {
+            if firsts[ri] != first_cp { continue }
             let r = rules[ri]
-            if r.find.len() == 0 { continue }
-            let (rule_first, _) = folded_scalar_at(r.find, 0)
-            if rule_first != first_cp { continue }
             if replacement_match_end(input, i, r.find, r.whole_word) is .Some(end) {
                 let span = end - i
                 if span > longest {
@@ -227,49 +241,46 @@ priv fn apply_continuation(st: ContinuationState, text: str, activity_rev: u64, 
         return capitalize_ascii_first(text)
     }
     if cjk_no_space_pair(st.last_text, text) { return text.clone() }
-    let prev = std.bytes.of_str(st.last_text)
-    let next = std.bytes.of_str(text)
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(next.len() + 1, 0u8)
-        let n = hex.dsp.text_continuation_join(prev.view_of(), next.view_of(), mut out)
+        let out: [u8] = std.slice.new<u8>(text.len() + 1, 0u8)
+        let n = hex.dsp.text_continuation_join(st.last_text, text, mut out)
         if n < 0 { text.clone() } else { slice_to_str_or(out, n.to_u64(), text) }
     }
 }
 
 priv fn is_common_abbrev(tok: str) -> bool {
-    let low = std.text.lower(tok)
-    low == "e.g." || low == "i.e." || low == "etc." || low == "vs."
-        || low == "mr." || low == "mrs." || low == "ms." || low == "dr."
-        || low == "prof." || low == "jr." || low == "sr." || low == "st."
-        || low == "fig." || low == "no." || low == "al."
+    let low = lower_ascii_key(tok, 5)
+    match low {
+        "e.g." | "i.e." | "etc." | "vs." | "mr." | "mrs." | "ms." | "dr." | "prof." | "jr." |
+        "sr." | "st." | "fig." | "no." | "al." => true
+        _ => false
+    }
 }
 
 priv fn is_stutter_function_word(low: str) -> bool {
-    low == "a" || low == "an" || low == "the" || low == "to"
-        || low == "of" || low == "in" || low == "is" || low == "it"
+    match low {
+        "a" | "an" | "the" | "to" | "of" | "in" | "is" | "it" => true
+        _ => false
+    }
 }
 
 priv fn ends_with_sentence_punct(tok: str) -> bool {
-    if tok.len() == 0 || is_common_abbrev(tok) { return false }
     let end = tok.len()
-    while end > 0 {
-        let b = tok.byte(end - 1)
-        if b == 0x22u8 || b == 0x27u8 || b == 0x29u8 || b == 0x5du8 { end -= 1 } else { break }
-    }
+    if end == 0 || std.text.is_ascii_alnum(tok.byte(end - 1)) { return false }
+    while end > 0 && byte_in(tok.byte(end - 1), "\"')]") { end -= 1 }
     if end == 0 { return false }
     let last = tok.byte(end - 1)
     if last == '?' || last == '!' { return true }
-    if last != '.' { return false }
     // Skip decimals / version numbers like "v1." or bare "."
-    if end < 2 { return false }
+    if last != '.' || end < 2 { return false }
     let prev = tok.byte(end - 2)
-    !(prev >= '0' && prev <= '9') && prev != '.'
+    !std.text.is_ascii_digit(prev) && prev != '.' && (end < tok.len() || !is_common_abbrev(tok))
 }
 
 /// Inspect only the opening word. A trailing period belongs to prose;
 /// an internal one (or a slash, digit, uppercase letter, etc.) may be code.
-priv fn capitalize_ascii_first(text: str) -> str {
-    if text.len() == 0 || !std.text.is_ascii_lower(text.byte(0)) { return text.clone() }
+priv fn should_capitalize_first(text: str) -> bool {
+    if text.len() == 0 || !std.text.is_ascii_lower(text.byte(0)) { return false }
     let i: u64 = 1
     while i < text.len() && text.byte(i) > ' ' {
         let b = text.byte(i)
@@ -277,20 +288,22 @@ priv fn capitalize_ascii_first(text: str) -> str {
             i += 1
             continue
         }
-        if b == 0xe2 && text[i..text.len()].starts_with("’") {
+        if b == 0xe2 && std.text.matches_at(text, i, "’") {
             i += 3
             continue
         }
-        if (b == '.' || b == ',' || b == '!' || b == '?' || b == ':' || b == ';') &&
-           (i + 1 == text.len() || text.byte(i + 1) <= ' ') { break }
-        return text.clone()
+        if byte_in(b, ".,!?:;") && (i + 1 == text.len() || text.byte(i + 1) <= ' ') { break }
+        return false
     }
     // Preserve single-letter variables.
     let first = text.byte(0)
-    if i == 1 && first != 'a' && first != 'i' { return text.clone() }
+    !(i == 1 && first != 'a' && first != 'i')
+}
+
+priv fn capitalize_ascii_first(text: str) -> str {
+    if !should_capitalize_first(text) { return text.clone() }
     let out = std.text.with_capacity(text.len())
-    out.push(std.text.from_scalar(std.text.ascii_upper(first).to_u32()))
-    out.push(text[1..text.len()])
+    push_upper_first(mut out, text)
     out
 }
 
@@ -301,29 +314,28 @@ priv fn capitalize_ascii_first(text: str) -> str {
 ///   leaving intentional punctuated repeats (`Damn, damn, damn`) untouched.
 priv fn fix_sentence_caps_and_stutters(text: str) -> str {
     if text.len() == 0 { return "" }
-    let words: Vec<str> = []
-    let start: u64 = 0
-    for i in 0..(text.len() + 1) {
-        if i == text.len() || text.byte(i) == ' ' {
-            if i > start { words.push(text[start..i].clone()) }
-            start = i + 1
-        }
-    }
-    if words.len() == 0 { return "" }
     let out = std.text.with_capacity(text.len())
-    let prev_low = ""
+    let prev_stutter = ""
     let cap_next = false
-    for idx in 0..words.len() {
-        let w = words[idx]
-        let low = std.text.lower(w)
-        if idx > 0 && low == prev_low && is_stutter_function_word(low) {
-            continue
+    let at: u64 = 0
+    while at < text.len() {
+        let span = next_ascii_space_word(text, at)
+        if span.start == span.end { break }
+        at = span.end
+        let w = text[span.start..span.end]
+        let b0 = w.byte(0)
+        let low = if (w.len() <= 3 && std.text.ascii_lower(b0) is 'a' | 't' | 'o' | 'i') || (w.len() <= 9 && b0 >= 0x80) {
+            let owned = w.clone()
+            lower_ascii_key(owned, 3)
+        } else {
+            ""
         }
-        let fixed = if cap_next { capitalize_ascii_first(w) } else { w.clone() }
-        if out.len() > 0 { out.push(" ") }
-        out.push(fixed)
-        cap_next = ends_with_sentence_punct(fixed)
-        prev_low = low
+        let stutter = is_stutter_function_word(low)
+        if stutter && low == prev_stutter { continue }
+        if out.len() > 0 { out.push_byte(' ') }
+        if cap_next && should_capitalize_first(w) { push_upper_first(mut out, w) } else { out.push(w) }
+        cap_next = ends_with_sentence_punct(w)
+        prev_stutter = if stutter { low } else { "" }
     }
     out
 }
@@ -366,10 +378,9 @@ priv fn serialize_replacements_setting(rules: [Replacement]) -> str {
 /// Collapses all whitespace (including newlines) into single ASCII spaces.
 priv fn flatten_single_line(input: str) -> str {
     if input.len() == 0 { return "" }
-    let src = std.bytes.of_str(input)
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(src.len(), 0u8)
-        let n = hex.dsp.text_flatten_line(src.view_of(), mut out)
+        let out: [u8] = std.slice.new<u8>(input.len(), 0u8)
+        let n = hex.dsp.text_flatten_line(input, mut out)
         if n == 0 { "" } else { slice_to_str_or(out, n, input) }
     }
 }
@@ -378,11 +389,10 @@ priv fn flatten_single_line(input: str) -> str {
 /// trims trailing space before the ellipsis, and appends a real `…` (U+2026).
 priv fn truncate_utf8_ellipsis(flat: str, cut_bytes: u64) -> str {
     if cut_bytes >= flat.len() { return flat.clone() }
-    let src = std.bytes.of_str(flat)
     let lim = cut_bytes + 3
     provide { Arena } {
         let out: [u8] = std.slice.new<u8>(lim, 0u8)
-        let n = hex.dsp.text_truncate_ellipsis(src.view_of(), lim, mut out)
+        let n = hex.dsp.text_truncate_ellipsis(flat, lim, mut out)
         slice_to_str_or(out, n, flat)
     }
 }
@@ -401,19 +411,14 @@ priv fn format_live_line(input: str, max_bytes: u64) -> str {
     if max_bytes < 6 || flat.len() <= max_bytes { return flat }
     let keep = max_bytes - 3
     let start = flat.len() - keep
-    // Advance past any UTF-8 continuation bytes (10xxxxxx).
-    while start < flat.len() && (flat.byte(start) & 0xC0u8) == 0x80u8 {
-        start += 1
-    }
+    // Advance past any UTF-8 continuation bytes.
+    while !flat.is_char_boundary(start) { start += 1 }
     // Prefer starting on a clean word boundary when one lies in the first half of the kept span.
-    let word_start = start
-    let lim = start + (keep / 2)
-    while word_start < flat.len() && word_start < lim && flat.byte(word_start) != ' ' {
-        word_start += 1
-    }
-    if word_start < flat.len() && word_start < lim && flat.byte(word_start) == ' ' {
-        while word_start < flat.len() && flat.byte(word_start) == ' ' { word_start += 1 }
-        if word_start < flat.len() { start = word_start }
+    let lim = std.num.min(start + (keep / 2), flat.len())
+    let word_start = std.text.find_byte_in(flat, start, lim, ' ')
+    if word_start < lim {
+        let ws = next_ascii_space_word(flat, word_start).start
+        if ws < flat.len() { start = ws }
     }
     "…${flat[start..flat.len()]}"
 }

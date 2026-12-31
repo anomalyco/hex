@@ -3,95 +3,71 @@
 /// flows seamlessly mid-sentence, inside quotes/brackets, after trailing spaces, or in CJK text.
 namespace hex
 
-@budget(max_heap_allocs: 0)
-priv fn is_ascii_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
-
-@budget(max_heap_allocs: 0)
-priv fn is_ascii_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
-
-@budget(max_heap_allocs: 0)
-priv fn is_ascii_alpha(b: u8) -> bool { is_ascii_upper(b) || is_ascii_lower(b) }
-
-@budget(max_heap_allocs: 0)
-priv fn is_space_byte(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
-
-@budget(max_heap_allocs: 0)
 priv fn is_open_delim(b: u8) -> bool {
-    b == '(' || b == '[' || b == '{' || b == '"' || b == '\'' || b == '/' || b == '-' || b == '#' || b == '@'
+    byte_in(b, "([{\"'/-#@")
 }
 
-@budget(max_heap_allocs: 0)
 priv fn is_sentence_end_ascii(b: u8) -> bool {
-    b == '.' || b == '!' || b == '?' || b == ':'
+    is_sentence_punct(b) || b == ':'
 }
 
-@budget(max_heap_allocs: 0)
+/// The last scalar of `s`, or 0 when `s` is empty.
+priv fn last_scalar(s: str) -> u32 {
+    if s.len() == 0 { return 0 }
+    std.text.scalar_at(s, std.text.char_start_before(s, s.len()))
+}
+
 priv fn cjk_or_punct_at(s: str, at: u64) -> bool {
     let b0 = s.byte(at)
     // Kana, CJK punctuation and ideographs, plus full-width ，！？ (not every EF prefix).
-    if b0 >= 0xE3u8 && b0 <= 0xE9u8 { return true }
-    if b0 != 0xEFu8 || s.byte(at + 1) != 0xBCu8 { return false }
-    let b2 = s.byte(at + 2)
-    b2 == 0x8Cu8 || b2 == 0x81u8 || b2 == 0x9Fu8
+    if b0 >= 0xE3 && b0 <= 0xE9 { return true }
+    b0 == 0xEF && std.text.scalar_at(s, at) is 0xFF0C | 0xFF01 | 0xFF1F
 }
 
-@budget(max_heap_allocs: 0)
 priv fn cjk_no_space_pair(prev: str, next: str) -> bool {
     prev.len() >= 3 && next.len() >= 3 && cjk_or_punct_at(prev, prev.len() - 3) && cjk_or_punct_at(next, 0)
 }
 
-@budget(max_heap_allocs: 0)
 priv fn ends_with_open_smart_quote(s: str) -> bool {
-    // U+201C “ (E2 80 9C) or U+2018 ‘ (E2 80 98) or U+300C 「 (E3 80 8C)
-    if s.len() < 3 { return false }
-    let b0 = s.byte(s.len() - 3)
-    let b1 = s.byte(s.len() - 2)
-    let b2 = s.byte(s.len() - 1)
-    (b0 == 0xE2u8 && b1 == 0x80u8 && (b2 == 0x9Cu8 || b2 == 0x98u8))
-        || (b0 == 0xE3u8 && b1 == 0x80u8 && (b2 == 0x8Cu8 || b2 == 0x8Eu8 || b2 == 0x88u8))
+    // “ ‘ 「 『 〈
+    last_scalar(s) is 0x201C | 0x2018 | 0x300C | 0x300E | 0x3008
 }
 
-@budget(max_heap_allocs: 0)
 priv fn ends_with_cjk_sentence_end(s: str) -> bool {
-    // U+3002 。 (E3 80 82) or U+FF01 ！ (EF BC 81) or U+FF1F ？ (EF BC 9F)
-    if s.len() < 3 { return false }
-    let b0 = s.byte(s.len() - 3)
-    let b1 = s.byte(s.len() - 2)
-    let b2 = s.byte(s.len() - 1)
-    (b0 == 0xE3u8 && b1 == 0x80u8 && b2 == 0x82u8)
-        || (b0 == 0xEFu8 && b1 == 0xBCu8 && (b2 == 0x81u8 || b2 == 0x9Fu8))
+    // 。 ！ ？
+    last_scalar(s) is 0x3002 | 0xFF01 | 0xFF1F
 }
 
 /// True when the leading ASCII word of `text` looks like a standalone pronoun `I` (`I`, `I'm`,
 /// `I've`, `I'll`, `I'd`), an acronym (`API`, `SQL`), or camelCase (`OpenCode`) that should NOT
 /// be lowercased mid-sentence.
 priv fn should_preserve_initial_cap(text: str) -> bool {
-    if text.len() == 0 || !is_ascii_upper(text.byte(0)) { return true }
+    if text.len() == 0 || !std.text.is_ascii_upper(text.byte(0)) { return true }
     // Scan first word
     let end: u64 = 1
-    while end < text.len() && (is_ascii_alpha(text.byte(end)) || text.byte(end) == '\'') {
+    while end < text.len() && (std.text.is_ascii_alpha(text.byte(end)) || text.byte(end) == '\'') {
         end += 1
     }
-    if end == 1 {
-        // Single uppercase letter like "I" or "A" -> preserve "I", lowercase "A"
-        return text.byte(0) == 'I'
-    }
-    if text.byte(0) == 'I' && text.byte(1) == '\'' {
-        return true
-    }
+    // Preserve "I" and its contractions ("I'm"), lowercase other single letters like "A".
+    if text.byte(0) == 'I' && (end == 1 || text.byte(1) == '\'') { return true }
     // Any second uppercase letter inside the first word (API, SQL, OpenCode, macOS-ish) -> preserve
     for i in 1..end {
-        if is_ascii_upper(text.byte(i)) { return true }
+        if std.text.is_ascii_upper(text.byte(i)) { return true }
     }
     false
 }
 
-priv fn lowercase_first_ascii(text: str) -> str {
-    let b0 = if text.len() > 0 { text.byte(0) } else { 0u8 }
-    if b0 < 'A' || b0 > 'Z' { return text.clone() }
-    let out = std.text.with_capacity(text.len())
-    out.push_byte(b0 + 32u8)
-    if text.len() > 1 { out.push(text[1..text.len()]) }
+/// `text` with an optional leading space and, when `lower`, its leading ASCII letter lowercased.
+priv fn join_with_case(lead_space: bool, lower: bool, text: str) -> str {
+    let out = std.text.with_capacity(text.len() + 1)
+    if lead_space { out.push_byte(' ') }
+    let b0: u8 = if lower && text.len() > 0 { text.byte(0) } else { 0x80 }
+    if b0 < 0x80 {
+        out.push_byte(std.text.ascii_lower(b0))
+        out.push(text[1..text.len()])
+    } else {
+        out.push(text)
+    }
     out
 }
 
@@ -102,48 +78,25 @@ priv fn caret_continuation_join(caret_prefix: str, next: str) -> str {
     if next.len() == 0 { return "" }
     if caret_prefix.len() == 0 { return next.clone() }
 
-    let last = caret_prefix.byte(caret_prefix.len() - 1)
-    let has_trailing_space = is_space_byte(last)
+    let has_trailing_space = is_space_byte(caret_prefix.byte(caret_prefix.len() - 1))
 
     // Trim trailing spaces/tabs (not newlines) to inspect the semantic token before the caret.
-    let trim_end = caret_prefix.len()
-    while trim_end > 0 && (caret_prefix.byte(trim_end - 1) == ' ' || caret_prefix.byte(trim_end - 1) == '\t') {
-        trim_end -= 1
-    }
-    if trim_end == 0 {
-        return next.clone()
-    }
+    let trim_end = caret_prefix.rskip_bytes(caret_prefix.len(), is_blank_byte)
+    if trim_end == 0 { return next.clone() }
     let trimmed = caret_prefix[0..trim_end]
-    let sem_last = trimmed.byte(trimmed.len() - 1)
+    let sem_last = trimmed.byte(trim_end - 1)
 
-    // Newline or bullet prefix (`- `, `* `) -> start of fresh line, keep capitalization, no extra space.
-    if sem_last == '\n' || sem_last == '\r' {
-        return next.clone()
-    }
+    // Newline -> start of fresh line, keep capitalization, no extra space.
+    if sem_last == '\n' || sem_last == '\r' { return next.clone() }
 
     // Open bracket or quote right before caret (no space) -> attach directly.
-    if !has_trailing_space && (is_open_delim(sem_last) || ends_with_open_smart_quote(trimmed)) {
-        return next.clone()
-    }
+    let after_open = is_open_delim(sem_last) || ends_with_open_smart_quote(trimmed)
+    if !has_trailing_space && after_open { return next.clone() }
 
     // Determine whether we need a leading space.
-    let next_first = next.byte(0)
-    let next_is_punct = next_first == ',' || next_first == '.' || next_first == '!' || next_first == '?' || next_first == ';' || next_first == ':' || next_first == ')' || next_first == ']' || next_first == '}'
-    let cjk_pair = cjk_no_space_pair(trimmed, next)
-    let need_space = !has_trailing_space && !next_is_punct && !cjk_pair
+    let need_space = !has_trailing_space && !byte_in(next.byte(0), ",.!?;:)]}") && !cjk_no_space_pair(trimmed, next)
 
-    // Determine whether we are mid-sentence (neither sentence end nor newline nor open quote).
-    let at_sentence_end = is_sentence_end_ascii(sem_last) || ends_with_cjk_sentence_end(trimmed)
-        || is_open_delim(sem_last) || ends_with_open_smart_quote(trimmed)
-    let body = if !at_sentence_end && !should_preserve_initial_cap(next) {
-        lowercase_first_ascii(next)
-    } else {
-        next.clone()
-    }
-
-    if need_space {
-        " ${body}"
-    } else {
-        body
-    }
+    // Determine whether we are mid-sentence (neither sentence end nor open quote).
+    let at_sentence_end = after_open || is_sentence_end_ascii(sem_last) || ends_with_cjk_sentence_end(trimmed)
+    join_with_case(need_space, !at_sentence_end && !should_preserve_initial_cap(next), next)
 }

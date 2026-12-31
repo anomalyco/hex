@@ -40,72 +40,59 @@ pub fn CorrectionWatch.arm(mut cw: CorrectionWatch, entry_id: i64, pasted: str, 
 }
 
 pub fn CorrectionWatch.clear(mut cw: CorrectionWatch) {
-    cw.pending = false
-    cw.inflight = false
-    cw.entry_id = 0
-    cw.pasted_text = ""
-    cw.app_bundle = ""
-    cw.check_at_ns = 0
+    cw = CorrectionWatch {}
 }
 
-priv fn cw_clean_edge_punct(s: str) -> str {
-    let a: u64 = 0
-    let b: u64 = s.len()
-    while a < b && (s.byte(a) == '.' || s.byte(a) == ',' || s.byte(a) == '?' || s.byte(a) == '!' || s.byte(a) == ':' || s.byte(a) == ';' || s.byte(a) == '"' || s.byte(a) == '\'' || s.byte(a) == '(' || s.byte(a) == ')') {
-        a += 1
-    }
-    while b > a && (s.byte(b - 1) == '.' || s.byte(b - 1) == ',' || s.byte(b - 1) == '?' || s.byte(b - 1) == '!' || s.byte(b - 1) == ':' || s.byte(b - 1) == ';' || s.byte(b - 1) == '"' || s.byte(b - 1) == '\'' || s.byte(b - 1) == '(' || s.byte(b - 1) == ')') {
-        b -= 1
-    }
-    s[a..b].clone()
-}
+priv const CW_EDGE_PUNCT: str = ".,?!:;\"'()"
 
-priv fn cw_split_words(s: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let i: u64 = 0
-    while i < s.len() {
-        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\n' || s.byte(i) == '\r') { i += 1 }
-        let st = i
-        while i < s.len() && s.byte(i) != ' ' && s.byte(i) != '\t' && s.byte(i) != '\n' && s.byte(i) != '\r' { i += 1 }
-        if i > st {
-            let w = cw_clean_edge_punct(s[st..i])
-            if w.len() > 0 { out.push(w) }
-        }
+/// Byte spans of the words in `s` with edge punctuation removed.
+priv fn cw_split_words(s: str) -> Vec<TextSpan> {
+    let out: Vec<TextSpan> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let w = next_space_word(s, at)
+        at = w.end
+        let core = peel_span(s, w.start, w.end, CW_EDGE_PUNCT, CW_EDGE_PUNCT)
+        if core.end > core.start { out.push(core) }
     }
     out
 }
 
-priv fn cw_join_range(ws: [str], from: u64, to: u64) -> str {
+priv fn cw_join_range(s: str, ws: [TextSpan], from: u64, to: u64) -> str {
     let out = ""
     for i in from..to {
-        if i > from { out.push(" ") }
-        out.push(ws[i])
+        if i > from { out.push_byte(' ') }
+        out.push(s[ws[i].start..ws[i].end])
     }
     out
-}
-
-priv fn cw_already_in_rules(wrong: str, rules: [Replacement]) -> bool {
-    for r in rules {
-        if std.text.eq_fold(r.find, wrong) { return true }
-    }
-    false
 }
 
 /// True when any space-separated word in `s` has an ASCII uppercase letter after its first character
 /// (CamelCase or acronym such as `DotScope`, `macOS`, or `API`).
-@budget(max_heap_allocs: 0)
 priv fn cw_has_internal_upper(s: str) -> bool {
-    let in_word = false
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b == ' ' {
-            in_word = false
-        } else {
-            if in_word && b >= 'A' && b <= 'Z' { return true }
-            in_word = true
-        }
+    for i in 1..s.len() {
+        if std.text.is_ascii_upper(s.byte(i)) && s.byte(i - 1) != ' ' { return true }
     }
     false
+}
+
+/// Best alignment of the pasted words inside the editor text.
+@derive(Copy)
+priv struct CwWindow {
+    start: u64
+    end: u64
+    prefix: u64
+    suffix: u64
+}
+
+@inline
+priv fn cw_same(a: [u8], x: TextSpan, b: [u8], y: TextSpan) -> bool {
+    let n = x.end - x.start
+    if n != y.end - y.start { return false }
+    for i in 0..n {
+        if a[x.start + i] != b[y.start + i] { return false }
+    }
+    true
 }
 
 /// Compares `pasted` against editor text only (never the AX window title) and returns
@@ -113,90 +100,70 @@ priv fn cw_has_internal_upper(s: str) -> bool {
 priv fn detect_single_correction(pasted: str, current_text: str, existing: [Replacement]) -> Option<(str, str)> {
     if pasted.len() == 0 || current_text.len() == 0 { return .None }
     let pw = cw_split_words(pasted)
+    let pn = pw.len()
+    if pn < 2 { return .None }
     let cw = cw_split_words(current_text)
-    if pw.len() < 2 || cw.len() < 2 { return .None }
+    let cn = cw.len()
+    if cn < 2 { return .None }
     // One shared word is too weak to locate a short utterance in surrounding text.
-    if pw.len() == 2 && cw.len() != 2 { return .None }
+    if pn == 2 && cn != 2 { return .None }
 
     // Find the best alignment window of `pw` inside `cw` by matching prefix & suffix anchor words.
-    let pn = pw.len()
-    let cn = cw.len()
-    let best_pref: u64 = 0
-    let best_suff: u64 = 0
-    let best_start: u64 = 0
-    let best_end: u64 = 0
-    let found = false
-
+    let best: Option<CwWindow> = .None
+    let best_anchors: u64 = 0
+    // Need at least 1 anchor word (and >= 2 when utterance has >= 3 words) so we never match random text.
+    let min_anchors: u64 = if pn >= 3 { 2 } else { 1 }
+    let min_len: u64 = if pn > 2 { pn - 2 } else { 1 }
+    let pb: [u8] = pasted
+    let cb: [u8] = current_text
+    let last = pw[pn - 1]
     for start in 0..cn {
         // Count exact-case prefix matches from `start` so casing fixes ("dotscope" -> "DotScope",
         // "blood hacks" -> "Blood Hex") naturally stay inside the changed span.
         let pref: u64 = 0
-        while pref < pn && start + pref < cn && pw[pref] == cw[start + pref] {
+        while pref < pn && start + pref < cn && cw_same(pb, pw[pref], cb, cw[start + pref]) {
             pref += 1
         }
         // The paste is still intact. Ignore weaker matches elsewhere in the editor.
         if pref == pn { return .None }
         // Try plausible window lengths around `pn` (differing by at most 2 words).
-        let min_len: u64 = if pn > 2 { pn - 2 } else { 1 }
-        let max_len: u64 = pn + 2
-        for wlen in min_len..(max_len + 1) {
+        for wlen in min_len..(pn + 3) {
             if start + wlen > cn { break }
             if wlen < pref { continue }
+            let tail = cw[start + wlen - 1]
             let suff: u64 = 0
-            while suff < pn - pref && suff < wlen - pref {
-                let pi = pn - 1 - suff
-                let ci = start + wlen - 1 - suff
-                if pw[pi] == cw[ci] {
+            if wlen > pref && cw_same(pb, last, cb, tail) {
+                suff = 1
+                while suff < pn - pref && suff < wlen - pref && cw_same(pb, pw[pn - 1 - suff], cb, cw[start + wlen - 1 - suff]) {
                     suff += 1
-                } else {
-                    break
                 }
             }
             let anchors = pref + suff
-            // Need at least 1 anchor word (and >= 2 when utterance has >= 3 words) so we never match random text.
-            let min_anchors: u64 = if pn >= 3 { 2 } else { 1 }
-            if anchors < min_anchors { continue }
-            let p_mid = pn - pref - suff
-            let c_mid = wlen - pref - suff
+            if anchors < min_anchors || anchors <= best_anchors { continue }
+            let p_mid = pn - anchors
+            let c_mid = wlen - anchors
             if p_mid >= 1 && p_mid <= 2 && c_mid >= 1 && c_mid <= 2 {
-                if !found || anchors > best_pref + best_suff {
-                    found = true
-                    best_pref = pref
-                    best_suff = suff
-                    best_start = start
-                    best_end = start + wlen
-                }
+                best_anchors = anchors
+                best = .Some(CwWindow { start, end: start + wlen, prefix: pref, suffix: suff })
             }
         }
     }
 
-    if !found { return .None }
-    // Pull in an immediately adjacent word whose capitalization was also corrected (e.g. "blood hacks" -> "Blood Hex").
-    let span_p0 = best_pref
-    let span_p1 = pn - best_suff
-    let span_c0 = best_start + best_pref
-    let span_c1 = best_end - best_suff
-    if span_p0 > 0 && span_c0 > best_start && (span_p1 - span_p0) < 2 && pw[span_p0 - 1] != cw[span_c0 - 1] {
-        span_p0 -= 1
-        span_c0 -= 1
-    }
-    if span_p1 < pn && span_c1 < best_end && (span_p1 - span_p0) < 2 && pw[span_p1] != cw[span_c1] {
-        span_p1 += 1
-        span_c1 += 1
-    }
-    let wrong = cw_join_range(pw.view_of(), span_p0, span_p1)
-    let right = cw_join_range(cw.view_of(), span_c0, span_c1)
+    let .Some(win) = best else { return .None }
+    let wrong = cw_join_range(pasted, pw.view_of(), win.prefix, pn - win.suffix)
+    let right = cw_join_range(current_text, cw.view_of(), win.start + win.prefix, win.end - win.suffix)
     if wrong.len() < 2 || right.len() < 2 || wrong.len() > 40 || right.len() > 40 { return .None }
     if wrong == right { return .None }
-    if cw_already_in_rules(wrong, existing) { return .None }
-    // Ensure `wrong` and `right` are plausible ASR vs intended corrections (share at least 1 character or close length),
+    for r in existing {
+        if std.text.eq_fold(r.find, wrong) { return .None }
+    }
+    // Ensure `wrong` and `right` are plausible ASR vs intended corrections (close edit distance),
     // never recommending a completely unrelated word replacement the user edited for meaning.
     let wl = std.text.lower(wrong)
     let rl = std.text.lower(right)
     if wl != rl {
-        let max_d = (if wl.len() > rl.len() { wl.len() } else { rl.len() }) / 2 + 1
-        let d = bounded_edit_dist(wl, rl, max_d)
-        if d > max_d { return .None }
+        let max_d = std.num.max(wl.len(), rl.len()) / 2 + 1
+        if bounded_edit_dist(wl, rl, max_d) > max_d { return .None }
     } else if !cw_has_internal_upper(right) {
         // Ignore plain sentence-case, title-case, and lowercasing edits (e.g. "Even" -> "even").
         return .None
