@@ -51,6 +51,8 @@ name: Release
 # it checked out is github.sha. So the scripts the release-environment jobs
 # run are always this workflow's own commit of dev.
 on:
+  schedule:
+    - cron: "47 */6 * * *"
   workflow_dispatch:
     inputs:
       channel:
@@ -58,11 +60,6 @@ on:
         type: choice
         options: [check, dev, stable]
         default: check
-  push:
-    branches: [dev]
-    # Docs and the site alone cut no dev build.
-    paths-ignore: ["docs/**", "site/**", "**/*.md"]
-
 permissions:
   contents: read
 
@@ -81,8 +78,39 @@ env:
   HEX_TEAM_ID: 5NZ4Q7NXJ4
 
 jobs:
+  dedup:
+    name: Check if HEAD was already run
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "schedule" ]; then
+            seen=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?branch=dev&per_page=50" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\" and .conclusion != \"skipped\" and .head_sha == \"$SHA\")][0].head_sha // empty" || true)
+            if [ "$seen" = "$SHA" ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "dev is still at ${SHA:0:9}, already handled by a prior run." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
   plan:
-    if: github.ref == 'refs/heads/dev'
+    needs: dedup
+    if: ${{ needs.dedup.outputs.run == 'true' && (github.ref == 'refs/heads/dev') }}
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.plan.outputs.version }}
