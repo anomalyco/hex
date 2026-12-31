@@ -262,3 +262,44 @@ test "rec hud: mode, camera, camera frame, and tile visibility toggles persist" 
         assert load_capture_settings(mut db).record_camera == "default"
     }
 }
+
+test "capture settings: recording mic device and name default, persist, and normalize" {
+    let def = CaptureSettings {}
+    assert def.record_mic_device == "" && def.record_mic_name == ""
+    assert cap_normalize_record_mic_device("  uid-a ") == "uid-a"
+    assert cap_normalize_record_mic_device("DEFAULT") == ""
+    assert cap_normalize_record_mic_name("  Mic A ") == "Mic A"
+
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        // Databases written before the device keys existed keep their on/off flag.
+        history_set_setting(mut db, "capture_record_mic", "0")?
+        let legacy = load_capture_settings(mut db)
+        assert !legacy.record_mic
+        assert legacy.record_mic_device == "" && legacy.record_mic_name == ""
+
+        save_capture_settings(mut db, CaptureSettings { record_mic: false, record_mic_device: " uid-a ", record_mic_name: " Mic A " })?
+        assert history_get_setting(mut db, "capture_record_mic")? == .Some("0")
+        assert history_get_setting(mut db, "capture_record_mic_device")? == .Some("uid-a")
+        assert history_get_setting(mut db, "capture_record_mic_name")? == .Some("Mic A")
+        let round = load_capture_settings(mut db)
+        assert !round.record_mic
+        assert round.record_mic_device == "uid-a" && round.record_mic_name == "Mic A"
+
+        let rt = init_live_capture_for(mut db, "/tmp/base/history.sqlite", false)
+        assert rt.rec_hud.mic_uid == "uid-a"
+
+        history_set_setting(mut db, "capture_record_mic_device", "bad\nuid")?
+        let long_name = std.text.repeat("m", 257)
+        history_set_setting(mut db, "capture_record_mic_name", long_name)?
+        let norm = load_capture_settings(mut db)
+        assert norm.record_mic_device == "" && norm.record_mic_name == ""
+
+        save_capture_settings(mut db, CaptureSettings {})?
+        assert history_get_setting(mut db, "capture_record_mic")? == .Some("1")
+        assert history_get_setting(mut db, "capture_record_mic_device")? == .Some("")
+        assert history_get_setting(mut db, "capture_record_mic_name")? == .Some("")
+    }
+}

@@ -172,7 +172,7 @@ test "capture intro: conflict-warning detection and macOS system chords" {
     assert !capture_intro_conflicts(primary, extras.view_of(), .None, .None, mac_cfg, false).mac_takes
 }
 
-test "capture intro: rendering smoke, primary-button rule, hit-testing, and Show intro" {
+test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
     // At most one primary accent button: Allow takes Accent when permission is missing.
     assert capture_intro_cta_tone(true, true) == ButtonTone.Plain
     assert capture_intro_cta_tone(true, false) == ButtonTone.Accent
@@ -274,20 +274,51 @@ test "capture intro: rendering smoke, primary-button rule, hit-testing, and Show
     assert txt_p.contains("Record your screen")
     assert !txt_p.contains("Screenshots & copy text")
     assert capture_intro_layout_for(w, clip, 0.0, cs, false, false).shots_card is .None
+}
 
-    // Show intro button in Capture settings panel (visible & clickable when enabled, hidden when disabled).
-    let top_y = capv_settings_base_y
-    let card1 = csv_layout(w, top_y, CaptureFormat.Png).card1
-    let show_r = capture_show_intro_btn_rect(card1)
-    assert show_r.y >= DS_PAGE_CLIP_Y && show_r.y + show_r.h <= card1.y
+priv fn capit_pane_drawn(cs: CapturesUiState, scroll_y: f32) -> str {
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_captures_pane(mut fb, mut tb, DS_WINDOW_W, scroll_y, Pointer {}, cs, page_clip(DS_WINDOW_W, DS_WINDOW_H), Palette.dark())
+    std.text.from_utf8(tb) ?? ""
+}
+
+test "capture intro: Show intro sits in the pane header only while Settings is open and captures are on" {
+    let w = DS_WINDOW_W
+    let h = DS_WINDOW_H
+    let show_r = capture_show_intro_btn_rect(w)
+    let seg = captures_mode_seg_rect(w)
+    assert show_r.y >= 0.0 && show_r.y + show_r.h <= DS_PAGE_CLIP_Y
+    assert show_r.x > seg.x + seg.w
+    assert std.f32.abs((show_r.x + show_r.w) - (pane_content_x(w) + pane_content_w(w))) < 0.01
     let (bx, by) = capit_mid(show_r)
-    let sdata = CaptureSettingsPanelData { cfg: CaptureSettings { enabled: true, intro_seen: true } }
-    assert capture_settings_panel_click(w, top_y, sdata, bx, by) == .Some(CaptureSettingAction.ShowIntro)
-    let fb_s = ui.engine.FrameBuffers.new()
-    let tb_s: Vec<u8> = []
-    draw_capture_settings_panel(mut fb_s, mut tb_s, w, top_y, sdata, Pointer {}, clip, Palette.dark())
-    assert (std.text.from_utf8(tb_s) ?? "").contains("Show intro")
+    assert capture_show_intro_btn_hit(w, true, bx, by)
+    assert !capture_show_intro_btn_hit(w, false, bx, by)
+    assert !capture_show_intro_btn_hit(w, true, show_r.x - 20.0, by)
 
-    let off_data = CaptureSettingsPanelData { cfg: CaptureSettings { enabled: false, intro_seen: true } }
-    assert capture_settings_panel_click(w, top_y, off_data, bx, by) is .None
+    let want: Option<CapturesUiAction> = .Some(CapturesUiAction.Setting { act: CaptureSettingAction.ShowIntro })
+    let cs = CapturesUiState { rows: sample_captures_rows() }
+    cs.settings_data.cfg.intro_seen = true
+
+    // List view: no Show intro.
+    assert !capit_pane_drawn(cs, 0.0).contains("Show intro")
+    assert captures_pane_click(w, h, 0.0, cs, bx, by) != want
+
+    // Settings view: drawn and clickable, fixed in the header while the page scrolls.
+    cs.settings_open = true
+    assert capit_pane_drawn(cs, 0.0).contains("Show intro")
+    assert captures_pane_click(w, h, 0.0, cs, bx, by) == want
+    assert capit_pane_drawn(cs, 300.0).contains("Show intro")
+    assert captures_pane_click(w, h, 300.0, cs, bx, by) == want
+
+    // The settings panel itself no longer draws it.
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_capture_settings_panel(mut fb, mut tb, w, capv_settings_base_y, cs.settings_data, Pointer {}, page_clip(w, h), Palette.dark())
+    assert !(std.text.from_utf8(tb) ?? "").contains("Show intro")
+
+    // Captures off: hidden and inert.
+    cs.settings_data.cfg.enabled = false
+    assert !capit_pane_drawn(cs, 0.0).contains("Show intro")
+    assert captures_pane_click(w, h, 0.0, cs, bx, by) is .None
 }

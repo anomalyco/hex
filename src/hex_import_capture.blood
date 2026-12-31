@@ -24,6 +24,8 @@ priv struct HexImportedCapture {
     auto_close: Option<bool> = .None
     confirm_delete: Option<bool> = .None
     record_mic: Option<bool> = .None
+    record_mic_device: Option<str> = .None
+    record_mic_name: Option<str> = .None
     record_sys_audio: Option<bool> = .None
     record_codec: Option<RecordCodec> = .None
     frame_rate: Option<u64> = .None
@@ -146,8 +148,9 @@ priv fn himp_parse_cap_fps(val: std.json.Cursor) -> Option<u64> {
 priv fn himp_parse_cap_quality(val: std.json.Cursor) -> Option<u64> {
     let .Some(s) = himp_as_str(val) else { return .None }
     match std.text.lower(s.trim()) {
+        "max" => .Some(2u64)
         "high" => .Some(1u64)
-        "medium" | "low" => .Some(0u64)
+        "standard" | "medium" | "low" => .Some(0u64)
         _ => .None
     }
 }
@@ -222,11 +225,20 @@ priv fn himp_has_ascii_ctrl(s: str) -> bool {
 }
 
 /// Rust Hex stores `screenshots.record_microphone` as `"none"`, `"default"`, or an input device name.
-priv fn himp_parse_cap_record_mic(val: std.json.Cursor) -> Option<bool> {
-    let .Some(s) = himp_as_str(val) else { return .None }
+/// A device name is kept without a UID until `himp_sync_live_capture` or the Recording HUD resolves it.
+priv fn himp_parse_cap_record_mic(val: std.json.Cursor, mut out: HexImportedCapture) {
+    let .Some(s) = himp_as_str(val) else { return }
     let t = s.trim()
-    if t.len() == 0 || t.len() > 256 || himp_has_ascii_ctrl(t) { return .None }
-    if std.text.lower(t) == "none" { .Some(false) } else { .Some(true) }
+    if t.len() == 0 || t.len() > 256 || himp_has_ascii_ctrl(t) { return }
+    let low = std.text.lower(t)
+    if low == "none" {
+        out.record_mic = .Some(false)
+        return
+    }
+    let name: str = if low == "default" { "" } else { t.clone() }
+    out.record_mic = .Some(true)
+    out.record_mic_device = .Some("")
+    out.record_mic_name = .Some(name)
 }
 
 priv fn himp_parse_cap_folder(val: std.json.Cursor) -> HexImportedFolder fails { std.json.Bad } {
@@ -283,7 +295,7 @@ priv fn himp_parse_screenshots_obj(val: std.json.Cursor, mut out: HexImportedCap
         } else if f.key_eq("confirm_delete") {
             if himp_cap_take(mut seen, 11) { out.confirm_delete = himp_as_bool(f.value) }
         } else if f.key_eq("record_microphone") {
-            if himp_cap_take(mut seen, 12) { out.record_mic = himp_parse_cap_record_mic(f.value) }
+            if himp_cap_take(mut seen, 12) { himp_parse_cap_record_mic(f.value, mut out) }
         } else if f.key_eq("record_system_audio") {
             if himp_cap_take(mut seen, 13) { out.record_sys_audio = himp_as_bool(f.value) }
         } else if f.key_eq("record_codec") {
@@ -407,6 +419,9 @@ priv fn himp_apply_capture(
     if c.auto_close is .Some(v) { himp_set_setting(mut db, mut res, "screenshot_auto_close", bool_setting_val(v))? }
     if c.confirm_delete is .Some(v) { himp_set_setting(mut db, mut res, "confirm_quick_access_delete", bool_setting_val(v))? }
     if c.record_mic is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_mic", cap_bool_setting_str(v))? }
+    // Companion keys of the same `record_microphone` value, so they are not counted again.
+    if c.record_mic_device is .Some(v) { history_set_setting(mut db, "capture_record_mic_device", v)? }
+    if c.record_mic_name is .Some(v) { history_set_setting(mut db, "capture_record_mic_name", v)? }
     if c.record_sys_audio is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_sys_audio", cap_bool_setting_str(v))? }
     if c.record_codec is .Some(v) { himp_set_setting(mut db, mut res, "capture_record_codec", v.slug())? }
     if c.frame_rate is .Some(v) { himp_set_setting(mut db, mut res, "capture_frame_rate", "${v}")? }
@@ -502,6 +517,17 @@ priv fn himp_sync_live_capture(mut app: LiveRuntime, c: HexImportedCapture) need
         host_thumb_set_confirm_delete(v)
     }
     if c.record_mic is .Some(v) { app.capture.settings.record_mic = v }
+    if c.record_mic_device is .Some(v) { app.capture.settings.record_mic_device = v.clone() }
+    if c.record_mic_name is .Some(v) {
+        app.capture.settings.record_mic_name = v.clone()
+        if app.capture.settings.record_mic_device.len() == 0 {
+            if resolve_mic_uid_or_name(app.history.mics.view_of(), v) is .Some((uid, name)) {
+                cap_set_rec_mic_setting(mut app.capture, uid, name)
+            }
+        }
+        app.capture.rec_hud.mic_uid = cap_saved_rec_mic_uid(app.capture)
+        app.capture.rec_hud_last_flags = std.u64.MAX
+    }
     if c.record_sys_audio is .Some(v) { app.capture.settings.record_sys_audio = v }
     if c.record_codec is .Some(v) { app.capture.settings.record_codec = v }
     if c.frame_rate is .Some(v) { app.capture.settings.frame_rate = v }

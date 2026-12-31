@@ -1,0 +1,103 @@
+/// Inline shortcut conflict detection for the nine capture shortcut slots in Captures › Settings.
+/// Each bound slot is checked against primary and extra dictation, Paste Last, Cancel, and the
+/// other eight capture slots, and flagged when macOS still owns `⇧⌘3/4/5`.
+/// Pure Blood, zero `hex_host` imports.
+namespace hex
+
+/// Binding stored in capture slot `slot`, or `.None` when unbound or not a capture slot.
+@budget(max_heap_allocs: 0)
+priv fn csv_sc_binding(cfg: CaptureSettings, slot: ShortcutSlot) -> Option<HotkeyBinding> {
+    match slot {
+        ShortcutSlot.CapToolbar => cfg.toolbar_hotkey
+        ShortcutSlot.CapArea => cfg.area_hotkey
+        ShortcutSlot.CapRepeatArea => cfg.repeat_area_hotkey
+        ShortcutSlot.CapWindow => cfg.window_hotkey
+        ShortcutSlot.CapScreen => cfg.screen_hotkey
+        ShortcutSlot.CapOcr => cfg.text_hotkey
+        ShortcutSlot.CapHistory => cfg.history_hotkey
+        ShortcutSlot.CapRecord => cfg.record_hotkey
+        ShortcutSlot.CapAnnotate => cfg.annotate_hotkey
+        _ => .None
+    }
+}
+
+/// Stores `b` in capture slot `slot` (in memory only). Non-capture slots are ignored.
+@budget(max_heap_allocs: 0)
+priv fn csv_sc_set_binding(mut cfg: CaptureSettings, slot: ShortcutSlot, b: Option<HotkeyBinding>) {
+    match slot {
+        ShortcutSlot.CapToolbar => { cfg.toolbar_hotkey = b }
+        ShortcutSlot.CapArea => { cfg.area_hotkey = b }
+        ShortcutSlot.CapRepeatArea => { cfg.repeat_area_hotkey = b }
+        ShortcutSlot.CapWindow => { cfg.window_hotkey = b }
+        ShortcutSlot.CapScreen => { cfg.screen_hotkey = b }
+        ShortcutSlot.CapOcr => { cfg.text_hotkey = b }
+        ShortcutSlot.CapHistory => { cfg.history_hotkey = b }
+        ShortcutSlot.CapRecord => { cfg.record_hotkey = b }
+        ShortcutSlot.CapAnnotate => { cfg.annotate_hotkey = b }
+        _ => ()
+    }
+}
+
+/// Label of the shortcut that clashes with `slot`'s binding, or `""`. `probe` is a scratch copy
+/// of the capture settings: `slot` is cleared while probing so it never clashes with itself.
+priv fn csv_sc_owner(
+    slot: ShortcutSlot, primary: HotkeyBinding, extras: [HotkeyBinding],
+    paste_last: Option<HotkeyBinding>, cancel: Option<HotkeyBinding>, mut probe: CaptureSettings,
+) -> str {
+    let .Some(b) = csv_sc_binding(probe, slot) else { return "" }
+    csv_sc_set_binding(mut probe, slot, .None)
+    let owner = extra_hotkey_conflict_in(b, primary, extras, .None, paste_last, cancel, probe) ?? ""
+    csv_sc_set_binding(mut probe, slot, .Some(b))
+    owner
+}
+
+/// True when macOS still owns its screenshot chords and `binding` is one of them.
+@budget(max_heap_allocs: 0)
+priv fn csv_sc_mac_takes(mac_owns: bool, binding: Option<HotkeyBinding>) -> bool {
+    if !mac_owns { return false }
+    match binding {
+        .Some(b) => capture_is_macos_system_screenshot_chord(b)
+        .None => false
+    }
+}
+
+/// Computes conflicts for all nine capture slots from plain bindings.
+priv fn csv_compute_conflicts_in(
+    primary: HotkeyBinding, extras: [HotkeyBinding], paste_last: Option<HotkeyBinding>,
+    cancel: Option<HotkeyBinding>, cap_cfg: CaptureSettings,
+    is_macos: bool, sym_available: bool, sym_has_backup: bool,
+) -> CsvShortcutConflicts {
+    let mac = is_macos && sym_available && !sym_has_backup
+    let probe = cap_cfg.clone()
+    let out = CsvShortcutConflicts {
+        toolbar_mac: csv_sc_mac_takes(mac, cap_cfg.toolbar_hotkey),
+        area_mac: csv_sc_mac_takes(mac, cap_cfg.area_hotkey),
+        repeat_area_mac: csv_sc_mac_takes(mac, cap_cfg.repeat_area_hotkey),
+        window_mac: csv_sc_mac_takes(mac, cap_cfg.window_hotkey),
+        screen_mac: csv_sc_mac_takes(mac, cap_cfg.screen_hotkey),
+        text_mac: csv_sc_mac_takes(mac, cap_cfg.text_hotkey),
+        history_mac: csv_sc_mac_takes(mac, cap_cfg.history_hotkey),
+        record_mac: csv_sc_mac_takes(mac, cap_cfg.record_hotkey),
+        annotate_mac: csv_sc_mac_takes(mac, cap_cfg.annotate_hotkey),
+    }
+    out.toolbar_owner = csv_sc_owner(.CapToolbar, primary, extras, paste_last, cancel, mut probe)
+    out.area_owner = csv_sc_owner(.CapArea, primary, extras, paste_last, cancel, mut probe)
+    out.repeat_area_owner = csv_sc_owner(.CapRepeatArea, primary, extras, paste_last, cancel, mut probe)
+    out.window_owner = csv_sc_owner(.CapWindow, primary, extras, paste_last, cancel, mut probe)
+    out.screen_owner = csv_sc_owner(.CapScreen, primary, extras, paste_last, cancel, mut probe)
+    out.text_owner = csv_sc_owner(.CapOcr, primary, extras, paste_last, cancel, mut probe)
+    out.history_owner = csv_sc_owner(.CapHistory, primary, extras, paste_last, cancel, mut probe)
+    out.record_owner = csv_sc_owner(.CapRecord, primary, extras, paste_last, cancel, mut probe)
+    out.annotate_owner = csv_sc_owner(.CapAnnotate, primary, extras, paste_last, cancel, mut probe)
+    out
+}
+
+/// Computes conflicts for all nine capture slots from the live runtime (no filesystem I/O).
+priv fn csv_compute_conflicts(app: LiveRuntime, sym_available: bool, sym_has_backup: bool) -> CsvShortcutConflicts {
+    let extras = app.settings.extra_hotkeys.bindings()
+    csv_compute_conflicts_in(
+        app.settings.binding, extras.view_of(), app.settings.paste_last_binding,
+        app.settings.cancel_binding, app.capture.settings,
+        std.os.macos(), sym_available, sym_has_backup,
+    )
+}

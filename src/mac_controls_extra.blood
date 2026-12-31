@@ -1,0 +1,495 @@
+/// Additional companion-window controls shared by settings panes: checkbox, continuous slider,
+/// popup button with an overlay menu, window-background preview card, sub-group label and
+/// disclosure fold row. Extends `mac_controls.blood`. Pure geometry + `ui.FrameBuffers`,
+/// semantic `Palette` tokens only, zero host imports.
+namespace hex
+
+priv const MCE_CHECK_R: f32 = 4.0
+priv const MCE_SLIDER_KNOB: f32 = 14.0
+priv const MCE_SLIDER_BAR_H: f32 = 4.0
+/// Popup button chrome: 10 pt leading pad, 6 pt gap, 10 pt glyph, 8 pt trailing pad.
+priv const MCE_POP_CHROME: f32 = 34.0
+priv const MCE_POP_MIN_W: f32 = 64.0
+priv const MCE_MENU_PAD: f32 = 4.0
+priv const MCE_MENU_ROW_H: f32 = 30.0
+priv const MCE_MENU_DIV_H: f32 = 9.0
+priv const MCE_MENU_GAP: f32 = 4.0
+priv const MCE_MENU_RADIUS: f32 = 8.0
+priv const MCE_MENU_CHECK_W: f32 = 24.0
+priv const MCE_MENU_PAD_R: f32 = 10.0
+priv const MCE_MENU_DETAIL_GAP: f32 = 12.0
+priv const MCE_CARD_R: f32 = 8.0
+priv const MCE_CARD_INSET: f32 = 5.0
+priv const MCE_CARD_LABEL_H: f32 = 23.0
+priv const MCE_THUMB_R: f32 = 4.0
+priv const MCE_TEXT_SCALE: f32 = 1.06
+
+// --- Shared helpers --------------------------------------------------------------------------
+
+/// True when `r` cannot paint inside `clip` (an all-zero clip means unclipped).
+@budget(max_heap_allocs: 0)
+priv fn mce_culled(r: ui.Rect, clip: ui.Rect) -> bool {
+    if r.w <= 0.0 || r.h <= 0.0 { return true }
+    if ic_unclipped(clip) { return false }
+    r.x + r.w <= clip.x || r.x >= clip.x + clip.w || r.y + r.h <= clip.y || r.y >= clip.y + clip.h
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mce_clip(r: ui.Rect, clip: ui.Rect) -> ui.Rect {
+    if ic_unclipped(clip) { r } else { rect_intersect(r, clip) }
+}
+
+priv fn mce_box(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, radius: f32, bw: f32, fill: ui.Color, rim: ui.Color) {
+    fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, radius, bw, fill, rim, 0.0, 0.0, 0.0, 1.0))
+}
+
+/// Same hover lift and press sink as `draw_push_button` uses for non-plain fills.
+@budget(max_heap_allocs: 0)
+priv fn mce_lift(base: ui.Color, fx: Interact, pal: Palette) -> ui.Color {
+    let light = pal_is_light(pal)
+    match fx {
+        Interact.Idle => base
+        Interact.Hover => color_lerp(base, if light { pal.label_primary } else { pal.knob }, 0.08)
+        Interact.Press => if light { color_lerp(base, pal.label_primary, 0.18) } else { color_lerp(base, pal.key_rim, 0.25) }
+    }
+}
+
+/// `checkmark` centered in `r`.
+priv fn mce_check(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, side: f32, size_pt: f32, ink: ui.Color) {
+    let g = ui.Rect.new(r.x + (r.w - side) * 0.5, r.y + (r.h - side) * 0.5, side, side)
+    push_symbol(mut fb, mut tb, g, clip, "checkmark", size_pt, ICON_WEIGHT_MEDIUM, ink)
+}
+
+// --- Checkbox --------------------------------------------------------------------------------
+
+/// 16 x 16 checkbox centered on `(cx, cy)`.
+@budget(max_heap_allocs: 0)
+priv fn checkbox_rect_centered(cx: f32, cy: f32) -> ui.Rect {
+    ui.Rect.new(cx - DS_RADIO_D * 0.5, cy - DS_RADIO_D * 0.5, DS_RADIO_D, DS_RADIO_D)
+}
+
+/// Compact checkbox drawn centered in `r`: accent fill with a white check when on, a quiet well
+/// when off. Disabled boxes mute and ignore the pointer.
+priv fn draw_checkbox(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, checked: bool, disabled: bool, fx: Interact, pal: Palette) {
+    if mce_culled(r, clip) { return }
+    let b = checkbox_rect_centered(r.x + r.w * 0.5, r.y + r.h * 0.5)
+    let well = if pal_is_light(pal) { pal.button_fill } else { pal.control_well }
+    if disabled {
+        let fill = if checked { ui.Color.mix_srgb(pal.group_bg, pal.accent, 0.4) } else { ui.Color.mix_srgb(pal.group_bg, well, 0.5) }
+        let rim = if checked { fill } else { pal.group_border }
+        mce_box(mut fb, b, clip, MCE_CHECK_R, 1.0, fill, rim)
+        if checked { mce_check(mut fb, mut tb, b, clip, 12.0, 10.0, color_with_alpha(pal.knob, 0.6)) }
+        return
+    }
+    if checked {
+        let fill = mce_lift(pal.accent, fx, pal)
+        mce_box(mut fb, b, clip, MCE_CHECK_R, 1.0, fill, fill)
+        mce_check(mut fb, mut tb, b, clip, 12.0, 10.0, pal.knob)
+        return
+    }
+    // `group_border` alone nearly vanishes around a 16 pt box, so the resting rim is lifted a little.
+    let rim = match fx {
+        Interact.Idle => ui.Color.mix_srgb(pal.group_border, pal.label_tertiary, 0.4)
+        Interact.Hover => ui.Color.mix_srgb(pal.group_border, pal.label_secondary, 0.7)
+        Interact.Press => ui.Color.mix_srgb(pal.group_border, pal.label_secondary, 0.85)
+    }
+    let fill = match fx {
+        Interact.Idle => well
+        Interact.Hover => pal.button_hover
+        Interact.Press => pal.button_press
+    }
+    mce_box(mut fb, b, clip, MCE_CHECK_R, 1.0, fill, rim)
+}
+
+// --- Slider ----------------------------------------------------------------------------------
+
+/// Returns `(track, readout)` right-aligned on the row's trailing rail. Both are `DS_BUTTON_H`
+/// tall, so `track` doubles as a comfortable hit area.
+@budget(max_heap_allocs: 0)
+priv fn row_slider_rects(row: ui.Rect, slider_w: f32, readout_w: f32) -> (ui.Rect, ui.Rect) {
+    let y = row.y + (row.h - DS_BUTTON_H) * 0.5
+    let sw = hex_dsp.f32_max(slider_w, 0.0)
+    let rw = hex_dsp.f32_max(readout_w, 0.0)
+    let readout = ui.Rect.new(row.x + row.w - DS_ROW_PX - rw, y, rw, DS_BUTTON_H)
+    let track = ui.Rect.new(readout.x - DS_SPACE_2 - sw, y, sw, DS_BUTTON_H)
+    (track, readout)
+}
+
+/// Slider position (0..1) under pointer `x`, inset by half the knob at each end.
+@budget(max_heap_allocs: 0)
+priv fn slider_frac_at_x(track: ui.Rect, x: f32) -> f32 {
+    let k = MCE_SLIDER_KNOB
+    let usable = hex_dsp.f32_max(track.w - k, 1.0)
+    ui.clamp01((x - (track.x + k * 0.5)) / usable)
+}
+
+/// Continuous slider matching the Labs height slider, with a right-aligned tabular readout.
+priv fn draw_slider(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, track: ui.Rect, readout_r: ui.Rect, clip: ui.Rect, frac: f32, readout: str, fx: Interact, pal: Palette) {
+    if mce_culled(track, clip) && mce_culled(readout_r, clip) { return }
+    let f = ui.clamp01(frac)
+    let k = MCE_SLIDER_KNOB
+    let usable = hex_dsp.f32_max(track.w - k, 1.0)
+    let ty = track.y + (track.h - MCE_SLIDER_BAR_H) * 0.5
+    let bx = track.x + k * 0.5
+    fill_rect(mut fb, ui.Rect.new(bx, ty, usable, MCE_SLIDER_BAR_H), clip, 2.0, pal.control_well)
+    if f > 0.0 {
+        fill_rect(mut fb, ui.Rect.new(bx, ty, usable * f, MCE_SLIDER_BAR_H), clip, 2.0, pal.accent)
+    }
+    let rim = match fx {
+        Interact.Idle => pal.group_border
+        Interact.Hover => pal.modal_rim
+        Interact.Press => color_lerp(pal.group_border, pal.accent, 0.6)
+    }
+    let knob = ui.Rect.new(track.x + usable * f, track.y + (track.h - k) * 0.5, k, k)
+    fb.quads.push(ui.engine.quad(knob, clip, ui.engine.QUAD_RECT, 0u32, k * 0.5, 1.0, pal.knob, rim, 4.0, 1.0, 0.35, 1.0))
+    let ink = if fx is .Idle { pal.label_secondary } else { pal.label_primary }
+    push_text(mut fb, mut tb, text_line(readout_r.x, readout_r.y + readout_r.h * 0.5, readout_r.w, DS_FONT_SUB), clip, readout, DS_FONT_SUB, ui.FACE_TABULAR_MONO, TEXT_ALIGN_RIGHT, ink)
+}
+
+// --- Popup button ----------------------------------------------------------------------------
+
+/// Content-fit width of a popup button, at least 64 pt unless `max_w` is smaller.
+@budget(max_heap_allocs: 0)
+priv fn popup_button_w(label: str, max_w: f32) -> f32 {
+    let raw_w = std.f32.ceil(approx_text_w(label, DS_FONT_CONTROL) * 1.08) + MCE_POP_CHROME
+    min_f32(hex_dsp.f32_max(raw_w, MCE_POP_MIN_W), hex_dsp.f32_max(max_w, 0.0))
+}
+
+/// Trailing popup button, right-aligned on the row's text rail.
+@budget(max_heap_allocs: 0)
+priv fn row_popup_button_rect(row: ui.Rect, label: str, max_w: f32) -> ui.Rect {
+    let w = popup_button_w(label, max_w)
+    ui.Rect.new(row.x + row.w - DS_ROW_PX - w, row.y + (row.h - DS_BUTTON_H) * 0.5, w, DS_BUTTON_H)
+}
+
+/// Up/down chevron pair. Only macOS ships `chevron.up.chevron.down`, so other platforms draw it.
+priv fn mce_popup_glyph(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, g: ui.Rect, clip: ui.Rect, ink: ui.Color, use_native: bool) {
+    if use_native {
+        push_symbol_for(mut fb, mut tb, g, clip, "chevron.up.chevron.down", 9.0, ICON_WEIGHT_MEDIUM, ink, true)
+        return
+    }
+    if mce_culled(g, clip) { return }
+    let clip_ix = ic_clip_slot(mut fb, clip)
+    if clip_ix != ui.engine.NO_CLIP && clip_ix.to_u64() >= ui.engine.MAX_CLIPS { return }
+    let p = IconPen { ox: g.x, oy: g.y, u: g.w / 16.0, sw: 1.2, clip, clip_ix, ink }
+    ic_poly(mut fb, p, [(4.0, 6.0), (8.0, 2.0), (12.0, 6.0)], false)
+    ic_poly(mut fb, p, [(4.0, 10.0), (8.0, 14.0), (12.0, 10.0)], false)
+}
+
+/// Bordered popup button with an ellipsized label and a trailing up/down chevron.
+priv fn draw_popup_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, is_open: bool, fx: Interact, pal: Palette) {
+    if mce_culled(r, clip) { return }
+    let fill = if fx is .Press {
+        pal.button_press
+    } else if is_open || fx is .Hover {
+        pal.button_hover
+    } else {
+        pal.button_fill
+    }
+    let rim = if is_open || !(fx is .Idle) { pal.modal_rim } else { pal.group_border }
+    mce_box(mut fb, r, clip, DS_R_CONTROL, 0.75, fill, rim)
+    let text_w = hex_dsp.f32_max(r.w - MCE_POP_CHROME, 0.0)
+    let shown = mic_fit_ellipsis(label, text_w, DS_FONT_CONTROL, MCE_TEXT_SCALE)
+    let cy = r.y + r.h * 0.5
+    push_text(mut fb, mut tb, text_line(r.x + 10.0, cy, text_w, DS_FONT_CONTROL), clip, shown, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    let ink = if is_open || !(fx is .Idle) { pal.label_secondary } else { pal.label_tertiary }
+    mce_popup_glyph(mut fb, mut tb, ui.Rect.new(r.x + r.w - 18.0, cy - 5.0, 10.0, 10.0), clip, ink, std.os.macos())
+}
+
+// --- Popup menu geometry ---------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn mce_item_h(divider: bool) -> f32 {
+    if divider { MCE_MENU_DIV_H } else { MCE_MENU_ROW_H }
+}
+
+priv fn mce_menu_content_h(items: Vec<PopupMenuItem>) -> f32 {
+    let h = MCE_MENU_PAD * 2.0
+    for it in items { h += mce_item_h(it.is_divider) }
+    h
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mce_detail_w(detail: str) -> f32 {
+    if detail.len() > 0 { approx_text_w(detail, DS_FONT_MICRO) * 1.12 + 2.0 } else { 0.0 }
+}
+
+/// Overlay menu right-aligned to `anchor` inside the card column. Opens below when it fits,
+/// flips above near the bottom, and otherwise takes the roomier side and scrolls.
+priv fn popup_menu_rect(anchor: ui.Rect, card_x: f32, card_w: f32, win_h: f32, items: Vec<PopupMenuItem>, min_w: f32, max_w: f32) -> ui.Rect {
+    let want_w = hex_dsp.f32_max(anchor.w, min_w)
+    for it in items {
+        if it.is_divider { continue }
+        let lw = approx_text_w(it.label, DS_FONT_CONTROL) * 1.08
+        let dw = if it.detail.len() > 0 { mce_detail_w(it.detail) + MCE_MENU_DETAIL_GAP } else { 0.0 }
+        let need = MCE_MENU_PAD * 2.0 + MCE_MENU_CHECK_W + lw + dw + MCE_MENU_PAD_R
+        if need > want_w { want_w = need }
+    }
+    let col_w = hex_dsp.f32_max(card_w - DS_SPACE_4, 0.0)
+    let cap_w = if max_w > 0.0 { min_f32(max_w, col_w) } else { col_w }
+    let w = min_f32(std.f32.ceil(want_w), cap_w)
+    let left = card_x + DS_SPACE_1
+    let right = hex_dsp.f32_max(card_x + card_w - DS_SPACE_1 - w, left)
+    let x = hex_dsp.f32_clamp(anchor.x + anchor.w - w, left, right)
+
+    let content_h = mce_menu_content_h(items)
+    let top_limit = DS_PAGE_CLIP_Y + DS_SPACE_2
+    let bot_limit = hex_dsp.f32_max(win_h - DS_SPACE_4, top_limit + MCE_MENU_ROW_H * 2.0)
+    let below_y = hex_dsp.f32_max(anchor.y + anchor.h + MCE_MENU_GAP, top_limit)
+    let above_end = min_f32(anchor.y - MCE_MENU_GAP, bot_limit)
+    let space_below = bot_limit - below_y
+    let space_above = above_end - top_limit
+    let min_h = MCE_MENU_PAD * 2.0 + MCE_MENU_ROW_H * 2.0
+    if content_h <= space_below {
+        return ui.Rect.new(x, below_y, w, content_h)
+    }
+    if content_h <= space_above || space_above > space_below {
+        let h = min_f32(min_f32(content_h, hex_dsp.f32_max(space_above, min_h)), bot_limit - top_limit)
+        return ui.Rect.new(x, hex_dsp.f32_max(above_end - h, top_limit), w, h)
+    }
+    let h = min_f32(min_f32(content_h, hex_dsp.f32_max(space_below, min_h)), bot_limit - top_limit)
+    ui.Rect.new(x, min_f32(below_y, bot_limit - h), w, h)
+}
+
+/// Number of items (dividers included) fully visible from `scroll_idx`. At least 1 while any
+/// item remains, so `scroll_idx + visible` is always the end of the visible range.
+priv fn popup_menu_visible_rows(menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64) -> u64 {
+    let avail = menu.h - MCE_MENU_PAD * 2.0 + 0.5
+    let used: f32 = 0.0
+    let count: u64 = 0
+    for i in scroll_idx..items.len() {
+        let ih = mce_item_h(items[i].is_divider)
+        if used + ih > avail { break }
+        used += ih
+        count += 1
+    }
+    if count == 0 && scroll_idx < items.len() { 1 } else { count }
+}
+
+/// Smallest first-visible index that still shows the last item.
+priv fn popup_menu_max_scroll(menu: ui.Rect, items: Vec<PopupMenuItem>) -> u64 {
+    if items.len() == 0 || mce_menu_content_h(items) <= menu.h + 0.5 { return 0 }
+    let s: u64 = 0
+    while s + 1 < items.len() {
+        let vis = popup_menu_visible_rows(menu, items, s)
+        if s + vis >= items.len() { break }
+        s += 1
+    }
+    s
+}
+
+priv fn mce_clamp_scroll(menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64) -> u64 {
+    if scroll_idx == 0 { return 0 }
+    let max_s = popup_menu_max_scroll(menu, items)
+    if scroll_idx > max_s { max_s } else { scroll_idx }
+}
+
+/// Rect of item `idx` (an absolute index into `items`) when `scroll_idx` is the first visible item.
+priv fn popup_menu_row_rect(menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64, idx: u64) -> ui.Rect {
+    let n = items.len()
+    let y = menu.y + MCE_MENU_PAD
+    for i in scroll_idx..idx {
+        if i >= n { break }
+        y += mce_item_h(items[i].is_divider)
+    }
+    for i in idx..scroll_idx {
+        if i >= n { break }
+        y -= mce_item_h(items[i].is_divider)
+    }
+    let h = mce_item_h(idx < n && items[idx].is_divider)
+    ui.Rect.new(menu.x + MCE_MENU_PAD, y, hex_dsp.f32_max(menu.w - MCE_MENU_PAD * 2.0, 0.0), h)
+}
+
+/// Absolute index of the selectable item under `(x, y)`, or `-1` outside the menu, on a divider
+/// or on a disabled item.
+priv fn popup_menu_hit(menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64, x: f32, y: f32) -> i64 {
+    if !rect_contains(menu, x, y) { return -1 }
+    let sc = mce_clamp_scroll(menu, items, scroll_idx)
+    let inner_bot = menu.y + menu.h - MCE_MENU_PAD
+    for i in sc..items.len() {
+        let r = popup_menu_row_rect(menu, items, sc, i)
+        if r.y >= inner_bot { break }
+        let hit_h = min_f32(r.h, inner_bot - r.y)
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + hit_h {
+            if items[i].is_divider || items[i].disabled { return -1 }
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+// --- Popup menu drawing ----------------------------------------------------------------------
+
+/// Overlay popup menu. Draw it inside the overlay pass (`promote_frame_overlay`) with a clip
+/// larger than `menu`, or its shadow is cut off.
+priv fn draw_popup_menu(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64, highlight: i64, clip: ui.Rect, pal: Palette) {
+    if menu.w <= MCE_MENU_PAD * 2.0 || menu.h <= MCE_MENU_PAD * 2.0 || mce_culled(menu, clip) { return }
+    let menu_bg = if pal_is_light(pal) { pal.button_fill } else { pal.group_bg }
+    fb.quads.push(ui.engine.quad(menu, clip, ui.engine.QUAD_RECT, 0u32, MCE_MENU_RADIUS, 0.75, menu_bg, pal.modal_rim, 18.0, 6.0, pal.modal_shadow.a * 0.85, 1.0))
+    let inner = mce_clip(ui.Rect.new(menu.x + 1.0, menu.y + MCE_MENU_PAD, menu.w - 2.0, menu.h - MCE_MENU_PAD * 2.0), clip)
+    if inner.w <= 0.0 || inner.h <= 0.0 { return }
+    let inner_bot = menu.y + menu.h - MCE_MENU_PAD
+    let sc = mce_clamp_scroll(menu, items, scroll_idx)
+    for i in sc..items.len() {
+        let it = items[i]
+        let r = popup_menu_row_rect(menu, items, sc, i)
+        if r.y >= inner_bot { break }
+        let cy = r.y + r.h * 0.5
+        if it.is_divider {
+            draw_hairline(mut fb, menu.x + DS_SPACE_2, cy, hex_dsp.f32_max(menu.w - DS_SPACE_2 * 2.0, 0.0), inner, pal.row_sep)
+            continue
+        }
+        if !it.disabled && highlight >= 0 && i == highlight.to_u64() {
+            fill_rect(mut fb, r, inner, DS_R_CONTROL, pal.row_hover)
+        }
+        if it.selected {
+            let mark = if it.disabled { pal.label_tertiary } else { pal.accent }
+            push_symbol(mut fb, mut tb, ui.Rect.new(r.x + 7.0, cy - 6.0, 12.0, 12.0), inner, "checkmark", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, mark)
+        }
+        let lx = r.x + MCE_MENU_CHECK_W
+        let end = r.x + r.w - MCE_MENU_PAD_R
+        let span = hex_dsp.f32_max(end - lx, 0.0)
+        let detail_w = min_f32(mce_detail_w(it.detail), span * 0.5)
+        let gap: f32 = if detail_w > 0.0 { MCE_MENU_DETAIL_GAP } else { 0.0 }
+        let lw = hex_dsp.f32_max(span - detail_w - gap, 0.0)
+        let shown = mic_fit_ellipsis(it.label, lw, DS_FONT_CONTROL, MCE_TEXT_SCALE)
+        let face = if it.selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+        let ink = if it.disabled { pal.label_tertiary } else { pal.label_primary }
+        push_text(mut fb, mut tb, text_line(lx, cy, lw, DS_FONT_CONTROL), inner, shown, DS_FONT_CONTROL, face, TEXT_ALIGN_LEFT, ink)
+        if detail_w > 0.0 {
+            let d_ink = if it.disabled { ui.Color.mix_srgb(pal.label_tertiary, menu_bg, 0.35) } else { pal.label_tertiary }
+            let d_shown = mic_fit_ellipsis(it.detail, detail_w, DS_FONT_MICRO, MCE_TEXT_SCALE)
+            push_text(mut fb, mut tb, text_line(end - detail_w, cy, detail_w, DS_FONT_MICRO), inner, d_shown, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, d_ink)
+        }
+    }
+}
+
+// --- Preview choice card ---------------------------------------------------------------------
+
+/// Thumbnail area above the label band of a preview choice card.
+@budget(max_heap_allocs: 0)
+priv fn mce_thumb_rect(r: ui.Rect) -> ui.Rect {
+    ui.Rect.new(r.x + MCE_CARD_INSET, r.y + MCE_CARD_INSET, hex_dsp.f32_max(r.w - MCE_CARD_INSET * 2.0, 0.0), hex_dsp.f32_max(r.h - MCE_CARD_INSET - MCE_CARD_LABEL_H, 0.0))
+}
+
+/// Mini floating window centered in the thumbnail.
+@budget(max_heap_allocs: 0)
+priv fn mce_mini_window_rect(t: ui.Rect) -> ui.Rect {
+    let w = std.f32.round(t.w * 0.54)
+    let h = std.f32.round(t.h * 0.6)
+    ui.Rect.new(t.x + (t.w - w) * 0.5, t.y + (t.h - h) * 0.5, w, h)
+}
+
+/// Odd number of ~10 pt checker cells along `len`, so all four corners keep the base tone.
+@budget(max_heap_allocs: 0)
+priv fn mce_checker_cells(len: f32) -> u64 {
+    let pairs = std.f32.round(hex_dsp.f32_clamp(len / 20.0, 1.0, 12.0)).to_u64()
+    pairs * 2 + 1
+}
+
+priv fn mce_draw_wallpaper(mut fb: ui.engine.FrameBuffers, t: ui.Rect, clip: ui.Rect, pal: Palette) {
+    let light = pal_is_light(pal)
+    let top = ui.Color.mix_srgb(pal.control_well, pal.accent, if light { 0.62 } else { 0.78 })
+    let bottom = ui.Color.mix_srgb(pal.control_well, pal.accent, if light { 0.22 } else { 0.32 })
+    fb.quads.push(ui.engine.gradient_quad(t, clip, 0u32, MCE_THUMB_R, top, bottom, true, 0.0, 0.0, 1.0))
+}
+
+priv fn mce_draw_checker(mut fb: ui.engine.FrameBuffers, t: ui.Rect, clip: ui.Rect, pal: Palette) {
+    fill_rect(mut fb, t, clip, MCE_THUMB_R, pal.group_bg)
+    let cols = mce_checker_cells(t.w)
+    let rows = mce_checker_cells(t.h)
+    let cw = t.w / cols.to_f32()
+    let ch = t.h / rows.to_f32()
+    for ry in 0..rows {
+        for rx in 0..cols {
+            if (rx + ry) % 2 == 0 { continue }
+            fill_rect(mut fb, ui.Rect.new(t.x + rx.to_f32() * cw, t.y + ry.to_f32() * ch, cw, ch), clip, 0.0, pal.control_well)
+        }
+    }
+}
+
+priv fn mce_draw_mini_window(mut fb: ui.engine.FrameBuffers, w: ui.Rect, clip: ui.Rect, pal: Palette) {
+    fb.quads.push(ui.engine.quad(w, clip, ui.engine.QUAD_RECT, 0u32, 4.0, 0.75, pal.control_thumb, pal.modal_rim, 6.0, 2.0, pal.modal_shadow.a * 0.7, 1.0))
+    let bar_h = min_f32(9.0, w.h * 0.3)
+    for i in 0..3u64 {
+        fill_rect(mut fb, ui.Rect.new(w.x + 5.0 + i.to_f32() * 4.5, w.y + bar_h * 0.5 - 1.0, 2.5, 2.5), clip, 1.25, pal.label_tertiary)
+    }
+    draw_hairline(mut fb, w.x + 1.0, w.y + bar_h, hex_dsp.f32_max(w.w - 2.0, 0.0), clip, pal.group_border)
+    let body = w.y + bar_h
+    let line_w = hex_dsp.f32_max(w.w - 12.0, 0.0)
+    fill_rect(mut fb, ui.Rect.new(w.x + 6.0, body + 6.0, line_w * 0.7, 3.0), clip, 1.5, pal.meter_off)
+    fill_rect(mut fb, ui.Rect.new(w.x + 6.0, body + 13.0, line_w * 0.45, 3.0), clip, 1.5, pal.meter_off)
+}
+
+/// Choice card for what sits behind a window capture: a tinted wallpaper or a transparency
+/// checkerboard behind a mini window, with a centered label below.
+priv fn draw_preview_choice_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, wallpaper: bool, selected: bool, fx: Interact, pal: Palette) {
+    if mce_culled(r, clip) { return }
+    let fill = match fx {
+        Interact.Idle => pal.button_fill
+        Interact.Hover => pal.button_hover
+        Interact.Press => pal.button_press
+    }
+    let rim = if selected { pal.accent } else if fx is .Idle { pal.group_border } else { pal.label_tertiary }
+    let bw: f32 = if selected { 1.5 } else { 1.0 }
+    mce_box(mut fb, r, clip, MCE_CARD_R, bw, fill, rim)
+    let t = mce_thumb_rect(r)
+    if t.w >= 32.0 && t.h >= 32.0 {
+        if wallpaper { mce_draw_wallpaper(mut fb, t, clip, pal) } else { mce_draw_checker(mut fb, t, clip, pal) }
+        mce_draw_mini_window(mut fb, mce_mini_window_rect(t), clip, pal)
+        mce_box(mut fb, t, clip, MCE_THUMB_R, 0.75, ui.Color.clear(), pal.group_border)
+        if selected {
+            let badge = ui.Rect.new(t.x + t.w - 18.0, t.y + DS_SPACE_1, 14.0, 14.0)
+            fill_rect(mut fb, slop(badge, 1.5), clip, 8.5, fill)
+            fill_rect(mut fb, badge, clip, 7.0, pal.accent)
+            mce_check(mut fb, mut tb, badge, clip, 10.0, 8.5, pal.knob)
+        }
+    }
+    let lw = hex_dsp.f32_max(r.w - DS_SPACE_2 * 2.0, 0.0)
+    let shown = mic_fit_ellipsis(label, lw, DS_FONT_SUB, MCE_TEXT_SCALE)
+    let ink = if selected || !(fx is .Idle) { pal.label_primary } else { pal.label_secondary }
+    let cy = r.y + r.h - MCE_CARD_LABEL_H * 0.5
+    push_text(mut fb, mut tb, text_line(r.x + DS_SPACE_2, cy, lw, DS_FONT_SUB), clip, shown, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+}
+
+// --- Sub-group label & fold row --------------------------------------------------------------
+
+/// Quiet heading for a run of rows inside a card, sitting nearer the rows it introduces.
+priv fn draw_sub_group_label(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, title: str, pal: Palette) {
+    if mce_culled(r, clip) { return }
+    let line_h = DS_FONT_MICRO * DS_LINE
+    let slack = hex_dsp.f32_max(r.h - line_h, 0.0)
+    let cy = r.y + slack * 0.72 + line_h * 0.5
+    let w = hex_dsp.f32_max(r.w - DS_ROW_PX * 2.0, 0.0)
+    let shown = mic_fit_ellipsis(title, w, DS_FONT_MICRO, MCE_TEXT_SCALE)
+    push_text(mut fb, mut tb, text_line(r.x + DS_ROW_PX, cy, w, DS_FONT_MICRO), clip, shown, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_tertiary)
+}
+
+/// Splits `avail` into `(title_w, summary_w)`. The title keeps its full width while it can,
+/// but the summary always gets up to 40% of the room.
+@budget(max_heap_allocs: 0)
+priv fn mce_fold_split(avail: f32, title: str, summary: str) -> (f32, f32) {
+    let span = hex_dsp.f32_max(avail, 0.0)
+    if summary.len() == 0 { return (span, 0.0) }
+    let room = hex_dsp.f32_max(span - DS_SPACE_3, 0.0)
+    let title_need = approx_text_w(title, DS_FONT_BODY) * 1.1 + 2.0
+    let sum_need = approx_text_w(summary, DS_FONT_CONTROL) * 1.1 + 2.0
+    let sum_w = min_f32(sum_need, hex_dsp.f32_max(room - title_need, room * 0.4))
+    (room - sum_w, sum_w)
+}
+
+/// Collapsible section header row: hover pill, title, muted summary and a trailing chevron.
+priv fn draw_fold_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, clip: ui.Rect, title: str, summary: str, open: bool, fx: Interact, pal: Palette) {
+    if mce_culled(row, clip) { return }
+    draw_hover_pill(mut fb, row, clip, DS_R_LIST_SEL, fx, pal)
+    let end_x = draw_disclosure(mut fb, mut tb, row, if open { 1.0 } else { 0.0 }, clip, pal)
+    let x = row.x + DS_ROW_PX
+    let cy = row.y + row.h * 0.5
+    let (title_w, sum_w) = mce_fold_split(end_x - x, title, summary)
+    let shown = mic_fit_ellipsis(title, title_w, DS_FONT_BODY, MCE_TEXT_SCALE)
+    push_text(mut fb, mut tb, text_line(x, cy, title_w, DS_FONT_BODY), clip, shown, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
+    if sum_w > 0.0 {
+        let sum_shown = mic_fit_ellipsis(summary, sum_w, DS_FONT_CONTROL, MCE_TEXT_SCALE)
+        push_text(mut fb, mut tb, text_line(end_x - sum_w, cy, sum_w, DS_FONT_CONTROL), clip, sum_shown, DS_FONT_CONTROL, ui.FACE_REGULAR, TEXT_ALIGN_RIGHT, pal.label_secondary)
+    }
+}

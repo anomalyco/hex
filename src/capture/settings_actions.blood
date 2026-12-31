@@ -1,0 +1,563 @@
+/// Runtime handling for Captures › Settings actions: sliders, popups, output guards,
+/// recording microphone choice, `Keep for` confirmation, and the panel's extra in-memory sync.
+/// Calls `host_*` wrappers only, with zero direct `hex_host.*` calls.
+namespace hex
+
+/// Recomputes inline shortcut conflicts from the cached macOS shortcut backup state.
+priv fn csact_sync_conflicts(mut app: LiveRuntime) {
+    let backup = app.history.captures.settings_data.sym_hotkeys_has_backup
+    let conflicts = csv_compute_conflicts(app, app.capture.sym_hotkeys_available, backup)
+    app.history.captures.settings_data.conflicts = conflicts
+}
+
+/// Mirrors cached privacy grants, discovered microphones, and shortcut conflicts into the
+/// Settings panel. Zero filesystem I/O, and transient `ui` state is left untouched.
+priv fn sync_captures_panel_extra(mut app: LiveRuntime) {
+    app.history.captures.settings_data.screen_rec_missing = app.history.captures.screen_rec_missing
+    app.history.captures.settings_data.mic_ok = app.settings.perms.mic_ok
+    let mics: Vec<CsvMicEntry> = []
+    for i in 0..app.history.mics.len() {
+        mics.push(CsvMicEntry {
+            uid: app.history.mics[i].uid.clone(),
+            name: app.history.mics[i].name.clone(),
+            is_default: app.history.mics[i].is_default,
+            is_bluetooth: app.history.mics[i].is_bluetooth,
+        })
+    }
+    app.history.captures.settings_data.mics = mics
+    csact_sync_conflicts(mut app)
+}
+
+/// Closes popups, drops drags, and clears inline confirms and errors. Folds keep their state.
+priv fn reset_capture_settings_transient(mut app: LiveRuntime) {
+    CsvUiState.reset_transient(mut app.history.captures.settings_data.ui)
+}
+
+priv fn csact_clamp_jpeg_quality(q: u64) -> u64 {
+    if q < 1 { 1 } else if q > 100 { 100 } else { q }
+}
+
+priv fn csact_valid_timer(s: u64) -> bool {
+    cap_normalize_timer_seconds(s) == s
+}
+
+priv fn csact_valid_fps(fps: u64) -> bool {
+    fps == 24 || fps == 30 || fps == 60
+}
+
+/// Accepts every cap `capture_max_resolution` allows, including 720p from Rust Hex and the HUD.
+priv fn csact_valid_max_res(r: u64) -> bool {
+    r == 0 || r == 720 || r == 1080 || r == 1440 || r == 2160
+}
+
+priv fn csact_valid_history_days(days: u64) -> bool {
+    days == 1 || days == 3 || days == 7 || days == 30
+}
+
+priv fn csact_normalize_toolbar_pos(p: CaptureToolbarPos) -> CaptureToolbarPos {
+    match p {
+        CaptureToolbarPos.Custom { x, y } => CaptureToolbarPos.Custom { x: cap_clamp_pos_bp(x), y: cap_clamp_pos_bp(y) }
+        _ => p
+    }
+}
+
+/// Applies one still-output toggle. Legacy `copy_only` is first expanded into its effective
+/// outputs, and a change that leaves screenshots nowhere to go is refused.
+/// Returns `true` when the change was applied.
+priv fn csact_toggle_still_output(mut app: LiveRuntime, act: CaptureSettingAction) -> bool {
+    let next = app.capture.settings.clone()
+    if next.copy_only {
+        next.copy_file = true
+        next.save_file = false
+        next.quick_access = false
+        next.destination = ScreenshotDestination.None
+        next.copy_only = false
+    }
+    match act {
+        CaptureSettingAction.ToggleCopyFile => { next.copy_file = !next.copy_file }
+        CaptureSettingAction.ToggleSaveFile => { next.save_file = !next.save_file }
+        CaptureSettingAction.ToggleQuickAccess => { next.quick_access = !next.quick_access }
+        CaptureSettingAction.ToggleDestination { dest } => {
+            next.destination = if next.destination == dest { ScreenshotDestination.None } else { dest }
+        }
+        _ => ()
+    }
+    let ok = cap_still_has_destination(next)
+    app.history.captures.settings_data.ui.output_error_still = !ok
+    if ok { app.capture.settings = next }
+    ok
+}
+
+/// Applies one recording-output toggle, refusing a change that leaves recordings nowhere to go.
+/// Returns `true` when the change was applied.
+priv fn csact_toggle_record_output(mut app: LiveRuntime, act: CaptureSettingAction) -> bool {
+    let next = app.capture.settings.clone()
+    match act {
+        CaptureSettingAction.ToggleRecordCopy => { next.record_copy_file = !next.record_copy_file }
+        CaptureSettingAction.ToggleRecordSave => { next.record_save_file = !next.record_save_file }
+        CaptureSettingAction.ToggleRecordQuickAccess => { next.record_quick_access = !next.record_quick_access }
+        CaptureSettingAction.ToggleRecordOpenEditor => { next.record_open_editor = !next.record_open_editor }
+        _ => ()
+    }
+    let ok = capture_record_has_destination(next)
+    app.history.captures.settings_data.ui.output_error_rec = !ok
+    if ok { app.capture.settings = next }
+    ok
+}
+
+/// Turns the recording microphone on with `uid` (empty follows dictation) and syncs the HUD and host.
+priv fn csact_select_record_mic(mut app: LiveRuntime, uid: str, name: str) needs { hex_host.StatusHost } {
+    app.capture.settings.record_mic = true
+    app.capture.settings.record_mic_device = uid.clone()
+    app.capture.settings.record_mic_name = name.clone()
+    app.capture.rec_hud.mic_uid = uid.clone()
+    let effective = cap_effective_rec_mic_uid(app)
+    host_screen_rec_set_mic_uid(effective)
+    app.capture.rec_hud_last_flags = std.u64.MAX
+}
+
+priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    let save_cap = false
+    let refresh_router = false
+    let haptic_ok = true
+    // Any action other than opening a popup dismisses the open one, including refused choices.
+    if !(act is CaptureSettingAction.OpenPopup) { CsvPopupState.close(mut app.history.captures.settings_data.ui.popup) }
+    match act {
+        CaptureSettingAction.ToggleEnabled => {
+            // Clashing shortcuts stay bound so the inline conflict warning can show them.
+            app.capture.settings.enabled = !app.capture.settings.enabled
+            if !app.capture.settings.enabled { reset_capture_settings_transient(mut app) }
+            save_cap = true
+        }
+        CaptureSettingAction.SetFormat { fmt } => {
+            app.capture.settings.format = fmt
+            save_cap = true
+        }
+        CaptureSettingAction.CycleJpegQuality => {
+            app.capture.settings.jpeg_quality = csv_next_jpeg_quality(app.capture.settings.jpeg_quality)
+            save_cap = true
+        }
+        CaptureSettingAction.SetJpegQuality { quality, commit } => {
+            let q = csact_clamp_jpeg_quality(quality)
+            if !commit {
+                app.history.captures.settings_data.ui.drag_jpeg_quality = .Some(q)
+                app.history.dirty = true
+                return
+            }
+            app.capture.settings.jpeg_quality = q
+            app.history.captures.settings_data.ui.drag_jpeg_quality = .None
+            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.None
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleScale1x => {
+            app.capture.settings.image_1x = !app.capture.settings.image_1x
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleRecordScale1x => {
+            app.capture.settings.scale_1x = !app.capture.settings.scale_1x
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleCopyFile
+        | CaptureSettingAction.ToggleSaveFile
+        | CaptureSettingAction.ToggleQuickAccess
+        | CaptureSettingAction.ToggleDestination { .. } => {
+            save_cap = csact_toggle_still_output(mut app, act)
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.ToggleCopyCloses => {
+            app.capture.settings.copy_closes = !app.capture.settings.copy_closes
+            save_cap = true
+        }
+        CaptureSettingAction.CycleCorner => {
+            app.capture.settings.stack_corner = csv_next_corner(app.capture.settings.stack_corner)
+            save_cap = true
+        }
+        CaptureSettingAction.SetCorner { corner } => {
+            app.capture.settings.stack_corner = corner
+            save_cap = true
+        }
+        CaptureSettingAction.CycleStackOrder => {
+            app.capture.settings.stack_order = app.capture.settings.stack_order.next()
+            qa_sync_thumb_settings(app.capture.settings)
+            save_cap = true
+        }
+        CaptureSettingAction.SetStackOrder { order } => {
+            app.capture.settings.stack_order = order
+            qa_sync_thumb_settings(app.capture.settings)
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleAutoClose => {
+            app.capture.settings.auto_close = !app.capture.settings.auto_close
+            qa_sync_thumb_settings(app.capture.settings)
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleConfirmDelete => {
+            let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "confirm_quick_access_delete")
+            labs_sync_runtime(mut app)
+        }
+        CaptureSettingAction.ToggleFreeze => {
+            app.capture.settings.freeze_screen = !app.capture.settings.freeze_screen
+            save_cap = true
+        }
+        CaptureSettingAction.CycleTimer => {
+            app.capture.settings.timer_seconds = csv_next_timer(app.capture.settings.timer_seconds)
+            save_cap = true
+        }
+        CaptureSettingAction.SetTimer { seconds } => {
+            if csact_valid_timer(seconds) {
+                app.capture.settings.timer_seconds = seconds
+                save_cap = true
+            }
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.ToggleCursorInfo => {
+            app.capture.settings.cursor_info = !app.capture.settings.cursor_info
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleHideDesktopIcons => {
+            app.capture.settings.hide_desktop_icons = !app.capture.settings.hide_desktop_icons
+            save_cap = true
+        }
+        CaptureSettingAction.CycleToolbarPosition => {
+            app.capture.settings.toolbar_position = app.capture.settings.toolbar_position.next_preset()
+            save_cap = true
+        }
+        CaptureSettingAction.SetToolbarPosition { pos } => {
+            app.capture.settings.toolbar_position = csact_normalize_toolbar_pos(pos)
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleWindowWallpaper => {
+            app.capture.settings.window_wallpaper = !app.capture.settings.window_wallpaper
+            save_cap = true
+        }
+        CaptureSettingAction.SetWindowWallpaper { wallpaper } => {
+            app.capture.settings.window_wallpaper = wallpaper
+            save_cap = true
+        }
+        CaptureSettingAction.CycleWindowPadding => {
+            app.capture.settings.window_padding = csv_next_window_padding(app.capture.settings.window_padding)
+            save_cap = true
+        }
+        CaptureSettingAction.SetWindowPadding { padding, commit } => {
+            // Style reaches the host per capture (`cap_push_capture_style`), as with `CycleWindowPadding`.
+            let p = cap_normalize_window_padding(padding)
+            if !commit {
+                app.history.captures.settings_data.ui.drag_window_padding = .Some(p)
+                app.history.dirty = true
+                return
+            }
+            app.capture.settings.window_padding = p
+            app.history.captures.settings_data.ui.drag_window_padding = .None
+            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.None
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleWindowShadow => {
+            app.capture.settings.window_shadow = !app.capture.settings.window_shadow
+            save_cap = true
+        }
+        CaptureSettingAction.CycleFps => {
+            app.capture.settings.frame_rate = csv_next_fps(app.capture.settings.frame_rate)
+            save_cap = true
+        }
+        CaptureSettingAction.SetFps { fps } => {
+            if csact_valid_fps(fps) {
+                app.capture.settings.frame_rate = fps
+                save_cap = true
+            }
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.CycleMaxRes => {
+            app.capture.settings.max_resolution = csv_next_max_res(app.capture.settings.max_resolution)
+            save_cap = true
+        }
+        CaptureSettingAction.SetMaxRes { res } => {
+            if csact_valid_max_res(res) {
+                app.capture.settings.max_resolution = res
+                save_cap = true
+            }
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.SetCodec { codec } => {
+            app.capture.settings.record_codec = codec
+            save_cap = true
+        }
+        CaptureSettingAction.SetRecordQuality { quality } => {
+            let q = cap_clamp_record_quality(quality)
+            app.capture.settings.record_quality = q
+            host_screen_rec_set_quality(q)
+            app.capture.rec_hud_last_flags = std.u64.MAX
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleRecordMic => {
+            app.capture.settings.record_mic = !app.capture.settings.record_mic
+            save_cap = true
+        }
+        CaptureSettingAction.SetRecordMicNone => {
+            // The saved device stays so turning the microphone back on remembers it.
+            app.capture.settings.record_mic = false
+            save_cap = true
+        }
+        CaptureSettingAction.SetRecordMicDefault => {
+            csact_select_record_mic(mut app, "", "")
+            save_cap = true
+        }
+        CaptureSettingAction.SetRecordMicIndex { index } => {
+            if index < app.history.captures.settings_data.mics.len() {
+                let uid = cap_normalize_record_mic_device(app.history.captures.settings_data.mics[index].uid)
+                let name = cap_normalize_record_mic_name(app.history.captures.settings_data.mics[index].name)
+                csact_select_record_mic(mut app, uid, name)
+                save_cap = true
+            }
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.ToggleRecordSysAudio => {
+            app.capture.settings.record_sys_audio = !app.capture.settings.record_sys_audio
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleRecordCopy
+        | CaptureSettingAction.ToggleRecordSave
+        | CaptureSettingAction.ToggleRecordQuickAccess
+        | CaptureSettingAction.ToggleRecordOpenEditor => {
+            save_cap = csact_toggle_record_output(mut app, act)
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.ToggleShowOverlaysInRecordings => {
+            app.capture.settings.show_overlays_in_recordings = !app.capture.settings.show_overlays_in_recordings
+            host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
+            save_cap = true
+        }
+        CaptureSettingAction.ToggleDirectShortcutsFold => {
+            let open = !app.history.captures.settings_data.ui.direct_shortcuts_open
+            app.history.captures.settings_data.ui.direct_shortcuts_open = open
+        }
+        CaptureSettingAction.TogglePickerWindowFold => {
+            let open = !app.history.captures.settings_data.ui.picker_window_open
+            app.history.captures.settings_data.ui.picker_window_open = open
+        }
+        CaptureSettingAction.OpenPopup { kind } => {
+            if app.history.captures.settings_data.ui.popup.kind == kind {
+                CsvPopupState.close(mut app.history.captures.settings_data.ui.popup)
+            } else {
+                CsvPopupState.open_for(mut app.history.captures.settings_data.ui.popup, kind)
+            }
+        }
+        CaptureSettingAction.ClosePopup => CsvPopupState.close(mut app.history.captures.settings_data.ui.popup)
+        CaptureSettingAction.RecordShortcut { slot } => {
+            upa_begin_slot_record(mut app, slot)
+            return
+        }
+        CaptureSettingAction.ClearShortcut { slot } => {
+            cancel_hotkey_recording(mut app)
+            let _ = upa_store_slot_binding(mut app, slot, .None, mut db)
+            return
+        }
+        CaptureSettingAction.ResetShortcut { slot } => {
+            cancel_hotkey_recording(mut app)
+            if csv_shortcut_default(slot) is .Some(def) {
+                let _ = upa_store_slot_binding(mut app, slot, .Some(def), mut db)
+            }
+            return
+        }
+        CaptureSettingAction.FocusSymHotkeys => {
+            app.history.captures.settings_data.ui.direct_shortcuts_open = true
+            app.capture.sym_hotkeys_confirm = SymHotkeysConfirm.Replace
+            app.capture.sym_hotkeys_failed = false
+        }
+        CaptureSettingAction.PromptSymHotkeys { restore } => {
+            cancel_hotkey_recording(mut app)
+            app.capture.sym_hotkeys_confirm = if restore { .Restore } else { .Replace }
+            app.capture.sym_hotkeys_failed = false
+        }
+        CaptureSettingAction.CancelSymHotkeys => {
+            app.capture.sym_hotkeys_confirm = .None
+        }
+        CaptureSettingAction.ConfirmSymHotkeys { restore } => {
+            let expected = if restore { SymHotkeysConfirm.Restore } else { SymHotkeysConfirm.Replace }
+            if app.capture.sym_hotkeys_confirm != expected { return }
+            app.capture.sym_hotkeys_confirm = .None
+            let ok = if restore {
+                sym_hotkeys_apply_restore(mut app, mut db)
+            } else {
+                sym_hotkeys_apply_replace(mut app, mut db)
+            }
+            app.capture.sym_hotkeys_failed = !ok
+            haptic_ok = ok
+            refresh_router = true
+        }
+        CaptureSettingAction.ChooseFolder => {
+            if !host_folder_picker_supported() { return }
+            let .Some(picked) = host_pick_folder("Choose Capture Folder") else { return }
+            let .Some(clean) = capture_validate_existing_folder(picked) else {
+                app.history.status_note = "Could not use selected capture folder"
+                app.history.dirty = true
+                return
+            }
+            app.capture.settings.folder = clean
+            app.capture.disk_cache.invalidate()
+            app.history.captures.needs_refresh = true
+            app.history.status_note = "Updated capture save folder"
+            save_cap = true
+            refresh_router = true
+        }
+        CaptureSettingAction.ResetFolder => {
+            app.capture.settings.folder = ""
+            app.capture.disk_cache.invalidate()
+            app.history.captures.needs_refresh = true
+            app.history.status_note = "Reset capture save folder to default"
+            save_cap = true
+            refresh_router = true
+        }
+        CaptureSettingAction.RevealFolder => {
+            let root = capture_root_dir(app.capture)
+            let _ = try {
+                std.sys.Fs.make_dir_all(root)?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            let _ = host_reveal_path(root, false)
+            return
+        }
+        CaptureSettingAction.ToggleHistoryEnabled => {
+            app.capture.settings.history_enabled = !app.capture.settings.history_enabled
+            if app.capture.settings.history_enabled {
+                capture_maybe_sweep_history(mut app, now_ms, true)
+            } else {
+                app.history.captures.settings_data.ui.pending_history_days = .None
+            }
+            app.history.captures.needs_refresh = true
+            refresh_router = true
+            save_cap = true
+        }
+        CaptureSettingAction.CycleHistoryDays => {
+            let days = capture_next_history_days(app.capture.settings.history_days)
+            if days < app.capture.settings.history_days {
+                app.history.captures.settings_data.ui.pending_history_days = .Some(days)
+            } else {
+                app.capture.settings.history_days = days
+                app.history.captures.settings_data.ui.pending_history_days = .None
+                capture_maybe_sweep_history(mut app, now_ms, true)
+                refresh_router = true
+                save_cap = true
+            }
+        }
+        CaptureSettingAction.RequestHistoryDays { days } => {
+            if !csact_valid_history_days(days) {
+                haptic_ok = false
+            } else if days < app.capture.settings.history_days {
+                // Shortening deletes older captures, so it waits for `ConfirmHistoryDays`.
+                app.history.captures.settings_data.ui.pending_history_days = .Some(days)
+            } else {
+                app.capture.settings.history_days = days
+                app.history.captures.settings_data.ui.pending_history_days = .None
+                save_cap = true
+            }
+        }
+        CaptureSettingAction.CancelHistoryDays => {
+            app.history.captures.settings_data.ui.pending_history_days = .None
+        }
+        CaptureSettingAction.ConfirmHistoryDays => {
+            if app.history.captures.settings_data.ui.pending_history_days is .Some(days) {
+                app.capture.settings.history_days = days
+                app.history.captures.settings_data.ui.pending_history_days = .None
+                capture_maybe_sweep_history(mut app, now_ms, true)
+                refresh_router = true
+                save_cap = true
+            }
+            haptic_ok = save_cap
+        }
+        CaptureSettingAction.PromptClearPrivate | CaptureSettingAction.CancelClearPrivate | CaptureSettingAction.ConfirmClearPrivate => haptic_ok = capture_apply_clear_private_action(mut app, act, now_ms)
+        CaptureSettingAction.ToggleRouterAuto => {
+            let rdir = router_dir_for_root(capture_root_dir(app.capture))
+            let cfg = router_load_config(rdir)
+            let currently_on = cfg.send_captures && !(cfg.auto_send is .Never)
+            if currently_on {
+                cfg.send_captures = false
+            } else {
+                cfg.send_captures = true
+                if cfg.auto_send is .Never { cfg.auto_send = RouterAutoSend.Rules }
+            }
+            refresh_router = true
+            if router_save_config(rdir, cfg) {
+                app.history.status_note = if currently_on { "Annotation auto-delivery paused" } else { "Annotation auto-delivery enabled" }
+            } else {
+                app.history.status_note = "Could not save annotation router settings"
+                haptic_ok = false
+            }
+        }
+        CaptureSettingAction.RouterRetryAll => {
+            refresh_router = true
+            let rdir = router_dir_for_root(capture_root_dir(app.capture))
+            let cfg = router_load_config(rdir)
+            let retries = router_list_retries(rdir)
+            let ep = router_discover_endpoint()
+            let queue = cfg.delivery is .Queue
+            let has_in_flight = app.router.pending is .Some(RouterPendingOp.Deliver)
+            let sent_n: u64 = 0
+            let skipped_n: u64 = 0
+            let rm_err: u64 = 0
+            for rec in retries {
+                if has_in_flight {
+                    let resolved = if rec.bundle_dir.len() > 0 {
+                        host_realpath(rec.bundle_dir) ?? ""
+                    } else {
+                        ""
+                    }
+                    if upa_pending_deliver_matches(app.router.pending, rec.bundle_dir, resolved) {
+                        skipped_n += 1
+                        continue
+                    }
+                }
+                if router_deliver_bundle(rdir, rec.bundle_dir, rec, ep, queue, now_ms, cfg.undo_window_sec) is .Ok(done) {
+                    sent_n += 1
+                    if !done.removed_retry {
+                        rm_err += 1
+                    }
+                }
+            }
+            app.history.status_note = upa_retry_status_note(sent_n, retries.len(), skipped_n, rm_err)
+            if rm_err > 0 {
+                haptic_ok = false
+            }
+        }
+        CaptureSettingAction.OpenScreenRecordingSettings => {
+            // Mirrors `CapturesUiAction.OpenScreenRecordingSettings`: pane 4 is Privacy_ScreenCapture.
+            if host_overlays_supported() {
+                app.history.captures.intro.perm_asked = true
+                if !host_screen_cap_auth() { let _ = host_screen_cap_request_auth() }
+                let _ = host_open_system_audio_settings()
+            }
+        }
+        CaptureSettingAction.OpenMicSettings => {
+            let _ = host_open_settings_pane(PrivacyPane.Microphone)
+            app.settings.perms_checked_ns = 0
+        }
+        CaptureSettingAction.ShowIntro => {
+            reset_capture_settings_transient(mut app)
+            reopen_capture_intro(mut app)
+        }
+    }
+    if save_cap && !persist_live_capture_settings(mut app, mut db) {
+        app.history.status_note = "Could not save capture settings (active until restart)"
+        haptic_ok = false
+    }
+    if refresh_router { sync_captures_panel_data(mut app) } else { sync_captures_panel_mem(mut app) }
+    clamp_scroll_bottom(mut app.history, captures_page_content_bottom(app.history.captures))
+    if haptic_ok && app.hud.haptics_enabled { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
+    app.history.dirty = true
+}
+/// Entry point for live UI actions. Asks for microphone access while it is still undetermined,
+/// since macOS lists the app in the Microphone pane only after that request. Kept outside
+/// `apply_capture_setting_action` so that function's capabilities stay unchanged.
+priv fn csact_apply_live(mut app: LiveRuntime, act: CaptureSettingAction, now_ms: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex_host.AudioHost, hex_host.StatusHost, hex_host.PasteHost, hex_net.LoopbackHttp, hex_net.ServiceDiscovery, std.sys.Fs }
+{
+    if act is CaptureSettingAction.OpenMicSettings && host_mic_auth() is MicAuth.NotDetermined {
+        host_mic_request_auth()
+        app.settings.perms_checked_ns = 0
+        CsvPopupState.close(mut app.history.captures.settings_data.ui.popup)
+        app.history.dirty = true
+        return
+    }
+    apply_capture_setting_action(mut app, act, now_ms, mut db)
+}

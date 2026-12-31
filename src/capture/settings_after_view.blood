@@ -1,0 +1,541 @@
+/// `After capture` and `Annotations` cards for Captures › Settings. `After capture` pairs a
+/// two-column Screenshot | Recording checkbox matrix with the `Files, cards & overlays` rows.
+/// One row list drives height, drawing, hit-testing and popup anchors.
+/// Semantic `Palette` tokens only, zero host imports.
+namespace hex
+
+/// Extra click reach around each 16 pt matrix checkbox.
+priv const CSA_CHECK_SLOP: f32 = 10.0
+priv const CSA_POPUP_MAX_W: f32 = 220.0
+
+@derive(Copy, Eq)
+priv enum CsaRow {
+    Header
+    GroupReview
+    QuickAccess
+    Markup
+    VideoEditor
+    Pin
+    GroupDeliver
+    CopyFile
+    SaveFile
+    GroupScale
+    Scale1x
+    OutputError
+    GroupFiles
+    Folder
+    Corner
+    StackOrder
+    AutoClose
+    ConfirmDelete
+    HistoryEnabled
+    HistoryDays
+    ShortenConfirm
+    ClearPrivate
+    ShowOverlays
+}
+
+/// One checkbox or switch: its current state and the action a click emits.
+@derive(Copy)
+priv struct CsaToggle {
+    on: bool
+    act: CaptureSettingAction
+}
+
+@derive(Copy)
+priv struct CsaFolderButtons {
+    reveal: ui.Rect
+    choose: Option<ui.Rect>
+    reset: Option<ui.Rect>
+    left_x: f32
+}
+
+// --- Shared row list & geometry --------------------------------------------------------------
+
+/// Rows of the `After capture` card, top to bottom. Overlay-only rows are omitted where the
+/// host has no floating overlays.
+priv fn csa_rows(data: CaptureSettingsPanelData) -> Vec<CsaRow> {
+    let rows: Vec<CsaRow> = [.Header]
+    let overlays = host_overlays_supported()
+    if overlays {
+        rows.push(.GroupReview)
+        rows.push(.QuickAccess)
+        rows.push(.Markup)
+        rows.push(.VideoEditor)
+        rows.push(.Pin)
+    }
+    rows.push(.GroupDeliver)
+    rows.push(.CopyFile)
+    rows.push(.SaveFile)
+    if overlays {
+        rows.push(.GroupScale)
+        rows.push(.Scale1x)
+    }
+    if data.ui.output_error_still || data.ui.output_error_rec { rows.push(.OutputError) }
+    rows.push(.GroupFiles)
+    if csv_show_folder_row(data.cfg) { rows.push(.Folder) }
+    if csv_show_quick_access_rows(data.cfg) {
+        rows.push(.Corner)
+        rows.push(.StackOrder)
+        rows.push(.AutoClose)
+        rows.push(.ConfirmDelete)
+    }
+    rows.push(.HistoryEnabled)
+    if data.cfg.history_enabled {
+        rows.push(.HistoryDays)
+        if data.ui.pending_history_days is .Some { rows.push(.ShortenConfirm) }
+    }
+    if csv_show_clear_private(data) { rows.push(.ClearPrivate) }
+    if host_overlay_sharing_supported() { rows.push(.ShowOverlays) }
+    rows
+}
+
+priv fn csa_is_group(r: CsaRow) -> bool {
+    r == CsaRow.GroupReview || r == CsaRow.GroupDeliver || r == CsaRow.GroupScale || r == CsaRow.GroupFiles
+}
+
+priv fn csa_row_h(r: CsaRow) -> f32 {
+    match r {
+        CsaRow.Header => CSV_MATRIX_HEADER_H
+        CsaRow.GroupReview | CsaRow.GroupDeliver | CsaRow.GroupScale | CsaRow.GroupFiles => CSV_SUBGROUP_H
+        CsaRow.OutputError => CSV_NOTE_ROW_H
+        CsaRow.Scale1x | CsaRow.Folder | CsaRow.AutoClose | CsaRow.ConfirmDelete => csv_row_h_for_desc(true)
+        CsaRow.HistoryEnabled | CsaRow.ShortenConfirm | CsaRow.ClearPrivate | CsaRow.ShowOverlays => csv_row_h_for_desc(true)
+        _ => csv_row_h_for_desc(false)
+    }
+}
+
+/// Content rect of a row. Rows nested under `Quick-access corner` start further in and keep
+/// the same trailing rail.
+priv fn csa_row_rect(card: ui.Rect, y: f32, r: CsaRow) -> ui.Rect {
+    let inset: f32 = if r == CsaRow.StackOrder || r == CsaRow.AutoClose || r == CsaRow.ConfirmDelete { CSV_INDENT_X } else { 0.0 }
+    ui.Rect.new(card.x + inset, y, card.w - inset, csa_row_h(r))
+}
+
+/// Matrix column cell: 0 = Screenshot, 1 = Recording.
+priv fn csa_cell_rect(row: ui.Rect, col: u64) -> ui.Rect {
+    let right = row.x + row.w - DS_ROW_PX
+    let x = if col == 0 { right - CSV_MATRIX_COL_W * 2.0 } else { right - CSV_MATRIX_COL_W }
+    ui.Rect.new(x, row.y, CSV_MATRIX_COL_W, row.h)
+}
+
+priv fn csa_check_rect(cell: ui.Rect) -> ui.Rect {
+    checkbox_rect_centered(cell.x + cell.w * 0.5, cell.y + cell.h * 0.5)
+}
+
+/// Width left for leading row copy that must stop short of `ctrl_x`.
+priv fn csa_text_w(row: ui.Rect, ctrl_x: f32) -> f32 {
+    hex_dsp.f32_max(ctrl_x - row.x - DS_ROW_PX * 2.0, 40.0)
+}
+
+priv fn csa_hit(r: ui.Rect, x: f32, y: f32) -> bool {
+    rect_contains(slop(r, 2.0), x, y)
+}
+
+priv fn csa_switch_hit(row: ui.Rect, x: f32, y: f32) -> bool {
+    rect_contains(slop(row_switch_rect(row), 6.0), x, y)
+}
+
+/// Push button placed just left of `next`, on the same line.
+priv fn csa_button_before(next: ui.Rect, label: str) -> ui.Rect {
+    let w = push_button_w("", label)
+    ui.Rect.new(next.x - DS_SPACE_1 - w, next.y, w, next.h)
+}
+
+/// `(cancel, confirm)` rects of an inline confirmation.
+priv fn csa_confirm_rects(row: ui.Rect, confirm_label: str) -> (ui.Rect, ui.Rect) {
+    let confirm_r = csv_button_rect(row, "", confirm_label)
+    (csa_button_before(confirm_r, "Cancel"), confirm_r)
+}
+
+priv fn csa_folder_buttons(row: ui.Rect, has_custom: bool) -> CsaFolderButtons {
+    let reveal = csv_button_rect(row, "folder", "Reveal")
+    let lead = reveal
+    let choose: Option<ui.Rect> = if host_folder_picker_supported() {
+        lead = csa_button_before(reveal, "Choose…")
+        .Some(lead)
+    } else {
+        .None
+    }
+    let reset: Option<ui.Rect> = if has_custom {
+        lead = csa_button_before(lead, "Reset")
+        .Some(lead)
+    } else {
+        .None
+    }
+    CsaFolderButtons { reveal, choose, reset, left_x: lead.x }
+}
+
+// --- Row content -----------------------------------------------------------------------------
+
+priv fn csa_title(r: CsaRow) -> str {
+    match r {
+        CsaRow.Header => "Action"
+        CsaRow.GroupReview => "Review"
+        CsaRow.QuickAccess => "Show quick-access card"
+        CsaRow.Markup => "Open Markup"
+        CsaRow.VideoEditor => "Open video editor"
+        CsaRow.Pin => "Pin to the screen"
+        CsaRow.GroupDeliver => "Deliver & keep"
+        CsaRow.CopyFile => "Copy file"
+        CsaRow.SaveFile => "Save file"
+        CsaRow.GroupScale => "Scale"
+        CsaRow.Scale1x => "Scale Retina to 1×"
+        CsaRow.OutputError => "Keep at least one action enabled"
+        CsaRow.GroupFiles => "Files, cards & overlays"
+        CsaRow.Folder => "Saves to"
+        CsaRow.Corner => "Quick-access corner"
+        CsaRow.StackOrder => "Stack order"
+        CsaRow.AutoClose => "Auto-close screenshot cards"
+        CsaRow.ConfirmDelete => "Confirm before deleting"
+        CsaRow.HistoryEnabled => "Keep capture history"
+        CsaRow.HistoryDays => "Keep for"
+        CsaRow.ShortenConfirm => ""
+        CsaRow.ClearPrivate => "Clear private copies"
+        CsaRow.ShowOverlays => "Show Hex in screen recordings"
+    }
+}
+
+priv fn csa_detail(r: CsaRow) -> str {
+    match r {
+        CsaRow.Scale1x => "Quarter the pixels on Retina displays"
+        CsaRow.AutoClose => "Closes after 30 s unless your pointer is on it"
+        CsaRow.ConfirmDelete => if std.os.windows() { "Ask before moving a capture to Recycle Bin" } else { "Ask before moving a capture to Trash" }
+        CsaRow.HistoryEnabled => "Keeps up to 500 unsaved screenshots (512 MiB)"
+        CsaRow.ShortenConfirm => if std.os.windows() { "Older private copies move to Recycle Bin." } else { "Older private copies move to Trash." }
+        CsaRow.ShowOverlays => "Include the capsule, ink, and indicator"
+        _ => ""
+    }
+}
+
+priv fn csa_toggle(on: bool, act: CaptureSettingAction) -> Option<CsaToggle> {
+    .Some(CsaToggle { on, act })
+}
+
+/// Checkbox in matrix column `col`, or `.None` when the action does not apply there.
+priv fn csa_cell_toggle(r: CsaRow, col: u64, cfg: CaptureSettings) -> Option<CsaToggle> {
+    if col == 0 {
+        let dest = cap_still_destination(cfg)
+        let markup = dest is ScreenshotDestination.Markup
+        let pin = dest is ScreenshotDestination.Pin
+        return match r {
+            CsaRow.QuickAccess => csa_toggle(cap_still_quick_access(cfg), CaptureSettingAction.ToggleQuickAccess)
+            CsaRow.Markup => csa_toggle(markup, CaptureSettingAction.ToggleDestination { dest: ScreenshotDestination.Markup })
+            CsaRow.Pin => csa_toggle(pin, CaptureSettingAction.ToggleDestination { dest: ScreenshotDestination.Pin })
+            CsaRow.CopyFile => csa_toggle(cap_still_copy_file(cfg), CaptureSettingAction.ToggleCopyFile)
+            CsaRow.SaveFile => csa_toggle(cap_still_save_file(cfg), CaptureSettingAction.ToggleSaveFile)
+            CsaRow.Scale1x => csa_toggle(cfg.image_1x, CaptureSettingAction.ToggleScale1x)
+            _ => .None
+        }
+    }
+    match r {
+        CsaRow.QuickAccess => csa_toggle(cfg.record_quick_access, CaptureSettingAction.ToggleRecordQuickAccess)
+        CsaRow.VideoEditor => csa_toggle(cfg.record_open_editor, CaptureSettingAction.ToggleRecordOpenEditor)
+        CsaRow.CopyFile => csa_toggle(cfg.record_copy_file, CaptureSettingAction.ToggleRecordCopy)
+        CsaRow.SaveFile => csa_toggle(cfg.record_save_file, CaptureSettingAction.ToggleRecordSave)
+        CsaRow.Scale1x => csa_toggle(cfg.scale_1x, CaptureSettingAction.ToggleRecordScale1x)
+        _ => .None
+    }
+}
+
+priv fn csa_switch_toggle(r: CsaRow, data: CaptureSettingsPanelData) -> Option<CsaToggle> {
+    match r {
+        CsaRow.AutoClose => csa_toggle(data.auto_close, CaptureSettingAction.ToggleAutoClose)
+        CsaRow.ConfirmDelete => csa_toggle(data.confirm_delete, CaptureSettingAction.ToggleConfirmDelete)
+        CsaRow.HistoryEnabled => csa_toggle(data.cfg.history_enabled, CaptureSettingAction.ToggleHistoryEnabled)
+        CsaRow.ShowOverlays => csa_toggle(data.cfg.show_overlays_in_recordings, CaptureSettingAction.ToggleShowOverlaysInRecordings)
+        _ => .None
+    }
+}
+
+priv fn csa_popup_kind(r: CsaRow) -> CsvPopupKind {
+    match r {
+        CsaRow.Corner => CsvPopupKind.Corner
+        CsaRow.StackOrder => CsvPopupKind.StackOrder
+        CsaRow.HistoryDays => CsvPopupKind.HistoryDays
+        _ => CsvPopupKind.None
+    }
+}
+
+priv fn csa_popup_label(kind: CsvPopupKind, cfg: CaptureSettings) -> str {
+    match kind {
+        CsvPopupKind.Corner => csv_corner_label(cfg.stack_corner)
+        CsvPopupKind.StackOrder => cfg.stack_order.label_for_corner(cfg.stack_corner)
+        CsvPopupKind.HistoryDays => capture_history_days_label(cfg.history_days)
+        _ => ""
+    }
+}
+
+priv fn csa_popup_rect(row: ui.Rect, kind: CsvPopupKind, cfg: CaptureSettings) -> ui.Rect {
+    row_popup_button_rect(row, csa_popup_label(kind, cfg), CSA_POPUP_MAX_W)
+}
+
+priv fn csa_clear_confirm_label() -> str {
+    if std.os.windows() { "Move to Recycle Bin" } else { "Move to Trash" }
+}
+
+priv fn csa_clear_private_subtitle(data: CaptureSettingsPanelData) -> str {
+    let n = data.private_count
+    if n == 0 { return "No private copies stored" }
+    let noun = if n == 1 { "copy" } else { "copies" }
+    if data.clear_private_confirm {
+        let bin = if std.os.windows() { "Recycle Bin" } else { "Trash" }
+        return "Move ${n} private ${noun} to ${bin}? Saved files stay."
+    }
+    "${n} private ${noun} · saved files stay in place"
+}
+
+// --- Drawing ---------------------------------------------------------------------------------
+
+priv fn csa_draw_switch_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str, detail: str,
+    on: bool, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let sw = row_switch_rect(row)
+    draw_row_text(mut fb, mut tb, row, csa_text_w(row, sw.x), clip, title, detail, pal)
+    let t: f32 = if on { 1.0 } else { 0.0 }
+    draw_switch(mut fb, sw, clip, t, 0.0, p.on(slop(sw, 6.0)), pal)
+}
+
+priv fn csa_draw_button_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str, detail: str,
+    p: Pointer, symbol: str, label: str, clip: ui.Rect, pal: Palette,
+) {
+    let br = csv_button_rect(row, symbol, label)
+    draw_row_text(mut fb, mut tb, row, csa_text_w(row, br.x), clip, title, detail, pal)
+    draw_push_button(mut fb, mut tb, br, clip, symbol, label, ButtonTone.Plain, p.on(br), pal)
+}
+
+priv fn csa_draw_confirm_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, title: str, detail: str,
+    confirm_label: str, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let (cancel_r, confirm_r) = csa_confirm_rects(row, confirm_label)
+    draw_row_text(mut fb, mut tb, row, csa_text_w(row, cancel_r.x), clip, title, detail, pal)
+    draw_push_button(mut fb, mut tb, cancel_r, clip, "", "Cancel", ButtonTone.Plain, p.on(cancel_r), pal)
+    draw_push_button(mut fb, mut tb, confirm_r, clip, "", confirm_label, ButtonTone.Danger, p.on(confirm_r), pal)
+}
+
+priv fn csa_draw_header(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, clip: ui.Rect, pal: Palette) {
+    let cy = row.y + row.h * 0.5
+    let still = csa_cell_rect(row, 0)
+    let rec = csa_cell_rect(row, 1)
+    let ink = pal.label_tertiary
+    push_text(mut fb, mut tb, text_line(row.x + DS_ROW_PX, cy, csa_text_w(row, still.x), DS_FONT_MICRO), clip, "Action", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, ink)
+    push_text(mut fb, mut tb, text_line(still.x, cy, still.w, DS_FONT_MICRO), clip, "Screenshot", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+    push_text(mut fb, mut tb, text_line(rec.x, cy, rec.w, DS_FONT_MICRO), clip, "Recording", DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
+}
+
+priv fn csa_draw_matrix_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, r: CsaRow,
+    cfg: CaptureSettings, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let tw = hex_dsp.f32_max(csa_cell_rect(row, 0).x - row.x - DS_ROW_PX - DS_SPACE_2, 40.0)
+    draw_row_text(mut fb, mut tb, row, tw, clip, csa_title(r), csa_detail(r), pal)
+    for col in 0..2u64 {
+        let cell = csa_cell_rect(row, col)
+        if csa_cell_toggle(r, col, cfg) is .Some(t) {
+            let cb = csa_check_rect(cell)
+            draw_checkbox(mut fb, mut tb, cb, clip, t.on, false, p.on(slop(cb, CSA_CHECK_SLOP)), pal)
+        } else {
+            push_text(mut fb, mut tb, text_line(cell.x, cell.y + cell.h * 0.5, cell.w, DS_FONT_SUB), clip, "—", DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
+        }
+    }
+}
+
+priv fn csa_draw_folder_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect,
+    data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let b = csa_folder_buttons(row, data.cfg.folder.trim().len() > 0)
+    draw_row_text(mut fb, mut tb, row, csa_text_w(row, b.left_x), clip, "Saves to", format_single_line(data.folder_label, 42), pal)
+    if b.reset is .Some(rr) {
+        draw_push_button(mut fb, mut tb, rr, clip, "", "Reset", ButtonTone.Plain, p.on(rr), pal)
+    }
+    if b.choose is .Some(cr) {
+        draw_push_button(mut fb, mut tb, cr, clip, "", "Choose…", ButtonTone.Plain, p.on(cr), pal)
+    }
+    draw_push_button(mut fb, mut tb, b.reveal, clip, "folder", "Reveal", ButtonTone.Plain, p.on(b.reveal), pal)
+}
+
+priv fn csa_draw_popup_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, r: CsaRow,
+    data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let kind = csa_popup_kind(r)
+    let br = csa_popup_rect(row, kind, data.cfg)
+    draw_row_text(mut fb, mut tb, row, csa_text_w(row, br.x), clip, csa_title(r), "", pal)
+    draw_popup_button(mut fb, mut tb, br, clip, csa_popup_label(kind, data.cfg), data.ui.popup.kind == kind, p.on(br), pal)
+}
+
+priv fn csa_draw_clear_private_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect,
+    data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    let title = "Clear private copies"
+    let sub = csa_clear_private_subtitle(data)
+    if data.private_count == 0 {
+        let br = csv_button_rect(row, "", "Clear…")
+        draw_row_text(mut fb, mut tb, row, csa_text_w(row, br.x), clip, title, sub, pal)
+        fb.quads.push(ui.engine.quad(br, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.5, color_with_alpha(pal.button_fill, 0.45), color_with_alpha(pal.group_border, 0.6), 0.0, 0.0, 0.0, 1.0))
+        push_text(mut fb, mut tb, ui.Rect.new(br.x, text_top(br.y, br.h, DS_FONT_CONTROL), br.w, 17.0), clip, "Clear…", DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_tertiary)
+    } else if data.clear_private_confirm {
+        csa_draw_confirm_row(mut fb, mut tb, row, title, sub, csa_clear_confirm_label(), p, clip, pal)
+    } else {
+        csa_draw_button_row(mut fb, mut tb, row, title, sub, p, "", "Clear…", clip, pal)
+    }
+}
+
+priv fn csa_draw_row(
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, r: CsaRow,
+    data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
+) {
+    match r {
+        CsaRow.Header => csa_draw_header(mut fb, mut tb, row, clip, pal)
+        CsaRow.GroupReview | CsaRow.GroupDeliver | CsaRow.GroupScale | CsaRow.GroupFiles => draw_sub_group_label(mut fb, mut tb, row, clip, csa_title(r), pal)
+        CsaRow.QuickAccess | CsaRow.Markup | CsaRow.VideoEditor | CsaRow.Pin | CsaRow.CopyFile | CsaRow.SaveFile | CsaRow.Scale1x => csa_draw_matrix_row(mut fb, mut tb, row, r, data.cfg, p, clip, pal)
+        CsaRow.OutputError => {
+            let line = text_line(row.x + DS_ROW_PX, row.y + row.h * 0.5, hex_dsp.f32_max(row.w - DS_ROW_PX * 2.0, 0.0), DS_FONT_CAPTION)
+            push_text(mut fb, mut tb, line, clip, csa_title(r), DS_FONT_CAPTION, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.danger)
+        }
+        CsaRow.Folder => csa_draw_folder_row(mut fb, mut tb, row, data, p, clip, pal)
+        CsaRow.Corner | CsaRow.StackOrder | CsaRow.HistoryDays => csa_draw_popup_row(mut fb, mut tb, row, r, data, p, clip, pal)
+        CsaRow.AutoClose | CsaRow.ConfirmDelete | CsaRow.HistoryEnabled | CsaRow.ShowOverlays => {
+            if csa_switch_toggle(r, data) is .Some(t) {
+                csa_draw_switch_row(mut fb, mut tb, row, csa_title(r), csa_detail(r), t.on, p, clip, pal)
+            }
+        }
+        CsaRow.ShortenConfirm => {
+            if data.ui.pending_history_days is .Some(d) {
+                let title = "Shorten history to ${capture_history_days_label(d)}?"
+                csa_draw_confirm_row(mut fb, mut tb, row, title, csa_detail(r), "Shorten", p, clip, pal)
+            }
+        }
+        CsaRow.ClearPrivate => csa_draw_clear_private_row(mut fb, mut tb, row, data, p, clip, pal)
+    }
+}
+
+// --- Hit-testing -----------------------------------------------------------------------------
+
+priv fn csa_click_confirm(row: ui.Rect, confirm_label: str, cancel: CaptureSettingAction, confirm: CaptureSettingAction, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    let (cancel_r, confirm_r) = csa_confirm_rects(row, confirm_label)
+    if csa_hit(cancel_r, x, y) { return .Some(cancel) }
+    if csa_hit(confirm_r, x, y) { return .Some(confirm) }
+    .None
+}
+
+priv fn csa_click_folder(row: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    let b = csa_folder_buttons(row, data.cfg.folder.trim().len() > 0)
+    if csa_hit(b.reveal, x, y) { return .Some(CaptureSettingAction.RevealFolder) }
+    if b.choose is .Some(cr) && csa_hit(cr, x, y) { return .Some(CaptureSettingAction.ChooseFolder) }
+    if b.reset is .Some(rr) && csa_hit(rr, x, y) { return .Some(CaptureSettingAction.ResetFolder) }
+    .None
+}
+
+priv fn csa_click_clear_private(row: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    if data.private_count == 0 { return .None }
+    if data.clear_private_confirm {
+        return csa_click_confirm(row, csa_clear_confirm_label(), CaptureSettingAction.CancelClearPrivate, CaptureSettingAction.ConfirmClearPrivate, x, y)
+    }
+    if csa_hit(csv_button_rect(row, "", "Clear…"), x, y) { return .Some(CaptureSettingAction.PromptClearPrivate) }
+    .None
+}
+
+priv fn csa_click_row(row: ui.Rect, r: CsaRow, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    if r == CsaRow.Folder { return csa_click_folder(row, data, x, y) }
+    if r == CsaRow.ClearPrivate { return csa_click_clear_private(row, data, x, y) }
+    if r == CsaRow.ShortenConfirm {
+        return csa_click_confirm(row, "Shorten", CaptureSettingAction.CancelHistoryDays, CaptureSettingAction.ConfirmHistoryDays, x, y)
+    }
+    let kind = csa_popup_kind(r)
+    if kind != CsvPopupKind.None {
+        if csa_hit(csa_popup_rect(row, kind, data.cfg), x, y) { return .Some(CaptureSettingAction.OpenPopup { kind }) }
+        return .None
+    }
+    if csa_switch_toggle(r, data) is .Some(t) {
+        if csa_switch_hit(row, x, y) { return .Some(t.act) }
+        return .None
+    }
+    for col in 0..2u64 {
+        if csa_cell_toggle(r, col, data.cfg) is .Some(t) {
+            if rect_contains(slop(csa_check_rect(csa_cell_rect(row, col)), CSA_CHECK_SLOP), x, y) { return .Some(t.act) }
+        }
+    }
+    .None
+}
+
+// --- After capture card ----------------------------------------------------------------------
+
+priv fn csv_after_card_h(data: CaptureSettingsPanelData) -> f32 {
+    let h: f32 = 0.0
+    for r in csa_rows(data) { h += csa_row_h(r) }
+    h
+}
+
+priv fn csv_draw_after_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette) {
+    draw_section_label(mut fb, mut tb, card, clip, "After capture", pal)
+    draw_group(mut fb, card, clip, pal)
+    let rows = csa_rows(data)
+    let y = card.y
+    for i in 0..rows.len() {
+        let r = rows[i]
+        // A sub-group label sits directly on the rows it introduces.
+        if i > 0 && !csa_is_group(rows[i - 1]) {
+            draw_hairline(mut fb, card.x + 1.0, y, card.w - 2.0, clip, pal.row_sep)
+        }
+        let row = csa_row_rect(card, y, r)
+        csa_draw_row(mut fb, mut tb, row, r, data, p, clip, pal)
+        y += row.h
+    }
+}
+
+priv fn csv_click_after_card(card: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    if !rect_contains(card, x, y) { return .None }
+    let top = card.y
+    for r in csa_rows(data) {
+        let row = csa_row_rect(card, top, r)
+        if y >= row.y && y < row.y + row.h { return csa_click_row(row, r, data, x, y) }
+        top += row.h
+    }
+    .None
+}
+
+/// Popup button rect for `kind`, or `.None` when this card has no visible row for it.
+priv fn csv_after_popup_anchor(card: ui.Rect, data: CaptureSettingsPanelData, kind: CsvPopupKind) -> Option<ui.Rect> {
+    if kind == CsvPopupKind.None { return .None }
+    let y = card.y
+    for r in csa_rows(data) {
+        let row = csa_row_rect(card, y, r)
+        if csa_popup_kind(r) == kind { return .Some(csa_popup_rect(row, kind, data.cfg)) }
+        y += row.h
+    }
+    .None
+}
+
+// --- Annotations card ------------------------------------------------------------------------
+
+priv fn csa_retry_row(card: ui.Rect) -> ui.Rect {
+    ui.Rect.new(card.x, card.y + csv_row_h_for_desc(false), card.w, csv_row_h_for_desc(true))
+}
+
+priv fn csv_annotations_card_h(data: CaptureSettingsPanelData) -> f32 {
+    csv_row_h_for_desc(false) + csv_row_h_for_desc(true)
+}
+
+priv fn csv_draw_annotations_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette) {
+    draw_section_label(mut fb, mut tb, card, clip, "Annotations", pal)
+    draw_group(mut fb, card, clip, pal)
+    let auto_row = ui.Rect.new(card.x, card.y, card.w, csv_row_h_for_desc(false))
+    let retry_row = csa_retry_row(card)
+    draw_hairline(mut fb, card.x + 1.0, retry_row.y, card.w - 2.0, clip, pal.row_sep)
+    csa_draw_switch_row(mut fb, mut tb, auto_row, "Auto-send annotations", "", data.router_enabled, p, clip, pal)
+    let retries = data.router_retries
+    csa_draw_button_row(mut fb, mut tb, retry_row, "Failed deliveries", "${retries} queued", p, "arrow.clockwise", "Retry", clip, pal)
+}
+
+priv fn csv_click_annotations_card(card: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
+    let auto_row = ui.Rect.new(card.x, card.y, card.w, csv_row_h_for_desc(false))
+    if csa_switch_hit(auto_row, x, y) { return .Some(CaptureSettingAction.ToggleRouterAuto) }
+    if csa_hit(csv_button_rect(csa_retry_row(card), "arrow.clockwise", "Retry"), x, y) { return .Some(CaptureSettingAction.RouterRetryAll) }
+    .None
+}

@@ -29,10 +29,10 @@ pub fn ShortcutSlot.label(s: ShortcutSlot) -> str {
         ShortcutSlot.CapArea => "Capture area"
         ShortcutSlot.CapRepeatArea => "Capture previous area"
         ShortcutSlot.CapWindow => "Capture window"
-        ShortcutSlot.CapScreen => "Capture screen"
+        ShortcutSlot.CapScreen => "Capture full screen"
         ShortcutSlot.CapOcr => "Copy text"
         ShortcutSlot.CapHistory => "Show capture history"
-        ShortcutSlot.CapRecord => "Capture recording"
+        ShortcutSlot.CapRecord => "Record screen"
         ShortcutSlot.CapAnnotate => "Annotate"
     }
 }

@@ -397,3 +397,335 @@ test "captures_view: inline 2-step delete confirm respects confirm_quick_access_
         assert cap_path_exists(f2)
     }
 }
+
+priv fn capvt_ev(kind: u32, x: f32, y: f32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0u64 }
+}
+
+priv fn capvt_at(kind: u32, r: ui.Rect) -> ui.engine.HostEvent {
+    capvt_ev(kind, r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+priv fn capvt_key(code: i32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: code, b: 0i32, t_ns: 0u64 }
+}
+
+priv fn capvt_act(act: CaptureSettingAction) -> HistoryUiAction {
+    HistoryUiAction.Captures { act: CapturesUiAction.Setting { act } }
+}
+
+/// Companion state showing Captures › Settings.
+priv fn capvt_settings() -> HistoryUiState {
+    let st = HistoryUiState.new()
+    st.width = DS_WINDOW_W
+    st.height = DS_WINDOW_H
+    st.window_active = true
+    st.tab = .Captures
+    st.captures.settings_open = true
+    st.captures.settings_data.cfg.intro_seen = true
+    st
+}
+
+priv fn capvt_scroll_to(mut st: HistoryUiState, y: f32) {
+    st.page_scroll = hex_dsp.f32_max(y - (capv_settings_base_y + 20.0), 0.0)
+}
+
+priv fn capvt_open(mut st: HistoryUiState, kind: CsvPopupKind) {
+    let a = csv_popup_anchor(st.width, capv_settings_base_y, st.captures.settings_data, kind) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    capvt_scroll_to(mut st, a.y)
+    CsvPopupState.open_for(mut st.captures.settings_data.ui.popup, kind)
+}
+
+priv fn capvt_menu(st: HistoryUiState) -> ui.Rect {
+    let .Some((menu, _)) = csp_geometry(st) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    menu
+}
+
+priv fn capvt_item(st: HistoryUiState, idx: u64) -> ui.Rect {
+    let .Some((menu, m)) = csp_geometry(st) else { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    popup_menu_row_rect(menu, m.items, st.captures.settings_data.ui.popup.scroll_idx, idx)
+}
+
+priv fn capvt_pop(st: HistoryUiState) -> CsvPopupState {
+    st.captures.settings_data.ui.popup
+}
+
+priv fn capvt_overlay(st: HistoryUiState) -> str {
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_capture_settings_popup_overlay(mut fb, mut tb, st, ui.Rect.new(0.0, 0.0, st.width, st.height), Palette.dark())
+    std.text.from_utf8(tb) ?? ""
+}
+
+test "captures settings popup: open, hover, select, and outside-click dismiss" {
+    let st = capvt_settings()
+    assert capture_settings_popup_dispatch(mut st, capvt_key(27i32)) is .None
+    assert capvt_overlay(st) == ""
+    capvt_open(mut st, CsvPopupKind.Fps)
+    CsvPopupState.close(mut st.captures.settings_data.ui.popup)
+    let anchor = csv_popup_anchor(st.width, capv_settings_top(st.page_scroll), st.captures.settings_data, CsvPopupKind.Fps) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    assert capture_settings_shell_down(mut st, anchor.x + 10.0, anchor.y + 10.0) == capvt_act(CaptureSettingAction.OpenPopup { kind: CsvPopupKind.Fps })
+
+    capvt_open(mut st, CsvPopupKind.Fps)
+    assert capture_settings_popup_shown(st)
+    let menu = capvt_menu(st)
+    assert menu.h > 0.0 && menu.y >= anchor.y + anchor.h
+    assert capvt_overlay(st).contains("24 fps")
+
+    let r1 = capvt_item(st, 1)
+    assert capture_settings_popup_dispatch(mut st, capvt_at(ui.engine.EV_MOVE, r1)) == .Some(HistoryUiAction.None)
+    assert capvt_pop(st).highlight == 1
+    assert capture_settings_popup_dispatch(mut st, capvt_at(ui.engine.EV_UP, r1)) == .Some(HistoryUiAction.None)
+    assert capture_settings_popup_shown(st)
+    let _ = capture_settings_popup_dispatch(mut st, capvt_ev(ui.engine.EV_MOVE, menu.x - 30.0, menu.y))
+    assert capvt_pop(st).highlight == -1
+
+    assert capture_settings_popup_dispatch(mut st, capvt_at(ui.engine.EV_DOWN, r1)) == .Some(capvt_act(CaptureSettingAction.SetFps { fps: 30 }))
+    assert !capture_settings_popup_shown(st)
+
+    // A click outside is consumed and only dismisses.
+    capvt_open(mut st, CsvPopupKind.Fps)
+    assert capture_settings_popup_dispatch(mut st, capvt_ev(ui.engine.EV_DOWN, menu.x - 30.0, menu.y + 5.0)) == .Some(HistoryUiAction.None)
+    assert !capture_settings_popup_shown(st)
+
+    // Cmd shortcuts and quit pass through; resize dismisses.
+    capvt_open(mut st, CsvPopupKind.Fps)
+    let cmd = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 27i32, b: 0i32, t_ns: 0u64 }
+    assert capture_settings_popup_dispatch(mut st, cmd) is .None && capture_settings_popup_shown(st)
+    assert capture_settings_popup_dispatch(mut st, capvt_ev(ui.engine.EV_QUIT, 0.0, 0.0)) is .None
+    assert capture_settings_popup_dispatch(mut st, capvt_ev(ui.engine.EV_RESIZE, 800.0, 600.0)) is .None
+    assert !capture_settings_popup_shown(st)
+
+    // A popup left open off the Settings pane closes itself.
+    capvt_open(mut st, CsvPopupKind.Fps)
+    st.captures.settings_open = false
+    assert !capture_settings_popup_shown(st) && capvt_overlay(st) == ""
+    assert capture_settings_popup_dispatch(mut st, capvt_key(27i32)) is .None
+    assert capvt_pop(st).kind == CsvPopupKind.None
+    st.captures.settings_open = true
+    capvt_open(mut st, CsvPopupKind.Fps)
+    st.tab = .General
+    assert !capture_settings_popup_shown(st)
+    assert capture_settings_popup_dispatch(mut st, capvt_key(27i32)) is .None
+    assert capvt_pop(st).kind == CsvPopupKind.None
+}
+
+test "captures settings popup: scrolling inside a tall menu and outside it" {
+    let st = capvt_settings()
+    st.captures.settings_data.ui.picker_window_open = true
+    st.height = DS_PAGE_CLIP_Y + 150.0
+    capvt_open(mut st, CsvPopupKind.Timer)
+    let .Some((menu, m)) = csp_geometry(st) else {
+        assert false
+        return
+    }
+    let max_s = popup_menu_max_scroll(menu, m.items)
+    assert max_s > 0
+    let _ = capture_settings_popup_dispatch(mut st, capvt_at(ui.engine.EV_MOVE, menu))
+    let down = capvt_ev(ui.engine.EV_SCROLL, 0.0, -20.0)
+    let up = capvt_ev(ui.engine.EV_SCROLL, 0.0, 20.0)
+    assert capture_settings_popup_dispatch(mut st, down) == .Some(HistoryUiAction.None)
+    assert capvt_pop(st).scroll_idx == 1 && capvt_pop(st).highlight == -1
+    assert capture_settings_popup_dispatch(mut st, up) == .Some(HistoryUiAction.None)
+    assert capvt_pop(st).scroll_idx == 0
+    for _ in 0..(max_s + 3) { let _ = capture_settings_popup_dispatch(mut st, down) }
+    assert capvt_pop(st).scroll_idx == max_s
+
+    // Keyboard navigation scrolls the highlight back into view.
+    let _ = capture_settings_popup_dispatch(mut st, capvt_key(63233i32))
+    assert capvt_pop(st).highlight == 0 && capvt_pop(st).scroll_idx == 0
+    for _ in 0..4u64 { let _ = capture_settings_popup_dispatch(mut st, capvt_key(63233i32)) }
+    assert capvt_pop(st).highlight == 4 && capvt_pop(st).scroll_idx == max_s
+    let last = capvt_item(st, 4)
+    assert capture_settings_popup_dispatch(mut st, capvt_at(ui.engine.EV_DOWN, last)) == .Some(capvt_act(CaptureSettingAction.SetTimer { seconds: 10 }))
+
+    // Scrolling outside the menu dismisses it and lets the page scroll.
+    capvt_open(mut st, CsvPopupKind.Timer)
+    let _ = capture_settings_popup_dispatch(mut st, capvt_ev(ui.engine.EV_MOVE, menu.x - 30.0, menu.y + 5.0))
+    assert capture_settings_popup_dispatch(mut st, down) is .None
+    assert !capture_settings_popup_shown(st)
+}
+
+test "captures settings popup: keyboard navigation skips dividers" {
+    let items: Vec<PopupMenuItem> = [
+        PopupMenuItem { label: "A" },
+        PopupMenuItem { label: "", is_divider: true },
+        PopupMenuItem { label: "B", disabled: true },
+        PopupMenuItem { label: "C" },
+    ]
+    assert csp_step(items, -1, 1) == 0 && csp_step(items, -1, -1) == 3
+    assert csp_step(items, 0, 1) == 3 && csp_step(items, 3, -1) == 0
+    assert csp_step(items, 3, 1) == 3 && csp_step(items, 0, -1) == 0
+
+    let st = capvt_settings()
+    capvt_open(mut st, CsvPopupKind.Fps)
+    assert capture_settings_popup_dispatch(mut st, capvt_key(63233i32)) == .Some(HistoryUiAction.None)
+    assert capvt_pop(st).highlight == 0
+    let _ = capture_settings_popup_dispatch(mut st, capvt_key(63233i32))
+    let _ = capture_settings_popup_dispatch(mut st, capvt_key(63233i32))
+    assert capvt_pop(st).highlight == 2
+    let _ = capture_settings_popup_dispatch(mut st, capvt_key(63232i32))
+    assert capvt_pop(st).highlight == 1
+    assert capture_settings_popup_dispatch(mut st, capvt_key(13i32)) == .Some(capvt_act(CaptureSettingAction.SetFps { fps: 30 }))
+    assert !capture_settings_popup_shown(st)
+
+    capvt_open(mut st, CsvPopupKind.Fps)
+    let _ = capture_settings_popup_dispatch(mut st, capvt_key(63232i32))
+    assert capture_settings_popup_dispatch(mut st, capvt_key(32i32)) == .Some(capvt_act(CaptureSettingAction.SetFps { fps: 60 }))
+    capvt_open(mut st, CsvPopupKind.Fps)
+    assert capture_settings_popup_dispatch(mut st, capvt_key(13i32)) == .Some(HistoryUiAction.None)
+    assert !capture_settings_popup_shown(st)
+    capvt_open(mut st, CsvPopupKind.Fps)
+    assert capture_settings_popup_dispatch(mut st, capvt_key(27i32)) == .Some(HistoryUiAction.None)
+    assert !capture_settings_popup_shown(st)
+
+    if std.os.macos() || std.os.windows() {
+        st.captures.settings_data.mics = [CsvMicEntry { uid: "mic-a", name: "Desk Mic" }]
+        capvt_open(mut st, CsvPopupKind.Microphone)
+        for _ in 0..3u64 { let _ = capture_settings_popup_dispatch(mut st, capvt_key(63233i32)) }
+        assert capvt_pop(st).highlight == 3
+        let _ = capture_settings_popup_dispatch(mut st, capvt_key(63232i32))
+        assert capvt_pop(st).highlight == 1
+        let div = capvt_item(st, 2)
+        let _ = capture_settings_popup_dispatch(mut st, capvt_at(ui.engine.EV_MOVE, div))
+        assert capvt_pop(st).highlight == -1
+        let _ = capture_settings_popup_dispatch(mut st, capvt_key(63232i32))
+        assert capture_settings_popup_dispatch(mut st, capvt_key(13i32)) == .Some(capvt_act(CaptureSettingAction.SetRecordMicIndex { index: 0 }))
+    }
+}
+
+test "captures settings shell routes slider drags, popups, and Esc through companion input" {
+    provide { ui.WindowHost } {
+        let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.default())
+        let st = capvt_settings()
+        st.captures.settings_data.cfg.format = CaptureFormat.Jpeg
+        let kind = CsvSliderKind.JpegQuality
+        let raw = csv_slider_row_rect(st.width, capv_settings_base_y, st.captures.settings_data, kind) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        capvt_scroll_to(mut st, raw.y)
+        let row = csv_slider_row_rect(st.width, capv_settings_top(st.page_scroll), st.captures.settings_data, kind) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let (track, _) = csv_slider_rects(row)
+        let y = track.y + track.h * 0.5
+        assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_DOWN, track.x + 2.0, y)) == capvt_act(CaptureSettingAction.SetJpegQuality { quality: 1, commit: false })
+        assert st.captures.settings_data.ui.dragging_slider == kind
+        let end_x = track.x + track.w + 10.0
+        assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_MOVE, end_x, y)) == capvt_act(CaptureSettingAction.SetJpegQuality { quality: 100, commit: false })
+        assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_UP, end_x, y)) == capvt_act(CaptureSettingAction.SetJpegQuality { quality: 100, commit: true })
+        assert st.captures.settings_data.ui.dragging_slider == CsvSliderKind.None
+        assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_UP, end_x, y)) == HistoryUiAction.None
+
+        // Blur drops an in-flight drag without committing.
+        let _ = companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_DOWN, track.x + 2.0, y))
+        let _ = companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_BLUR, 0.0, 0.0))
+        assert st.captures.settings_data.ui.dragging_slider == CsvSliderKind.None
+        assert st.captures.settings_data.ui.drag_jpeg_quality is .None
+        st.window_active = true
+
+        // An open popup takes arrow keys and Esc before the page does.
+        st.captures.settings_data.ui.pending_history_days = .Some(1)
+        capvt_open(mut st, CsvPopupKind.Fps)
+        assert companion_dispatch(mut st, 0, snap, capvt_key(63233i32)) == HistoryUiAction.None
+        assert capvt_pop(st).highlight == 0
+        assert companion_dispatch(mut st, 0, snap, capvt_key(27i32)) == HistoryUiAction.None
+        assert !capture_settings_popup_shown(st)
+        assert companion_dispatch(mut st, 0, snap, capvt_key(27i32)) == capvt_act(CaptureSettingAction.CancelHistoryDays)
+
+        capvt_open(mut st, CsvPopupKind.Fps)
+        let _ = set_tab(mut st, .General)
+        assert capvt_pop(st).kind == CsvPopupKind.None
+    }
+}
+
+test "captures settings demo states" {
+    let st = HistoryUiState.new()
+    st.tab = .Captures
+    apply_captures_demo(mut st, CompanionDemo { cap_expanded: true, cap_scroll: 2 })
+    assert st.captures.settings_open && st.page_scroll > 0.0
+    assert st.captures.settings_data.ui.direct_shortcuts_open && st.captures.settings_data.ui.picker_window_open
+    let off = HistoryUiState.new()
+    off.tab = .Captures
+    apply_captures_demo(mut off, CompanionDemo { cap_off: true })
+    assert off.captures.settings_open && !off.captures.settings_data.cfg.enabled
+    let pop = HistoryUiState.new()
+    pop.tab = .Captures
+    apply_captures_demo(mut pop, CompanionDemo { cap_popup: true, banner: true })
+    assert capture_settings_popup_shown(pop) && pop.captures.settings_data.screen_rec_missing
+    assert CompanionDemo.parse("expanded,screenshots,after,off,popup") is .Ok
+}
+
+test "capture settings Microphone menu lists None, dictation, connected and missing devices" {
+    let data = CaptureSettingsPanelData { cfg: CaptureSettings { record_mic: false } }
+    data.mics = [
+        CsvMicEntry { uid: "mic-a", name: "Desk Mic", is_default: true },
+        CsvMicEntry { uid: "mic-b", name: "Headset", is_bluetooth: true },
+    ]
+    let devices = std.os.macos() || std.os.windows()
+    let off = csp_build(CsvPopupKind.Microphone, data)
+    assert off.items[0].label == "None" && off.items[0].selected && off.acts[0] == CaptureSettingAction.SetRecordMicNone
+    assert off.items[1].label == "Same as dictation" && !off.items[1].selected && off.acts[1] == CaptureSettingAction.SetRecordMicDefault
+    assert csv_mic_button_label(data) == "None"
+    data.cfg.record_mic = true
+    let same = csp_build(CsvPopupKind.Microphone, data)
+    assert !same.items[0].selected && same.items[1].selected
+    assert csv_mic_button_label(data) == "Same as dictation"
+    if !devices {
+        assert same.items.len() == 2
+        return
+    }
+    assert same.items.len() == 5 && same.items[2].is_divider
+    assert same.items[3].label == "Desk Mic" && same.items[3].detail == "Default"
+    assert same.items[4].label == "Headset" && same.items[4].detail == "BT"
+    assert same.acts[4] == CaptureSettingAction.SetRecordMicIndex { index: 1 }
+
+    data.cfg.record_mic_device = "mic-b"
+    data.cfg.record_mic_name = "Headset"
+    let picked = csp_build(CsvPopupKind.Microphone, data)
+    assert !picked.items[1].selected && !picked.items[3].selected && picked.items[4].selected
+    assert csv_mic_button_label(data) == "Headset" && csv_record_mic_is_connected(data)
+
+    data.cfg.record_mic_device = "mic-gone"
+    data.cfg.record_mic_name = "Travel Mic"
+    let gone = csp_build(CsvPopupKind.Microphone, data)
+    assert gone.items.len() == 6 && gone.items[2].is_divider
+    assert gone.items[3].label == "Travel Mic" && gone.items[3].detail == "Not connected" && gone.items[3].selected
+    assert gone.acts[3] == CaptureSettingAction.ClosePopup
+    assert gone.items[4].label == "Desk Mic" && !gone.items[4].selected
+    assert csv_mic_button_label(data) == "Travel Mic (not connected)" && !csv_record_mic_is_connected(data)
+
+    // Name-only imports match a connected device by name.
+    data.cfg.record_mic_device = ""
+    data.cfg.record_mic_name = "Desk Mic"
+    let named = csp_build(CsvPopupKind.Microphone, data)
+    assert named.items.len() == 5 && named.items[3].selected
+    data.cfg.record_mic_name = "Travel Mic"
+    let unnamed = csp_build(CsvPopupKind.Microphone, data)
+    assert unnamed.items[3].detail == "Not connected"
+}
+
+test "capture settings popup menus list every choice and mark the current one" {
+    let data = CaptureSettingsPanelData { cfg: CaptureSettings { timer_seconds: 5, max_resolution: 1440, frame_rate: 30, history_days: 7 } }
+    let timer = csp_build(CsvPopupKind.Timer, data)
+    assert timer.items.len() == 5 && timer.items[0].label == "Off" && timer.items[3].selected
+    assert timer.acts[3] == CaptureSettingAction.SetTimer { seconds: 5 }
+    let res = csp_build(CsvPopupKind.MaxRes, data)
+    assert res.items.len() == 4 && res.items[0].label == "Native" && res.items[2].selected && res.items[3].label == "4K"
+    assert res.acts[3] == CaptureSettingAction.SetMaxRes { res: 2160 }
+    let fps = csp_build(CsvPopupKind.Fps, data)
+    assert fps.items.len() == 3 && fps.items[1].label == "30 fps" && fps.items[1].selected
+    assert fps.acts[0] == CaptureSettingAction.SetFps { fps: 24 }
+    let corner = csp_build(CsvPopupKind.Corner, data)
+    assert corner.items.len() == 4 && corner.items[0].selected
+    assert corner.acts[3] == CaptureSettingAction.SetCorner { corner: CapsuleCorner.TopRight }
+    let order = csp_build(CsvPopupKind.StackOrder, data)
+    assert order.items.len() == 2 && order.items[0].selected
+    assert order.acts[1] == CaptureSettingAction.SetStackOrder { order: CaptureStackOrder.OldestFirst }
+    let days = csp_build(CsvPopupKind.HistoryDays, data)
+    assert days.items.len() == 4 && days.items[0].label == "1 day" && days.items[2].selected
+    assert days.acts[3] == CaptureSettingAction.RequestHistoryDays { days: 30 }
+    let bar = csp_build(CsvPopupKind.Toolbar, data)
+    assert bar.items.len() == 3 && bar.items[0].selected
+    assert bar.acts[1] == CaptureSettingAction.SetToolbarPosition { pos: CaptureToolbarPos.Bottom }
+    data.cfg.toolbar_position = CaptureToolbarPos.Custom { x: 100, y: 200 }
+    let custom = csp_build(CsvPopupKind.Toolbar, data)
+    assert custom.items.len() == 5 && custom.items[3].is_divider && custom.items[4].label == "Custom"
+    assert csp_build(CsvPopupKind.None, data).items.len() == 0
+}

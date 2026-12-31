@@ -1,0 +1,268 @@
+/// Overlay popup menus for Captures › Settings: the items of each `CsvPopupKind`, placement
+/// beside the opening button, drawing, and pointer and keyboard handling.
+/// Semantic `Palette` tokens only, zero host imports.
+namespace hex
+
+priv const CSP_MENU_MIN_W: f32 = 140.0
+priv const CSP_MENU_MAX_W: f32 = 280.0
+priv const CSP_MIC_MENU_MIN_W: f32 = 248.0
+priv const CSP_MIC_MENU_MAX_W: f32 = 320.0
+
+/// Menu rows and the action each one emits. `acts[i]` belongs to `items[i]`.
+priv struct CspMenu {
+    items: Vec<PopupMenuItem> = []
+    acts: Vec<CaptureSettingAction> = []
+}
+
+// --- Items -----------------------------------------------------------------------------------
+
+priv fn csp_add_detail(mut m: CspMenu, label: str, detail: str, selected: bool, act: CaptureSettingAction) {
+    m.items.push(PopupMenuItem { label: label.clone(), detail: detail.clone(), selected })
+    m.acts.push(act)
+}
+
+priv fn csp_add(mut m: CspMenu, label: str, selected: bool, act: CaptureSettingAction) {
+    csp_add_detail(mut m, label, "", selected, act)
+}
+
+priv fn csp_add_divider(mut m: CspMenu) {
+    m.items.push(PopupMenuItem { label: "", is_divider: true })
+    m.acts.push(CaptureSettingAction.ClosePopup)
+}
+
+priv fn csp_add_toolbar(mut m: CspMenu, cur: CaptureToolbarPos) {
+    for pos in [CaptureToolbarPos.Top, CaptureToolbarPos.Bottom, CaptureToolbarPos.Center] {
+        csp_add(mut m, pos.label(), cur == pos, CaptureSettingAction.SetToolbarPosition { pos })
+    }
+    // A dragged toolbar matches no preset, so show why the button reads `Custom`.
+    if cur != CaptureToolbarPos.Top && cur != CaptureToolbarPos.Bottom && cur != CaptureToolbarPos.Center {
+        csp_add_divider(mut m)
+        csp_add_detail(mut m, "Custom", "Dragged", true, CaptureSettingAction.ClosePopup)
+    }
+}
+
+priv fn csp_mic_detail(mic: CsvMicEntry) -> str {
+    if mic.is_default && mic.is_bluetooth { "Default · BT" }
+    else if mic.is_default { "Default" }
+    else if mic.is_bluetooth { "BT" }
+    else { "" }
+}
+
+/// Index of the connected microphone the saved choice names, matching `csv_mic_button_label`.
+priv fn csp_saved_mic_index(data: CaptureSettingsPanelData) -> Option<u64> {
+    let uid = data.cfg.record_mic_device.trim()
+    let saved_name = data.cfg.record_mic_name.trim()
+    for i in 0..data.mics.len() {
+        if uid.len() > 0 {
+            if data.mics[i].uid == uid { return .Some(i) }
+        } else if saved_name.len() > 0 && data.mics[i].name == saved_name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn csp_add_mics(mut m: CspMenu, data: CaptureSettingsPanelData) {
+    let on = data.cfg.record_mic
+    let uid = data.cfg.record_mic_device.trim()
+    let saved_name = data.cfg.record_mic_name.trim()
+    let follows = uid.len() == 0 && saved_name.len() == 0
+    csp_add(mut m, "None", !on, CaptureSettingAction.SetRecordMicNone)
+    csp_add(mut m, "Same as dictation", on && follows, CaptureSettingAction.SetRecordMicDefault)
+    if !(std.os.macos() || std.os.windows()) { return }
+    let picked = csp_saved_mic_index(data)
+    let found = picked is .Some
+    let name_gone = uid.len() == 0 && saved_name.len() > 0 && !found
+    let missing = on && (!csv_record_mic_is_connected(data) || name_gone)
+    if !missing && data.mics.len() == 0 { return }
+    csp_add_divider(mut m)
+    if missing {
+        let label = if saved_name.len() > 0 { saved_name.clone() } else { uid.clone() }
+        csp_add_detail(mut m, label, "Not connected", true, CaptureSettingAction.ClosePopup)
+    }
+    for i in 0..data.mics.len() {
+        let selected = on && picked == .Some(i)
+        csp_add_detail(mut m, data.mics[i].name, csp_mic_detail(data.mics[i]), selected, CaptureSettingAction.SetRecordMicIndex { index: i })
+    }
+}
+
+priv fn csp_build(kind: CsvPopupKind, data: CaptureSettingsPanelData) -> CspMenu {
+    let m = CspMenu {}
+    let cfg = data.cfg
+    match kind {
+        CsvPopupKind.None => ()
+        CsvPopupKind.Timer => {
+            for seconds in [0u64, 2u64, 3u64, 5u64, 10u64] {
+                csp_add(mut m, csv_timer_label(seconds), cfg.timer_seconds == seconds, CaptureSettingAction.SetTimer { seconds })
+            }
+        }
+        CsvPopupKind.Toolbar => csp_add_toolbar(mut m, cfg.toolbar_position)
+        CsvPopupKind.Corner => {
+            for corner in [CapsuleCorner.BottomLeft, CapsuleCorner.BottomRight, CapsuleCorner.TopLeft, CapsuleCorner.TopRight] {
+                csp_add(mut m, csv_corner_label(corner), cfg.stack_corner == corner, CaptureSettingAction.SetCorner { corner })
+            }
+        }
+        CsvPopupKind.StackOrder => {
+            for order in [CaptureStackOrder.NewestFirst, CaptureStackOrder.OldestFirst] {
+                csp_add(mut m, order.label_for_corner(cfg.stack_corner), cfg.stack_order == order, CaptureSettingAction.SetStackOrder { order })
+            }
+        }
+        CsvPopupKind.MaxRes => {
+            for res in [0u64, 1080u64, 1440u64, 2160u64] {
+                csp_add(mut m, csv_res_label(res), cfg.max_resolution == res, CaptureSettingAction.SetMaxRes { res })
+            }
+        }
+        CsvPopupKind.Fps => {
+            for fps in [24u64, 30u64, 60u64] {
+                csp_add(mut m, csv_fps_label(fps), cfg.frame_rate == fps, CaptureSettingAction.SetFps { fps })
+            }
+        }
+        CsvPopupKind.Microphone => csp_add_mics(mut m, data)
+        CsvPopupKind.HistoryDays => {
+            let cur = capture_normalize_history_days(cfg.history_days)
+            for days in [1u64, 3u64, 7u64, 30u64] {
+                csp_add(mut m, capture_history_days_label(days), cur == days, CaptureSettingAction.RequestHistoryDays { days })
+            }
+        }
+    }
+    m
+}
+
+// --- Geometry & navigation -------------------------------------------------------------------
+
+/// `(menu rect, contents)` of the open popup, or `.None` when the pane or its button is hidden.
+priv fn csp_geometry(st: HistoryUiState) -> Option<(ui.Rect, CspMenu)> {
+    if !(st.tab is .Captures) || !st.captures.settings_open { return .None }
+    let .Some(anchor) = csv_popup_anchor(st.width, capv_settings_top(st.page_scroll), st.captures.settings_data, st.captures.settings_data.ui.popup.kind) else { return .None }
+    let kind = st.captures.settings_data.ui.popup.kind
+    let m = csp_build(kind, st.captures.settings_data)
+    if m.items.len() == 0 { return .None }
+    let wide = kind == CsvPopupKind.Microphone
+    let min_w = if wide { CSP_MIC_MENU_MIN_W } else { CSP_MENU_MIN_W }
+    let max_w = if wide { CSP_MIC_MENU_MAX_W } else { CSP_MENU_MAX_W }
+    let menu = popup_menu_rect(anchor, pane_content_x(st.width), pane_content_w(st.width), st.height, m.items, min_w, max_w)
+    .Some((menu, m))
+}
+
+priv fn csp_selectable(items: Vec<PopupMenuItem>, idx: i64) -> bool {
+    if idx < 0 || idx.to_u64() >= items.len() { return false }
+    let i = idx.to_u64()
+    !items[i].is_divider && !items[i].disabled
+}
+
+/// Next selectable index from `cur` in direction `step`, stopping at the ends. With nothing
+/// highlighted, Down starts at the top and Up at the bottom.
+priv fn csp_step(items: Vec<PopupMenuItem>, cur: i64, step: i64) -> i64 {
+    let n = items.len().to_i64()
+    let start: i64 = if cur >= 0 && cur < n { cur } else if step > 0 { -1 } else { n }
+    let i = start + step
+    while i >= 0 && i < n {
+        if csp_selectable(items, i) { return i }
+        i += step
+    }
+    if csp_selectable(items, cur) { cur } else { -1 }
+}
+
+/// First visible index that keeps `highlight` in view.
+priv fn csp_reveal(menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64, highlight: i64) -> u64 {
+    let max_s = popup_menu_max_scroll(menu, items)
+    let s = if scroll_idx > max_s { max_s } else { scroll_idx }
+    if highlight < 0 || items.len() == 0 { return s }
+    let hi = highlight.to_u64()
+    if hi < s { s = hi }
+    while s < max_s {
+        let vis = popup_menu_visible_rows(menu, items, s)
+        if hi < s + vis { break }
+        s += 1
+    }
+    s
+}
+
+// --- Drawing & dispatch ----------------------------------------------------------------------
+
+/// Draws the open popup. Call inside the overlay pass of `build_companion_frame`.
+priv fn draw_capture_settings_popup_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
+    let pop = st.captures.settings_data.ui.popup
+    if pop.kind == CsvPopupKind.None { return }
+    let .Some((menu, m)) = csp_geometry(st) else { return }
+    draw_popup_menu(mut fb, mut tb, menu, m.items, pop.scroll_idx, pop.highlight, full, pal)
+}
+
+priv fn csp_close(mut st: HistoryUiState) {
+    st.captures.settings_data.ui.popup = CsvPopupState {}
+    st.dirty = true
+}
+
+/// Closes the popup and emits the action of item `idx` when it is selectable.
+priv fn csp_choose(mut st: HistoryUiState, m: CspMenu, idx: i64) -> Option<HistoryUiAction> {
+    csp_close(mut st)
+    if !csp_selectable(m.items, idx) || idx.to_u64() >= m.acts.len() { return .Some(.None) }
+    let act = m.acts[idx.to_u64()]
+    .Some(.Captures { act: .Setting { act } })
+}
+
+/// Handles events while a Captures › Settings popup is open. Returns `.Some(action)` when the
+/// event is consumed, or `.None` to let `companion_dispatch` continue.
+priv fn capture_settings_popup_dispatch(mut st: HistoryUiState, ev: ui.engine.HostEvent) -> Option<HistoryUiAction> {
+    let pop = st.captures.settings_data.ui.popup
+    if pop.kind == CsvPopupKind.None { return .None }
+    if ev.kind == ui.engine.EV_QUIT { return .None }
+    if ev.kind == ui.engine.EV_RESIZE {
+        csp_close(mut st)
+        return .None
+    }
+    let .Some((menu, m)) = csp_geometry(st) else {
+        csp_close(mut st)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_MOVE {
+        track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
+        let next: i64 = if st.pointer.pointer_inside {
+            popup_menu_hit(menu, m.items, pop.scroll_idx, st.pointer.hover_x, st.pointer.hover_y)
+        } else { -1 }
+        st.captures.settings_data.ui.popup.highlight = if csp_selectable(m.items, next) { next } else { -1 }
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_UP {
+        track_pointer(mut st, ev.a, ev.b, false)
+        return .Some(.None)
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        let max_s = popup_menu_max_scroll(menu, m.items)
+        if max_s > 0 && st.pointer.pointer_inside && rect_contains(menu, st.pointer.hover_x, st.pointer.hover_y) {
+            let dy = ev.b.to_f32() / 16.0
+            let s = if pop.scroll_idx > max_s { max_s } else { pop.scroll_idx }
+            if dy < 0.0 && s < max_s { s += 1 }
+            else if dy > 0.0 && s > 0 { s -= 1 }
+            st.captures.settings_data.ui.popup.scroll_idx = s
+            st.captures.settings_data.ui.popup.highlight = -1
+            st.dirty = true
+            return .Some(.None)
+        }
+        csp_close(mut st)
+        return .None
+    }
+    if ev.kind == ui.engine.EV_DOWN {
+        track_pointer(mut st, ev.a, ev.b, false)
+        let idx = popup_menu_hit(menu, m.items, pop.scroll_idx, st.pointer.hover_x, st.pointer.hover_y)
+        return csp_choose(mut st, m, idx)
+    }
+    if ev.kind == ui.engine.EV_KEY {
+        if (ev.mods & 1u32) != 0u32 { return .None }
+        let code = ev.a
+        if code == 27i32 {
+            csp_close(mut st)
+            return .Some(.None)
+        }
+        if code == 63233i32 || code == 63232i32 {
+            let step: i64 = if code == 63233i32 { 1 } else { -1 }
+            let next = csp_step(m.items, pop.highlight, step)
+            st.captures.settings_data.ui.popup.highlight = next
+            st.captures.settings_data.ui.popup.scroll_idx = csp_reveal(menu, m.items, pop.scroll_idx, next)
+            st.dirty = true
+            return .Some(.None)
+        }
+        if code == 13i32 || code == 32i32 { return csp_choose(mut st, m, pop.highlight) }
+    }
+    .None
+}

@@ -36,6 +36,12 @@ priv struct CompanionDemo {
     hex_import: bool = false
     shortcut_reset: bool = false
     labs_reset: bool = false
+    /// Captures › Settings: both folds open, master switch off, microphone popup open, and the
+    /// card scrolled into view (0 none, 1 Screenshots, 2 After capture).
+    cap_expanded: bool = false
+    cap_off: bool = false
+    cap_popup: bool = false
+    cap_scroll: u8 = 0
     /// Backup-mic demo: 0 off, 1 collapsed, 2 drawer open, 3 popup menu open, 4 missing primary.
     mic_demo: u8 = 0
     scroll_end: bool = false
@@ -44,7 +50,8 @@ priv struct CompanionDemo {
 }
 
 /// Parses `--demo` tokens: model, mic, banner, recording, blood, custom, confirm, field, edit, empty, loading,
-/// shortcuts, find, find-hotkey, diff, and the Appearance stage's waveform and processing.
+/// shortcuts, find, find-hotkey, diff, the Appearance stage's waveform and processing, and the
+/// Captures › Settings states expanded, screenshots, after, off and popup.
 pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
     let d = CompanionDemo {}
     let start: u64 = 0
@@ -81,9 +88,14 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             else if tok == "hex-import" { d.hex_import = true }
             else if tok == "shortcut-reset" { d.shortcut_reset = true }
             else if tok == "labs-reset" { d.labs_reset = true }
+            else if tok == "expanded" { d.cap_expanded = true }
+            else if tok == "screenshots" { d.cap_scroll = 1 }
+            else if tok == "after" { d.cap_scroll = 2 }
+            else if tok == "off" { d.cap_off = true }
+            else if tok == "popup" { d.cap_popup = true }
             else if tok == "bottom" { d.scroll_end = true }
             else if tok == "processing" { d.preview_state = 1 }
-            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|mic-backup|mic-open|mic-menu|mic-missing|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|bottom|processing)") }
+            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|mic-backup|mic-open|mic-menu|mic-missing|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|expanded|screenshots|after|off|popup|bottom|processing)") }
             start = i + 1
         }
     }
@@ -291,12 +303,50 @@ priv fn sample_captures_rows() -> Vec<CapturesUiRow> {
     ]
 }
 
+/// Scrolls a Captures › Settings card to the top of the page, keeping its section label visible.
+priv fn demo_scroll_to_card(mut st: HistoryUiState, card: Option<ui.Rect>) {
+    let .Some(r) = card else { return }
+    st.page_scroll = hex_dsp.f32_max(r.y - (DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2), 0.0)
+}
+
+priv fn demo_seed_capture_hotkeys(mut cfg: CaptureSettings) {
+    if cfg.toolbar_hotkey is .Some { return }
+    cfg.toolbar_hotkey = .Some(cap_default_toolbar_hotkey())
+    cfg.area_hotkey = .Some(cap_default_area_hotkey())
+    cfg.text_hotkey = .Some(cap_default_text_hotkey())
+    cfg.window_hotkey = .Some(cap_default_window_hotkey())
+    cfg.screen_hotkey = .Some(cap_default_screen_hotkey())
+    cfg.history_hotkey = .Some(cap_default_history_hotkey())
+    cfg.record_hotkey = .Some(cap_default_record_hotkey())
+}
+
 priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
     st.captures.settings_data.cfg.intro_seen = true
-    if demo.banner && st.tab is .Captures { st.captures.screen_rec_missing = true }
-    if (demo.custom || demo.shortcut_reset) && st.tab is .Captures {
+    if demo.banner && st.tab is .Captures {
+        st.captures.screen_rec_missing = true
+        st.captures.settings_data.screen_rec_missing = true
+    }
+    let cap_state = demo.cap_expanded || demo.cap_off || demo.cap_popup || demo.cap_scroll > 0
+    if (demo.custom || demo.shortcut_reset || cap_state) && st.tab is .Captures {
         st.captures.settings_open = true
+        if demo.custom {
+            demo_seed_capture_hotkeys(mut st.captures.settings_data.cfg)
+            st.captures.settings_data.cfg.format = CaptureFormat.Jpeg
+        }
+        if demo.cap_off { st.captures.settings_data.cfg.enabled = false }
+        if demo.cap_expanded {
+            st.captures.settings_data.ui.direct_shortcuts_open = true
+            st.captures.settings_data.ui.picker_window_open = true
+        }
+        if demo.cap_popup && !demo.cap_off {
+            st.captures.settings_data.mics = [
+                CsvMicEntry { uid: "builtin-mic", name: if std.os.macos() { "MacBook Pro Microphone" } else { "Studio Microphone" }, is_default: true },
+                CsvMicEntry { uid: "usb-mic", name: "USB Podcast Mic" },
+            ]
+            CsvPopupState.open_for(mut st.captures.settings_data.ui.popup, CsvPopupKind.Microphone)
+        }
         if demo.shortcut_reset {
+            st.captures.settings_data.ui.direct_shortcuts_open = true
             st.captures.settings_data.cfg.toolbar_hotkey = .Some(cap_default_toolbar_hotkey())
             st.captures.settings_data.cfg.area_hotkey = .None
             st.captures.settings_data.cfg.repeat_area_hotkey = .None
@@ -306,15 +356,24 @@ priv fn apply_captures_demo(mut st: HistoryUiState, demo: CompanionDemo) {
             st.captures.settings_data.cfg.history_hotkey = .None
             st.captures.settings_data.cfg.record_hotkey = .Some(cap_default_record_hotkey())
             st.captures.settings_data.cfg.annotate_hotkey = .None
-            let lay = csv_layout_data(st.width, capv_settings_base_y, st.captures.settings_data)
-            st.page_scroll = hex_dsp.f32_max(lay.card3.y - capv_settings_base_y, 0.0)
-            clamp_scroll_bottom(mut st, captures_page_content_bottom(st.captures))
-        }
-        if demo.edit || demo.confirm {
+        } else if demo.edit || demo.confirm {
             st.captures.settings_data.cfg.history_enabled = true
             st.captures.settings_data.private_count = if demo.empty { 0u64 } else { 3u64 }
             st.captures.settings_data.clear_private_confirm = demo.confirm && !demo.empty
         }
+        let lay = csv_layout_data(st.width, capv_settings_base_y, st.captures.settings_data)
+        if demo.shortcut_reset {
+            demo_scroll_to_card(mut st, lay.shortcuts)
+        } else if demo.cap_popup {
+            demo_scroll_to_card(mut st, lay.recording)
+        } else if demo.confirm {
+            if lay.after is .Some(r) { st.page_scroll = hex_dsp.f32_max(r.y + r.h + DS_BOTTOM_MARGIN - st.height, 0.0) }
+        } else if demo.cap_scroll == 1 {
+            demo_scroll_to_card(mut st, lay.screenshots)
+        } else if demo.cap_scroll == 2 {
+            demo_scroll_to_card(mut st, lay.after)
+        }
+        clamp_scroll_bottom(mut st, captures_page_content_bottom(st.captures))
     } else if demo.edit && st.tab is .Captures {
         st.captures.inspector_open = true
     }

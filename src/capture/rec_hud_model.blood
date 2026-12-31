@@ -138,11 +138,59 @@ priv fn cap_rec_effects_flags(rt: LiveCaptureRuntime) -> u64 {
         | (if rt.settings.show_shortcuts && rt.rec_hud_keys_on { 2u64 } else { 0u64 })
 }
 
-/// Seeds runtime Recording HUD state (mode, camera selection, camera frame) from persisted settings.
+/// Matches a saved microphone name (or UID) against the HUD's device list. Returns `""` when absent.
+priv fn cap_rec_hud_find_mic(meta: RecHudMeta, saved: str) -> str {
+    let want = saved.trim()
+    if want.len() == 0 { return "" }
+    for i in 0..meta.mic_uids.len() {
+        if meta.mic_uids[i] == want { return meta.mic_uids[i].clone() }
+    }
+    let mn = if meta.mic_names.len() < meta.mic_uids.len() { meta.mic_names.len() } else { meta.mic_uids.len() }
+    for i in 0..mn {
+        if meta.mic_names[i] == want { return meta.mic_uids[i].clone() }
+    }
+    ""
+}
+
+/// Persisted recording microphone UID. Name-only selections (Hex 3 imports) resolve against known devices.
+priv fn cap_saved_rec_mic_uid(rt: LiveCaptureRuntime) -> str {
+    if rt.settings.record_mic_device.len() > 0 { return rt.settings.record_mic_device.clone() }
+    cap_rec_hud_find_mic(rt.rec_hud, rt.settings.record_mic_name)
+}
+
+/// Seeds runtime Recording HUD state (mode, mic and camera selection, camera frame) from persisted settings.
 priv fn cap_init_rec_hud_from_settings(mut rt: LiveCaptureRuntime) {
     rt.rec_hud_mode = rt.settings.record_kind.code()
     rt.rec_hud_cam_frame = rt.settings.record_camera_frame.code()
+    rt.rec_hud.mic_uid = cap_saved_rec_mic_uid(rt)
     rt.rec_hud.cam_uid = cap_record_camera_uid(rt.settings.record_camera)
+}
+
+/// Stores a recording microphone selection in settings and the HUD, marking settings dirty only on edit.
+priv fn cap_set_rec_mic_setting(mut rt: LiveCaptureRuntime, uid: str, name: str) {
+    if rt.settings.record_mic_device != uid || rt.settings.record_mic_name != name {
+        rt.settings.record_mic_device = uid.clone()
+        rt.settings.record_mic_name = name.clone()
+        rt.settings_dirty = true
+    }
+    rt.rec_hud.mic_uid = cap_saved_rec_mic_uid(rt)
+}
+
+/// Display name to keep with a CLI-selected UID. A different, unknown UID drops the stale name.
+priv fn cap_rec_mic_name_for(app: LiveRuntime, uid: str) -> str {
+    if uid.len() == 0 { return "" }
+    let live = cap_normalize_record_mic_name(find_mic_name(app.history.mics.view_of(), uid))
+    if live.len() > 0 { return live }
+    if uid == app.capture.settings.record_mic_device { return app.capture.settings.record_mic_name.clone() }
+    ""
+}
+
+/// Applies a CLI `screenshots.record_microphone_device` update and keeps the saved display name in step.
+priv fn cap_apply_live_rec_mic_device(mut app: LiveRuntime, canon: str) {
+    let uid = cap_normalize_record_mic_device(canon)
+    let name = cap_rec_mic_name_for(app, uid)
+    cap_set_rec_mic_setting(mut app.capture, uid, name)
+    app.capture.rec_hud_last_flags = std.u64.MAX
 }
 
 /// Mirrors a Recording HUD mode change into `record_kind`, marking settings dirty only on edit.
@@ -155,11 +203,9 @@ priv fn cap_sync_rec_kind_setting(mut rt: LiveCaptureRuntime) {
 }
 
 priv fn cap_effective_rec_mic_uid(app: LiveRuntime) -> str {
-    if app.capture.rec_hud.mic_uid.len() > 0 {
-        app.capture.rec_hud.mic_uid.clone()
-    } else {
-        app.audio.device_uid.clone()
-    }
+    if app.capture.rec_hud.mic_uid.len() > 0 { return app.capture.rec_hud.mic_uid.clone() }
+    let saved = cap_saved_rec_mic_uid(app.capture)
+    if saved.len() > 0 { saved } else { app.audio.device_uid.clone() }
 }
 
 priv fn cap_sanitize_hud_tsv_field(s: str) -> str {
@@ -319,7 +365,7 @@ priv fn cap_reset_rec_controls_with(mut rt: LiveCaptureRuntime, mut io: RecHudIo
     rt.rec_hud.disp_x = 0.0
     rt.rec_hud.disp_y = 0.0
     rt.rec_hud.pick_for_setup = false
-    rt.rec_hud.mic_uid = ""
+    rt.rec_hud.mic_uid = cap_saved_rec_mic_uid(rt)
     let cam_uid = cap_record_camera_uid(rt.settings.record_camera)
     rt.rec_hud.cam_uid = cam_uid.clone()
     if io.in_memory { io.last_cam_uid = cam_uid } else { let _ = host_cam_pip_set_device_uid(cam_uid) }

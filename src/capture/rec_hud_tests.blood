@@ -276,3 +276,75 @@ test "rec hud: wires actions 3..21, mode switching clears stale targets, and qua
         assert app.capture.phase == .Idle
     }
 }
+
+test "rec hud: mic selection persists across init, reset, and start" {
+    let rt = LiveCaptureRuntime {}
+    rt.settings.record_mic_device = "uid-a"
+    rt.settings.record_mic_name = "Mic A"
+    cap_init_rec_hud_from_settings(mut rt)
+    assert rt.rec_hud.mic_uid == "uid-a"
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex_host.AsrHost, hex_host.AudioHost, hex_host.PasteHost, hex_host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-rh-mic-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.audio.device_uid = "dict-mic"
+        let io = RecHudIo {
+            in_memory: true,
+            disp_id: 3,
+            fake_mic_names: ["Mic A", "Mic B"],
+            fake_mic_uids: ["uid-a", "uid-b"],
+        }
+        let _ = cap_handle_picked_record_with(mut app, 3, 10.0, 20.0, 300.0, 200.0, 1u64, false, 1_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "" && cap_effective_rec_mic_uid(app) == "dict-mic"
+
+        app.capture.settings_dirty = false
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_MIC, 2, 1_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "uid-b" && io.last_mic_uid == "uid-b"
+        assert app.capture.settings.record_mic_device == "uid-b" && app.capture.settings.record_mic_name == "Mic B"
+        assert app.capture.settings_dirty
+        assert persist_live_capture_settings(mut app, mut db)
+        let saved = load_capture_settings(mut db)
+        assert saved.record_mic_device == "uid-b" && saved.record_mic_name == "Mic B"
+
+        // Out-of-range picks keep the current selection.
+        app.capture.settings_dirty = false
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_MIC, 9, 1_000, mut io)
+        assert app.capture.settings.record_mic_device == "uid-b" && !app.capture.settings_dirty
+
+        // The HUD choice wins, then the saved device.
+        app.capture.rec_hud.mic_uid = "uid-a"
+        assert cap_effective_rec_mic_uid(app) == "uid-a"
+        app.capture.rec_hud.mic_uid = ""
+        assert cap_effective_rec_mic_uid(app) == "uid-b"
+        cap_reset_rec_controls_with(mut app.capture, mut io)
+        assert app.capture.rec_hud.mic_uid == "uid-b"
+
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_SELECT_MIC, 0, 1_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "" && io.last_mic_uid == "dict-mic"
+        assert app.capture.settings.record_mic_device == "" && app.capture.settings.record_mic_name == ""
+        assert app.capture.settings_dirty
+
+        // A name-only selection (Hex 3 import) resolves once devices are listed.
+        app.capture.settings.record_mic_name = "Mic A"
+        assert cap_effective_rec_mic_uid(app) == "uid-a"
+        app.capture.rec_hud.mic_names.clear()
+        app.capture.rec_hud.mic_uids.clear()
+        assert cap_effective_rec_mic_uid(app) == "dict-mic"
+        let _ = cap_handle_picked_record_with(mut app, 3, 10.0, 20.0, 300.0, 200.0, 1u64, false, 2_000, mut io)
+        assert app.capture.rec_hud.mic_uid == "uid-a"
+
+        app.capture.settings.record_save_file = false
+        app.capture.settings.record_copy_file = false
+        app.capture.settings.record_quick_access = false
+        app.capture.settings.record_open_editor = false
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 3_000, mut io)
+        assert app.capture.phase == .RecSetup && app.capture.last_error.contains("video editor")
+
+        app.capture.settings.record_open_editor = true
+        cap_apply_rec_hud_action_with(mut app, RH_ACT_START_RECORD, 0, 3_000, mut io)
+        assert app.capture.phase == .Recording && io.last_mic_uid == "uid-a"
+    }
+}

@@ -123,7 +123,6 @@ priv const capv_rail_y: f32 = capv_search_y + capv_search_h + DS_SPACE_2
 priv const capv_rail_h: f32 = 30.0
 priv const capv_rail_gap: f32 = 16.0
 priv const capv_body_top: f32 = capv_rail_y + capv_rail_h + DS_SPACE_3
-priv const capv_settings_base_y: f32 = DS_HEADER_H + DS_SECTION_DY + DS_SPACE_2
 priv const capv_row_h: f32 = 64.0
 priv const capv_row_radius: f32 = 12.0
 priv const capv_row_overhang: f32 = 8.0
@@ -281,10 +280,6 @@ priv fn captures_rail_action_rect(width: f32, scroll_y: f32, cs: CapturesUiState
     else if k == 2 { ui.Rect.new(x4 - gap - w2, y, w2, DS_ICON_HIT) }
     else if k == 1 { ui.Rect.new(x4 - gap - w2 - gap - w1, y, w1, DS_ICON_HIT) }
     else { ui.Rect.new(x4 - gap - w2 - gap - w1 - gap - w0, y, w0, DS_ICON_HIT) }
-}
-
-priv fn capv_settings_top(scroll_y: f32) -> f32 {
-    capv_settings_base_y - scroll_y
 }
 
 priv fn captures_screen_banner_rect(width: f32, scroll_y: f32) -> ui.Rect {
@@ -459,6 +454,7 @@ priv fn capv_draw_header(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width:
     let seg_hov: Option<u64> = if hptr.on(seg) is .Idle { .None } else { segment_at(seg, seg_labels, hptr.hover_x, hptr.hover_y) }
     let thumb: f32 = if cs.settings_open { 1.0 } else { 0.0 }
     draw_segmented(mut fb, mut tb, seg, hclip, seg_labels, thumb, Option<u64>.None, seg_hov, pal.control_well, pal)
+    if cs.settings_open { draw_capture_show_intro_btn(mut fb, mut tb, width, cs.settings_data.cfg.enabled, hptr, hclip, pal) }
     if cs.settings_open || !host_overlays_supported() { return }
     let labeled = capv_header_labels_fit(width)
     for k in 0..3u64 {
@@ -614,6 +610,9 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
             }
             return .None
         }
+        if cs.settings_open && capture_show_intro_btn_hit(width, cs.settings_data.cfg.enabled, x, y) {
+            return .Some(.Setting { act: .ShowIntro })
+        }
         if !cs.settings_open && host_overlays_supported() {
             for k in 0..3u64 {
                 let br = captures_header_btn_rect(width, k)
@@ -628,10 +627,7 @@ priv fn captures_pane_click(width: f32, height: f32, scroll_y: f32, cs: Captures
     if !rect_contains(page_clip(width, height), x, y) { return .None }
     if capture_intro_shown(cs) { return capture_intro_click(width, height, scroll_y, cs, x, y) }
     if cs.settings_open {
-        return match capture_settings_panel_click(width, capv_settings_top(scroll_y), cs.settings_data, x, y) {
-            .Some(sa) => .Some(.Setting { act: sa })
-            .None => .None
-        }
+        return capv_wrap_setting(capture_settings_panel_click(width, capv_settings_top(scroll_y), cs.settings_data, x, y))
     }
     if cs.search.value.len() > 0 && rect_contains(captures_search_clear_rect(width, scroll_y), x, y) {
         return .Some(.ClearSearch)
@@ -742,7 +738,8 @@ priv fn captures_scroll_for_selection(cs: CapturesUiState, scroll_y: f32, view_h
 }
 
 priv fn captures_pane_key(mut cs: CapturesUiState, code: i32, has_cmd: bool) -> Option<CapturesUiAction> {
-    if cs.settings_open || capture_intro_shown(cs) { return .None }
+    if cs.settings_open { return capv_wrap_setting(capture_settings_panel_key(cs.settings_data, code, has_cmd)) }
+    if capture_intro_shown(cs) { return .None }
     if has_cmd && (code == 122i32 || code == 90i32) && cs.pending_removal is .Some { return .Some(.UndoTrash) } // Cmd+Z
     if code == 27i32 && cs.confirm_trash_path.len() > 0 {
         cs.confirm_trash_path = ""
