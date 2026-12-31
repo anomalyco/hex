@@ -69,6 +69,15 @@ if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   exit 1
 fi
 
+DEAD_RC=0
+DEAD_OUT="$("$BLOOD" lint --dead --entry hex_cmd.main cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/net/ libs/hex/host/ 2>&1)" || DEAD_RC=$?
+if [[ "$DEAD_RC" -ne 0 || "$DEAD_OUT" != *"dead: none"* ]]; then
+  printf '%s\n' "$DEAD_OUT"
+  echo "test.sh: expected 0 dead definitions in cmd/, src/, and libs/hex/ (rc=$DEAD_RC)" >&2
+  exit 1
+fi
+echo "ok: 0 dead definitions"
+
 # 4. Exercise production host code with sanitizers, without opening any devices.
 if [ "$(uname -s)" = Darwin ]; then
   mkdir -p "$ROOT/.build"
