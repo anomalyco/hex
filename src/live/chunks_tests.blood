@@ -260,3 +260,154 @@ test "live_run_offline does not emit empty OfflineFinished when release-time pau
         assert followups.len() == 1 && followups[0] is Event.ErrorOccurred
     }
 }
+
+test "live_pauses_enabled honors single_pass_dictation across streaming modes" {
+    let single = WarmModelPool.new(44, "/m/parakeet.gguf", .Auto, "auto")
+    let separate = WarmModelPool.new(11, "/m/cohere.gguf", .Auto, "auto")
+    separate.draft_handle = 29
+    let offline_cfg = DictationConfig { streaming_enabled: false, draft_stream_only: false }
+    let draft_cfg = DictationConfig { streaming_enabled: true, draft_stream_only: true }
+    let auth_cfg = DictationConfig { streaming_enabled: true, draft_stream_only: false }
+
+    assert live_pauses_enabled(offline_cfg, single, false)
+    assert live_pauses_enabled(draft_cfg, single, false)
+    assert !live_pauses_enabled(auth_cfg, single, false)
+    assert live_pauses_enabled(offline_cfg, separate, false)
+    assert live_pauses_enabled(draft_cfg, separate, false)
+
+    assert !live_pauses_enabled(offline_cfg, single, true)
+    assert !live_pauses_enabled(draft_cfg, single, true)
+    assert !live_pauses_enabled(auth_cfg, single, true)
+    assert !live_pauses_enabled(offline_cfg, separate, true)
+    assert !live_pauses_enabled(draft_cfg, separate, true)
+}
+
+test "single_pass_dictation skips live pause sealing and decodes once up to model max window" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-onepass-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let pcm: Vec<f32> = []
+        ct_push_zeros(mut pcm, 100)
+        pp_speech(mut pcm, 12_400, 101)
+        ct_push_zeros(mut pcm, 1_400)
+        pp_speech(mut pcm, 2_000, 102)
+        let total_len = pcm.len()
+        let pcm_one = pcm.clone()
+        let pcm_long = pcm.clone()
+
+        // Control: with single_pass_dictation off, the 12.4 s + 1.4 s pause triggers a live seal
+        // (unknown non-zero handle fails closed in AsrHost with ErrorOccurred).
+        let ctrl = tx_new_finalizing_app(mut db, tmp.path(), "")
+        ctrl.machine.cfg.streaming_enabled = false
+        ctrl.models.active_handle = 999_999
+        ctrl.audio.captured_16k = move pcm
+        live_reset_capture(mut ctrl.pauses, mut ctrl.chunks, 1, live_pauses_enabled(ctrl.machine.cfg, ctrl.models, false))
+        assert ctrl.pauses.recording
+        let ctrl_evs: Vec<Event> = []
+        live_tick_pauses(mut ctrl, 999_999, 500 * NS_PER_MS, mut ctrl_evs)
+        assert ctrl_evs.len() == 1 && ctrl_evs[0] is Event.ErrorOccurred
+
+        // Enabled: no live pause seal during capture (even if recording started true before
+        // toggling), and release submits the full clip as one offline job within max_win.
+        let app = tx_new_finalizing_app(mut db, tmp.path(), "")
+        app.machine.cfg.streaming_enabled = false
+        app.settings.labs.single_pass_dictation = true
+        app.models.active_handle = 999_999
+        app.audio.captured_16k = move pcm_one
+        live_reset_capture(mut app.pauses, mut app.chunks, 1, live_pauses_enabled(app.machine.cfg, app.models, true))
+        assert !app.pauses.recording
+        let tick_evs: Vec<Event> = []
+        live_tick_pauses(mut app, 999_999, 500 * NS_PER_MS, mut tick_evs)
+        assert tick_evs.len() == 0 && app.chunks.next_idx == 0
+        app.pauses.recording = true
+        live_tick_pauses(mut app, 999_999, 600 * NS_PER_MS, mut tick_evs)
+        assert tick_evs.len() == 0 && app.chunks.next_idx == 0 && app.chunks.spans.len() == 0
+
+        let sub = ChunkSubmitter { in_memory: true }
+        let rel_evs: Vec<Event> = []
+        live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut rel_evs, mut sub)
+        assert rel_evs.len() == 0
+        assert sub.submitted_lens.len() == 1 && sub.submitted_lens[0] == total_len
+        assert app.chunks.gen == 0 && !app.pauses.recording
+
+        // Clips exceeding the model's own max window still split safely via the offline chunker.
+        let long_app = tx_new_finalizing_app(mut db, tmp.path(), "")
+        long_app.machine.cfg.streaming_enabled = false
+        long_app.settings.labs.single_pass_dictation = true
+        long_app.settings.asr_max_audio_ms = 10_000
+        long_app.audio.captured_16k = move pcm_long
+        let max_win = model_effective_chunk_samples(long_app.models.active_family, long_app.settings.asr_max_audio_ms)
+        assert total_len > max_win
+        live_reset_capture(mut long_app.pauses, mut long_app.chunks, 1, false)
+        let long_sub = ChunkSubmitter { in_memory: true }
+        let long_evs: Vec<Event> = []
+        live_run_offline_with(mut long_app, 1, 700 * NS_PER_MS, mut long_evs, mut long_sub)
+        assert long_evs.len() == 0
+        assert long_app.chunks.gen == 1 && long_app.chunks.spans.len() >= 2 && long_app.chunks.next_idx == 1
+        let cursor: u64 = 0
+        for sp in long_app.chunks.spans {
+            assert sp.start == cursor && sp.end > sp.start && sp.end - sp.start <= max_win
+            cursor = sp.end
+        }
+        assert cursor == total_len
+        assert long_sub.submitted_lens.len() == 1 && long_sub.submitted_lens[0] == long_app.chunks.spans[0].end
+    }
+}
+
+test "single_pass_dictation toggled on mid-take keeps already-sealed prefix without new pause cuts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.CleanupHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ct-mid-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let pcm: Vec<f32> = []
+        pp_speech(mut pcm, 1_000, 111)
+        let sealed_end = pcm.len()
+        ct_push_zeros(mut pcm, 100)
+        pp_speech(mut pcm, 12_400, 112)
+        ct_push_zeros(mut pcm, 1_400)
+        pp_speech(mut pcm, 2_000, 113)
+        let total_len = pcm.len()
+
+        let app = ct_new_sealed_app(mut db, tmp.path(), move pcm, sealed_end)
+        app.machine.cfg.streaming_enabled = false
+        // Unknown non-zero handle fails closed if live_feed_pauses were called mid-take or on release.
+        app.models.active_handle = 999_999
+        app.pauses.fed = sealed_end
+        app.pauses.planner.total_samples = sealed_end
+        app.pauses.planner.emitted_until = sealed_end
+        app.settings.labs.single_pass_dictation = true
+
+        let tick_evs: Vec<Event> = []
+        live_tick_pauses(mut app, 999_999, 500 * NS_PER_MS, mut tick_evs)
+        assert tick_evs.len() == 0 && app.pauses.recording && app.chunks.spans.len() == 1
+
+        // Already-sealed prefix completing mid-take waits for release instead of finishing early.
+        let mid_evs: Vec<Event> = []
+        live_offline_final(mut app, "First part.", 1, 80, 600 * NS_PER_MS, mut mid_evs)
+        assert mid_evs.len() == 0 && app.chunks.parts.len() == 1
+
+        // Release skips live_feed_pauses and submits the entire remaining tail in one pass.
+        let sub = ChunkSubmitter { in_memory: true }
+        let rel_evs: Vec<Event> = []
+        live_run_offline_with(mut app, 1, 700 * NS_PER_MS, mut rel_evs, mut sub)
+        assert rel_evs.len() == 0 && !app.pauses.recording
+        assert sub.submitted_lens.len() == 1 && sub.submitted_lens[0] == total_len - sealed_end
+        assert app.chunks.spans.len() == 2 && app.chunks.next_idx == 2
+        assert app.chunks.spans[0] == AudioChunkSpan { start: 0, end: sealed_end }
+        assert app.chunks.spans[1] == AudioChunkSpan { start: sealed_end, end: total_len }
+
+        let done_evs: Vec<Event> = []
+        live_offline_final(mut app, "Second part.", 1, 90, 900 * NS_PER_MS, mut done_evs)
+        assert app.chunks.gen == 0 && done_evs.len() == 1
+        let Event.OfflineFinished { gen, text, ok, .. } = done_evs[0] else {
+            assert false
+            return
+        }
+        assert gen == 1 && ok && text == "First part. Second part."
+    }
+}

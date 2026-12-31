@@ -619,7 +619,7 @@ priv fn step_live_commands(mut app: LiveRuntime, event: Event, now_ns: u64, mut 
                 // Speech may already be in the ring. Align subsequent frames to
                 // the actual head length, even when the mic has only just opened.
                 app.machine.total_samples = app.audio.captured_16k.len()
-                live_reset_capture(mut app.pauses, mut app.chunks, gen, live_pauses_enabled(app.machine.cfg, app.models))
+                live_reset_capture(mut app.pauses, mut app.chunks, gen, live_pauses_enabled(app.machine.cfg, app.models, app.settings.labs.single_pass_dictation))
                 app.hud.finish_ns = 0
                 app.hud.last_raw_asr = ""
                 app.hud.finish_to_poll_us = 0

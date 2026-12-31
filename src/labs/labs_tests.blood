@@ -140,7 +140,7 @@ test "shortcuts sheet generated from single table, opens on Cmd+/, filters, and 
 }
 test "labs key spec table is complete, unique, and round-trips through get/set and JSON" {
     let specs = labs_key_specs()
-    assert specs.len() == 25
+    assert specs.len() == 26
     for i in 0..specs.len() {
         for j in (i + 1)..specs.len() {
             assert specs[i].key != specs[j].key
@@ -280,11 +280,11 @@ test "hide_menu_bar_icon defaults false, validates, gates to macOS, wires ctl, a
     let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
     let lay_mac = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags { hide_menu_bar: true })
     let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags {})
-    assert lay_mac.r_hide_menu_bar == 7 && lay_mac.c1.h == 8.0 * lv_row_h
-    assert lay_other.r_hide_menu_bar == -1 && lay_other.c1.h == 7.0 * lv_row_h
+    assert lay_mac.r_hide_menu_bar == 8 && lay_mac.c1.h == 9.0 * lv_row_h
+    assert lay_other.r_hide_menu_bar == -1 && lay_other.c1.h == 8.0 * lv_row_h
     snap.labs.unload_idle = true
     let lay_mac_u = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags { hide_menu_bar: true })
-    assert lay_mac_u.r_unload_min == 7 && lay_mac_u.r_hide_menu_bar == 8 && lay_mac_u.c1.h == 9.0 * lv_row_h
+    assert lay_mac_u.r_unload_min == 8 && lay_mac_u.r_hide_menu_bar == 9 && lay_mac_u.c1.h == 10.0 * lv_row_h
     snap.labs.unload_idle = false
 
     let ui_st = HistoryUiState.new()
@@ -390,8 +390,8 @@ test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 imp
     let mac_flags = LabsPlatformFlags { hide_menu_bar: true, hud_height: true }
     let lay_off = lv_layout_for(DS_WINDOW_W, 0.0, snap, mac_flags)
     let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags {})
-    assert lay_off.r_hide_menu_bar == 7 && lay_off.r_hud_height == 8 && lay_off.r_hud_gap == -1
-    assert lay_off.c1.h == 9.0 * lv_row_h
+    assert lay_off.r_hide_menu_bar == 8 && lay_off.r_hud_height == 9 && lay_off.r_hud_gap == -1
+    assert lay_off.c1.h == 10.0 * lv_row_h
     assert lay_other.r_hud_height == -1 && lay_other.r_hud_gap == -1
 
     let ui_st = HistoryUiState.new()
@@ -403,7 +403,7 @@ test "labs HUD height: toggle, nudge, slider clamp, DB/ctl round-trip, Hex 3 imp
     snap.labs.hud_height = true
     snap.labs.hud_bottom_gap = 24u32
     let lay_on = lv_layout_for(DS_WINDOW_W, 0.0, snap, mac_flags)
-    assert lay_on.r_hud_gap == 9 && lay_on.c1.h == 10.0 * lv_row_h
+    assert lay_on.r_hud_gap == 10 && lay_on.c1.h == 11.0 * lv_row_h
     let gap_row = group_row_rect(lay_on.c1, lay_on.r_hud_gap.to_u64(), lv_row_h)
     let gr = lv_hud_gap_rects(gap_row)
     assert labs_pane_click_for(mut ui_st, snap, gr.minus.x + 10.0, gr.minus.y + 10.0, mac_flags) == .Some(.NudgeHudBottomGap { up: false })
@@ -501,6 +501,7 @@ test "apply_labs_action flips and persists every boolean toggle and keeps side e
         (.ToggleStopImmediately, "toggle_stop_immediately"),
         (.ToggleCancelAnyMode, "cancel_any_mode"),
         (.ToggleKeepCancelledWords, "keep_cancelled_words"),
+        (.ToggleSinglePassDictation, "single_pass_dictation"),
         (.ToggleUnloadIdle, "unload_idle"),
         (.ToggleSpokenFormatting, "spoken_formatting_enabled"),
         (.ToggleFillerWords, "filler_words_enabled"),
@@ -597,8 +598,8 @@ test "share_dictation_shortcut defaults false, gates to Windows, persists, and i
     let win_flags = LabsPlatformFlags { share_shortcut: true }
     let lay_win = lv_layout_for(DS_WINDOW_W, 0.0, snap, win_flags)
     let lay_other = lv_layout_for(DS_WINDOW_W, 0.0, snap, LabsPlatformFlags {})
-    assert lay_win.r_share_shortcut == 7 && lay_win.c1.h == 8.0 * lv_row_h
-    assert lay_other.r_share_shortcut == -1 && lay_other.c1.h == 7.0 * lv_row_h
+    assert lay_win.r_share_shortcut == 8 && lay_win.c1.h == 9.0 * lv_row_h
+    assert lay_other.r_share_shortcut == -1 && lay_other.c1.h == 8.0 * lv_row_h
 
     let ui_st = HistoryUiState.new()
     ui_st.width = DS_WINDOW_W
@@ -710,5 +711,78 @@ test "quick-access auto_close and confirm_delete defaults, Capture settings wiri
         let want_err = if std.os.windows() { "Couldn’t move to Recycle Bin" } else { "Couldn’t move to Trash" }
         assert app.capture.last_error == want_err
         assert app.history.status_note == want_err
+    }
+}
+
+test "single_pass_dictation defaults false, validates, lays out on all platforms, and persists" {
+    assert !(LabsSettings {}).single_pass_dictation
+    assert !(SettingsSnap {}).labs.single_pass_dictation
+    assert labs_is_bool_key("single_pass_dictation")
+    assert labs_default_value("single_pass_dictation") == .Some("0")
+    assert validate_setting_kv("single_pass_dictation", "true") == .Ok("1")
+    assert validate_setting_kv("single_pass_dictation", "false") == .Ok("0")
+    assert validate_setting_kv("single_pass_dictation", "1") == .Ok("1")
+    assert validate_setting_kv("single_pass_dictation", "0") == .Ok("0")
+    assert validate_setting_kv("single_pass_dictation", "maybe") is .Err
+
+    let l = LabsSettings {}
+    let t = LabsTexts {}
+    assert labs_get_setting(l, t, "single_pass_dictation") == .Some("0")
+    assert labs_set_setting(mut l, mut t, "single_pass_dictation", "1")
+    assert l.single_pass_dictation && labs_get_setting(l, t, "single_pass_dictation") == .Some("1")
+    assert labs_format_json_fragment(LabsSettings {}, "", LABS_DEFAULT_CLIP_PHRASE).contains("\"single_pass_dictation\":false")
+    assert labs_format_json_fragment(l, "", LABS_DEFAULT_CLIP_PHRASE).contains("\"single_pass_dictation\":true")
+
+    let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+    let ui_st = HistoryUiState.new()
+    ui_st.width = DS_WINDOW_W
+    ui_st.height = 1400.0
+    let want: Vec<LabsAction> = [
+        .ToggleKeepOnClipboard, .ToggleCopyOnly, .ToggleReturnToApp, .ToggleStopImmediately,
+        .ToggleCancelAnyMode, .ToggleKeepCancelledWords, .ToggleSinglePassDictation, .ToggleUnloadIdle,
+    ]
+    for flags in [LabsPlatformFlags {}, LabsPlatformFlags { hide_menu_bar: true, hud_height: true }, LabsPlatformFlags { share_shortcut: true }] {
+        let lay = lv_layout_for(ui_st.width, 0.0, snap, flags)
+        for i in 0..want.len() {
+            let rr = group_row_rect(lay.c1, i, lv_row_h)
+            if i > 0 {
+                let prev = group_row_rect(lay.c1, i - 1, lv_row_h)
+                assert prev.y + prev.h <= rr.y
+            }
+            assert labs_pane_click_for(mut ui_st, snap, rr.x + 40.0, rr.y + 20.0, flags) == .Some(want[i])
+        }
+        assert lay.c1.y + lay.c1.h <= lay.c2.y
+    }
+    let lay_cur = lv_layout(ui_st.width, 0.0, snap)
+    assert labs_content_bottom(ui_st.width, snap) == lay_cur.bottom
+    let fb = ui.engine.FrameBuffers.new()
+    let tb: Vec<u8> = []
+    draw_labs_pane(mut fb, mut tb, ui_st, snap, ui.Rect.new(0.0, 0.0, ui_st.width, ui_st.height), Palette.dark())
+    let drawn = std.text.from_utf8(tb) ?? ""
+    assert drawn.contains("Transcribe in one pass")
+
+    ui_st.find.field.set("transcribe in one pass")
+    for p in [KeycapPlatform.Mac, KeycapPlatform.Linux, KeycapPlatform.Windows] {
+        let hits = find_build_entries_for(ui_st, p)
+        assert hits.len() >= 1 && hits[0].title == "Transcribe in one pass"
+    }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Threads.Live, hex.net.WakeNoop, hex.net.Live, ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.CleanupHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-labs-onepass-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        let reload = false
+        assert ctl_get_setting(app, "single_pass_dictation", mut db) == "0\n"
+        assert ctl_set_setting(mut app, "single_pass_dictation", "1", false, 0, mut db, mut reload) == "ok single_pass_dictation=1\n"
+        assert app.settings.labs.single_pass_dictation
+        let (loaded, _) = load_labs_settings(mut db)
+        assert loaded.single_pass_dictation
+        apply_labs_action(mut app, .ToggleSinglePassDictation, 0, mut db)
+        assert !app.settings.labs.single_pass_dictation && history_get_setting(mut db, "single_pass_dictation")? == .Some("0")
+        apply_labs_action(mut app, .ToggleSinglePassDictation, 0, mut db)
+        apply_labs_action(mut app, .ResetDefaults, 0, mut db)
+        assert !app.settings.labs.single_pass_dictation && history_get_setting(mut db, "single_pass_dictation")? == .Some("0")
     }
 }

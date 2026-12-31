@@ -563,15 +563,15 @@ test "live_pauses_enabled covers DraftOnly and offline while staying off for Aut
     let offline_cfg = DictationConfig { streaming_enabled: false, draft_stream_only: false }
     let draft_cfg = DictationConfig { streaming_enabled: true, draft_stream_only: true }
     let auth_cfg = DictationConfig { streaming_enabled: true, draft_stream_only: false }
-    assert live_pauses_enabled(draft_cfg, single)
-    assert !live_pauses_enabled(auth_cfg, single)
-    assert live_pauses_enabled(offline_cfg, single)
+    assert live_pauses_enabled(draft_cfg, single, false)
+    assert !live_pauses_enabled(auth_cfg, single, false)
+    assert live_pauses_enabled(offline_cfg, single, false)
 
     let separate = WarmModelPool.new(11, "/m/cohere.gguf", .Auto, "auto")
     separate.draft_handle = 29
     assert separate.uses_separate_draft()
-    assert live_pauses_enabled(draft_cfg, separate)
-    assert live_pauses_enabled(offline_cfg, separate)
+    assert live_pauses_enabled(draft_cfg, separate, false)
+    assert live_pauses_enabled(offline_cfg, separate, false)
 
     assert combine_draft_partial("", "hello") == "hello"
     assert combine_draft_partial("First sentence.", "   ") == "First sentence."

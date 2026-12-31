@@ -172,6 +172,7 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "app.dashed", "App icon", "Appearance", .OpenAppIcon, if p is .Mac { "dock menu bar" } else { "taskbar system tray" })
     fp_push_kw(mut out, q_low, 3u64, "number", "Spoken symbols", "Labs", .SwitchTab { tab: .Labs }, "speech text punctuation")
     fp_push_kw(mut out, q_low, 3u64, "hand.raised", "Hands-free stop phrase", "Labs", .SwitchTab { tab: .Labs }, "speech text")
+    fp_push_kw(mut out, q_low, 3u64, "waveform", "Transcribe in one pass", "Labs", .SwitchTab { tab: .Labs }, "single pass pause cuts chunks long dictation period")
     fp_push_kw(mut out, q_low, 3u64, "captions.bubble", "Live Words", "Appearance", .SwitchTab { tab: .AppIcon }, "preview caption")
     fp_push_kw(mut out, q_low, 3u64, "rectangle.bottomthird.inset.filled", "Pill position", "Appearance", .SwitchTab { tab: .AppIcon }, if p is .Mac { "auto bottom top notch" } else { "auto bottom top" })
     fp_push_kw(mut out, q_low, 3u64, "capsule", "Rim", "Appearance", .SwitchTab { tab: .AppIcon }, "sanguine garnet flare pearl prism split crimson blood red glow")
