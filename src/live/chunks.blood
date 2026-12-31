@@ -25,8 +25,8 @@ pub fn LivePauseCapture.reset(mut lp: LivePauseCapture) {
 }
 
 /// True when pause-sealed pre-decode may run on `active_handle` during capture.
-priv fn live_pauses_enabled(cfg: DictationConfig, models: WarmModelPool) -> bool {
-    !cfg.streaming_enabled || cfg.draft_stream_only || models.uses_separate_draft()
+priv fn live_pauses_enabled(cfg: DictationConfig, models: WarmModelPool, single_pass: bool) -> bool {
+    !single_pass && (!cfg.streaming_enabled || cfg.draft_stream_only || models.uses_separate_draft())
 }
 
 priv fn live_single_draft(cfg: DictationConfig, models: WarmModelPool) -> bool {
@@ -42,7 +42,8 @@ priv fn combine_draft_partial(prefix: str, partial: str) -> str {
     join_chunk_transcripts(parts.view_of())
 }
 
-/// Starts a fresh planning window for `gen`; `enabled` is false for authoritative streaming.
+/// Starts a fresh planning window for `gen`; `enabled` is false for authoritative streaming
+/// and when Labs › Transcribe in one pass is enabled.
 priv fn live_reset_capture(mut lp: LivePauseCapture, mut chunks: ChunkDecodeQueue, gen: u64, enabled: bool) {
     lp.planner = LivePausePlanner.new()
     lp.fed = 0
@@ -95,7 +96,7 @@ priv fn live_feed_pauses(
 priv fn live_tick_pauses(mut app: LiveRuntime, asr: u64, now_ns: u64, mut followups: Vec<Event>)
     needs { hex.host.AsrHost, hex.host.PasteHost }
 {
-    if !app.machine.is_active() || app.pauses.gen != app.machine.gen || !live_pauses_enabled(app.machine.cfg, app.models) {
+    if !app.machine.is_active() || app.pauses.gen != app.machine.gen || !live_pauses_enabled(app.machine.cfg, app.models, app.settings.labs.single_pass_dictation) {
         return
     }
     let sealed = live_feed_pauses(
@@ -196,11 +197,13 @@ priv fn live_run_offline_with(mut app: LiveRuntime, gen: u64, now_ns: u64, mut f
     let fam = app.models.active_family
     let max_win = model_effective_chunk_samples(fam, app.settings.asr_max_audio_ms)
     if app.pauses.gen == gen && app.chunks.gen == gen && app.chunks.next_idx > 0 {
-        let _ = live_feed_pauses(mut app.pauses, mut app.chunks, asr, cap, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled, now_ns, mut followups)
-        if app.chunks.gen != gen || app.chunks.next_idx == 0 {
-            // `live_feed_pauses` already reset the queue and queued `ErrorOccurred`.
-            app.pauses.reset()
-            return
+        if !app.settings.labs.single_pass_dictation {
+            let _ = live_feed_pauses(mut app.pauses, mut app.chunks, asr, cap, app.machine.replacements.view_of(), app.settings.screen_vocab_enabled, now_ns, mut followups)
+            if app.chunks.gen != gen || app.chunks.next_idx == 0 {
+                // `live_feed_pauses` already reset the queue and queued `ErrorOccurred`.
+                app.pauses.reset()
+                return
+            }
         }
         let start = if app.pauses.planner.pending() > 0 {
             match app.pauses.planner.take_tail() { .Some(t) => t.start, .None => app.pauses.planner.sealed_until() }

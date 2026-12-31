@@ -81,7 +81,7 @@ priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Da
     next
 }
 
-/// Persists all 25 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
+/// Persists all 26 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
 priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
@@ -120,6 +120,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         LabsAction.ToggleStopImmediately => { toggle_key = "toggle_stop_immediately" }
         LabsAction.ToggleCancelAnyMode => { toggle_key = "cancel_any_mode" }
         LabsAction.ToggleKeepCancelledWords => { toggle_key = "keep_cancelled_words" }
+        LabsAction.ToggleSinglePassDictation => { toggle_key = "single_pass_dictation" }
         LabsAction.ToggleUnloadIdle => {
             let _ = la_toggle_bool(mut app.settings.labs, mut app.settings.labs_texts, mut db, "unload_idle")
             app.settings.last_activity_ns = now_ns

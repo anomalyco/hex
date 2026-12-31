@@ -73,7 +73,7 @@ priv fn lv_layout_for(w_pt: f32, scroll_y: f32, snap: SettingsSnap, flags: LabsP
     let col_w = pane_content_w(w_pt)
     let y = DS_HEADER_H + DS_SPACE_5 - scroll_y
 
-    let n1: u64 = 7
+    let n1: u64 = 8
     let r_unload_min: i64 = -1
     if l.unload_idle {
         r_unload_min = n1.to_i64()
@@ -303,7 +303,8 @@ priv fn labs_pane_click_for(mut st: HistoryUiState, snap: SettingsSnap, x: f32, 
     if lv_row_hit_toggle(group_row_rect(lay.c1, 3, lv_row_h), x, y) { return .Some(.ToggleStopImmediately) }
     if lv_row_hit_toggle(group_row_rect(lay.c1, 4, lv_row_h), x, y) { return .Some(.ToggleCancelAnyMode) }
     if lv_row_hit_toggle(group_row_rect(lay.c1, 5, lv_row_h), x, y) { return .Some(.ToggleKeepCancelledWords) }
-    if lv_row_hit_toggle(group_row_rect(lay.c1, 6, lv_row_h), x, y) { return .Some(.ToggleUnloadIdle) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 6, lv_row_h), x, y) { return .Some(.ToggleSinglePassDictation) }
+    if lv_row_hit_toggle(group_row_rect(lay.c1, 7, lv_row_h), x, y) { return .Some(.ToggleUnloadIdle) }
     if lay.r_unload_min >= 0 {
         let row = group_row_rect(lay.c1, lay.r_unload_min.to_u64(), lv_row_h)
         let labels = labs_unload_labels()
@@ -506,7 +507,8 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     lv_draw_toggle(mut fb, mut tb, lay.c1, 3, clip, "stop.circle", "Stop tap immediately", "Stop recording the instant you tap", l.toggle_stop_immediately, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c1, 4, clip, "xmark.circle", "Cancel right away", "Let Esc cancel immediately, even right after starting", l.cancel_any_mode, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c1, 5, clip, "tray.and.arrow.down", "Keep cancelled words", "Save partial text from cancelled dictations to History", l.keep_cancelled_words, ptr, pal)
-    lv_draw_toggle(mut fb, mut tb, lay.c1, 6, clip, "memorychip", "Unload model when idle", "Free the speech model from memory until the next dictation", l.unload_idle, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 6, clip, "waveform", "Transcribe in one pass", "Skip live pause cuts and decode long dictations on release", l.single_pass_dictation, ptr, pal)
+    lv_draw_toggle(mut fb, mut tb, lay.c1, 7, clip, "memorychip", "Unload model when idle", "Free the speech model from memory until the next dictation", l.unload_idle, ptr, pal)
     if lay.r_unload_min >= 0 {
         let row = group_row_rect(lay.c1, lay.r_unload_min.to_u64(), lv_row_h)
         if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
