@@ -2,28 +2,12 @@
 /// and numbers-only bypass (exact port of Hex `dictation/numbers.rs`). Zero hex.host imports.
 namespace hex.core
 
-priv fn is_number_word(low: str) -> bool {
-    low == "zero" || low == "one" || low == "two" || low == "three" || low == "four"
-        || low == "five" || low == "six" || low == "seven" || low == "eight" || low == "nine"
-        || low == "ten" || low == "eleven" || low == "twelve" || low == "thirteen"
-        || low == "fourteen" || low == "fifteen" || low == "sixteen" || low == "seventeen"
-        || low == "eighteen" || low == "nineteen" || low == "twenty" || low == "thirty"
-        || low == "forty" || low == "fifty" || low == "sixty" || low == "seventy"
-        || low == "eighty" || low == "ninety" || low == "hundred" || low == "thousand"
-        || low == "million" || low == "billion"
-}
-
-priv fn is_number_joiner(low: str) -> bool {
-    low == "and" || low == "point" || low == "minus" || low == "negative"
-}
-
 @budget(max_heap_allocs: 0)
 priv fn is_digit_token(s: str) -> bool {
-    if s.len() == 0 { return false }
     let any_digit = false
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b >= '0' && b <= '9' {
+        if std.text.is_ascii_digit(b) {
             any_digit = true
         } else if b != '.' && b != ',' {
             return false
@@ -32,57 +16,35 @@ priv fn is_digit_token(s: str) -> bool {
     any_digit
 }
 
+priv fn is_policy_gap(c: u32) -> bool { c == '-' || is_space(c) }
+
 /// True when `transcript` contains only digits or English cardinal number words (with joiners
 /// and surrounding Unicode whitespace/punctuation), matching Hex `src/dictation/numbers.rs`.
 pub fn cleanup_numbers_only(transcript: str) -> bool {
     let any_number = false
-    let n = transcript.len()
     let i: u64 = 0
-    while i < n {
-        while i < n {
-            let d = std.text.decode_char(transcript, i)
-            let cp = std.text.scalar_at(transcript, i)
-            if d.len == 0 || (!std.text.is_whitespace(d.c) && cp != 0x2Du32) { break }
-            i += d.len
-        }
-        let start = i
-        while i < n {
-            let d = std.text.decode_char(transcript, i)
-            let cp = std.text.scalar_at(transcript, i)
-            if d.len == 0 || std.text.is_whitespace(d.c) || cp == 0x2Du32 { break }
-            i += d.len
-        }
-        let s = start
-        while s < i {
-            let d = std.text.decode_char(transcript, s)
-            let cp = std.text.scalar_at(transcript, s)
-            if d.len == 0 || bpe_is_letter(cp) || bpe_is_number(cp) { break }
-            s += d.len
-        }
-        let e = s
-        let scan = s
-        while scan < i {
-            let d = std.text.decode_char(transcript, scan)
-            let cp = std.text.scalar_at(transcript, scan)
-            if d.len == 0 { break }
-            scan += d.len
-            if bpe_is_letter(cp) || bpe_is_number(cp) { e = scan }
-        }
-        if s >= e { continue }
-        let word = transcript[s..e]
+    while i < transcript.len() {
+        let start = skip_chars(transcript, i, is_policy_gap)
+        i = skip_chars(transcript, start, |c| !is_policy_gap(c))
+        let word = trim_to_alnum(transcript[start..i])
+        if word.len() == 0 { continue }
         if is_digit_token(word) {
             any_number = true
-        } else {
-            let low = std.text.lower(word)
-            if is_number_word(low) {
-                any_number = true
-            } else if !is_number_joiner(low) {
-                return false
-            }
+            continue
+        }
+        let low = std.text.lower(word)
+        if is_number_word(low) {
+            any_number = true
+        } else if !(low is "and" | "point" || is_minus_word(low)) {
+            return false
         }
     }
     any_number
 }
+
+priv const ENGLISH_ONLY_MODELS: [str; 5] = [
+    "parakeet-unified-en", "parakeet-tdt-0.6b-v2", "nemotron-speech-streaming-en", "underdog-bark-3", "underdog_bark_3",
+]
 
 /// True when a GGUF/GGML model filename is confirmed English-only (never assumes every
 /// Parakeet/Whisper/Cohere/Qwen model is English-only).
@@ -90,37 +52,32 @@ pub fn model_is_english_only(name_or_path: str) -> bool {
     let low = std.text.lower(std.path.file_name_in(std.path.host_flavor(), name_or_path) ?? name_or_path.clone())
     // TinyASR pack names list their languages (`tinyasr-en-es-it-pt.tzf.gz`), so `-en-` is not English-only.
     if low.ends_with(".tzf") || low.ends_with(".tzf.gz") { return false }
-    if low.contains("parakeet-unified-en") || low.contains("parakeet-tdt-0.6b-v2")
-        || low.contains("nemotron-speech-streaming-en")
-        || low.contains("underdog-bark-3") || low.contains("underdog_bark_3")
-    {
-        return true
+    for known in ENGLISH_ONLY_MODELS {
+        if low.contains(known) { return true }
     }
-    low.contains(".en.") || low.contains(".en-") || low.contains("-en.")
-        || low.contains("-en-") || low.contains("_en.") || low.contains("_en-")
-        || low.ends_with(".en") || low.ends_with("-en") || low.ends_with("_en")
+    // An `en` tag between separators: `.en.`, `-en-`, `_en`.
+    let b: [u8] = low
+    let i = std.bytes.find(b, 0, b.len(), "en")
+    while i < b.len() {
+        let end = i + 2
+        if i > 0 && (b[i - 1] is '.' | '-' | '_') && (end == b.len() || b[end] is '.' | '-') { return true }
+        i = std.bytes.find(b, i + 1, b.len(), "en")
+    }
+    false
 }
 
 /// True when `model_lang` is empty or `auto` (case-insensitive).
 pub fn lang_is_auto_or_empty(model_lang: str) -> bool {
-    let trimmed = std.text.lower(model_lang.trim())
-    trimmed.len() == 0 || trimmed == "auto"
+    let trimmed = model_lang.trim_view()
+    trimmed.len() == 0 || std.text.eq_ignore_ascii_case(trimmed, "auto")
 }
 
 /// True when `model_lang`'s primary subtag (before `-` or `_`) is `en` (case-insensitive).
 priv fn lang_primary_is_english(model_lang: str) -> bool {
-    let trimmed = std.text.lower(model_lang.trim())
-    let end = trimmed.len()
-    for i in 0..trimmed.len() {
-        let b = trimmed.byte(i)
-        if b == '-' || b == '_' {
-            end = i
-            break
-        }
-    }
-    trimmed[0..end] == "en"
+    let trimmed = model_lang.trim_view()
+    let end = trimmed.find_byte_from(0, |b| b == '-' || b == '_') ?? trimmed.len()
+    std.text.eq_ignore_ascii_case(trimmed[..end], "en")
 }
-
 /// True when an English-only streaming draft may run for `model_lang`: empty or `auto`
 /// (preserving default English users), or an explicit `en` primary subtag.
 pub fn lang_allows_english_only_draft(model_lang: str) -> bool {

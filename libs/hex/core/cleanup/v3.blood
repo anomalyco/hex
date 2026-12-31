@@ -1,232 +1,8 @@
-/// Pure-Blood Cleanup v3 schema loader, 15-state action CRF + 11-state BIO span CRF,
-/// surviving-pair 9x131 linear punctuation readout, and delta renderer (0 `unsafe`).
+/// Pure-Blood Cleanup v3 decoder: action and span CRFs (`crf.blood`), surviving-pair 9x131
+/// linear punctuation readout, and delta renderer (0 `unsafe`).
 namespace hex.core
 
-priv const CLEANUP_NEG_INF: f64 = -1.0e300
 priv const CLEANUP_NEG_INF_F32: f32 = -1.0e30f32
-
-@derive(Copy, Eq, Show)
-pub enum CleanupAsr {
-    Qwen3
-    Parakeet
-    Apple
-}
-
-pub fn CleanupAsr.name(asr: CleanupAsr) -> str {
-    match asr {
-        CleanupAsr.Qwen3 => "qwen3"
-        CleanupAsr.Parakeet => "parakeet"
-        CleanupAsr.Apple => "apple"
-    }
-}
-
-priv fn CleanupAsr.punctuated(asr: CleanupAsr) -> bool {
-    !(asr is CleanupAsr.Parakeet)
-}
-
-@derive(Copy)
-pub struct CleanupDecodeConfig {
-    keep_bias: f64 = 0.2
-    min_span_prob: f64 = 0.5
-    min_punct_edit_prob: f64 = 0.95
-    min_nonseam_punct_edit_prob: f64 = 0.85
-    min_case_edit_prob: f64 = 0.95
-    delete_openers: bool = false
-    use_itn: bool = true
-}
-
-pub struct CleanupConfig {
-    max_seq_len: u64
-    prefix_tokens: bool
-    crf_start: Vec<f64>
-    crf_end: Vec<f64>
-    crf_trans: Vec<f64>       // flattened 15 x 15
-    pair_weight: Vec<f32>     // flattened 9 x 131
-    pair_bias: Vec<f32>       // 9
-    decode_parakeet: CleanupDecodeConfig
-    decode_qwen3: CleanupDecodeConfig
-    decode_apple: CleanupDecodeConfig
-}
-
-priv fn CleanupConfig.decode_for(cfg: CleanupConfig, asr: CleanupAsr) -> CleanupDecodeConfig {
-    match asr {
-        CleanupAsr.Parakeet => cfg.decode_parakeet
-        CleanupAsr.Qwen3 => cfg.decode_qwen3
-        CleanupAsr.Apple => cfg.decode_apple
-    }
-}
-
-priv fn jval_f64(v: std.json.Value) -> Option<f64> {
-    match v {
-        std.json.Value.Number { value } =>
-            try { .Some(std.num.parse_f64(value.text)?) } catch { std.Malformed => .None }
-        _ => .None
-    }
-}
-
-priv fn jval_u64(v: std.json.Value) -> Option<u64> {
-    match v {
-        std.json.Value.Number { value } =>
-            try { .Some(std.num.parse_u64(value.text)?) } catch { std.Malformed => .None, std.Overflow => .None }
-        _ => .None
-    }
-}
-
-priv fn jval_bool(v: std.json.Value) -> Option<bool> {
-    match v {
-        std.json.Value.Bool { value } => .Some(value)
-        _ => .None
-    }
-}
-
-priv fn jval_get_opt(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    try { .Some(v.get(key)?) } catch { NotFound => .None }
-}
-
-priv fn parse_f64_vec(v: std.json.Value, want: u64) -> Option<Vec<f64>> {
-    match v {
-        std.json.Value.List { items } => {
-            if items.len() != want { return .None }
-            let out: Vec<f64> = Vec.with_capacity(want)
-            for i in 0..want {
-                match jval_f64(items[i]) {
-                    .Some(x) => {
-                        if !std.f64.is_finite(x) { return .None }
-                        out.push(x)
-                    }
-                    .None => return .None
-                }
-            }
-            .Some(out)
-        }
-        _ => .None
-    }
-}
-
-priv fn parse_f64_mat(v: std.json.Value, rows: u64, cols: u64) -> Option<Vec<f64>> {
-    match v {
-        std.json.Value.List { items } => {
-            if items.len() != rows { return .None }
-            let out: Vec<f64> = Vec.with_capacity(rows * cols)
-            for r in 0..rows {
-                match parse_f64_vec(items[r], cols) {
-                    .Some(row) => {
-                        for c in 0..cols { out.push(row[c]) }
-                    }
-                    .None => return .None
-                }
-            }
-            .Some(out)
-        }
-        _ => .None
-    }
-}
-
-priv fn parse_decode_cfg(v: std.json.Value, base: CleanupDecodeConfig) -> CleanupDecodeConfig {
-    let d = base
-    if jval_get_opt(v, "keep_bias") is .Some(x) {
-        if jval_f64(x) is .Some(n) { d.keep_bias = n }
-    }
-    if jval_get_opt(v, "min_span_prob") is .Some(x) {
-        if jval_f64(x) is .Some(n) { d.min_span_prob = n }
-    }
-    if jval_get_opt(v, "min_punct_edit_prob") is .Some(x) {
-        if jval_f64(x) is .Some(n) { d.min_punct_edit_prob = n }
-    }
-    if jval_get_opt(v, "min_nonseam_punct_edit_prob") is .Some(x) {
-        if jval_f64(x) is .Some(n) { d.min_nonseam_punct_edit_prob = n }
-    }
-    if jval_get_opt(v, "min_case_edit_prob") is .Some(x) {
-        if jval_f64(x) is .Some(n) { d.min_case_edit_prob = n }
-    }
-    if jval_get_opt(v, "delete_openers") is .Some(x) {
-        if jval_bool(x) is .Some(b) { d.delete_openers = b }
-    }
-    if jval_get_opt(v, "use_itn") is .Some(x) {
-        if jval_bool(x) is .Some(b) { d.use_itn = b }
-    }
-    d
-}
-
-/// Parses and validates Cleanup v3 `runtime.json`.
-pub fn CleanupConfig.from_json(json_text: str) -> Result<CleanupConfig, str> {
-    let root = try { std.json.decode<std.json.Value>(json_text)? } catch {
-        std.json.Bad => return .Err("cleanup runtime.json parse error")
-    }
-    let ver = match jval_get_opt(root, "schema_version") {
-        .Some(v) => match jval_u64(v) { .Some(n) => n, .None => 0 }
-        .None => 0
-    }
-    let max_seq = match jval_get_opt(root, "max_seq_len") {
-        .Some(v) => match jval_u64(v) { .Some(n) => n, .None => 0 }
-        .None => 0
-    }
-    if ver != 3 || max_seq < 5 || max_seq > 512 {
-        return .Err("cleanup v3 requires schema_version 3 and max_seq_len 5..512")
-    }
-    let prefix_tokens = match jval_get_opt(root, "prefix_tokens") {
-        .Some(v) => match jval_bool(v) { .Some(b) => b, .None => false }
-        .None => false
-    }
-    let crf_v = match jval_get_opt(root, "action_crf") {
-        .Some(v) => v
-        .None => return .Err("missing action_crf")
-    }
-    let crf_start = match jval_get_opt(crf_v, "start") {
-        .Some(v) => match parse_f64_vec(v, 15) { .Some(x) => x, .None => return .Err("bad action_crf.start") }
-        .None => return .Err("missing action_crf.start")
-    }
-    let crf_end = match jval_get_opt(crf_v, "end") {
-        .Some(v) => match parse_f64_vec(v, 15) { .Some(x) => x, .None => return .Err("bad action_crf.end") }
-        .None => return .Err("missing action_crf.end")
-    }
-    let crf_trans = match jval_get_opt(crf_v, "trans") {
-        .Some(v) => match parse_f64_mat(v, 15, 15) { .Some(x) => x, .None => return .Err("bad action_crf.trans") }
-        .None => return .Err("missing action_crf.trans")
-    }
-    let pair_v = match jval_get_opt(root, "punct_pair") {
-        .Some(v) => v
-        .None => return .Err("missing punct_pair")
-    }
-    let pw64 = match jval_get_opt(pair_v, "weight") {
-        .Some(v) => match parse_f64_mat(v, 9, 131) { .Some(x) => x, .None => return .Err("bad punct_pair.weight") }
-        .None => return .Err("missing punct_pair.weight")
-    }
-    let pb64 = match jval_get_opt(pair_v, "bias") {
-        .Some(v) => match parse_f64_vec(v, 9) { .Some(x) => x, .None => return .Err("bad punct_pair.bias") }
-        .None => return .Err("missing punct_pair.bias")
-    }
-    let pair_weight: Vec<f32> = Vec.with_capacity(9 * 131)
-    for i in 0..pw64.len() { pair_weight.push(pw64[i].to_f32()) }
-    let pair_bias: Vec<f32> = Vec.with_capacity(9)
-    for i in 0..pb64.len() { pair_bias.push(pb64[i].to_f32()) }
-
-    let def = CleanupDecodeConfig {}
-    if jval_get_opt(root, "decode") is .Some(dv) {
-        def = parse_decode_cfg(dv, def)
-    }
-    let d_par = def
-    let d_qwen = def
-    let d_app = def
-    if jval_get_opt(root, "decode_by_asr") is .Some(dba) {
-        if jval_get_opt(dba, "parakeet") is .Some(v) { d_par = parse_decode_cfg(v, def) }
-        if jval_get_opt(dba, "qwen3") is .Some(v) { d_qwen = parse_decode_cfg(v, def) }
-        if jval_get_opt(dba, "apple") is .Some(v) { d_app = parse_decode_cfg(v, def) }
-    }
-
-    .Ok(CleanupConfig {
-        max_seq_len: max_seq,
-        prefix_tokens,
-        crf_start,
-        crf_end,
-        crf_trans,
-        pair_weight,
-        pair_bias,
-        decode_parakeet: d_par,
-        decode_qwen3: d_qwen,
-        decode_apple: d_app,
-    })
-}
 
 /// Flattened per-atom 5-head logits produced by `CleanupTaggerV3`.
 pub struct CleanupLogits {
@@ -238,398 +14,97 @@ pub struct CleanupLogits {
     span: Vec<f32>     // n_words * 11
 }
 
-/// Maps 15-state action CRF index to `CleanupAction` (exact match to `v3.rs:action`).
-priv fn cleanup_state_action(state: u64) -> CleanupAction {
-    if state == 0 {
-        CleanupAction.Keep
-    } else if state == 1 || state == 2 {
-        CleanupAction.DeleteOpener
-    } else if state >= 3 && state <= 6 {
-        CleanupAction.DeleteFiller
-    } else if state >= 7 && state <= 10 {
-        CleanupAction.DeleteRestart
-    } else {
-        CleanupAction.DeleteCorrection
-    }
-}
-
-priv fn crf_begins(j: u64) -> bool {
-    j == 0 || j == 1 || j == 3 || j == 4 || j == 7 || j == 8 || j == 11
-}
-
-priv fn crf_action_allowed(i: u64, j: u64) -> bool {
-    if i == 4 || i == 5 {
-        j == 5 || j == 6
-    } else if i == 8 || i == 9 {
-        j == 9 || j == 10
-    } else if i == 11 || i == 12 {
-        j == 12 || j == 13
-    } else if i == 1 || i == 2 {
-        j == 2 || crf_begins(j)
-    } else if i == 13 || i == 14 {
-        j == 14 || crf_begins(j)
-    } else {
-        crf_begins(j)
-    }
-}
-
-priv fn crf_lse2(a: f64, b: f64) -> f64 {
-    if a <= CLEANUP_NEG_INF * 0.5 { return b }
-    if b <= CLEANUP_NEG_INF * 0.5 { return a }
-    let hi = if a > b { a } else { b }
-    let diff = if a > b { b - a } else { a - b }
-    hi + std.f64.ln(1.0 + std.f64.exp(diff))
-}
-
-/// Viterbi + Forward-Backward span-posterior-gated 15-state action CRF (`crf.rs:gated`).
-priv fn crf_gated_15(
-    raw_start: [f64],
-    raw_end: [f64],
-    raw_trans: [f64],
-    keep_bias: f64,
-    delete_openers: bool,
-    floor: f64,
-    emissions_f32: [f32],
-    n_words: u64,
-) -> Vec<u64> {
-    if n_words == 0 { return [] }
-    // Build structurally masked CRF parameters.
-    let start: Vec<f64> = Vec.filled(15, CLEANUP_NEG_INF)
-    let end_w: Vec<f64> = Vec.filled(15, 0.0)
-    let trans: Vec<f64> = Vec.filled(225, CLEANUP_NEG_INF)
-    for j in 0..15 {
-        if crf_begins(j) {
-            start[j] = raw_start[j] - (if j != 0 { keep_bias } else { 0.0 })
-        }
-        if j == 4 || j == 5 || j == 8 || j == 9 || j == 11 || j == 12 {
-            end_w[j] = CLEANUP_NEG_INF
-        } else {
-            end_w[j] = raw_end[j]
-        }
-        for i in 0..15 {
-            if crf_action_allowed(i, j) {
-                trans[i * 15 + j] = raw_trans[i * 15 + j] - (if i == 0 && j != 0 { keep_bias } else { 0.0 })
-            }
-        }
-    }
-
-    // Prepare emissions in f64 (masking opener states 1..=2 when delete_openers is false).
-    let emit: Vec<f64> = Vec.filled(n_words * 15, 0.0)
-    for t in 0..n_words {
-        let base = t * 15
-        for j in 0..15 {
-            if !delete_openers && (j == 1 || j == 2) {
-                emit[base + j] = CLEANUP_NEG_INF
-            } else {
-                emit[base + j] = emissions_f32[base + j].to_f64()
-            }
-        }
-    }
-
-    // 1. Viterbi decoding.
-    let prev: Vec<f64> = Vec.filled(15, CLEANUP_NEG_INF)
-    let next_v: Vec<f64> = Vec.filled(15, CLEANUP_NEG_INF)
-    let back: Vec<u64> = Vec.filled(n_words * 15, 0)
-    for j in 0..15 { prev[j] = start[j] + emit[j] }
-    for t in 1..n_words {
-        let eb = t * 15
-        for j in 0..15 {
-            let best_i: u64 = 0
-            let best_s = CLEANUP_NEG_INF
-            for i in 0..15 {
-                let s = prev[i] + trans[i * 15 + j]
-                if s > best_s {
-                    best_s = s
-                    best_i = i
-                }
-            }
-            back[eb + j] = best_i
-            next_v[j] = best_s + emit[eb + j]
-        }
-        for j in 0..15 { prev[j] = next_v[j] }
-    }
-    let path: Vec<u64> = Vec.filled(n_words, 0)
-    let best_last: u64 = 0
-    let best_last_s = CLEANUP_NEG_INF
-    for i in 0..15 {
-        let s = prev[i] + end_w[i]
-        if s > best_last_s {
-            best_last_s = s
-            best_last = i
-        }
-    }
-    path[n_words - 1] = best_last
-    let has_edits = best_last != 0
-    let bt = n_words - 1
-    while bt > 0 {
-        path[bt - 1] = back[bt * 15 + path[bt]]
-        if path[bt - 1] != 0 { has_edits = true }
-        bt -= 1
-    }
-
-    // Posterior gating can only turn non-KEEP spans into KEEP. An all-KEEP path is final.
-    if !has_edits { return path }
-
-    // 2. Forward-Backward alpha & beta for exact span posterior mass gating.
-    let alpha: Vec<f64> = Vec.filled(n_words * 15, CLEANUP_NEG_INF)
-    for j in 0..15 { alpha[j] = start[j] + emit[j] }
-    for t in 1..n_words {
-        let pb = (t - 1) * 15
-        let cb = t * 15
-        for j in 0..15 {
-            let acc = CLEANUP_NEG_INF
-            for i in 0..15 {
-                acc = crf_lse2(acc, alpha[pb + i] + trans[i * 15 + j])
-            }
-            alpha[cb + j] = emit[cb + j] + acc
-        }
-    }
-    let beta: Vec<f64> = Vec.filled(n_words * 15, CLEANUP_NEG_INF)
-    let last_b = (n_words - 1) * 15
-    for i in 0..15 { beta[last_b + i] = end_w[i] }
-    let rt = n_words - 1
-    while rt > 0 {
-        rt -= 1
-        let cb = rt * 15
-        let nb = (rt + 1) * 15
-        for i in 0..15 {
-            let acc = CLEANUP_NEG_INF
-            for j in 0..15 {
-                acc = crf_lse2(acc, trans[i * 15 + j] + emit[nb + j] + beta[nb + j])
-            }
-            beta[cb + i] = acc
-        }
-    }
-    let z = CLEANUP_NEG_INF
-    for i in 0..15 { z = crf_lse2(z, alpha[last_b + i] + end_w[i]) }
-    if z <= CLEANUP_NEG_INF * 0.5 || !std.f64.is_finite(z) {
-        for i in 0..n_words { path[i] = 0 }
-        return path
-    }
-
-    // Gate each maximal contiguous non-KEEP run by its exact restricted path mass.
-    let a: u64 = 0
-    let rest: Vec<f64> = Vec.filled(15, CLEANUP_NEG_INF)
-    let rnext: Vec<f64> = Vec.filled(15, CLEANUP_NEG_INF)
-    while a < n_words {
-        if path[a] == 0 {
-            a += 1
-            continue
-        }
-        let b = a
-        while b < n_words && path[b] != 0 { b += 1 }
-        rest[0] = CLEANUP_NEG_INF
-        for j in 1..15 { rest[j] = alpha[a * 15 + j] }
-        let t = a + 1
-        while t < b {
-            let eb = t * 15
-            rnext[0] = CLEANUP_NEG_INF
-            for j in 1..15 {
-                let acc = CLEANUP_NEG_INF
-                for i in 1..15 {
-                    acc = crf_lse2(acc, rest[i] + trans[i * 15 + j])
-                }
-                rnext[j] = emit[eb + j] + acc
-            }
-            for j in 0..15 { rest[j] = rnext[j] }
-            t += 1
-        }
-        let mass = CLEANUP_NEG_INF
-        let bb = (b - 1) * 15
-        for j in 1..15 { mass = crf_lse2(mass, rest[j] + beta[bb + j]) }
-        if std.f64.exp(mass - z) < floor {
-            for k in a..b { path[k] = 0 }
-        }
-        a = b
-    }
-    path
-}
-
-priv fn softmax_winner(logits: [f32], offset: u64, count: u64, floor: f64) -> u64 {
-    let peak = logits[offset]
+priv fn softmax_winner(logits: [f32], floor: f64) -> u64 {
+    let peak = logits[0]
     let best: u64 = 0
-    for i in 1..count {
-        let v = logits[offset + i]
-        if v > peak {
-            peak = v
+    for i in 1..logits.len() {
+        if logits[i] > peak {
+            peak = logits[i]
             best = i
         }
     }
+    if best == 0 { return 0 }
     let total: f64 = 0.0
-    for i in 0..count {
-        total = total + std.f64.exp((logits[offset + i] - peak).to_f64())
-    }
+    for v in logits { total += std.f64.exp((v - peak).to_f64()) }
     if total > 0.0 && (1.0 / total) >= floor { best } else { 0 }
 }
 
-priv fn apply_casing_edit(raw: str, edit: u64) -> str {
-    if raw.len() == 0 || edit == 0 { return raw.clone() }
-    if edit == 3 { return std.text.upper(raw) }
-    let d0 = std.text.decode_char(raw, 0)
-    let first = raw[0..d0.len]
-    let tail = raw[d0.len..raw.len()]
-    if edit == 1 {
-        std.text.concat(std.text.upper(first), tail)
-    } else if edit == 2 {
-        std.text.concat(std.text.lower(first), tail)
-    } else {
-        raw.clone()
-    }
-}
-
-priv fn is_closing_quote_cp(cp: u32) -> bool {
-    cp == 0x22u32 || cp == 0x27u32 || cp == 0x201du32 || cp == 0x2019u32
-        || cp == 0x29u32 || cp == 0x5du32 || cp == 0x7du32
-}
-
-priv fn is_strip_punct_cp(cp: u32) -> bool {
-    cp == 0x2cu32 || cp == 0x2eu32 || cp == 0x3fu32 || cp == 0x21u32
-        || cp == 0x3bu32 || cp == 0x3au32 || cp == 0x2014u32 || cp == 0x2013u32
-}
-
-priv fn trim_closing_end(core: str) -> u64 {
-    let end = core.len()
-    while end > 0 {
-        let prev = std.text.char_start_before(core, end)
-        if is_closing_quote_cp(std.text.scalar_at(core, prev)) {
-            end = prev
-        } else {
-            break
+priv fn apply_casing_edit(move raw: str, edit: u64) -> str {
+    if raw.len() == 0 { return raw }
+    match edit {
+        1 => capitalize(raw)
+        2 => {
+            let n = std.text.scalar_len(raw.byte(0))
+            std.text.concat(std.text.lower(raw[..n]), raw[n..])
         }
+        3 => std.text.upper(raw)
+        _ => raw
     }
-    end
 }
 
-priv fn core_ends_terminal(core: str) -> bool {
-    let end = trim_closing_end(core)
-    if end == 0 { return false }
-    let cp = std.text.scalar_at(core, std.text.char_start_before(core, end))
-    cp == 0x2eu32 || cp == 0x3fu32 || cp == 0x21u32
+priv fn sep_has_dash(sep: str) -> bool {
+    if sep == " " || sep.len() == 0 { return false }
+    sep.contains("--") || has_dash(sep)
 }
 
 priv fn core_has_raw_punct(core: str, trailing_sep: str) -> bool {
-    let end = trim_closing_end(core)
-    if end > 0 {
-        let cp = std.text.scalar_at(core, std.text.char_start_before(core, end))
-        if cp == 0x2cu32 || cp == 0x2eu32 || cp == 0x3fu32
-            || cp == 0x21u32 || cp == 0x3bu32 || cp == 0x3au32
-        {
-            return true
-        }
-    }
-    if cleanup_contains(trailing_sep, "--") { return true }
-    let p: u64 = 0
-    while p < trailing_sep.len() {
-        let d = std.text.decode_char(trailing_sep, p)
-        if cleanup_is_dash_cp(std.text.scalar_at(trailing_sep, p)) { return true }
-        p += d.len
-    }
-    false
+    is_punct(char_before(core, rskip_chars(core, 0, core.len(), is_closer))) || sep_has_dash(trailing_sep)
 }
 
-priv fn apply_punct_edit(
-    core: str,
-    sep: str,
-    edit: u64,
-    has_next: bool,
-    next_core: str,
-) -> (str, str) {
-    if edit == 0 || (!has_next && (edit == 7 || edit == 8)) {
-        return (core.clone(), sep.clone())
+priv const PUNCT_MARKS: [str; 9] = ["", "", ",", ".", "?", "!", ":", "", ""]
+
+/// Appends `core` and `sep` to `out` with punctuation edit `edit` applied.
+priv fn push_punct_edit(mut out: str, core: str, sep: str, edit: u64, has_next: bool, next_core: str) {
+    if edit == 0 || (!has_next && edit >= 7) {
+        out.push(core)
+        out.push(sep)
+        return
     }
-    let end = trim_closing_end(core)
-    let bare_end = end
-    while bare_end > 0 {
-        let prev = std.text.char_start_before(core, bare_end)
-        if is_strip_punct_cp(std.text.scalar_at(core, prev)) {
-            bare_end = prev
-        } else {
-            break
-        }
-    }
-    let bare = core[0..bare_end]
-    let close_tail = core[end..core.len()]
-    let mark = if edit == 2 {
-        ","
-    } else if edit == 3 {
-        "."
-    } else if edit == 4 {
-        "?"
-    } else if edit == 5 {
-        "!"
-    } else if edit == 6 {
-        ":"
-    } else {
-        ""
-    }
-    let out_core = std.text.concat(std.text.concat(bare, mark), close_tail)
-    let gap = std.text.with_capacity(sep.len() + 2)
-    let p: u64 = 0
-    while p < sep.len() {
-        let d = std.text.decode_char(sep, p)
-        let cp = std.text.scalar_at(sep, p)
-        if cp != 0x2014u32 && cp != 0x2013u32 && cp != 0x2du32 {
-            gap.push(sep[p..(p + d.len)])
-        }
-        p += d.len
-    }
+    let end = rskip_chars(core, 0, core.len(), is_closer)
+    let bare = core[..rskip_chars(core, 0, end, |c| is_punct(c) || is_dash(c))]
+    out.push(bare)
+    out.push(PUNCT_MARKS[edit])
+    out.push(core[end..])
     if edit == 7 {
-        gap = "\n"
-    } else if edit == 8 {
-        gap = "\n- "
-    } else if gap.len() == 0 && sep.len() > 0 && has_next {
-        let right_cjk = next_core.len() > 0 && cleanup_is_cjk(std.text.scalar_at(next_core, 0))
-        let left_cjk = bare.len() > 0 && cleanup_is_cjk(std.text.scalar_at(bare, std.text.char_start_before(bare, bare.len())))
-        if !right_cjk && !left_cjk { gap = " " }
+        out.push("\n")
+        return
     }
-    (out_core, gap)
+    if edit == 8 {
+        out.push("\n- ")
+        return
+    }
+    let before = out.len()
+    for c in sep.chars() {
+        if c != '-' && !is_dash(c) { out.push_char(c) }
+    }
+    if out.len() == before && sep.len() > 0 && has_next {
+        let right_cjk = next_core.len() > 0 && is_cjk(std.text.scalar_at(next_core, 0))
+        if !right_cjk && !is_cjk(char_before(bare, bare.len())) { out.push(" ") }
+    }
 }
 
-/// 11-state BIO Viterbi decoder for Cleanup v3 Head 5 (`span_logits`), matching Hex's `crf::span_crf`.
-priv fn crf_span_viterbi_11(span_logits: [f32], n_words: u64) -> Vec<u64> {
-    let path: Vec<u64> = Vec.filled(n_words, 0)
-    if n_words == 0 || span_logits.len() < n_words * 11 { return path }
-    let prev: Vec<f64> = Vec.filled(11, CLEANUP_NEG_INF)
-    let next_v: Vec<f64> = Vec.filled(11, CLEANUP_NEG_INF)
-    let back: Vec<u64> = Vec.filled(n_words * 11, 0)
-    for j in 0..11 {
-        let is_i = j > 0 && (j & 1) == 0
-        prev[j] = if is_i { CLEANUP_NEG_INF } else { span_logits[j].to_f64() }
-    }
-    for t in 1..n_words {
-        let eb = t * 11
-        for j in 0..11 {
-            let is_i = j > 0 && (j & 1) == 0
-            let best_i: u64 = 0
-            let best_s = CLEANUP_NEG_INF
-            for i in 0..11 {
-                if is_i && i != j - 1 && i != j { continue }
-                if prev[i] > best_s {
-                    best_s = prev[i]
-                    best_i = i
-                }
-            }
-            back[eb + j] = best_i
-            next_v[j] = best_s + span_logits[eb + j].to_f64()
-        }
-        for j in 0..11 { prev[j] = next_v[j] }
-    }
-    let best_last: u64 = 0
-    let best_last_s = CLEANUP_NEG_INF
-    for i in 0..11 {
-        if prev[i] > best_last_s {
-            best_last_s = prev[i]
-            best_last = i
-        }
-    }
-    path[n_words - 1] = best_last
-    let bt = n_words - 1
-    while bt > 0 {
-        path[bt - 1] = back[bt * 11 + path[bt]]
-        bt -= 1
-    }
-    path
+priv fn punct_edit_allowed(edit: u64, punct_asr: bool, seam: bool, raw_p: bool, has_next: bool) -> bool {
+    if !has_next && edit >= 7 { return false }
+    if punct_asr { (seam || raw_p) && edit <= 4 } else { seam || (!raw_p && edit >= 2 && edit <= 4) }
 }
+
+/// Scores the punctuation edits in the `allowed` mask. The rest sit at negative infinity.
+priv fn punct_scores(cfg: CleanupConfig, feats: [f32], allowed: u64, mut scores: [f32]) {
+    let pw = cfg.pair_weight.view_of()
+    let pb = cfg.pair_bias.view_of()
+    for c in 0..9u64 {
+        if !crf_has(allowed, c) {
+            scores[c] = CLEANUP_NEG_INF_F32
+            continue
+        }
+        let row = pw[(c * 131)..(c * 131 + 131)]
+        let s = pb[c]
+        for f in 0..131 { s = s + row[f] * feats[f] }
+        scores[c] = s
+    }
+}
+
+priv fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
 
 /// Full Schema-3 pure-Blood decode: action CRF + span BIO CRF + permanent safety + closed-grammar
 /// ITN (`span_logits`) + surviving-pair 9x131 punctuation readout + scalar-zero casing + post.
@@ -639,152 +114,110 @@ pub fn cleanup_v3_decode(
     cfg: CleanupConfig,
     asr: CleanupAsr,
 ) -> Result<str, str> {
-    let n = atoms.items.len()
+    let items = atoms.items.view_of()
+    let n = items.len()
     if n == 0 { return .Ok(atoms.leading.clone()) }
     if logits.n_words != n { return .Err("cleanup v3 atom count mismatch") }
 
-    let dec = cfg.decode_for(asr)
+    let dec = cleanup_decode_for(cfg, asr)
     let states = crf_gated_15(
-        cfg.crf_start.view_of(),
-        cfg.crf_end.view_of(),
-        cfg.crf_trans.view_of(),
-        dec.keep_bias,
-        dec.delete_openers,
-        dec.min_span_prob,
-        logits.action.view_of(),
-        n,
+        cfg.crf_start, cfg.crf_end, cfg.crf_trans,
+        dec.keep_bias, dec.delete_openers, dec.min_span_prob, logits.action, n,
     )
-    let spans = crf_span_viterbi_11(logits.span.view_of(), n)
+    let spans: Vec<u64> = if dec.use_itn { crf_span_viterbi_11(logits.span, n) } else { [] }
 
-    let actions: Vec<CleanupAction> = Vec.with_capacity(n)
-    let paired: Vec<bool> = Vec.with_capacity(n)
-    let words: Vec<str> = Vec.with_capacity(n)
-    for i in 0..n {
-        actions.push(cleanup_state_action(states[i]))
-        paired.push(states[i] >= 11)
-        words.push(atoms.items[i].core.clone())
-    }
-    let _ = cleanup_safety_enforce(words.view_of(), mut actions, paired.view_of())
-
+    // Survivors, in order.
     let kept: Vec<u64> = Vec.with_capacity(n)
-    for i in 0..n {
-        if !actions[i].is_delete() { kept.push(i) }
+    if states.any(|s| s != 0) {
+        let actions = states.map(cleanup_state_action)
+        let paired = states.map(|s| s >= 11)
+        let words = atoms.items.map(|a| a.core.clone())
+        let _ = cleanup_safety_enforce(words, mut actions, paired)
+        for i in 0..n {
+            if !actions[i].is_delete() { kept.push(i) }
+        }
+    } else {
+        for i in 0..n { kept.push(i) }
     }
 
     let rendered = std.text.with_capacity(n * 8 + atoms.leading.len())
     rendered.push(atoms.leading)
-
-    let feats: Vec<f32> = Vec.filled(131, 0.0f32)
-    let scores: Vec<f32> = Vec.filled(9, 0.0f32)
-    let pw = cfg.pair_weight.view_of()
-    let pb = cfg.pair_bias.view_of()
+    let feats: [f32; 131] = [0.0; 131]
+    let scores: [f32; 9] = [0.0; 9]
     let lv = logits.left.view_of()
     let rv = logits.right.view_of()
     let cv = logits.casing.view_of()
-    let punct_asr = asr.punctuated()
+    let punct_asr = !(asr is .Parakeet)
 
     let m: u64 = 0
     while m < kept.len() {
         let start = kept[m]
         let i = start
-        let core = atoms.items[i].core.clone()
-        let consumed: u64 = 1
+        let formatted: Option<str> = .None
 
         // Closed-grammar Head-5 ITN consumes an intact BIO run of surviving atoms.
-        if dec.use_itn {
-            if itn_kind_from_span_id(spans[i]) is .Some(kind) {
-                let end = i + 1
-                while end < n && spans[end] == spans[i] + 1 { end += 1 }
-                let all_kept = for k in i..end {
-                    if actions[k].is_delete() { break false }
-                } else {
-                    true
-                }
-                if all_kept {
-                    let span_w: Vec<str> = Vec.with_capacity(end - i)
-                    for k in i..end { span_w.push(atoms.items[k].core.clone()) }
-                    if itn_format_with_punctuation(kind, span_w.view_of()) is .Some(fmt_s) {
-                        core = fmt_s
-                        consumed = end - i
-                        i = end - 1
-                    }
+        if dec.use_itn && itn_kind_from_span_id(spans[i]) is .Some(kind) {
+            let end = i + 1
+            while end < n && spans[end] == spans[i] + 1 { end += 1 }
+            let tail = m + (end - i) - 1
+            if tail < kept.len() && kept[tail] == end - 1 {
+                let span_w: Vec<str> = Vec.from_fn(end - i, |k| items[i + k].core.clone())
+                formatted = itn_format_with_punctuation(kind, span_w)
+                if formatted.is_some() {
+                    m = tail
+                    i = end - 1
                 }
             }
         }
 
-        let atom = atoms.items[i]
-        let has_next = m + consumed < kept.len()
-        let right_idx = if has_next { kept[m + consumed] } else { n }
-        let seam = right_idx > i + 1
+        let atom = items[i]
+        let has_next = m + 1 < kept.len()
+        let right = if has_next { kept[m + 1] } else { n }
+        let seam = right > i + 1
+        let has_fmt = formatted.is_some()
+        let core = formatted ?? atom.core.clone()
 
-        let lb = i * 64
-        for f in 0..64 { feats[f] = lv[lb + f] }
-        if has_next {
-            let rb = kept[m + consumed] * 64
-            for f in 0..64 { feats[64 + f] = rv[rb + f] }
-        } else {
-            for f in 0..64 { feats[64 + f] = 0.0f32 }
-        }
-        feats[128] = if seam { 1.0f32 } else { 0.0f32 }
-        let raw_comma_dash = (atom.core.len() > 0 && atom.core.byte(atom.core.len() - 1) == ',')
-            || cleanup_contains(atom.trailing_sep, "--")
-            || cleanup_contains(atom.trailing_sep, "—")
-            || cleanup_contains(atom.trailing_sep, "–")
-        feats[129] = if raw_comma_dash { 1.0f32 } else { 0.0f32 }
-        let del_term = for di in (i + 1)..right_idx {
-            if core_ends_terminal(atoms.items[di].core) { break true }
-        } else {
-            false
-        }
-        feats[130] = if del_term { 1.0f32 } else { 0.0f32 }
-
-        for c in 0..9 {
-            let s = pb[c]
-            let wrow = c * 131
-            for f in 0..131 { s = s + pw[wrow + f] * feats[f] }
-            scores[c] = s
-        }
-        let raw_p = core_has_raw_punct(atom.core, atom.trailing_sep)
-        for edit in 1..9 {
-            let allowed = if punct_asr {
-                (seam || raw_p) && (edit >= 1 && edit <= 4)
-            } else {
-                seam || (!raw_p && edit >= 2 && edit <= 4)
-            }
-            if !allowed || (!has_next && (edit == 7 || edit == 8)) {
-                scores[edit] = CLEANUP_NEG_INF_F32
+        let lock = cleanup_lock(core)
+        if has_fmt {
+            for k in start..(i + 1) {
+                let l = cleanup_lock(items[k].core)
+                if l is .Surface || lock is .Free { lock = l }
             }
         }
 
-        let surf_lock = cleanup_surface_locked(core)
-        let case_lock = cleanup_case_locked(core)
-        for k in start..(i + 1) {
-            if cleanup_surface_locked(atoms.items[k].core) { surf_lock = true }
-            if cleanup_case_locked(atoms.items[k].core) { case_lock = true }
-        }
-        let punct_edit = if surf_lock {
-            0
-        } else {
+        let punct_edit: u64 = 0
+        if !(lock is .Surface) {
+            let raw_p = core_has_raw_punct(atom.core, atom.trailing_sep)
+            let allowed: u64 = 1
+            for edit in 1..9u64 {
+                if punct_edit_allowed(edit, punct_asr, seam, raw_p, has_next) { allowed |= 1u64 << edit }
+            }
             let fl = if punct_asr && !seam { dec.min_nonseam_punct_edit_prob } else { dec.min_punct_edit_prob }
-            softmax_winner(scores.view_of(), 0, 9, fl)
+            // Eight masked edits tie, so none can reach a probability above 1/8.
+            if allowed != 1 || !(fl > 0.125) {
+                let _ = std.slice.copy_from(mut feats[0..64], lv[(i * 64)..(i * 64 + 64)])
+                if has_next {
+                    let _ = std.slice.copy_from(mut feats[64..128], rv[(right * 64)..(right * 64 + 64)])
+                } else {
+                    std.slice.fill(mut feats[64..128], 0.0f32)
+                }
+                feats[128] = flag(seam)
+                feats[129] = flag(atom.core.ends_with(",") || sep_has_dash(atom.trailing_sep))
+                feats[130] = flag(items[(i + 1)..right].any(|a| core_ends_terminal(a.core)))
+                punct_scores(cfg, feats, allowed, mut scores)
+                punct_edit = softmax_winner(scores, fl)
+            }
         }
-        let case_edit = if case_lock {
+        let case_edit = if lock is .Free {
+            softmax_winner(cv[(start * 4)..(start * 4 + 4)], dec.min_case_edit_prob)
+        } else {
             0
-        } else {
-            softmax_winner(cv, start * 4, 4, dec.min_case_edit_prob)
         }
-        let cased = apply_casing_edit(core, case_edit)
-        let trailing = if !has_next && seam {
-            atoms.items[n - 1].trailing_sep
-        } else {
-            atom.trailing_sep
-        }
-        let next_core = if has_next { atoms.items[kept[m + consumed]].core } else { "" }
-        let (p_core, p_sep) = apply_punct_edit(cased, trailing, punct_edit, has_next, next_core)
-        rendered.push(p_core)
-        rendered.push(p_sep)
-        m += consumed
+        let cased = apply_casing_edit(move core, case_edit)
+        let sep_at = if !has_next && seam { n - 1 } else { i }
+        let next_core = if has_next { items[right].core } else { "" }
+        push_punct_edit(mut rendered, cased, items[sep_at].trailing_sep, punct_edit, has_next, next_core)
+        m += 1
     }
-
-    .Ok(if dec.use_itn { cleanup_post_finish(rendered) } else { cleanup_post_finish_with_itn(rendered, false) })
+    .Ok(cleanup_post(move rendered, dec.use_itn))
 }

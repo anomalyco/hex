@@ -1,0 +1,368 @@
+/// Cleanup v3 structured decoders: the 15-state posterior-gated action CRF and the 11-state
+/// BIO span Viterbi.
+namespace hex.core
+
+priv const CLEANUP_NEG_INF: f64 = -1.0e300
+
+// Action CRF states: 0 keep, 1-2 opener, 3-6 filler, 7-10 restart, 11-14 correction.
+// Bit `j` of `CRF_NEXT[i]` allows the transition `i -> j`; `CRF_PREV` is its transpose.
+priv const CRF_BEGINS: u64 = 0x099b
+priv const CRF_ENDS: u64 = 0x64cf
+priv const CRF_ALL: u64 = 0x7fff
+priv const CRF_NEXT: [u64; 15] = [
+    0x099b, 0x099f, 0x099f, 0x099b, 0x0060, 0x0060, 0x099b, 0x099b,
+    0x0600, 0x0600, 0x099b, 0x3000, 0x3000, 0x499b, 0x499b,
+]
+priv const CRF_PREV: [u64; 15] = [
+    0x64cf, 0x64cf, 0x0006, 0x64cf, 0x64cf, 0x0030, 0x0030, 0x64cf,
+    0x64cf, 0x0300, 0x0300, 0x64cf, 0x1800, 0x1800, 0x6000,
+]
+
+priv const CRF_ACTIONS: [CleanupAction; 15] = [
+    .Keep,
+    .DeleteOpener, .DeleteOpener,
+    .DeleteFiller, .DeleteFiller, .DeleteFiller, .DeleteFiller,
+    .DeleteRestart, .DeleteRestart, .DeleteRestart, .DeleteRestart,
+    .DeleteCorrection, .DeleteCorrection, .DeleteCorrection, .DeleteCorrection,
+]
+
+/// Maps 15-state action CRF index to `CleanupAction` (exact match to `v3.rs:action`).
+priv fn cleanup_state_action(state: u64) -> CleanupAction { CRF_ACTIONS[state] }
+
+priv fn crf_has(mask: u64, i: u64) -> bool { (mask >> i) & 1 != 0 }
+
+priv fn crf_lse2(a: f64, b: f64) -> f64 {
+    if a <= CLEANUP_NEG_INF * 0.5 { return b }
+    if b <= CLEANUP_NEG_INF * 0.5 { return a }
+    let hi = if a > b { a } else { b }
+    let diff = if a > b { b - a } else { a - b }
+    // Below -40, `1.0 + exp(diff)` rounds to exactly 1.0.
+    if diff < -40.0 { return hi + 0.0 }
+    hi + std.f64.ln(1.0 + std.f64.exp(diff))
+}
+
+/// Index of the first maximum above `CLEANUP_NEG_INF`.
+priv fn crf_argmax(scores: [f64]) -> u64 {
+    let best: u64 = 0
+    let top = CLEANUP_NEG_INF
+    for i in 0..scores.len() {
+        if scores[i] > top {
+            top = scores[i]
+            best = i
+        }
+    }
+    best
+}
+
+priv fn crf_backtrace(back: [u8], width: u64, last: u64) -> Vec<u64> {
+    let n = back.len() / width
+    let path: Vec<u64> = Vec.filled(n, 0)
+    path[n - 1] = last
+    let t = n - 1
+    while t > 0 {
+        path[t - 1] = back[t * width + path[t]].to_u64()
+        t -= 1
+    }
+    path
+}
+
+/// Structurally masked CRF parameters.
+priv struct CrfModel {
+    start: [f64; 15]
+    end: [f64; 15]
+    trans: [f64; 225]
+    // Extra edges to visit: every edge when inputs are extreme enough that masked ones matter.
+    force: u64
+}
+
+priv fn crf_tame(x: f64) -> bool { x > -1.0e6 && x < 1.0e6 }
+
+priv fn crf_model(raw_start: [f64], raw_end: [f64], raw_trans: [f64], keep_bias: f64) -> CrfModel {
+    let m = CrfModel {
+        start: [CLEANUP_NEG_INF; 15],
+        end: [CLEANUP_NEG_INF; 15],
+        trans: [CLEANUP_NEG_INF; 225],
+        force: 0,
+    }
+    let tame = crf_tame(keep_bias)
+    for j in 0..15u64 {
+        let bias = if j != 0 { keep_bias } else { 0.0 }
+        if crf_has(CRF_BEGINS, j) {
+            m.start[j] = raw_start[j] - bias
+            tame = tame && crf_tame(m.start[j])
+        }
+        if crf_has(CRF_ENDS, j) {
+            m.end[j] = raw_end[j]
+            tame = tame && crf_tame(m.end[j])
+        }
+        for i in 0..15u64 {
+            if crf_has(CRF_NEXT[i], j) {
+                let w = raw_trans[i * 15 + j] - (if i == 0 { bias } else { 0.0 })
+                m.trans[i * 15 + j] = w
+                tame = tame && crf_tame(w)
+            }
+        }
+    }
+    if !tame { m.force = CRF_ALL }
+    m
+}
+
+priv fn crf_viterbi(m: CrfModel, emit: [f64], n: u64) -> Vec<u64> {
+    let prev: [f64; 15] = [0.0; 15]
+    let next: [f64; 15] = [0.0; 15]
+    let back: Vec<u8> = Vec.filled(n * 15, 0)
+    for j in 0..15 { prev[j] = m.start[j] + emit[j] }
+    for t in 1..n {
+        for j in 0..15u64 {
+            let best: u64 = 0
+            let top = CLEANUP_NEG_INF
+            let from = CRF_PREV[j] | m.force
+            while from != 0 {
+                let i = from.trailing_zeros()
+                from &= from - 1
+                let s = prev[i] + m.trans[i * 15 + j]
+                if s > top {
+                    top = s
+                    best = i
+                }
+            }
+            back[t * 15 + j] = best.to_u8()
+            next[j] = top + emit[t * 15 + j]
+        }
+        prev = next
+    }
+    for i in 0..15 { prev[i] += m.end[i] }
+    crf_backtrace(back, 15, crf_argmax(prev))
+}
+
+/// Log-sum-exp of `xs` with a single logarithm. Close to folding `crf_lse2`, not bit-identical.
+priv fn crf_lse_approx(xs: [f64]) -> f64 {
+    let top = CLEANUP_NEG_INF
+    for x in xs {
+        if x > top { top = x }
+    }
+    if top <= CLEANUP_NEG_INF * 0.5 { return top }
+    let sum = 0.0
+    for x in xs {
+        if x - top > -40.0 { sum += std.f64.exp(x - top) }
+    }
+    top + std.f64.ln(sum)
+}
+
+priv fn crf_lse(xs: [f64], exact: bool) -> f64 {
+    if !exact { return crf_lse_approx(xs) }
+    let acc = CLEANUP_NEG_INF
+    for x in xs { acc = crf_lse2(acc, x) }
+    acc
+}
+
+/// One forward step from `prev` into `out` over states `lo..15`.
+priv fn crf_forward(m: CrfModel, prev: [f64], emit: [f64], lo: u64, exact: bool, mut out: [f64]) {
+    let xs: [f64; 15] = [0.0; 15]
+    for j in lo..15 {
+        let count: u64 = 0
+        let from = (CRF_PREV[j] | m.force) & (CRF_ALL << lo)
+        while from != 0 {
+            let i = from.trailing_zeros()
+            from &= from - 1
+            xs[count] = prev[i] + m.trans[i * 15 + j]
+            count += 1
+        }
+        out[j] = emit[j] + crf_lse(xs[..count], exact)
+    }
+}
+
+priv fn crf_backward(m: CrfModel, emit: [f64], next: [f64], exact: bool, mut out: [f64]) {
+    let xs: [f64; 15] = [0.0; 15]
+    for i in 0..15u64 {
+        let count: u64 = 0
+        let to = CRF_NEXT[i] | m.force
+        while to != 0 {
+            let j = to.trailing_zeros()
+            to &= to - 1
+            xs[count] = m.trans[i * 15 + j] + emit[j] + next[j]
+            count += 1
+        }
+        out[i] = crf_lse(xs[..count], exact)
+    }
+}
+
+priv fn crf_mass(a: [f64], b: [f64], lo: u64, exact: bool) -> f64 {
+    let xs: [f64; 15] = [0.0; 15]
+    for i in lo..15 { xs[i] = a[i] + b[i] }
+    crf_lse(xs[lo..], exact)
+}
+
+priv const CRF_MAX_SCALE: f64 = 1.0e100
+
+/// Raises `scale` to cover every live score in `xs`, skipping masked entries at or below
+/// `CLEANUP_NEG_INF * 0.5`. Returns false on NaN, +Inf, or magnitudes past `CRF_MAX_SCALE`.
+priv fn crf_absorb_scale(xs: [f64], mut scale: f64) -> bool {
+    for x in xs {
+        if x <= CLEANUP_NEG_INF * 0.5 { continue }
+        if !std.f64.is_finite(x) { return false }
+        let ax = std.f64.abs(x)
+        if ax > CRF_MAX_SCALE { return false }
+        if ax > scale { scale = ax }
+    }
+    true
+}
+
+/// Gates each maximal non-KEEP run of `path` by its posterior mass. Without `exact`, returns
+/// false and leaves `path` untouched when any run lands too close to `floor` to call.
+priv fn crf_gate(m: CrfModel, emit: [f64], first: u64, floor: f64, exact: bool, mut path: Vec<u64>) -> bool {
+    let cells = emit.len()
+    let n = cells / 15
+    let last = cells - 15
+    let row: [f64; 15] = [0.0; 15]
+    let alpha: Vec<f64> = Vec.filled(cells, CLEANUP_NEG_INF)
+    for j in 0..15 { alpha[j] = m.start[j] + emit[j] }
+    for t in 1..n {
+        let c = t * 15
+        crf_forward(m, alpha.view_of()[(c - 15)..c], emit[c..(c + 15)], 0, exact, mut row)
+        let _ = std.slice.copy_from(mut alpha.slice_mut(c, c + 15), row)
+    }
+    let z = crf_mass(alpha.view_of()[last..], m.end, 0, exact)
+    if z <= CLEANUP_NEG_INF * 0.5 || !std.f64.is_finite(z) {
+        if !exact { return false }
+        for i in 0..n { path[i] = 0 }
+        return true
+    }
+    // Track all live inputs and pass outputs so cancellation (such as a large transition
+    // offset by an opposite emission) cannot hide intermediate rounding in the log-sum-exp.
+    let scale = 1.0
+    if !exact {
+        let ok = crf_absorb_scale(m.start, mut scale)
+            && crf_absorb_scale(m.end, mut scale)
+            && crf_absorb_scale(m.trans, mut scale)
+            && crf_absorb_scale(emit, mut scale)
+            && crf_absorb_scale(alpha, mut scale)
+            && crf_absorb_scale([z], mut scale)
+        if !ok { return false }
+    }
+
+    // Beta is only read at the end of each run.
+    let beta: Vec<f64> = Vec.filled(cells, CLEANUP_NEG_INF)
+    let _ = std.slice.copy_from(mut beta.slice_mut(last, cells), m.end)
+    let t = n - 1
+    while t > first {
+        t -= 1
+        let c = t * 15
+        crf_backward(m, emit[(c + 15)..(c + 30)], beta.view_of()[(c + 15)..(c + 30)], exact, mut row)
+        let _ = std.slice.copy_from(mut beta.slice_mut(c, c + 15), row)
+    }
+    if !exact && !crf_absorb_scale(beta.view_of()[(first * 15)..], mut scale) {
+        return false
+    }
+
+    let drops: Vec<u64> = []
+    let rest: [f64; 15] = [CLEANUP_NEG_INF; 15]
+    let a = first
+    while a < n {
+        if path[a] == 0 {
+            a += 1
+            continue
+        }
+        let b = a
+        while b < n && path[b] != 0 { b += 1 }
+        let run_scale = scale
+        for j in 1..15 { rest[j] = alpha[a * 15 + j] }
+        for k in (a + 1)..b {
+            crf_forward(m, rest, emit[(k * 15)..(k * 15 + 15)], 1, exact, mut row)
+            for j in 1..15 { rest[j] = row[j] }
+            if !exact && !crf_absorb_scale(rest[1..], mut run_scale) { return false }
+        }
+        let mass = crf_mass(rest, beta.view_of()[(b * 15 - 15)..(b * 15)], 1, exact)
+        let logp = mass - z
+        let drop = std.f64.exp(logp) < floor
+        if !exact {
+            if mass <= CLEANUP_NEG_INF * 0.5 || !std.f64.is_finite(logp) || !crf_absorb_scale([mass], mut run_scale) {
+                return false
+            }
+            // By the triangle inequality every live intermediate (`alpha + trans`,
+            // `trans + emit + beta`, `rest + trans`, `rest + beta`, and each log-sum-exp)
+            // stays within `3 * run_scale + 3 <= 6 * run_scale`. Since log-sum-exp is
+            // 1-Lipschitz in max norm, `|logp_approx - logp_exact|` stays well below
+            // `(2 * n + 1) * 1000 * 2^-53 * run_scale < 1.0e-10 * (n + 1) * run_scale`.
+            let slack = 1.0e-10 * (n.to_f64() + 1.0) * run_scale
+            if !std.f64.is_finite(slack) || slack > run_scale { return false }
+            if drop != (std.f64.exp(logp - slack) < floor) || drop != (std.f64.exp(logp + slack) < floor) {
+                return false
+            }
+        }
+        if drop {
+            for k in a..b { drops.push(k) }
+        }
+        a = b
+    }
+    for k in drops { path[k] = 0 }
+    true
+}
+
+/// Viterbi + Forward-Backward span-posterior-gated 15-state action CRF (`crf.rs:gated`).
+priv fn crf_gated_15(
+    raw_start: [f64],
+    raw_end: [f64],
+    raw_trans: [f64],
+    keep_bias: f64,
+    delete_openers: bool,
+    floor: f64,
+    emissions_f32: [f32],
+    n_words: u64,
+) -> Vec<u64> {
+    let n = n_words
+    if n == 0 { return [] }
+    let m = crf_model(raw_start, raw_end, raw_trans, keep_bias)
+    let cells = n * 15
+    let emit: Vec<f64> = Vec.with_capacity(cells)
+    for k in 0..cells {
+        let j = k % 15
+        if !delete_openers && (j == 1 || j == 2) {
+            emit.push(CLEANUP_NEG_INF)
+        } else {
+            let x = emissions_f32[k].to_f64()
+            if !crf_tame(x) { m.force = CRF_ALL }
+            emit.push(x)
+        }
+    }
+    let path = crf_viterbi(m, emit, n)
+    // Posterior gating can only turn non-KEEP spans into KEEP. An all-KEEP path is final.
+    let .Some(first) = path.find_index(|s| s != 0) else { return path }
+    if m.force != 0 || !crf_gate(m, emit, first, floor, false, mut path) {
+        let _ = crf_gate(m, emit, first, floor, true, mut path)
+    }
+    path
+}
+/// 11-state BIO Viterbi decoder for Cleanup v3 Head 5 (`span_logits`), matching Hex's `crf::span_crf`.
+priv fn crf_span_viterbi_11(span_logits: [f32], n_words: u64) -> Vec<u64> {
+    if n_words == 0 || span_logits.len() < n_words * 11 { return Vec.filled(n_words, 0) }
+    let prev: [f64; 11] = [CLEANUP_NEG_INF; 11]
+    let next: [f64; 11] = [0.0; 11]
+    let back: Vec<u8> = Vec.filled(n_words * 11, 0)
+    for j in 0..11 {
+        if j == 0 || j % 2 == 1 { prev[j] = span_logits[j].to_f64() }
+    }
+    for t in 1..n_words {
+        // Every begin state and O share the same best predecessor.
+        let open = crf_argmax(prev)
+        let open_s = if prev[open] > CLEANUP_NEG_INF { prev[open] } else { CLEANUP_NEG_INF }
+        for j in 0..11u64 {
+            let best = open
+            let top = open_s
+            if j > 0 && j % 2 == 0 {
+                best = 0
+                top = CLEANUP_NEG_INF
+                for i in (j - 1)..(j + 1) {
+                    if prev[i] > top {
+                        top = prev[i]
+                        best = i
+                    }
+                }
+            }
+            back[t * 11 + j] = best.to_u8()
+            next[j] = top + span_logits[t * 11 + j].to_f64()
+        }
+        prev = next
+    }
+    crf_backtrace(back, 11, crf_argmax(prev))
+}
