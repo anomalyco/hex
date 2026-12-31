@@ -1,145 +1,6 @@
-/// Pure Cleanup v3 eligibility gates: English language (including auto + English-only models),
-/// Verbatim exclusion, numbers-only bypass (exact port of Hex `dictation/numbers.rs`),
-/// cancellation, generation match, and non-empty text. Zero hex_host imports.
+/// Cleanup v3 eligibility gate: Verbatim exclusion, cancellation, generation match, and non-empty
+/// text, on top of the pure checks in `hex.core`. Zero hex_host imports.
 namespace hex
-
-priv fn is_number_word(low: str) -> bool {
-    low == "zero" || low == "one" || low == "two" || low == "three" || low == "four"
-        || low == "five" || low == "six" || low == "seven" || low == "eight" || low == "nine"
-        || low == "ten" || low == "eleven" || low == "twelve" || low == "thirteen"
-        || low == "fourteen" || low == "fifteen" || low == "sixteen" || low == "seventeen"
-        || low == "eighteen" || low == "nineteen" || low == "twenty" || low == "thirty"
-        || low == "forty" || low == "fifty" || low == "sixty" || low == "seventy"
-        || low == "eighty" || low == "ninety" || low == "hundred" || low == "thousand"
-        || low == "million" || low == "billion"
-}
-
-priv fn is_number_joiner(low: str) -> bool {
-    low == "and" || low == "point" || low == "minus" || low == "negative"
-}
-
-@budget(max_heap_allocs: 0)
-priv fn is_digit_token(s: str) -> bool {
-    if s.len() == 0 { return false }
-    let any_digit = false
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b >= '0' && b <= '9' {
-            any_digit = true
-        } else if b != '.' && b != ',' {
-            return false
-        }
-    }
-    any_digit
-}
-
-/// True when `transcript` contains only digits or English cardinal number words (with joiners
-/// and surrounding Unicode whitespace/punctuation), matching Hex `src/dictation/numbers.rs`.
-priv fn cleanup_numbers_only(transcript: str) -> bool {
-    let any_number = false
-    let n = transcript.len()
-    let i: u64 = 0
-    while i < n {
-        while i < n {
-            let d = std.text.decode_char(transcript, i)
-            let cp = std.text.scalar_at(transcript, i)
-            if d.len == 0 || (!std.text.is_whitespace(d.c) && cp != 0x2Du32) { break }
-            i += d.len
-        }
-        let start = i
-        while i < n {
-            let d = std.text.decode_char(transcript, i)
-            let cp = std.text.scalar_at(transcript, i)
-            if d.len == 0 || std.text.is_whitespace(d.c) || cp == 0x2Du32 { break }
-            i += d.len
-        }
-        let s = start
-        while s < i {
-            let d = std.text.decode_char(transcript, s)
-            let cp = std.text.scalar_at(transcript, s)
-            if d.len == 0 || bpe_is_letter(cp) || bpe_is_number(cp) { break }
-            s += d.len
-        }
-        let e = s
-        let scan = s
-        while scan < i {
-            let d = std.text.decode_char(transcript, scan)
-            let cp = std.text.scalar_at(transcript, scan)
-            if d.len == 0 { break }
-            scan += d.len
-            if bpe_is_letter(cp) || bpe_is_number(cp) { e = scan }
-        }
-        if s >= e { continue }
-        let word = transcript[s..e]
-        if is_digit_token(word) {
-            any_number = true
-        } else {
-            let low = std.text.lower(word)
-            if is_number_word(low) {
-                any_number = true
-            } else if !is_number_joiner(low) {
-                return false
-            }
-        }
-    }
-    any_number
-}
-
-/// True when a GGUF/GGML model filename is confirmed English-only (never assumes every
-/// Parakeet/Whisper/Cohere/Qwen model is English-only).
-priv fn model_is_english_only(name_or_path: str) -> bool {
-    let low = std.text.lower(path_basename(name_or_path))
-    if low.contains("parakeet-unified-en") || low.contains("parakeet-tdt-0.6b-v2")
-        || low.contains("nemotron-speech-streaming-en")
-        || low.contains("underdog-bark-3") || low.contains("underdog_bark_3")
-    {
-        return true
-    }
-    low.contains(".en.") || low.contains(".en-") || low.contains("-en.")
-        || low.contains("-en-") || low.contains("_en.") || low.contains("_en-")
-        || low.ends_with(".en") || low.ends_with("-en") || low.ends_with("_en")
-}
-
-/// True when `model_lang` is empty or `auto` (case-insensitive).
-priv fn lang_is_auto_or_empty(model_lang: str) -> bool {
-    let trimmed = std.text.lower(model_lang.trim())
-    trimmed.len() == 0 || trimmed == "auto"
-}
-
-/// True when `model_lang`'s primary subtag (before `-` or `_`) is `en` (case-insensitive).
-priv fn lang_primary_is_english(model_lang: str) -> bool {
-    let trimmed = std.text.lower(model_lang.trim())
-    let end = trimmed.len()
-    for i in 0..trimmed.len() {
-        let b = trimmed.byte(i)
-        if b == '-' || b == '_' {
-            end = i
-            break
-        }
-    }
-    trimmed[0..end] == "en"
-}
-
-/// True when an English-only streaming draft may run for `model_lang`: empty or `auto`
-/// (preserving default English users), or an explicit `en` primary subtag.
-priv fn lang_allows_english_only_draft(model_lang: str) -> bool {
-    lang_is_auto_or_empty(model_lang) || lang_primary_is_english(model_lang)
-}
-
-/// True when a streaming draft model is compatible with `model_lang`: multilingual drafts work
-/// for any language, while English-only drafts are skipped for explicit non-English languages.
-priv fn draft_matches_language(draft_path: str, model_lang: str) -> bool {
-    !model_is_english_only(draft_path) || lang_allows_english_only_draft(model_lang)
-}
-
-/// True when Cleanup v3's English tagger applies: primary language subtag is `en`, or
-/// `auto` / empty paired with a confirmed English-only model (so default users keep Cleanup v3).
-priv fn cleanup_is_english(model_lang: str, model_label: str) -> bool {
-    if lang_is_auto_or_empty(model_lang) {
-        return model_is_english_only(model_label)
-    }
-    lang_primary_is_english(model_lang)
-}
 
 @derive(Copy)
 priv struct CleanupGateInput {
@@ -156,8 +17,8 @@ priv fn cleanup_should_run(gate: CleanupGateInput, model_lang: str, model_label:
     gate.enabled && gate.mode_allows && gate.ready && !gate.cancelled && gate.current_gen
         && !(gate.style is .Verbatim)
         && text.trim().len() > 0
-        && cleanup_is_english(model_lang, model_label)
-        && !cleanup_numbers_only(text)
+        && hex.core.cleanup_is_english(model_lang, model_label)
+        && !hex.core.cleanup_numbers_only(text)
 }
 
 @budget(max_heap_allocs: 0)

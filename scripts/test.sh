@@ -34,8 +34,8 @@ while IFS= read -r f; do
 done < <(
   {
     printf '%s\n' pkg/ui/field/field_tests.blood
-    git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex_dsp/**/*_tests.blood' ':(glob)libs/hex_asr/**/*_tests.blood' ':(glob)libs/hex_net/**/*_tests.blood' ':(glob)libs/hex_host/**/*_tests.blood'
-    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
+    git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex_dsp/**/*_tests.blood' ':(glob)libs/hex_asr/**/*_tests.blood' ':(glob)libs/hex/core/**/*_tests.blood' ':(glob)libs/hex_net/**/*_tests.blood' ':(glob)libs/hex_host/**/*_tests.blood'
+    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex/core/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
     # vendor/release is the POSIX bundle updater (uses mkdir/lstat, unsupported on Windows MSVC).
     if ! hex_is_windows; then
       grep -rl --include='*.blood' '^test "' vendor/release/ 2>/dev/null || true
@@ -62,7 +62,7 @@ else
 fi
 
 LINT_RC=0
-LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
+LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex_dsp/ libs/hex_asr/ libs/hex/core/ libs/hex_net/ libs/hex_host/ tools/bench_ledger/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
 printf '%s\n' "$LINT_OUT"
 if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   echo "test.sh: expected 0 lint findings in src/, libs/, and tools/ (rc=$LINT_RC)" >&2

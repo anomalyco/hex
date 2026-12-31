@@ -1,6 +1,6 @@
 /// Cleanup v3 ITN lexical tables, 128-bit unsigned arithmetic, token normalization,
 /// and spoken/written integer parsing helpers used by `cleanup_itn.blood`.
-namespace hex
+namespace hex.core
 
 /// Zero-allocation exact set lookup over `"|a|b|c|"` pipe-delimited tables.
 priv fn itn_in_pipes(table: str, w: str) -> bool {

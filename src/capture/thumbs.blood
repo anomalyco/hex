@@ -254,7 +254,7 @@ priv fn caph_hex_u64(v: u64) -> str {
 }
 
 priv fn capture_poster_hash(video_path: str) -> str {
-    let h = fnv1a_update_str_range(FNV1A_OFFSET, video_path, 0, video_path.len())
+    let h = hex.core.fnv1a_update_str_range(std.hash.FNV_BASIS, video_path, 0, video_path.len())
     caph_hex_u64(h)
 }
 

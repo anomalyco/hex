@@ -1,7 +1,7 @@
 /// Pure-Blood deterministic post-cleanup passes (`clock.rs`, `post.rs`, `post/dev_itn.rs`).
 /// Normalizes dotted/military/split-range clock times, mixed-dot spoken emails, intra-utterance
 /// 1-edit email surname handles, and spoken developer versions/extensions without touching prose.
-namespace hex
+namespace hex.core
 priv fn cpost_is_lead(w: str) -> bool { itn_in_pipes("|at|by|around|until|till|til|before|after|from|between|", w) }
 priv fn cpost_is_meridiem(w: str) -> bool { itn_in_pipes("|am|pm|a.m|p.m|a.m.|p.m.|", w) }
 priv fn cpost_is_non_time_lead(w: str) -> bool { itn_in_pipes("|in|since|year|port|rfc|iso|over|under|", w) }

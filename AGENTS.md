@@ -28,6 +28,7 @@ On Linux, also run `./scripts/build-transcribe.sh linux-x86_64 --install` (or `l
 
 - **`libs/hex_dsp/` (pure Blood, `caps: [.Scheduler]`, cross-platform):** zero OS dependencies (only `.Scheduler` for `PoolTasks`; no FS/Net/Env/Process), `@budget(max_heap_allocs: 0)` on hot paths, `std.simd.f32x4`, `@repr(C, nopad) @derive(abi.C)` C-ABI exports (`hex_dsp.h`, `--emit cdylib`). Owns SPSC ring framing, DC-removed level/peak meters, adaptive noise-floor pause segmentation, resampling to 16 kHz mono, and pure-Blood NeMo log-Mel spectrogram.
 - **`libs/hex_asr/` (pure Blood, `caps: []`):** ASR worker, job queue, cancellation, coalescing, and vocabulary; callers supply `AsrEngine`. `libs/hex_host/asr_bridge.blood` adapts it to `transcribe.cpp`.
+- **`libs/hex/core/` (pure Blood, `caps: []`):** single-threaded dictation core shared with mobile, starting with the Cleanup v3 tokenizer, decoder, ITN, safety, and post-processing. No OS access, threads, FFI, or UI.
 - **`libs/hex_net/` (pure Blood, `caps: []`):** loopback-only control socket, local API, and HTTP client/server services. Only `cmd/hex` provides `hex_net.Live`.
 - **`libs/hex_host/` (thin OS shims):** per-OS host bridges (`mac/` via `pkg/objc` + ObjC, `linux/`, `windows/`) compiled with `-Wall -Wextra -Werror`. Zero business logic.
 - **`vendor/release/` (vendored Blood package):** standalone Release v1 desktop auto-updater (`namespace release`).

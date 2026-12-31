@@ -1,6 +1,6 @@
 /// Pure-Blood Cleanup v3 lossless atomization, permanent safety vetoes, and clock-time ITN.
 /// Exact port of Hex's `atoms.rs`, `safety.rs`, and `clock.rs` (0 `unsafe`, zero external crates).
-namespace hex
+namespace hex.core
 
 @derive(Copy, Eq, Show)
 pub enum CleanupAction {
@@ -24,6 +24,9 @@ pub struct CleanupAtoms {
     priv leading: str
     priv items: Vec<CleanupAtom>
 }
+
+/// Number of atoms in `atoms`.
+pub fn CleanupAtoms.len(atoms: CleanupAtoms) -> u64 { atoms.items.len() }
 
 /// True for CJK ideographs and full-width punctuation scalars (exact match to `atoms.rs:cjk`).
 priv fn cleanup_is_cjk(cp: u32) -> bool {

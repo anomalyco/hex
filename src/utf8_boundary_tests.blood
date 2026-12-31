@@ -72,20 +72,6 @@ test "utf8: no-trailing-punctuation transform handles 2/3/4-byte endings" {
     assert apply_builtin_transformation("no-trailing-punctuation", "한국어：") == .Some("한국어")
 }
 
-test "utf8: itn_is_written rejects multi-byte chars after colon without trapping" {
-    assert itn_is_written("9:30")
-    assert itn_is_written("12:05pm")
-    assert !itn_is_written("1:aé")
-    assert !itn_is_written("12:0é")
-    assert !itn_is_written("1:é")
-    assert !itn_is_written("1:日")
-    assert !itn_is_written("12:日本語")
-    assert !itn_is_written("1:🔥")
-    assert !itn_is_written("1:0🔥")
-    assert !itn_is_written("1:30é")
-    assert !itn_is_written("1:30🔥")
-}
-
 test "utf8: dmd_unescape_field preserves unknown escapes before multi-byte UTF-8" {
     assert dmd_unescape_field("\\e") == ""
     assert dmd_unescape_field("a\\tb\\nc\\rd\\|e\\\\f") == "a\tb\nc\rd|e\\f"

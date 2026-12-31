@@ -199,7 +199,7 @@ pub fn WarmModelPool.finish_idle_reload(mut m: WarmModelPool, handle: u64) {
 /// for live-preview draft mode across an already-resolved `hex_models_dir` and `blood_hex_home/models`.
 priv fn discover_streaming_draft_path_for_lang(hex_models_dir: str, blood_hex_home: str, model_lang: str) -> Option<str> needs { std.sys.Fs } {
     for m in discover_catalog_models_in(hex_models_dir, blood_hex_home, "") {
-        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 && draft_matches_language(m.path, model_lang) {
+        if m.family is .Parakeet && m.supports_streaming && m.path.len() > 0 && hex.core.draft_matches_language(m.path, model_lang) {
             return .Some(m.path.clone())
         }
     }
