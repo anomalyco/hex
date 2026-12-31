@@ -34,6 +34,9 @@ pub(super) struct Resegmented {
     pub(super) assignments: Vec<Option<usize>>,
     pub(super) active_clusters: Vec<usize>,
     pub(super) cluster_spans: Vec<Vec<Interval>>,
+    /// The deadline passed before every scorable line was scored. Running out
+    /// of time for the multi-turn retry alone does not count.
+    pub(super) cut_short: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -54,6 +57,7 @@ pub(super) fn resegment_entries(
             assignments: vec![None; entries.len()],
             active_clusters: Vec::new(),
             cluster_spans: Vec::new(),
+            cut_short: false,
         };
     }
 
@@ -62,6 +66,7 @@ pub(super) fn resegment_entries(
     let mut assignments = Vec::with_capacity(entries.len() + 8);
     let mut prev_remote: Option<(usize, u64)> = None;
     let mut abstained: Vec<Abstained> = Vec::new();
+    let mut cut_short = false;
 
     for (idx, entry) in entries.iter().enumerate() {
         if entry.source != MeetingSource::System
@@ -72,10 +77,10 @@ pub(super) fn resegment_entries(
             assignments.push(None);
             continue;
         }
-        if Instant::now() >= deadline
-            || crate::desktop::process_exit::quitting()
-            || !wav.covers_ms(entry.end_ms)
-        {
+        let scorable = !crate::desktop::process_exit::quitting() && wav.covers_ms(entry.end_ms);
+        let out_of_time = Instant::now() >= deadline;
+        cut_short |= scorable && out_of_time;
+        if !scorable || out_of_time {
             out_entries.push(entry.clone());
             assignments.push(None);
             continue;
@@ -159,6 +164,7 @@ pub(super) fn resegment_entries(
             assignments,
             active_clusters,
             cluster_spans,
+            cut_short,
         };
     }
 
@@ -185,6 +191,7 @@ pub(super) fn resegment_entries(
         assignments,
         active_clusters,
         cluster_spans,
+        cut_short,
     }
 }
 
