@@ -38,6 +38,7 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
     private var holding = false
     private val pad get() = dp(3)
     private val rowHeight get() = dp(36)
+    private val edge get() = dp(4)
     val choosing get() = holding
     fun selected() = rows.getOrNull(row)?.getOrNull(index)
     fun clear() {
@@ -54,11 +55,18 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
      * row, the first under the finger and the rest reading away from the nearer edge. */
     fun present(key: View, options: List<String>) = show(key, listOf(options), 0, options.size > 1)
     /** A held key's options in rows, the first row nearest the key, with [default] of it under the finger;
-     * held with a single option, that option still types on lifting. */
-    fun hold(key: View, options: List<List<String>>, default: Int = 0, ordered: Boolean = false) = show(key, options, default, true, ordered)
+     * held with a single option, that option still types on lifting. [shift] moves the list sideways ([flickShift]). */
+    fun hold(key: View, options: List<List<String>>, default: Int = 0, ordered: Boolean = false, shift: Int = 0) =
+        show(key, options, default, true, ordered, shift)
+    /** How wide each of a held list's [columns] options is over [key]. */
+    private fun holdCell(key: View, columns: Int) =
+        minOf(key.width.coerceIn(dp(28), dp(38)), (host.width - 2 * (edge + pad)) / columns)
+    /** The [flickShift] of [options] for a finger at [x] in [key]'s own coordinates, or null while it is still on the key. */
+    fun flickShift(key: View, options: List<List<String>>, x: Float): Int? =
+        if (options.isEmpty()) null else flickShift(x - key.width / 2, key.width, holdCell(key, options.maxOf { it.size }))
     /** [ordered]: a one-row list keeps its order left to right wherever the key is (SwiftKey layout's period, whose
      * flicks pick by direction), instead of reading away from the nearer edge. */
-    private fun show(key: View, options: List<List<String>>, default: Int, hold: Boolean, ordered: Boolean = false) {
+    private fun show(key: View, options: List<List<String>>, default: Int, hold: Boolean, ordered: Boolean = false, shift: Int = 0) {
         clear()
         if (host.width <= 0 || options.firstOrNull().isNullOrEmpty() || !inHost(key)) return
         val r = Rect(0, 0, key.width, key.height); host.offsetDescendantRectToMyCoords(key, r)
@@ -67,10 +75,9 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         holding = hold; row = 0
         index = (if (reverse) rows[0].lastIndex - default else default).coerceIn(0, rows[0].lastIndex)
         val columns = rows.maxOf { it.size }
-        val edge = dp(4)
-        cell = if (hold) minOf(key.width.coerceIn(dp(28), dp(38)), (host.width - 2 * (edge + pad)) / columns) else key.width + dp(6)
+        cell = if (hold) holdCell(key, columns) else key.width + dp(6)
         val w = cell * columns + 2 * pad; val h = rowHeight * rows.size + 2 * pad
-        left = (r.centerX() - pad - cell * index - cell / 2).coerceIn(edge, host.width - w - edge)
+        left = (listLeft(r.centerX(), index, cell, shift) - pad).coerceIn(edge, host.width - w - edge)
         val y = (r.top - h - dp(2)).coerceAtLeast(0)
         bottom = y + h
         val bar = LinearLayout(context).apply {
@@ -279,6 +286,17 @@ internal class LetterFeedback(private val host: ViewGroup, private val paints: K
         val periodHolds = listOf(listOf("(", ")", "#", "!", ",", "?"), listOf("-", ":", "@", "'", "/", ";"),
             listOf("·", "_", "&", "%", "\"", "+"))
         const val PERIOD_DEFAULT = 4
+        /** Where a held list's first option starts, with option [index] over the key's [middle], moved by [shift]. */
+        fun listLeft(middle: Int, index: Int, cell: Int, shift: Int) = middle - cell * index - cell / 2 + shift
+        /** A slide off a key [keyWidth] wide whose options are [cell] wide, the finger now [fromMiddle] of it: null until
+         * it is past the key's edge (and the middle option's, on a key narrower than that), then how far to move the list
+         * so the option beside the middle one starts at that edge. On a key no wider than its options that is nothing;
+         * on a wide one (a tablet, a phone turned) the finger would otherwise already be options further along. */
+        fun flickShift(fromMiddle: Float, keyWidth: Int, cell: Int): Int? {
+            val half = cell - cell / 2
+            val reach = maxOf(half, keyWidth - keyWidth / 2)
+            return when { fromMiddle > reach -> reach - half; fromMiddle < -reach -> half - reach; else -> null }
+        }
 
         /** SwiftKey layout's held period: one row, the period under the finger. A sideways flick picks at once. */
         val swiftKeyPeriodHolds = listOf(listOf("!", ",", ".", "?"))
