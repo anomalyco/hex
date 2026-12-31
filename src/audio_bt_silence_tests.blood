@@ -145,12 +145,18 @@ test "BtSilenceGuard ignores non-BT and resets timer and counter on tiny non-zer
     assert bt_silence_step(g, true, false, bt_ms(3000), bt_ms(3500)) is .Keep
     assert bt_silence_step(g, true, false, bt_ms(3000), 0) is .Reopen
 
-    // Simulate one reopen, then a tiny non-zero sample clears both timer and counter.
-    g.reopens = 1u32
-    g.exhausted = true
+    // Simulate paced backoff, then a tiny non-zero sample clears both timer and phase.
+    bt_silence_enter_paced(mut g)
+    bt_silence_observe(mut g, true, true, bt_ms(3050))
     bt_silence_observe(mut g, true, audio_samples_all_zero([0.0f32, 0.0000001f32]), bt_ms(3100))
-    assert g.zero_since_ns == 0 && g.reopens == 0u32 && !g.exhausted
+    assert g.zero_since_ns == 0 && g.phase == .Fast(0u32)
     assert bt_silence_step(g, true, false, bt_ms(6000), 0) is .Keep
+
+    // Paced backoff doubles cleanly and saturates at the cap without overflow.
+    assert bt_silence_next_paced_ns(0) == AUDIO_BT_SILENCE_PACED_MIN_NS
+    assert bt_silence_next_paced_ns(AUDIO_BT_SILENCE_PACED_MIN_NS) == AUDIO_BT_SILENCE_PACED_MAX_NS
+    assert bt_silence_next_paced_ns(AUDIO_BT_SILENCE_PACED_MAX_NS) == AUDIO_BT_SILENCE_PACED_MAX_NS
+    assert bt_silence_next_paced_ns(std.u64.MAX) == AUDIO_BT_SILENCE_PACED_MAX_NS
 }
 
 test "audio_pipe: BT exact silence reopens twice then falls back on System Default and resets on route change" {
@@ -175,7 +181,7 @@ test "audio_pipe: BT exact silence reopens twice then falls back on System Defau
         ap.captured_16k.push(0.25f32)
         ap.last_audio_ns = bt_ms(3000)
         assert audio_ensure_open_io(mut ap, true, bt_ms(3000)) is .Authorized
-        assert ap.handle == 2 && ap.opened_uid == "" && ap.bt_silence.reopens == 1u32
+        assert ap.handle == 2 && ap.opened_uid == "" && ap.bt_silence.phase == .Fast(1u32)
         assert ap.bt_silence.notice is .Reopened(1u32)
         assert ap.bt_silence.zero_since_ns == 0 && ap.captured_16k.len() == 1
 
@@ -183,7 +189,7 @@ test "audio_pipe: BT exact silence reopens twice then falls back on System Defau
         bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, true, bt_ms(3100))
         ap.last_audio_ns = bt_ms(5100)
         assert audio_ensure_open_io(mut ap, false, bt_ms(5100)) is .Authorized
-        assert ap.handle == 3 && ap.opened_uid == "" && ap.bt_silence.reopens == 2u32
+        assert ap.handle == 3 && ap.opened_uid == "" && ap.bt_silence.phase == .Fast(2u32)
         assert ap.bt_silence.notice is .Reopened(2u32)
 
         // Window 3 -> Fallback skips Teams virtual mic and opens built-in.
@@ -191,7 +197,7 @@ test "audio_pipe: BT exact silence reopens twice then falls back on System Defau
         ap.last_audio_ns = bt_ms(7200)
         assert audio_ensure_open_io(mut ap, false, bt_ms(7200)) is .Authorized
         assert ap.handle == 4 && ap.opened_uid == "bi" && !ap.opened_is_bt
-        assert ap.bt_silence.fallback_active && ap.bt_silence.notice is .FellBack
+        assert ap.bt_silence.phase is .Fallback && ap.bt_silence.notice is .FellBack
 
         // Stays on fallback without looping when route is unchanged.
         ap.last_audio_ns = bt_ms(10_000)
@@ -203,14 +209,14 @@ test "audio_pipe: BT exact silence reopens twice then falls back on System Defau
         ap.last_audio_ns = bt_ms(10_500)
         assert audio_ensure_open_io(mut ap, false, bt_ms(10_500)) is .Authorized
         assert ap.handle == 5 && ap.opened_uid == "" && ap.opened_is_bt
-        assert !ap.bt_silence.fallback_active && ap.bt_silence.reopens == 0u32
+        assert ap.bt_silence.phase == .Fast(0u32)
     }
     let opened = std.sync.Shared.with_mutex(st) { s => s.opened.clone() }
     assert opened == ["", "", "", "bi", ""]
 }
 
-test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback exists" {
-    // Pinned BT device: 2 reopens, then exhausted without switching to built-in.
+test "audio_pipe: BT exact silence paces retries when pinned and stops when no fallback exists" {
+    // Pinned BT device: 2 fast reopens, then enters paced backoff without switching to built-in.
     let st_pin = std.sync.Shared.new_mutex(FakeSilenceAudioState {
         tsv: "bt\tAirPods Max\t1\t1\t0\t0\nbi\tMacBook Pro Microphone\t0\t0\t1\t0\n",
     })
@@ -234,18 +240,33 @@ test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback
         ap.last_audio_ns = bt_ms(7200)
         assert audio_ensure_open_io(mut ap, false, bt_ms(7200)) is .Authorized
         assert ap.handle == 3 && ap.opened_uid == "bt"
-        assert ap.bt_silence.exhausted && !ap.bt_silence.fallback_active
+        assert ap.bt_silence.phase == .Paced { interval_ns: AUDIO_BT_SILENCE_PACED_MIN_NS }
         assert ap.bt_silence.notice is .ExhaustedPinned
+        ap.bt_silence.notice = .None
 
-        // Further silence never reopens again.
+        // Silence shorter than the 15 s paced window does not reopen.
         bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(7300))
-        ap.last_audio_ns = bt_ms(12_000)
-        assert audio_ensure_open_io(mut ap, false, bt_ms(12_000)) is .Authorized
-        assert ap.handle == 3
+        ap.last_audio_ns = bt_ms(22_299)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(22_299)) is .Authorized
+        assert ap.handle == 3 && ap.bt_silence.notice is .None
 
-        // Explicit re-selection resets exhaustion and counter.
-        assert audio_select_device_io(mut ap, "bt", bt_ms(12_500))
-        assert !ap.bt_silence.exhausted && ap.bt_silence.reopens == 0u32
+        // At 15 s, reopens quietly and backs off to the 30 s cap.
+        ap.last_audio_ns = bt_ms(22_300)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(22_300)) is .Authorized
+        assert ap.handle == 4 && ap.opened_uid == "bt"
+        assert ap.bt_silence.phase == .Paced { interval_ns: AUDIO_BT_SILENCE_PACED_MAX_NS }
+        assert ap.bt_silence.notice is .None
+
+        // Route-gen bump resets paced backoff to the fast budget.
+        std.sync.Shared.with_mutex(st_pin) { mut s => s.route_gen = 2 }
+        ap.last_audio_ns = bt_ms(23_000)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(23_000)) is .Authorized
+        assert ap.bt_silence.phase == .Fast(0u32)
+
+        // Explicit re-selection also resets paced backoff.
+        bt_silence_enter_paced(mut ap.bt_silence)
+        assert audio_select_device_io(mut ap, "bt", bt_ms(23_500))
+        assert ap.bt_silence.phase == .Fast(0u32)
     }
 
     // System Default with only BT + virtual mic: 2 reopens, then exhausted (no fallback).
@@ -271,14 +292,82 @@ test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback
         ap.last_audio_ns = bt_ms(7200)
         assert audio_ensure_open_io(mut ap, false, bt_ms(7200)) is .Authorized
         assert ap.handle == 3 && ap.opened_uid == ""
-        assert ap.bt_silence.exhausted && !ap.bt_silence.fallback_active
+        assert ap.bt_silence.phase is .Exhausted
         assert ap.bt_silence.notice is .ExhaustedNoFallback
+
+        // Remains exhausted even past the paced interval when no fallback exists.
+        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(7300))
+        ap.last_audio_ns = bt_ms(70_000)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(70_000)) is .Authorized
+        assert ap.handle == 3
 
         // Route-gen bump resets exhaustion so a newly attached mic can be used.
         std.sync.Shared.with_mutex(st_only) { mut s => s.route_gen = 2 }
-        ap.last_audio_ns = bt_ms(8000)
-        assert audio_ensure_open_io(mut ap, false, bt_ms(8000)) is .Authorized
-        assert !ap.bt_silence.exhausted && ap.bt_silence.reopens == 0u32
+        ap.last_audio_ns = bt_ms(71_000)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(71_000)) is .Authorized
+        assert ap.bt_silence.phase == .Fast(0u32)
+    }
+}
+
+test "audio_pipe: pinned BT recovers after >9 minute exact-zero wait with bounded retries and no notice spam" {
+    let st = std.sync.Shared.new_mutex(FakeSilenceAudioState {
+        tsv: "bt\tAirPods Max\t1\t1\t0\t0\nbi\tMacBook Pro Microphone\t0\t0\t1\t0\n",
+    })
+    defer release_fake_silence_audio(move st)
+    provide { FakeSilenceAudioIo(st.share()) } {
+        let ap = AudioPipeline.new()
+        assert audio_select_device_io(mut ap, "bt", bt_ms(100))
+        assert ap.handle == 1 && ap.opened_uid == "bt" && ap.opened_is_bt
+
+        let notices: Vec<BtSilenceNotice> = []
+        let reopen_secs: Vec<u64> = []
+        let prev_handle = ap.handle
+        let owned_at_s: u64 = 570
+        let sco_live = false
+
+        // Simulate 10.5 minutes (630 s) at 1 s ticks; ownership arrives at 570 s (9.5 min)
+        // with no CoreAudio route change, so SCO only comes up on the next reopen at or after 570 s.
+        for sec in 1u64..631u64 {
+            let now = bt_ms(sec * 1000)
+            ap.last_audio_ns = now
+            bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, !sco_live, now)
+            assert audio_ensure_open_io(mut ap, false, now) is .Authorized
+            assert ap.opened_uid == "bt"
+            if !(ap.bt_silence.notice is .None) {
+                notices.push(ap.bt_silence.notice)
+                ap.bt_silence.notice = .None
+            }
+            if ap.handle != prev_handle {
+                reopen_secs.push(sec)
+                prev_handle = ap.handle
+                if sec >= owned_at_s {
+                    sco_live = true
+                }
+            }
+        }
+
+        // Exactly 3 one-shot notices across the entire 10.5-minute run (zero spam from paced retries).
+        assert notices == [.Reopened(1u32), .Reopened(2u32), .ExhaustedPinned]
+        // Recovered automatically via a paced reopen within one 30 s window of ownership arriving.
+        assert sco_live
+        let last_reopen = reopen_secs[reopen_secs.len() - 1]
+        assert last_reopen >= owned_at_s && last_reopen <= owned_at_s + 31
+        assert ap.bt_silence.phase == .Fast(0u32) && ap.bt_silence.zero_since_ns == 0
+        // Bounded retry count: 2 fast + 1 (15 s) + <= 20 (30 s) over ~600 s.
+        assert reopen_secs.len() >= 18 && reopen_secs.len() <= 23
+        // Every paced gap after the first 15 s retry is at least 30 s (no CoreAudio thrashing).
+        for i in 3..reopen_secs.len() {
+            assert reopen_secs[i] - reopen_secs[i - 1] >= 30
+        }
+
+        // If SCO drops again later without a route change, the fresh fast 2 s budget applies.
+        let handle_before_drop = ap.handle
+        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(700_000))
+        ap.last_audio_ns = bt_ms(702_000)
+        assert audio_ensure_open_io(mut ap, false, bt_ms(702_000)) is .Authorized
+        assert ap.handle == handle_before_drop + 1
+        assert ap.bt_silence.phase == .Fast(1u32)
+        assert ap.bt_silence.notice is .Reopened(1u32)
     }
 }
 
