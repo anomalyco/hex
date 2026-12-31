@@ -21,8 +21,16 @@ protocol MeetingMicrophone: AnyObject {
 /// touch the audio session.
 @MainActor
 enum MeetingMicrophoneHold {
-    static var isHeld = false
-    static var message: String { String(localized: "A meeting is recording. Stop it to dictate.") }
+    static var isHeld = false {
+        didSet {
+            if isHeld {
+                MeetingMicrophoneLease.refresh()
+            } else {
+                MeetingMicrophoneLease.clear()
+            }
+        }
+    }
+    static var message: String { MeetingMicrophoneLease.message }
 }
 
 /// Records a meeting into its `microphone.wav`: starts, pauses, follows calls and route changes,
@@ -53,6 +61,7 @@ final class MeetingRecorder {
     /// What was heard and when, for the waveform.
     @ObservationIgnored let scope = MeetingScope()
     @ObservationIgnored private var clock: Task<Void, Never>?
+    @ObservationIgnored private var lastLeaseRefresh: TimeInterval = 0
 
     init(microphone: any MeetingMicrophone) {
         self.microphone = microphone
@@ -78,6 +87,7 @@ final class MeetingRecorder {
             throw error
         }
         seconds = 0
+        refreshLease(force: true)
         enter(.recording)
         clock = Task { [weak self] in
             while !Task.isCancelled {
@@ -92,6 +102,7 @@ final class MeetingRecorder {
     func resume() throws {
         guard case .paused = state else { return }
         try open()
+        refreshLease(force: true)
         enter(.recording)
     }
 
@@ -104,6 +115,8 @@ final class MeetingRecorder {
         let samples = writer.close()
         self.writer = nil
         microphone.release()
+        lastLeaseRefresh = 0
+        MeetingMicrophoneLease.clear()
         enter(.idle)
         return samples
     }
@@ -114,6 +127,7 @@ final class MeetingRecorder {
         // On disk before iOS may suspend Hex.
         writer?.flush()
         tick()
+        guard state == .recording else { return }
         enter(.paused(reason))
     }
 
@@ -137,8 +151,16 @@ final class MeetingRecorder {
             onFailure?(error)
             return
         }
+        refreshLease(force: false)
         let whole = Int(elapsed)
         if whole != seconds { seconds = whole }
+    }
+
+    private func refreshLease(force: Bool) {
+        let now = Date()
+        guard force || now.timeIntervalSince1970 - lastLeaseRefresh >= 1 else { return }
+        lastLeaseRefresh = now.timeIntervalSince1970
+        MeetingMicrophoneLease.refresh(now: now)
     }
 
     private func handle(_ event: AudioSystemEvent) {

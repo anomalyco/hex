@@ -225,9 +225,11 @@ struct AcknowledgementsView: View {
             Settings › Labs › Meetings can download pyannote's Community-1 speaker diarization \
             pipeline (huggingface.co/pyannote/speaker-diarization-community-1), licensed under \
             Creative Commons Attribution 4.0 International \
-            (creativecommons.org/licenses/by/4.0), with speaker embeddings from WeSpeaker. Core \
-            ML conversion by FluidInference (huggingface.co/FluidInference/\
-            speaker-diarization-coreml, CC BY 4.0); Hex uses its files unchanged.
+            (creativecommons.org/licenses/by/4.0), with speaker embeddings from WeSpeaker and \
+            PLDA parameters by Brno University of Technology / BUT Speech@FIT (CC BY 4.0). \
+            Modified Core ML conversion by FluidInference (huggingface.co/FluidInference/\
+            speaker-diarization-coreml, CC BY 4.0: fixed and enumerated shapes, mixed precision, \
+            and separated FBank); Hex uses those converted files unchanged.
             """
         ),
         Entry(

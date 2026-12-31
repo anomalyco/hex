@@ -118,8 +118,11 @@ struct HEXMobileApp: App {
             // A Hex words file from AirDrop, Files or Open in Hex: its review sheet.
             if HexInbox.open(url) { return }
             // The meeting's Live Activity.
-            if url.host() == HexMeetingActivityAttributes.url.host() {
+            if url.scheme == HexMeetingActivityAttributes.url.scheme,
+               url.host() == HexMeetingActivityAttributes.url.host() {
+                guard MeetingSettings().isEnabled || meetings.activeID != nil else { return }
                 openedFromKeyboard = false
+                meetings.open()
                 meetings.openFromLink()
                 return
             }
@@ -160,6 +163,8 @@ struct HEXMobileApp: App {
                 if MeetingSettings().isEnabled {
                     meetings.open()
                     meetings.syncAll()
+                } else if meetings.activeID == nil {
+                    meetings.endStaleActivity()
                 }
                 dictation.endStaleLiveActivities()
                 dictation.appBecameActive()

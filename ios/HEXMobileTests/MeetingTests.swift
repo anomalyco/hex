@@ -542,6 +542,200 @@ final class MeetingTests: XCTestCase {
         XCTAssertEqual(output.warnings, [])
     }
 
+    // MARK: - Review fixes
+
+    func testCrashRecoveryPreservesAudioWhenRepairFails() throws {
+        let folder = MeetingFolder(root: scratch)
+
+        let unwritable = started("Read-only", at: 1_800_001_000)
+        try folder.save(unwritable)
+        let unwritableAudio = folder.audio(unwritable.id)
+        try (MeetingWAV.header(dataBytes: 0) + Data(count: 64_000)).write(to: unwritableAudio)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: unwritableAudio.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unwritableAudio.path) }
+
+        let corrupt = started("Corrupt header", at: 1_800_001_100)
+        try folder.save(corrupt)
+        let corruptAudio = folder.audio(corrupt.id)
+        try Data(repeating: 0x5A, count: 128).write(to: corruptAudio)
+
+        let headerOnly = started("Header only", at: 1_800_001_200)
+        try folder.save(headerOnly)
+        try MeetingWAV.header(dataBytes: 0).write(to: folder.audio(headerOnly.id))
+
+        folder.recover()
+
+        XCTAssertEqual(folder.load(unwritable.id)?.manifest.status, .interrupted)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unwritableAudio.path))
+        XCTAssertEqual(folder.load(corrupt.id)?.manifest.status, .interrupted)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: corruptAudio.path))
+        XCTAssertNil(folder.load(headerOnly.id), "A 0-sample WAV with no lines or notes is deleted")
+    }
+
+    func testClampedMillisecondsAndTranscriberBounds() async throws {
+        let cap: Int64 = 1 << 62
+        XCTAssertNil(MeetingWordTiming.clampedMilliseconds(.nan))
+        XCTAssertNil(MeetingWordTiming.clampedMilliseconds(.infinity))
+        XCTAssertNil(MeetingWordTiming.clampedMilliseconds(-.infinity))
+        XCTAssertEqual(MeetingWordTiming.clampedMilliseconds(-5), 0)
+        XCTAssertEqual(MeetingWordTiming.clampedMilliseconds(0), 0)
+        XCTAssertEqual(MeetingWordTiming.clampedMilliseconds(1.2346), 1_235)
+        XCTAssertEqual(MeetingWordTiming.clampedMilliseconds(1e20), cap)
+        XCTAssertEqual(MeetingWordTiming.clampedMilliseconds(1e308), cap)
+        XCTAssertEqual(MeetingWordTiming.clampedMilliseconds(-1e308), 0)
+
+        XCTAssertTrue(MeetingChunker.chunks([0.5], totalMS: 0).isEmpty, "Sub-ms WAV emits no 0-sample chunk")
+
+        let audio = scratch.appendingPathComponent("bounds.wav")
+        try MeetingWAV.write([Int16](repeating: 2_000, count: 16_000), to: audio)
+        let output = try await MeetingTranscriber { _ in
+            TimedTranscript(text: "a b c", words: [
+                MeetingWord(text: "a", startMS: -500, endMS: -100),
+                MeetingWord(text: "b", startMS: 200, endMS: 50),
+                MeetingWord(text: "c", startMS: .max, endMS: .max),
+            ])
+        }.run(audio) { _ in }
+        XCTAssertEqual(output.words.map { [$0.startMS, $0.endMS] }, [[0, 0], [200, 200], [1_000, 1_000]])
+    }
+
+    func testMicrophoneLeaseExpiresAndClears() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertFalse(MeetingMicrophoneLease.isActive(now: t0, defaults: defaults))
+        MeetingMicrophoneLease.refresh(ttl: 5, now: t0, defaults: defaults)
+        XCTAssertTrue(MeetingMicrophoneLease.isActive(now: t0, defaults: defaults))
+        XCTAssertTrue(MeetingMicrophoneLease.isActive(now: t0.addingTimeInterval(4.9), defaults: defaults))
+        XCTAssertFalse(MeetingMicrophoneLease.isActive(now: t0.addingTimeInterval(5.0), defaults: defaults))
+        MeetingMicrophoneLease.refresh(ttl: 5, now: t0, defaults: defaults)
+        MeetingMicrophoneLease.clear(defaults: defaults)
+        XCTAssertFalse(MeetingMicrophoneLease.isActive(now: t0, defaults: defaults))
+    }
+
+    func testKeepAudioOffPreservesAudioOnWarningsSaveFailureAndUntilSynced() async throws {
+        let settings = MeetingSettings(defaults: defaults)
+        settings.keepsAudio = false
+
+        // Skipped-chunk warning keeps audio for retry.
+        let (warned, warnedMic, warnedFolder) = make(root: "warned", labels: false, warnings: ["transcription_skipped 0-1000"])
+        let startedWarned = await warned.start()
+        let warnedID = try XCTUnwrap(startedWarned)
+        warnedMic.say(16_000)
+        warned.stop()
+        try await settled(warned)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: warnedFolder.audio(warnedID).path))
+
+        // Failed save during finish keeps audio.
+        let failFolder = MeetingFolder(root: scratch.appendingPathComponent("savefail"))
+        let failMic = FakeMicrophone()
+        var runner = MeetingDiarizerStore.Runner()
+        runner.isInstalled = { true }
+        let lockedDir = LockedURL()
+        let failController = MeetingsController(
+            dictation: nil,
+            microphone: failMic,
+            folder: failFolder,
+            settings: settings,
+            diarizer: MeetingDiarizerStore(runner: runner),
+            sync: MeetingSyncFolder(defaults: defaults),
+            engines: .init(
+                transcribe: { _, _, _ in (MeetingTranscriber.Output(words: [MeetingWord(text: "Hi", startMS: 0, endMS: 500)], warnings: []), "en-US") },
+                label: { _, _ in
+                    if let dir = lockedDir.url {
+                        try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+                    }
+                    return [MeetingVoiceTurn(voice: "A", startMS: 0, endMS: 500)]
+                }
+            )
+        )
+        let startedFail = await failController.start()
+        let failID = try XCTUnwrap(startedFail)
+        let failDir = failFolder.directory(failID)
+        lockedDir.url = failDir
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: failDir.path) }
+        failMic.say(16_000)
+        failController.stop()
+        try await settled(failController)
+        XCTAssertNotNil(failController.problem(failID))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: failFolder.audio(failID).path))
+
+        // With Include audio + sync on, audio waits until syncChanged writes it.
+        settings.syncsAudio = true
+        let target = scratch.appendingPathComponent("SyncAudio")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let sync = MeetingSyncFolder(defaults: defaults)
+        sync.choose(target)
+        let (synced, syncedFolder) = try await recorded(root: "sync-audio-meetings", labels: false, sync: sync)
+        let syncedID = try XCTUnwrap(synced.meetings.first?.id, synced.problem() ?? "no problem")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: syncedFolder.audio(syncedID).path), "Kept until synced")
+        await synced.syncChanged()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.appendingPathComponent(syncedID).appendingPathComponent("microphone.wav").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: syncedFolder.audio(syncedID).path), "Removed once synced")
+    }
+
+    func testStopPreservesProblemAcrossTranscription() async throws {
+        MeetingSettings(defaults: defaults).keepsAudio = false
+        let (controller, mic, folder) = make(root: "stop-problem", labels: false)
+        let startedID = await controller.start()
+        let id = try XCTUnwrap(startedID)
+        mic.say(16_000)
+        controller.stop(problem: "Storage full")
+        try await settled(controller)
+        XCTAssertEqual(controller.problem(id), "Storage full")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.audio(id).path))
+    }
+
+    func testSyncFolderGenerationGuardAndPendingRerun() async throws {
+        let folderA = scratch.appendingPathComponent("SyncA")
+        let folderB = scratch.appendingPathComponent("SyncB")
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+
+        let gate = SyncGate()
+        let sync = MeetingSyncFolder(defaults: defaults) { exports, _ in
+            await gate.wait(exports: exports)
+        }
+        sync.choose(folderA)
+        let export = try MeetingExport(labelled(), audio: nil)
+        let inFlight = Task { await sync.write([export]) }
+        try await wait { gate.calls == 1 }
+
+        sync.choose(folderB)
+        let bookmarkB = defaults.data(forKey: MeetingSyncFolder.bookmarkKey)
+        gate.resume(with: .init(written: [export], bookmark: Data("stale".utf8)))
+        let written = await inFlight.value
+        XCTAssertTrue(written.isEmpty, "Stale write from before folder switch is ignored")
+        XCTAssertNil(sync.lastSynced)
+        XCTAssertEqual(sync.state, .idle)
+        XCTAssertEqual(defaults.data(forKey: MeetingSyncFolder.bookmarkKey), bookmarkB)
+
+        // Concurrent syncChanged while syncing re-runs once, and an empty sync skips the writer.
+        let (controller, _) = try await recorded(root: "sync-pending", sync: sync)
+        let id = try XCTUnwrap(controller.meetings.first?.id)
+        let first = Task { await controller.syncChanged() }
+        try await wait { gate.calls == 2 }
+        controller.rename(speaker: "s1", to: "Maya", in: id)
+        await controller.syncChanged()
+        gate.resumeLast()
+        try await wait { gate.calls == 3 }
+        gate.resumeLast()
+        await first.value
+        let syncedAt = sync.lastSynced
+        await controller.syncChanged()
+        XCTAssertEqual(gate.calls, 3, "Nothing changed, so writer is not called")
+        XCTAssertEqual(sync.lastSynced, syncedAt)
+    }
+
+    func testActivityTitleIsCappedAndWAVExcludedFromBackup() throws {
+        let state = HexMeetingActivityAttributes.ContentState(
+            runningSince: nil, elapsed: 12, title: String(repeating: "x", count: 300)
+        )
+        XCTAssertEqual(state.title.count, 120)
+
+        let wav = scratch.appendingPathComponent("backup.wav")
+        let writer = try MeetingWAVWriter(url: wav)
+        writer.close()
+        let excluded = try wav.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
+        XCTAssertEqual(excluded, true)
+    }
     // MARK: - Helpers
 
     private func word(_ text: String, _ start: Int64, _ end: Int64) -> MeetingWord {
@@ -572,7 +766,7 @@ final class MeetingTests: XCTestCase {
 
     private func make(
         root: String = "meetings", labels: Bool = true, labelsFail: Bool = false, transcribes: Bool = true, slow: Bool = false,
-        sync: MeetingSyncFolder? = nil
+        warnings: [String] = [], sync: MeetingSyncFolder? = nil
     ) -> (MeetingsController, FakeMicrophone, MeetingFolder) {
         let words = [word("Hello", 0, 400), word("there.", 400, 900), word("Morning", 1_000, 1_500), word("everyone.", 1_500, 2_100)]
         let turns = [turn("B", 0, 950), turn("A", 960, 2_200)]
@@ -592,7 +786,7 @@ final class MeetingTests: XCTestCase {
                     if slow { try await Task.sleep(for: .seconds(30)) }
                     guard transcribes else { throw CocoaError(.featureUnsupported) }
                     progress(1)
-                    return (MeetingTranscriber.Output(words: words, warnings: []), "en-US")
+                    return (MeetingTranscriber.Output(words: words, warnings: warnings), "en-US")
                 },
                 label: { _, _ in
                     if labelsFail { throw CocoaError(.featureUnsupported) }
@@ -643,6 +837,48 @@ final class MeetingTests: XCTestCase {
     }
 }
 
+private nonisolated final class LockedURL: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: URL?
+    var url: URL? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+private nonisolated final class SyncGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: (exports: [MeetingExport], continuation: CheckedContinuation<MeetingSyncFolder.Outcome, Never>)?
+    private var count = 0
+    var calls: Int { lock.withLock { count } }
+
+    func wait(exports: [MeetingExport]) async -> MeetingSyncFolder.Outcome {
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                count += 1
+                pending = (exports, continuation)
+            }
+        }
+    }
+
+    func resume(with outcome: MeetingSyncFolder.Outcome) {
+        let item = lock.withLock { () -> (exports: [MeetingExport], continuation: CheckedContinuation<MeetingSyncFolder.Outcome, Never>)? in
+            defer { pending = nil }
+            return pending
+        }
+        item?.continuation.resume(returning: outcome)
+    }
+
+    func resumeLast() {
+        let item = lock.withLock { () -> (exports: [MeetingExport], continuation: CheckedContinuation<MeetingSyncFolder.Outcome, Never>)? in
+            defer { pending = nil }
+            return pending
+        }
+        if let item {
+            item.continuation.resume(returning: .init(written: item.exports))
+        }
+    }
+}
 private nonisolated final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0

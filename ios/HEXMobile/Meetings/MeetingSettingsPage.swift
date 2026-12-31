@@ -10,6 +10,9 @@ struct MeetingSettingsPage: View {
     @State private var removing = false
 
     private var settings: MeetingSettings { controller.settings }
+    private var isLabeling: Bool {
+        controller.stages.values.contains { if case .labeling = $0 { true } else { false } }
+    }
 
     private func binding(_ keyPath: WritableKeyPath<MeetingSettings, Bool>) -> Binding<Bool> {
         Binding(
@@ -37,7 +40,10 @@ struct MeetingSettingsPage: View {
             if case .success(let url) = result { controller.chooseSyncFolder(url) }
         }
         .confirmationDialog("Remove speaker labels?", isPresented: $removing, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { controller.diarizer.remove() }
+            Button("Remove", role: .destructive) {
+                if !isLabeling { controller.diarizer.remove() }
+            }
+            .disabled(isLabeling)
         } message: {
             Text("Labeled meetings keep their speakers. New ones have none until you download it again.")
         }
@@ -119,7 +125,9 @@ struct MeetingSettingsPage: View {
         case .preparing:
             MeetingProgressRing(fraction: nil, size: 20)
         case .ready:
-            Button("Remove") { removing = true }.buttonStyle(MeetingChipStyle())
+            Button("Remove") { removing = true }
+                .buttonStyle(MeetingChipStyle())
+                .disabled(isLabeling)
         case .failed:
             Button("Try again") { controller.diarizer.download() }.buttonStyle(MeetingChipStyle())
         }
@@ -164,6 +172,7 @@ struct MeetingSettingsPage: View {
                         }
                     )
                 )
+                .disabled(!binding(\.keepsAudio).wrappedValue)
                 SettingsDivider(leading: MeetingTile.textEdge)
                 Button { picking = true } label: { action(String(localized: "Change folder…"), MeetingInk.primary) }
                     .buttonStyle(MeetingPressStyle(scale: 1))

@@ -5,6 +5,7 @@ import Foundation
 /// The Live Activity of a meeting being recorded (Labs › Meetings).
 nonisolated struct HexMeetingActivityAttributes: ActivityAttributes {
     nonisolated struct ContentState: Codable, Hashable, Sendable {
+        static let maxTitleLength = 120
         /// When the clock would have started without its pauses; nil while paused.
         var runningSince: Date?
         /// What the clock says while it stands still.
@@ -12,6 +13,13 @@ nonisolated struct HexMeetingActivityAttributes: ActivityAttributes {
         var title: String
         /// How loud the last minute was, 0...255 for every second of it, the oldest first.
         var levels: [UInt8] = []
+
+        init(runningSince: Date?, elapsed: TimeInterval, title: String, levels: [UInt8] = []) {
+            self.runningSince = runningSince
+            self.elapsed = elapsed
+            self.title = String(title.prefix(Self.maxTitleLength))
+            self.levels = levels
+        }
     }
 
     /// Opens the meeting in Hex.

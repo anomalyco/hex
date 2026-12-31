@@ -143,6 +143,16 @@ nonisolated enum MeetingAlignment {
 
 /// Word times for a transcript that came without them, or with one time for a whole phrase.
 nonisolated enum MeetingWordTiming {
+    /// Seconds to non-negative milliseconds without trapping on NaN, infinity or overflow.
+    static func clampedMilliseconds(_ seconds: Double) -> Int64? {
+        guard seconds.isFinite else { return nil }
+        // 2^62 is exact in Double and strictly below Int64.max.
+        let cap: Int64 = 1 << 62
+        let ms = (seconds * 1000).rounded()
+        guard ms.isFinite else { return seconds < 0 ? 0 : cap }
+        return Int64(min(Double(cap), max(0, ms)))
+    }
+
     /// `text`'s words spread over `range` by their length. Scripts without spaces go a
     /// character at a time.
     static func spread(_ text: String, over range: ClosedRange<Int64>) -> [MeetingWord] {

@@ -114,10 +114,12 @@ The app shows these under Settings › Acknowledgements (`HEXMobile/Acknowledgem
   [Community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) speaker
   diarization pipeline, licensed under
   [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/),
-  with speaker embeddings from [WeSpeaker](https://github.com/wenet-e2e/wespeaker), as
-  FluidInference's
+  with speaker embeddings from [WeSpeaker](https://github.com/wenet-e2e/wespeaker) and PLDA
+  parameters by Brno University of Technology / BUT Speech@FIT (CC BY 4.0), as FluidInference's
+  modified
   [Core ML conversion](https://huggingface.co/FluidInference/speaker-diarization-coreml)
-  (CC BY 4.0), used unchanged.
+  (CC BY 4.0: fixed and enumerated shapes, mixed precision, and separated FBank), used
+  unchanged.
 - **FluidAudio and fastcluster:** On-device Parakeet speech recognition and Meetings' speaker
   labels run through [FluidAudio](https://github.com/FluidInference/FluidAudio) by
   FluidInference (Apache License 2.0, compiled with `traits: [Diarizer]` so TTS, G2P and

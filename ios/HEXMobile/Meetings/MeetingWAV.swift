@@ -29,6 +29,15 @@ nonisolated enum MeetingWAV {
         return data
     }
 
+    /// Keeps a recording (about 115 MB/hr) out of iCloud backups.
+    static func excludeFromBackup(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
+    }
+
     /// Whole samples in the file, whatever its header says; 0 without one.
     static func samples(at url: URL) -> Int {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
@@ -124,6 +133,7 @@ nonisolated final class MeetingWAVWriter: @unchecked Sendable {
                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
             )
         }
+        MeetingWAV.excludeFromBackup(url)
         inHeader = written
         let handle = try FileHandle(forUpdating: url)
         try handle.seekToEnd()

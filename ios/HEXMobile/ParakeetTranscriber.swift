@@ -51,12 +51,10 @@ extension TimedTranscript {
     nonisolated init(_ result: ASRResult) {
         self.init(
             text: result.text.trimmingCharacters(in: .whitespacesAndNewlines),
-            words: buildWordTimings(from: result.tokenTimings ?? []).map { word in
-                MeetingWord(
-                    text: word.word,
-                    startMS: Int64((word.startTime * 1000).rounded()),
-                    endMS: Int64((word.endTime * 1000).rounded())
-                )
+            words: buildWordTimings(from: result.tokenTimings ?? []).compactMap { word in
+                guard let start = MeetingWordTiming.clampedMilliseconds(Double(word.startTime)) else { return nil }
+                let end = max(start, MeetingWordTiming.clampedMilliseconds(Double(word.endTime)) ?? start)
+                return MeetingWord(text: word.word, startMS: start, endMS: end)
             }
         )
     }
@@ -227,24 +225,32 @@ actor ParakeetTranscriber: LocalTranscribing {
     }
 
     func transcribe(_ audioURL: URL) async throws -> String {
-        try await transcribeTimed(audioURL).text
+        let text = try await runASR(audioURL).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw TranscriberError.emptyTranscript
+        }
+        return text
     }
 
     func transcribeTimed(_ audioURL: URL) async throws -> TimedTranscript {
+        let transcript = TimedTranscript(try await runASR(audioURL))
+        guard !transcript.text.isEmpty else {
+            throw TranscriberError.emptyTranscript
+        }
+        return transcript
+    }
+
+    private func runASR(_ audioURL: URL) async throws -> ASRResult {
         guard let manager else {
             throw TranscriberError.notPrepared
         }
 
         let decoderLayers = await manager.decoderLayerCount
         var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
-        let transcript = TimedTranscript(try await manager.transcribe(
+        return try await manager.transcribe(
             audioURL,
             decoderState: &decoderState
-        ))
-        guard !transcript.text.isEmpty else {
-            throw TranscriberError.emptyTranscript
-        }
-        return transcript
+        )
     }
 }
 

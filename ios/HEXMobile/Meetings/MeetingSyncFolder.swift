@@ -93,11 +93,16 @@ final class MeetingSyncFolder {
     /// The picked folder's name, nil without one.
     private(set) var name: String?
     private(set) var lastSynced: Date?
+    typealias Writer = @Sendable ([MeetingExport], Data) async -> Outcome
+
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let writer: Writer
+    @ObservationIgnored private var generation: UInt64 = 0
     private nonisolated static let queue = DispatchQueue(label: "anomaly.hex.meeting.sync", qos: .utility)
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, writer: @escaping Writer = { await MeetingSyncFolder.run($0, bookmark: $1) }) {
         self.defaults = defaults
+        self.writer = writer
         name = defaults.data(forKey: Self.bookmarkKey) == nil ? nil : defaults.string(forKey: Self.nameKey)
         lastSynced = defaults.object(forKey: Self.lastSyncedKey) as? Date
     }
@@ -106,6 +111,7 @@ final class MeetingSyncFolder {
 
     /// Remembers a folder the document picker handed over.
     func choose(_ url: URL) {
+        generation &+= 1
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -123,6 +129,7 @@ final class MeetingSyncFolder {
 
     /// Stops syncing. What is in the folder stays there.
     func disconnect() {
+        generation &+= 1
         for key in [Self.bookmarkKey, Self.nameKey, Self.lastSyncedKey] { defaults.removeObject(forKey: key) }
         name = nil
         lastSynced = nil
@@ -132,9 +139,10 @@ final class MeetingSyncFolder {
     /// Copies `exports` over, returning the ones that made it.
     func write(_ exports: [MeetingExport]) async -> [MeetingExport] {
         guard isOn, let bookmark = defaults.data(forKey: Self.bookmarkKey) else { return [] }
+        let run = generation
         state = .syncing
-        let result = await Self.run(exports, bookmark: bookmark)
-        guard isOn else { return [] }
+        let result = await writer(exports, bookmark)
+        guard isOn, run == generation else { return [] }
         if let renewed = result.bookmark { defaults.set(renewed, forKey: Self.bookmarkKey) }
         if let message = result.message {
             state = .failed(message)
@@ -146,7 +154,7 @@ final class MeetingSyncFolder {
         return result.written
     }
 
-    private struct Outcome: Sendable {
+    nonisolated struct Outcome: Sendable {
         var written: [MeetingExport] = []
         var bookmark: Data?
         var message: String?

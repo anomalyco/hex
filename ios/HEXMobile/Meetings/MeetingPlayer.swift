@@ -18,7 +18,8 @@ final class MeetingPlayer {
 
     /// Goes to `seconds`, and goes on playing if it was.
     func seek(to seconds: TimeInterval) {
-        time = max(0, seconds)
+        let clamped = max(0, seconds)
+        time = audio.map { min(clamped, max(0, $0.duration)) } ?? clamped
         hasPlace = true
         audio?.currentTime = time
     }
@@ -26,6 +27,7 @@ final class MeetingPlayer {
     /// False when the recording can't be played.
     @discardableResult
     func play(_ url: URL, from seconds: TimeInterval? = nil) -> Bool {
+        guard !MeetingMicrophoneHold.isHeld else { return false }
         if let seconds { seek(to: seconds) }
         do {
             let audio = try audio ?? AVAudioPlayer(contentsOf: url)
@@ -162,7 +164,7 @@ struct MeetingPlayerBar: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { scrub = min(1, max(0, $0.location.x / geo.size.width)) }
+                    .onChanged { scrub = min(1, max(0, $0.location.x / max(1, geo.size.width))) }
                     .onEnded { _ in
                         if let scrub { player.seek(to: scrub * duration) }
                         scrub = nil

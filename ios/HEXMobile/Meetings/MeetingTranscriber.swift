@@ -38,12 +38,16 @@ nonisolated enum MeetingChunker {
             }
             let loud = (start ..< end).filter { envelope[$0] >= silence }
             if let first = loud.first, let last = loud.last {
+                let startMS = Int64(start) * windowMS
                 let endMS = min(totalMS, Int64(end) * windowMS)
-                out.append(Chunk(
-                    startMS: Int64(start) * windowMS,
-                    endMS: endMS,
-                    voiced: Int64(first) * windowMS ... max(Int64(first) * windowMS, min(endMS, Int64(last + 1) * windowMS))
-                ))
+                if endMS > startMS {
+                    let voicedStart = min(endMS, Int64(first) * windowMS)
+                    out.append(Chunk(
+                        startMS: startMS,
+                        endMS: endMS,
+                        voiced: voicedStart ... max(voicedStart, min(endMS, Int64(last + 1) * windowMS))
+                    ))
+                }
             }
             start = end
         }
@@ -104,10 +108,17 @@ nonisolated struct MeetingTranscriber: Sendable {
         guard !result.words.isEmpty else {
             return MeetingWordTiming.spread(result.text, over: chunk.voiced)
         }
+        let floorMS = max(0, chunk.startMS)
+        let ceilMS = max(floorMS, chunk.endMS)
+        func shifted(_ offset: Int64) -> Int64 {
+            let (sum, overflow) = offset.addingReportingOverflow(floorMS)
+            if overflow { return offset < 0 ? floorMS : ceilMS }
+            return max(floorMS, min(ceilMS, sum))
+        }
         return result.words.map { word in
             var word = word
-            word.startMS = min(chunk.endMS, word.startMS + chunk.startMS)
-            word.endMS = min(chunk.endMS, max(word.startMS, word.endMS + chunk.startMS))
+            word.startMS = shifted(word.startMS)
+            word.endMS = max(word.startMS, shifted(word.endMS))
             return word
         }
     }

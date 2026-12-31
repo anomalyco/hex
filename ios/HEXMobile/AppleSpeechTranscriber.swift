@@ -367,11 +367,10 @@ actor AppleSpeechTranscriber: LocalTranscribing {
         guard !text.isEmpty else {
             throw TranscriberError.emptyTranscript
         }
-        return TimedTranscript(text: text, words: runs.flatMap { run in
-            MeetingWordTiming.spread(
-                run.text,
-                over: Int64((run.start * 1000).rounded()) ... Int64((max(run.start, run.end) * 1000).rounded())
-            )
+        return TimedTranscript(text: text, words: runs.flatMap { run -> [MeetingWord] in
+            guard let start = MeetingWordTiming.clampedMilliseconds(run.start) else { return [] }
+            let end = max(start, MeetingWordTiming.clampedMilliseconds(run.end) ?? start)
+            return MeetingWordTiming.spread(run.text, over: start ... end)
         })
     }
 

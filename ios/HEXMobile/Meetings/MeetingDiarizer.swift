@@ -53,6 +53,7 @@ nonisolated enum MeetingDiarizerModel {
     /// Loads the models once, which compiles them for this iPhone, and marks them complete.
     static func finishInstall() async throws {
         _ = try await load()
+        try Task.checkCancellation()
         FileManager.default.createFile(atPath: directory.appendingPathComponent(marker).path, contents: Data())
     }
 
@@ -103,11 +104,13 @@ nonisolated enum MeetingDiarizer {
             let result = try await manager.process(audio, progressCallback: { done, total in
                 progress(min(1, Double(done) / Double(max(1, total))))
             })
-            return result.segments.map { segment in
-                MeetingVoiceTurn(
+            return result.segments.compactMap { segment in
+                guard let start = MeetingWordTiming.clampedMilliseconds(Double(segment.startTimeSeconds)),
+                      let end = MeetingWordTiming.clampedMilliseconds(Double(segment.endTimeSeconds)) else { return nil }
+                return MeetingVoiceTurn(
                     voice: segment.speakerId,
-                    startMS: Int64((segment.startTimeSeconds * 1000).rounded()),
-                    endMS: Int64((segment.endTimeSeconds * 1000).rounded())
+                    startMS: start,
+                    endMS: max(start, end)
                 )
             }
         } catch OfflineDiarizationError.noSpeechDetected {

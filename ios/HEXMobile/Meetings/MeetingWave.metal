@@ -38,13 +38,15 @@ using namespace metal;
     lit = max(lit, up < 0.5 ? (ahead ? 0.16 : 0.42) : 0.0);
 
     float window = up > reach + 0.5 ? 0.0 : pow(max(0.0, cos(1.5708 * min(1.0, up / (reach + 1.0)))), 1.15);
-    float nearness = fade.w > 0.5 ? exp(-pow((p.x - now) / (pitch * 7.0), 2.0)) : 0.0;
+    float nearD = (p.x - now) / (pitch * 7.0);
+    float nearness = fade.w > 0.5 ? exp(-(nearD * nearD)) : 0.0;
 
     float shown = 1.0;
     float head = 0.0;
     if (state.z >= 0.0) {
         shown = mix(0.26, 1.0, 1.0 - smoothstep(state.z - pitch, state.z + pitch * 0.5, center.x));
-        head = exp(-pow((center.x - state.z) / (pitch * 2.6), 2.0));
+        float headD = (center.x - state.z) / (pitch * 2.6);
+        head = exp(-(headD * headD));
     }
 
     float radius = pitch * mix(0.15, 0.355, smoothstep(0.0, 0.7, lit));

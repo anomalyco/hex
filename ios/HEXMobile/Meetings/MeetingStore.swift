@@ -101,6 +101,7 @@ nonisolated struct MeetingFolder: Sendable {
             try write(Data(meeting.notes.utf8), to: MeetingFile.notes, meeting.id)
         }
         try write(MeetingCodec.encode(meeting.manifest), to: MeetingFile.manifest, meeting.id)
+        MeetingWAV.excludeFromBackup(audio(meeting.id))
     }
 
     func save(words: [MeetingWord], _ id: String) throws {
@@ -137,10 +138,25 @@ nonisolated struct MeetingFolder: Sendable {
         for meeting in loadAll() {
             guard [.starting, .recording, .transcribing].contains(meeting.manifest.status) else { continue }
             var meeting = meeting
-            let samples = (try? MeetingWAV.repair(audio(meeting.id))) ?? 0
+            let audioURL = audio(meeting.id)
+            let samples: Int
+            let isEmptyAudio: Bool
+            if !FileManager.default.fileExists(atPath: audioURL.path) {
+                samples = 0
+                isEmptyAudio = true
+            } else {
+                do {
+                    samples = try MeetingWAV.repair(audioURL)
+                    isEmptyAudio = samples == 0 && MeetingWAV.samples(at: audioURL) == 0
+                } catch {
+                    // Keep the recording on I/O or permission errors instead of treating it as empty.
+                    samples = MeetingWAV.samples(at: audioURL)
+                    isEmptyAudio = false
+                }
+            }
             if !meeting.lines.isEmpty {
                 meeting.manifest.status = .complete
-            } else if samples == 0, meeting.notes.isEmpty {
+            } else if isEmptyAudio, meeting.notes.isEmpty {
                 delete(meeting.id)
                 continue
             } else {

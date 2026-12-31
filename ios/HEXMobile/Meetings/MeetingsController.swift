@@ -49,6 +49,7 @@ final class MeetingsController {
     @ObservationIgnored private var working: (id: String, task: Task<Void, Never>)?
     @ObservationIgnored private var saves: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var syncing: Task<Void, Never>?
+    @ObservationIgnored private var syncPending = false
     /// Brings the Live Activity the latest minute.
     @ObservationIgnored private var listening: Task<Void, Never>?
 
@@ -93,6 +94,7 @@ final class MeetingsController {
     func open() {
         guard !opened else { return }
         opened = true
+        if activeID == nil { MeetingMicrophoneLease.clear() }
         folder.recover(now: now())
         meetings = folder.loadAll()
         activity.end()
@@ -116,6 +118,13 @@ final class MeetingsController {
     var processing: Meeting? {
         let underWay = meetings.filter { stages[$0.id] != nil }
         return underWay.first { stages[$0.id] != .waiting } ?? underWay.first
+    }
+
+    /// Cleans up a Live Activity or lease left by a crash while Labs › Meetings is off.
+    func endStaleActivity() {
+        guard activeID == nil else { return }
+        MeetingMicrophoneLease.clear()
+        activity.end()
     }
 
     func go(to path: [MeetingRoute]?) { requestedPath = path }
@@ -197,7 +206,7 @@ final class MeetingsController {
             meeting.manifest.finish(samples: samples, at: now())
             meeting.audioBytes = Int64(samples * MeetingWAV.bytesPerSample)
         }
-        enqueue(id, transcribes: true)
+        enqueue(id, transcribes: true, keepProblem: problems[id] != nil)
     }
 
     private func showActivity() {
@@ -248,7 +257,7 @@ final class MeetingsController {
 
     /// Transcribes an interrupted or failed meeting, or one again.
     func transcribe(_ id: String) {
-        guard let meeting = meeting(id), meeting.hasAudio else { return }
+        guard id != activeID, stages[id] == nil, let meeting = meeting(id), meeting.hasAudio else { return }
         change(id) { $0.manifest.status = .transcribing }
         enqueue(id, transcribes: true)
     }
@@ -269,9 +278,9 @@ final class MeetingsController {
         }
     }
 
-    private func enqueue(_ id: String, transcribes: Bool) {
+    private func enqueue(_ id: String, transcribes: Bool, keepProblem: Bool = false) {
         guard stages[id] == nil else { return }
-        problems[id] = nil
+        if !keepProblem { problems[id] = nil }
         stages[id] = .waiting
         queue.append((id, transcribes))
         workNext()
@@ -312,7 +321,10 @@ final class MeetingsController {
                     meeting.manifest.warnings = result.output.warnings
                 }
             }
-            guard let meeting = meeting(id) else { return }
+            guard let meeting = meeting(id) else {
+                stages[id] = nil
+                return
+            }
             if diarizer.isReady, !meeting.lines.isEmpty, !transcribes || settings.labelsAutomatically {
                 try await label(id, audio: audio)
             }
@@ -355,14 +367,25 @@ final class MeetingsController {
 
     private func finish(_ id: String) {
         stages[id] = nil
-        change(id) { meeting in
+        let saved = change(id) { meeting in
             meeting.manifest.status = .complete
             meeting.manifest.error = nil
         }
-        // Kept while it could still be needed: until the labels the person asked for are there.
-        let waitsForLabels = diarizer.isReady && settings.labelsAutomatically && problems[id] != nil
-        if !settings.keepsAudio, !waitsForLabels { deleteAudio(id) }
+        if saved { pruneAudioIfDone(id, synced: false) }
         scheduleSync()
+    }
+
+    /// Removes a finished recording when Keep audio is off, once saving, warnings, labels and
+    /// any audio sync have all succeeded.
+    private func pruneAudioIfDone(_ id: String, synced: Bool) {
+        guard !settings.keepsAudio,
+              problems[id] == nil,
+              let meeting = meeting(id),
+              meeting.hasAudio,
+              meeting.manifest.status == .complete,
+              meeting.manifest.warnings.isEmpty else { return }
+        if settings.syncsAudio, sync.isOn, !synced { return }
+        deleteAudio(id)
     }
 
     /// Work on `id` ended early: with a transcript it is complete, without one it waits.
@@ -386,15 +409,18 @@ final class MeetingsController {
     // MARK: - Changes
 
     /// Applies a change and writes it down. A failed write shows as the meeting's problem.
-    private func change(_ id: String, _ edit: (inout Meeting) -> Void) {
-        guard let index = meetings.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    private func change(_ id: String, _ edit: (inout Meeting) -> Void) -> Bool {
+        guard let index = meetings.firstIndex(where: { $0.id == id }) else { return false }
         edit(&meetings[index])
         saves[id]?.cancel()
         saves[id] = nil
         do {
             try folder.save(meetings[index])
+            return true
         } catch {
             problems[id] = String(localized: "Hex couldn't save this meeting. Check this iPhone's storage.")
+            return false
         }
     }
 
@@ -452,6 +478,7 @@ final class MeetingsController {
     func delete(_ id: String) {
         guard id != activeID else { return }
         cancel(id)
+        stages[id] = nil
         saves[id]?.cancel()
         saves[id] = nil
         problems[id] = nil
@@ -478,18 +505,27 @@ final class MeetingsController {
     }
 
     func syncChanged() async {
-        guard sync.isOn, sync.state != .syncing else { return }
-        let exports = meetings.compactMap { meeting -> MeetingExport? in
-            guard meeting.manifest.status == .complete, stages[meeting.id] == nil else { return nil }
-            let audio = settings.syncsAudio && meeting.hasAudio ? folder.audio(meeting.id) : nil
-            guard let export = try? MeetingExport(meeting, audio: audio), export.digest != meeting.synced?.digest else { return nil }
-            return export
+        guard sync.isOn else { return }
+        if sync.state == .syncing {
+            syncPending = true
+            return
         }
-        for export in await sync.write(exports) {
-            let record = MeetingSyncRecord(at: now(), digest: export.digest)
-            folder.save(record, export.id)
-            if let index = meetings.firstIndex(where: { $0.id == export.id }) { meetings[index].synced = record }
-        }
+        repeat {
+            syncPending = false
+            let exports = meetings.compactMap { meeting -> MeetingExport? in
+                guard meeting.manifest.status == .complete, stages[meeting.id] == nil else { return nil }
+                let audio = settings.syncsAudio && meeting.hasAudio ? folder.audio(meeting.id) : nil
+                guard let export = try? MeetingExport(meeting, audio: audio), export.digest != meeting.synced?.digest else { return nil }
+                return export
+            }
+            guard !exports.isEmpty else { continue }
+            for export in await sync.write(exports) {
+                let record = MeetingSyncRecord(at: now(), digest: export.digest)
+                folder.save(record, export.id)
+                if let index = meetings.firstIndex(where: { $0.id == export.id }) { meetings[index].synced = record }
+                if export.audio != nil { pruneAudioIfDone(export.id, synced: true) }
+            }
+        } while syncPending && sync.isOn && sync.state != .syncing
     }
 
     /// Syncs to a folder just picked, or to none. Either way nothing counts as copied yet.

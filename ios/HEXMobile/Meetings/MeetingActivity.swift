@@ -10,8 +10,11 @@ final class MeetingActivity {
     private var last: Task<Void, Never>?
 
     func show(_ state: HexMeetingActivityAttributes.ContentState) {
+        var state = state
+        state.title = String(state.title.prefix(HexMeetingActivityAttributes.ContentState.maxTitleLength))
+        let capped = state
         if let id {
-            send { await Self.update(id, state) }
+            send { await Self.update(id, capped) }
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -23,8 +26,12 @@ final class MeetingActivity {
     }
 
     func end() {
+        var targets = Set(Activity<HexMeetingActivityAttributes>.activities.map(\.id))
+        if let id { targets.insert(id) }
         id = nil
-        send { await Self.endAll() }
+        let snapshot = targets
+        guard !snapshot.isEmpty else { return }
+        send { await Self.end(snapshot) }
     }
 
     private func send(_ work: @escaping @Sendable () async -> Void) {
@@ -40,8 +47,8 @@ final class MeetingActivity {
             .update(ActivityContent(state: state, staleDate: nil))
     }
 
-    private nonisolated static func endAll() async {
-        for activity in Activity<HexMeetingActivityAttributes>.activities {
+    private nonisolated static func end(_ ids: Set<String>) async {
+        for activity in Activity<HexMeetingActivityAttributes>.activities where ids.contains(activity.id) {
             await activity.end(nil, dismissalPolicy: .immediate)
         }
     }

@@ -221,7 +221,7 @@ nonisolated enum AppleSpeechModule {
                 if time == nil, !runs.isEmpty {
                     runs[runs.count - 1].text += words
                 } else {
-                    let heard = time ?? range
+                    let heard = (time?.start.isNumeric == true ? time : nil) ?? range
                     runs.append(TimedRun(text: words, start: heard.start.seconds, end: heard.end.seconds))
                 }
             }
