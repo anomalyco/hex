@@ -480,3 +480,98 @@ test "KEY_GLOBE (179) is ignored for bare Fn and recorder, but still dirties bar
         _ => assert false
     }
 }
+
+test "PrintScreen parses, validates, records, matches, swallows, and imports bare and modified" {
+    assert KEY_PRINT_SCREEN == 108u16 && KEY_PRINT_SCREEN != 105u16
+    assert key_code_name(KEY_PRINT_SCREEN) == "PrintScreen"
+    for alias in ["PrintScreen", "printscreen", "PRINTSCREEN", "PrtSc", "prtsc", "Print", "print", "Key108"] {
+        assert key_code_from_name(alias) == .Some(KEY_PRINT_SCREEN)
+    }
+    assert is_bare_hotkey_keycode(KEY_PRINT_SCREEN)
+    assert !key_reports_function_flag(KEY_PRINT_SCREEN)
+
+    // Preset round-trip and capture setting validation for bare and Win/Alt/Ctrl/Shift chords.
+    let slugs: Vec<str> = [
+        "custom:tap:PrintScreen",
+        "custom:tap:cmd+PrintScreen",
+        "custom:tap:opt+PrintScreen",
+        "custom:tap:ctrl+PrintScreen",
+        "custom:tap:shift+PrintScreen",
+        "custom:tap:ctrl+shift+PrintScreen",
+    ]
+    for slug in slugs {
+        let .Some(b) = HotkeyBinding.from_preset(slug) else {
+            assert false
+            return
+        }
+        assert b.key_code == .Some(KEY_PRINT_SCREEN) && b.mode is .Tap
+        assert b.slug() == slug
+        assert validate_setting_kv("capture_area_hotkey", slug) == .Ok(slug.clone())
+    }
+    assert validate_setting_kv("capture_area_hotkey", "custom:tap:print") == .Ok("custom:tap:PrintScreen")
+    assert validate_setting_kv("capture_area_hotkey", "custom:tap:PrtSc") == .Ok("custom:tap:PrintScreen")
+
+    let bare = HotkeyBinding.from_preset("custom:tap:PrintScreen") ?? HotkeyBinding {}
+    let win_b = HotkeyBinding.from_preset("custom:tap:cmd+PrintScreen") ?? HotkeyBinding {}
+    assert bare.short_keys_for(.Windows) == "PrintScreen"
+    assert win_b.short_keys_for(.Windows) == "Win+PrintScreen"
+
+    // Shortcut recorder commits bare and modified PrintScreen.
+    let rec = HotkeyRecorder.new()
+    let rec_cases: Vec<(u32, str)> = [
+        (0u32, "custom:tap:PrintScreen"),
+        (MOD_L_CTRL, "custom:tap:ctrl+PrintScreen"),
+        (MOD_L_OPT, "custom:tap:opt+PrintScreen"),
+        (MOD_L_CMD, "custom:tap:cmd+PrintScreen"),
+    ]
+    for (mask, want_slug) in rec_cases {
+        rec.begin(.Tap)
+        match rec.step(.KeyDown { code: KEY_PRINT_SCREEN, mask, is_repeat: false, t_ns: 10 }) {
+            RecorderResult.Committed { binding } => assert binding.slug() == want_slug
+            _ => assert false
+        }
+    }
+
+    // HotkeyMatcher matches and swallows bare and modified PrintScreen, rejecting mismatched mods.
+    let bm = HotkeyMatcher.new(bare)
+    assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_CTRL, is_repeat: false, t_ns: 10 }, false) is .None
+    assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
+    assert bm.step(.KeyUp { code: KEY_PRINT_SCREEN, mask: 0u32, t_ns: 30 }, true) is .None
+    assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 40 }, true) is .Stop { swallow: true }
+
+    let alt_b = HotkeyBinding.from_preset("custom:tap:opt+PrintScreen") ?? HotkeyBinding {}
+    let am = HotkeyMatcher.new(alt_b)
+    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 10 }, false) is .None
+    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: false, t_ns: 15 }, false) is .None
+    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
+    assert am.step(.KeyUp { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT, t_ns: 30 }, true) is .None
+    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_R_OPT, is_repeat: false, t_ns: 40 }, true) is .Stop { swallow: true }
+
+    // Wake filter and capture swallow slot c1 arm cleanly for bare and modified PrintScreen.
+    let ls = LiveSettings {
+        binding: HotkeyBinding.default(),
+        matcher: HotkeyMatcher.new(HotkeyBinding.default()),
+        recorder: HotkeyRecorder.new(),
+        user_streaming: false,
+        model_path: "",
+        model_label: "",
+        home_dir: "",
+    }
+    let bit = 1u64 << (108u64 - 64u64)
+    let cap_bare = CaptureSettings { enabled: true, area_hotkey: .Some(bare) }
+    let wf_bare = compute_hotkey_wake_filter(ls, false, false, false, cap_bare)
+    assert (wf_bare.plain_keys_hi & bit) != 0u64
+    let sw_bare = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap_bare)
+    assert sw_bare.c1 == ((108u64 << 32) | (1u64 << 31))
+
+    let cap_win = CaptureSettings { enabled: true, area_hotkey: .Some(win_b) }
+    let wf_win = compute_hotkey_wake_filter(ls, false, false, false, cap_win)
+    assert (wf_win.mod_keys_hi & bit) != 0u64
+    let sw_win = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap_win)
+    assert sw_win.c1 == ((108u64 << 32) | (1u64 << 31) | 0x03u64 | (1u64 << 25))
+
+    // Hex 3 import label map accepts Hex 3's "print" label and common variants.
+    for label in ["print", "PrintScreen", "Print Screen", "PrtSc"] {
+        assert himp_key_code_from_label(label) == .Some(KEY_PRINT_SCREEN)
+    }
+}

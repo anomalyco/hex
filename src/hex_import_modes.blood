@@ -342,6 +342,7 @@ priv fn himp_key_code_from_label(label: str) -> Option<u16> {
     let low = std.text.lower(t)
     let special: Option<u16> = match low {
         "mic" | "microphone" => .Some(KEY_MICROPHONE)
+        "printscreen" | "print screen" | "prtsc" | "print" => .Some(KEY_PRINT_SCREEN)
         "enter" | "return" => .Some(36u16)
         "backspace" => .Some(KEY_BACKSPACE)
         "delete" | "forwarddelete" | "forward delete" => .Some(117u16)

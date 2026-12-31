@@ -106,7 +106,7 @@ static void test_vk_mapping(void) {
         {VK_OEM_7, 39}, {VK_OEM_1, 41}, {VK_OEM_5, 42}, {VK_OEM_COMMA, 43},
         {VK_OEM_2, 44}, {VK_OEM_PERIOD, 47}, {VK_OEM_3, 50},
         {VK_RETURN, 36}, {VK_TAB, 48}, {VK_SPACE, 49}, {VK_BACK, 51},
-        {VK_ESCAPE, 53}, {VK_CAPITAL, 57},
+        {VK_ESCAPE, 53}, {VK_CAPITAL, 57}, {VK_SNAPSHOT, 108},
         {VK_HOME, 115}, {VK_PRIOR, 116}, {VK_DELETE, 117}, {VK_END, 119}, {VK_NEXT, 121},
         {VK_LEFT, 123}, {VK_RIGHT, 124}, {VK_DOWN, 125}, {VK_UP, 126},
     };
@@ -223,9 +223,33 @@ static void test_bare_mod_and_swallow(void) {
     CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, 1uLL << 6));
     CHECK(!hx_win_swallow_chord_matches(shift_win_q, 12, (1uLL << 6) | (1uLL << 0) | (1uLL << 4)));
 
-    // allowed == 0: F1..F20 plus Home/PageUp/End/PageDown (rejects 102/104/108/110/112, letters, arrows, FwdDel, and modified keys).
+    // PrintScreen (kVK 108, VK_SNAPSHOT): bare and with Win/Alt/Ctrl/Shift (distinct from F13 = 105).
+    CHECK(hx_vk_to_ansi_keycode(VK_SNAPSHOT) == 108);
+    CHECK(hx_vk_to_ansi_keycode(VK_SNAPSHOT) != hx_vk_to_ansi_keycode(VK_F13));
+    uint64_t prtsc_bare = (108uLL << 32) | (1uLL << 31);
+    CHECK(hx_win_swallow_chord_matches(prtsc_bare, 108, 0u));
+    CHECK(!hx_win_swallow_chord_matches(prtsc_bare, 108, 1uLL << 0));
+    CHECK(!hx_win_swallow_chord_matches(prtsc_bare, 108, 1uLL << 2));
+    CHECK(!hx_win_swallow_chord_matches(prtsc_bare, 105, 0u));
+    uint64_t prtsc_win = prtsc_bare | any_cmd;
+    uint64_t prtsc_alt = prtsc_bare | any_opt;
+    uint64_t prtsc_ctrl = prtsc_bare | any_ctrl;
+    uint64_t prtsc_shift = prtsc_bare | any_shift;
+    uint64_t prtsc_ctrl_shift = prtsc_bare | any_ctrl | any_shift;
+    CHECK(hx_win_swallow_chord_matches(prtsc_win, 108, 1uLL << 0));
+    CHECK(hx_win_swallow_chord_matches(prtsc_win, 108, 1uLL << 1));
+    CHECK(!hx_win_swallow_chord_matches(prtsc_win, 108, 0u));
+    CHECK(hx_win_swallow_chord_matches(prtsc_alt, 108, 1uLL << 2));
+    CHECK(hx_win_swallow_chord_matches(prtsc_alt, 108, 1uLL << 3));
+    CHECK(!hx_win_swallow_chord_matches(prtsc_alt, 108, (1uLL << 2) | (1uLL << 4)));
+    CHECK(hx_win_swallow_chord_matches(prtsc_ctrl, 108, 1uLL << 4));
+    CHECK(hx_win_swallow_chord_matches(prtsc_shift, 108, 1uLL << 6));
+    CHECK(hx_win_swallow_chord_matches(prtsc_ctrl_shift, 108, (1uLL << 4) | (1uLL << 6)));
+    CHECK(!hx_win_swallow_chord_matches(prtsc_ctrl_shift, 108, 1uLL << 4));
+
+    // allowed == 0: F1..F20, PrintScreen (108), and Home/PageUp/End/PageDown (rejects 102/104/110/112, letters, arrows, FwdDel, and modified keys).
     for (int kc = 0; kc < 128; kc++) {
-        bool is_bare = (kc == 115 || kc == 116 || kc == 119 || kc == 121);
+        bool is_bare = (kc == 108 || kc == 115 || kc == 116 || kc == 119 || kc == 121);
         for (int j = 0; j < 20; j++) { if (kFkeyKvks[j] == kc) { is_bare = true; break; } }
         uint64_t slot = ((uint64_t)kc << 32) | (1uLL << 31);
         CHECK(hx_win_swallow_chord_matches(slot, kc, 0u) == is_bare);

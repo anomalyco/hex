@@ -14,6 +14,7 @@
 enum {
     HK_RING_CAP = 256u, HK_RING_MASK = 255u, HK_MAX_INSTANCES = 4u, HK_SWALLOW_MAX = 15u,
     HK_KEY_SPACE = 49, HK_KEY_ESCAPE = 53,
+    HK_KEY_PRINT_SCREEN = 108, // Unused macOS kVK slot 0x6C; matches KEY_PRINT_SCREEN in src/hotkey.blood.
     HK_VK_MASK = 0xE8u, // Unassigned VK (never 0x44, which is 'D' on Win32).
     HK_PTR_DRAG_DIST_SQ = 64, HK_TIMER_WATCHDOG = 1u, HK_TIMER_REARM_DELAY = 2u,
     HK_WATCHDOG_TICK_MS = 1000u, HK_REARM_DELAY_MS = 1500u, HK_SESSION_INPUT_MS = 1000u,
@@ -74,7 +75,7 @@ static HexHotkey *hk_lock_find(uint64_t handle) {
 
 static bool hk_is_bare_hotkey_kvk(int kc) {
     for (size_t i = 0; i < 20u; i++) if (kFkeyKvk[i] == kc) return true;
-    return kc == 115 || kc == 116 || kc == 119 || kc == 121;
+    return kc == HK_KEY_PRINT_SCREEN || kc == 115 || kc == 116 || kc == 119 || kc == 121;
 }
 
 static uint8_t hk_ascii_to_ansi_keycode(WCHAR ch) {
@@ -103,6 +104,7 @@ int hx_vk_to_ansi_keycode(uint32_t vk) {
         case VK_OEM_PERIOD: return 47; case VK_OEM_3: return 50;
         case VK_RETURN: return 36; case VK_TAB: return 48;    case VK_SPACE: return 49;
         case VK_BACK: return 51;   case VK_ESCAPE: return 53; case VK_CAPITAL: return 57;
+        case VK_SNAPSHOT: return HK_KEY_PRINT_SCREEN;
         case VK_HOME: return 115;  case VK_PRIOR: return 116; case VK_DELETE: return 117;
         case VK_END: return 119;   case VK_NEXT: return 121;
         case VK_LEFT: return 123;  case VK_RIGHT: return 124; case VK_DOWN: return 125; case VK_UP: return 126;
