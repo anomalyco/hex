@@ -243,6 +243,7 @@ pub struct AudioPipeline {
     priv scratch_16k: Vec<f32> = []
     priv stream_cursor: u64 = 0
     priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
+    priv rs441: hex_dsp.Resampler441To16 = hex_dsp.Resampler441To16.for_rate(48_000u32)
     priv lpf: hex_dsp.BiquadLowpass
     priv resamp: hex_dsp.LinearResampler
     priv voice: LiveVoiceGate = LiveVoiceGate {}
@@ -285,6 +286,7 @@ priv fn audio_configure_rate(mut ap: AudioPipeline, sr: u32, now_ns: u64) {
     let valid_sr = if sr >= 8_000u32 { sr } else { 48_000u32 }
     ap.sample_rate = valid_sr
     ap.dec48.reset()
+    ap.rs441 = hex_dsp.Resampler441To16.for_rate(valid_sr)
     ap.lpf = hex_dsp.BiquadLowpass.for_resample(valid_sr, 16_000u32)
     ap.resamp = hex_dsp.LinearResampler.new(valid_sr, 16_000u32)
     ap.voice = LiveVoiceGate {}
@@ -527,6 +529,7 @@ priv fn audio_close_idle_io(mut ap: AudioPipeline) needs { AudioDevIo } {
     ap.pending_bt_rebind = false
     bt_silence_reset(mut ap.bt_silence)
     ap.dec48.reset()
+    ap.rs441.reset()
     ap.voice = LiveVoiceGate {}
     if !(ap.take.phase is .Recording) {
         ap.take.head.clear()
@@ -723,7 +726,7 @@ priv fn audio_drain_tick(
             }
             ap.scratch_16k.clear()
             if ap.sample_rate != 16_000u32 && tmp.len() == 0 { tmp = std.slice.new<f32>(tmp_cap, 0.0) }
-            audio_resample_to_16k(ap.sample_rate, mut raw_in, got, mut ap.dec48, mut ap.lpf, mut ap.resamp, mut tmp, mut ap.scratch_16k)
+            audio_resample_to_16k(ap.sample_rate, mut raw_in, got, mut ap.dec48, mut ap.rs441, mut ap.lpf, mut ap.resamp, mut tmp, mut ap.scratch_16k)
             if ap.scratch_16k.len() == 0 { continue }
             got_any = true
             ap.publish_16k(primary_rec)

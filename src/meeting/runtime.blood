@@ -1,5 +1,5 @@
 /// Blood Hex Meetings transcription pipeline & non-blocking live recorder coordinator:
-///   - Streaming resampler (`48 kHz` FIR `Decimator48To16`, `16 kHz` passthrough, arbitrary rate LPF + linear)
+///   - Streaming resampler (`48 kHz` / `44.1 kHz` Kaiser-sinc FIR, `16 kHz` passthrough, arbitrary rate LPF + linear)
 ///   - Deterministic dual-track & single-file offline pipeline (`transcribe_dual_tracks_pipeline`)
 ///   - SQLite `MeetingSettings` persistence
 ///   - `LiveMeetingRuntime` tick loop with strict dictation preemption (`!dictation_active`)
@@ -9,6 +9,7 @@ namespace hex
 pub struct MeetingResampler16k {
     priv src_rate: u32 = 0u32
     priv dec48: hex_dsp.Decimator48To16 = hex_dsp.Decimator48To16.new()
+    priv rs441: hex_dsp.Resampler441To16 = hex_dsp.Resampler441To16.for_rate(48_000u32)
     priv lpf: hex_dsp.BiquadLowpass = hex_dsp.BiquadLowpass.for_resample(48_000u32, 16_000u32)
     priv lin: hex_dsp.LinearResampler = hex_dsp.LinearResampler.new(48_000u32, 16_000u32)
 }
@@ -20,6 +21,7 @@ pub fn MeetingResampler16k.push(mut rs: MeetingResampler16k, input: [f32], src_r
     if rs.src_rate != src_rate {
         rs.src_rate = src_rate
         rs.dec48.reset()
+        rs.rs441 = hex_dsp.Resampler441To16.for_rate(src_rate)
         rs.lpf = hex_dsp.BiquadLowpass.for_resample(src_rate, 16_000u32)
         rs.lin = hex_dsp.LinearResampler.new(src_rate, 16_000u32)
     }
@@ -28,12 +30,12 @@ pub fn MeetingResampler16k.push(mut rs: MeetingResampler16k, input: [f32], src_r
         for i in 0..input.len() { out.push(hex_dsp.f32_sanitize(input[i])) }
         return out
     }
-    if src_rate == 48_000u32 {
-        let cap = input.len() / 3 + 8
+    if src_rate == 48_000u32 || src_rate == 44_100u32 {
+        let cap = (input.len() * 16_000) / src_rate.to_u64() + 8
         let out: Vec<f32> = []
         provide { Arena } {
             let tmp: [f32] = std.slice.new<f32>(cap, 0.0)
-            let (_, wrote) = rs.dec48.process(input, mut tmp)
+            let (_, wrote) = if src_rate == 48_000u32 { rs.dec48.process(input, mut tmp) } else { rs.rs441.process(input, mut tmp) }
             for i in 0..wrote { out.push(tmp[i]) }
         }
         return out

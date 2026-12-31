@@ -101,7 +101,7 @@ test "wav roundtrip PCM16 mono and 48k/44.1k/8k->16k resampling" {
     assert u16k.len() >= 318 && u16k.len() <= 322
     assert std.f32.abs(u16k[100] - 0.25) < 0.001
 
-    // 44.1 kHz downsampling with Butterworth anti-aliasing preserves DC cleanly.
+    // 44.1 kHz downsampling with Kaiser-sinc anti-aliasing preserves DC cleanly.
     let s44: Vec<f32> = Vec.with_capacity(441)
     for _ in 0..441 { s44.push(0.5) }
     let e44 = wav_encode_pcm16(s44.view_of(), 44_100)
@@ -112,6 +112,38 @@ test "wav roundtrip PCM16 mono and 48k/44.1k/8k->16k resampling" {
     let d16k = wav_to_16k(move c44)
     assert d16k.len() >= 158 && d16k.len() <= 162
     assert std.f32.abs(d16k[80] - 0.5) < 0.002
+}
+
+test "44.1 kHz capture, meeting and WAV paths all use the Kaiser-sinc resampler" {
+    let x: Vec<f32> = Vec.with_capacity(2_205)
+    for i in 0..2_205u64 { x.push(std.f32.sin(0.05 * i.to_f32()) * 0.5) }
+    let ap = AudioPipeline.new()
+    audio_configure_rate(mut ap, 44_100, 100)
+    audio_backup_configure_handle(mut ap.backup, 1, 44_100)
+    let live: Vec<f32> = []
+    let backup: Vec<f32> = []
+    let want: Vec<f32> = []
+    provide { Arena } {
+        let raw: [f32] = std.slice.new<f32>(2_205, 0.0)
+        let tmp: [f32] = std.slice.new<f32>(audio_resample_tmp_cap(44_100), 0.0)
+        for i in 0..2_205 { raw[i] = x[i] }
+        let rs = hex_dsp.Resampler441To16.new()
+        let (_, w) = rs.process(raw, mut tmp)
+        for i in 0..w { want.push(tmp[i]) }
+        audio_resample_to_16k(44_100, mut raw, 2_205, mut ap.dec48, mut ap.rs441, mut ap.lpf, mut ap.resamp, mut tmp, mut live)
+        audio_resample_to_16k(44_100, mut raw, 2_205, mut ap.backup.dec48, mut ap.backup.rs441, mut ap.backup.lpf, mut ap.backup.resamp, mut tmp, mut backup)
+    }
+    let mrs = MeetingResampler16k.new()
+    let meeting = mrs.push(x.view_of(), 44_100)
+    assert want.len() == 800 && live.len() == 800 && backup.len() == 800 && meeting.len() == 800
+    let clip = WavClip { sample_rate: 44_100, source_channels: 1, bits_per_sample: 16, samples: x.clone() }
+    let whole = wav_to_16k(move clip)
+    assert whole.len() == 800
+    for i in 0..800 {
+        assert live[i] == want[i] && backup[i] == want[i] && meeting[i] == want[i]
+        // Whole clips drop the 16-sample streaming delay.
+        if i + 16 < 800 { assert whole[i] == want[i + 16] }
+    }
 }
 
 test "wav rejects truncated headers and validates WAVE_FORMAT_EXTENSIBLE GUID" {
