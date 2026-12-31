@@ -1,0 +1,76 @@
+/// Tests for NFC composition in the Hex words file.
+namespace hex.core
+
+priv fn hwt_nfc(text: str, want: str) {
+    let got = hw_nfc(text.clone())
+    assert got == want
+    assert hw_nfc(got.clone()) == want
+}
+
+test "hexwords composes text to NFC" {
+    hwt_nfc("plain ASCII", "plain ASCII")
+    hwt_nfc("", "")
+    hwt_nfc("e\u{301}", "\u{e9}")
+    hwt_nfc("u\u{308}", "\u{fc}")
+    hwt_nfc("\u{e9}", "\u{e9}")
+    // Two levels of decomposition and composition.
+    hwt_nfc("\u{1ea1}\u{302}", "\u{1ead}")
+    hwt_nfc("a\u{308}\u{304}", "\u{1df}")
+    // A second starter can compose too.
+    hwt_nfc("\u{cc6}\u{cc2}\u{cd5}", "\u{ccb}")
+    // Marks with no starter stay as they are.
+    hwt_nfc("\u{301}\u{300}", "\u{301}\u{300}")
+}
+
+test "hexwords orders combining marks before composing" {
+    // Class 230 before class 220.
+    hwt_nfc("a\u{301}\u{323}", "\u{1ea1}\u{301}")
+    hwt_nfc("q\u{301}\u{323}", "q\u{323}\u{301}")
+    // Equal classes keep their order.
+    hwt_nfc("q\u{301}\u{300}\u{323}", "q\u{323}\u{301}\u{300}")
+    hwt_nfc("q\u{300}\u{301}\u{323}", "q\u{323}\u{300}\u{301}")
+    hwt_nfc("\u{301}\u{323}", "\u{323}\u{301}")
+    // A run long enough to be sorted.
+    let long = "q${std.text.repeat("\u{301}\u{300}", 20)}${std.text.repeat("\u{323}", 20)}"
+    hwt_nfc(long, "q${std.text.repeat("\u{323}", 20)}${std.text.repeat("\u{301}\u{300}", 20)}")
+}
+
+test "hexwords respects blocked composition" {
+    hwt_nfc("a\u{305}\u{301}", "a\u{305}\u{301}")
+    hwt_nfc("\u{17f}\u{323}\u{307}", "\u{1e9b}\u{323}")
+    // A lower class in between does not block.
+    hwt_nfc("a\u{316}\u{301}", "\u{e1}\u{316}")
+    // Nor can a starter compose across a mark.
+    hwt_nfc("\u{1100}\u{301}\u{1161}", "\u{1100}\u{301}\u{1161}")
+}
+
+test "hexwords composes Hangul" {
+    hwt_nfc("\u{1100}\u{1161}", "\u{ac00}")
+    hwt_nfc("\u{1100}\u{1161}\u{11a8}", "\u{ac01}")
+    hwt_nfc("\u{ac00}\u{11a8}", "\u{ac01}")
+    hwt_nfc("\u{d55c}\u{ae00}", "\u{d55c}\u{ae00}")
+    let jamo: Vec<std.text.Char> = []
+    hw_decompose(std.text.decode_char("\u{ac01}", 0).c, mut jamo)
+    let out = ""
+    for k in 0..jamo.len() { out.push_char(jamo[k]) }
+    assert out == "\u{1100}\u{1161}\u{11a8}"
+}
+
+test "hexwords keeps composition exclusions apart" {
+    hwt_nfc("\u{340}", "\u{300}")
+    hwt_nfc("\u{2adc}", "\u{2add}\u{338}")
+    hwt_nfc("\u{2add}\u{338}", "\u{2add}\u{338}")
+    hwt_nfc("\u{fb1d}", "\u{5d9}\u{5b4}")
+    hwt_nfc("\u{958}", "\u{915}\u{93c}")
+    hwt_nfc("\u{f73}", "\u{f71}\u{f72}")
+    hwt_nfc("\u{212b}", "\u{c5}")
+    let a = std.text.decode_char("\u{5d9}", 0).c
+    let b = std.text.decode_char("\u{5b4}", 0).c
+    assert std.text.compose(a, b) is .None
+}
+
+test "hexwords keys clean and compose their input" {
+    assert hexwords_key("  Open \t Code ") == "open code"
+    assert hexwords_key("CAFE\u{301}\u{a0}") == "caf\u{e9}"
+    assert hexwords_key("   ") == ""
+}

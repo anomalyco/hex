@@ -1,0 +1,124 @@
+/// The entry rules of the Hex words file, shared by the reader and the writer, and the bounded
+/// record of what those rules left out.
+namespace hex.core
+
+/// How many skipped parts keep their path. Every one past this is still counted.
+pub const HEXWORDS_MAX_SKIPS: u64 = 256
+
+priv const HW_MAX_TERMS: u64 = 500
+priv const HW_MAX_SPELLINGS: u64 = 16
+priv const HW_MAX_REPLACEMENTS: u64 = 1000
+priv const HW_MAX_TERM_LEN: u64 = 64
+priv const HW_MAX_WORDS: u64 = 8
+priv const HW_MAX_HEARD_LEN: u64 = 128
+priv const HW_MAX_WRITE_LEN: u64 = 1000
+priv const HW_MAX_APP_LEN: u64 = 64
+priv const HW_MAX_APP_VERSION_LEN: u64 = 32
+
+/// How many parts were skipped for one reason.
+@derive(Copy, Eq, Show)
+pub struct HexWordsSkipCount {
+    reason: HexWordsSkipReason
+    count: u64
+}
+
+/// The skipped parts of one read or write.
+priv struct HwSkips {
+    kept: Vec<HexWordsSkip> = []
+    counts: Vec<HexWordsSkipCount> = []
+}
+
+priv fn hw_skip_total(counts: [HexWordsSkipCount]) -> u64 {
+    let total: u64 = 0
+    for c in counts { total += c.count }
+    total
+}
+
+/// Counts one skip and says whether its path is still kept.
+priv fn hw_count_skip(mut s: HwSkips, reason: HexWordsSkipReason) -> bool {
+    let found = false
+    for c in mut s.counts {
+        if c.reason == reason {
+            c.count += 1
+            found = true
+        }
+    }
+    if !found { s.counts.push(HexWordsSkipCount { reason, count: 1 }) }
+    s.kept.len() < HEXWORDS_MAX_SKIPS
+}
+
+priv fn hw_skip(mut s: HwSkips, path: str, reason: HexWordsSkipReason) {
+    if hw_count_skip(mut s, reason) { s.kept.push(HexWordsSkip { path: path.clone(), reason }) }
+}
+
+/// Skips entry `i` of `list`. The path is only built while paths are kept.
+priv fn hw_skip_at(mut s: HwSkips, list: str, i: u64, reason: HexWordsSkipReason) {
+    if hw_count_skip(mut s, reason) { s.kept.push(HexWordsSkip { path: "${list}[${i}]", reason }) }
+}
+
+/// The rules of one list as its entries arrive in order.
+priv struct HwGate {
+    limit: u64
+    max_len: u64
+    /// 0 means no word limit.
+    max_words: u64
+    /// The key of the term a spelling list belongs to.
+    term_key: Option<str>
+    seen: Set<str>
+}
+
+priv fn hw_term_gate() -> HwGate {
+    HwGate { limit: HW_MAX_TERMS, max_len: HW_MAX_TERM_LEN, max_words: 0, term_key: .None, seen: Set.new() }
+}
+
+priv fn hw_spelling_gate(term: str) -> HwGate {
+    HwGate { limit: HW_MAX_SPELLINGS, max_len: HW_MAX_TERM_LEN, max_words: HW_MAX_WORDS, term_key: .Some(hw_key(term)), seen: Set.new() }
+}
+
+priv fn hw_replacement_gate() -> HwGate {
+    HwGate { limit: HW_MAX_REPLACEMENTS, max_len: HW_MAX_HEARD_LEN, max_words: HW_MAX_WORDS, term_key: .None, seen: Set.new() }
+}
+
+priv fn hw_is_full(g: HwGate) -> bool { g.seen.len() >= g.limit }
+
+/// Why an entry of the wrong shape is skipped: a full list refuses it before its shape counts.
+priv fn hw_misshapen(g: HwGate) -> HexWordsSkipReason {
+    if hw_is_full(g) { .OverLimit } else { .BadEntry }
+}
+
+/// Checks a cleaned line and takes its key. Only a replacement has an output in `write`.
+priv fn hw_accept(mut g: HwGate, line: str, write: str) -> Option<HexWordsSkipReason> {
+    if hw_has_hidden(line, false) || hw_has_hidden(write, true) { return .Some(.HiddenCharacters) }
+    if !hw_has_letter(line) { return .Some(.NoLetters) }
+    if std.text.char_count(line) > g.max_len || std.text.char_count(write) > HW_MAX_WRITE_LEN {
+        return .Some(.TooLong)
+    }
+    if g.max_words > 0 && hw_word_count(line) > g.max_words { return .Some(.TooManyWords) }
+    let key = hw_key(line)
+    if g.term_key is .Some(own) && key == own { return .Some(.SameAsTerm) }
+    if !g.seen.insert(move key) { return .Some(.Duplicate) }
+    .None
+}
+
+/// The cleaned term or spelling, or why it is skipped.
+priv fn hw_admit_line(mut g: HwGate, raw: str) -> Result<str, HexWordsSkipReason> {
+    if hw_is_full(g) { return .Err(.OverLimit) }
+    let line = hw_clean_line(raw)
+    if hw_accept(mut g, line, "") is .Some(r) { return .Err(r) }
+    .Ok(line)
+}
+
+/// The cleaned replacement, or why it is skipped.
+priv fn hw_admit_replacement(mut g: HwGate, raw_heard: str, raw_write: str, learned: bool) -> Result<HexWordsReplacement, HexWordsSkipReason> {
+    if hw_is_full(g) { return .Err(.OverLimit) }
+    let heard = hw_clean_line(raw_heard)
+    let write = hw_clean_write(raw_write)
+    if hw_accept(mut g, heard, write) is .Some(r) { return .Err(r) }
+    .Ok(HexWordsReplacement { heard, write, learned })
+}
+
+priv fn hw_made_by_field(raw: str, max_len: u64) -> Option<str> {
+    let text = hw_clean_line(raw)
+    if text.len() == 0 || hw_has_hidden(text, false) || std.text.char_count(text) > max_len { return .None }
+    .Some(text)
+}

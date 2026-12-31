@@ -1,0 +1,501 @@
+/// Tests for the Hex words file reader and writer. The cases follow the shared fixtures in
+/// `tests/fixtures/hex-words/` on the `dev` branch.
+namespace hex.core
+
+priv fn hwt_refusal(text: str) -> str {
+    match hexwords_read(text) {
+        .Ok(_) => "read"
+        .Err(r) => r.name()
+    }
+}
+
+priv fn hwt_read(text: str) -> HexWordsFile {
+    match hexwords_read(text) {
+        .Ok(f) => f
+        .Err(r) => {
+            assert r.name() == "read"
+            HexWordsFile {}
+        }
+    }
+}
+
+priv fn hwt_skips(skipped: [HexWordsSkip]) -> str {
+    let out: Vec<str> = []
+    for s in skipped { out.push("${s.path}=${s.reason.name()}") }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+priv fn hwt_expect(text: str, want: HexWordsFile, skipped: str) {
+    let got = hwt_read(text)
+    assert hwt_skips(got.skipped) == skipped
+    assert got.skipped_total() == got.skipped.len()
+    got.skipped.clear()
+    got.skipped_counts.clear()
+    assert got == want
+}
+
+priv fn hwt_write(vocabulary: [HexWordsTerm], replacements: [HexWordsReplacement]) -> HexWordsOutput {
+    let none: Vec<HexWordsLearnedFix> = []
+    hwt_written(hexwords_write("Hex for Mac", "1.0", vocabulary, replacements, none))
+}
+
+priv fn hwt_written(move out: Result<HexWordsOutput, HexWordsWriteError>) -> HexWordsOutput {
+    match move out {
+        .Ok(o) => o
+        .Err(e) => {
+            assert std.text.show(e) == "written"
+            HexWordsOutput { text: "", terms: 0, replacements: 0, not_exported: [], not_exported_counts: [] }
+        }
+    }
+}
+
+priv fn hwt_expect_write(vocabulary: [HexWordsTerm], replacements: [HexWordsReplacement], want: HexWordsFile, skipped: str) {
+    hwt_expect_output(hwt_write(vocabulary, replacements), want, skipped)
+}
+
+priv fn hwt_expect_output(out: HexWordsOutput, want: HexWordsFile, skipped: str) {
+    assert hwt_skips(out.not_exported) == skipped
+    assert out.not_exported_total() == out.not_exported.len()
+    assert out.terms == want.vocabulary.len() && out.replacements == want.replacements.len()
+    hwt_expect(out.text, want, "")
+}
+priv fn hwt_file(vocabulary: str, replacements: str) -> str {
+    "{\"format\":\"hex.words\",\"version\":1,\"vocabulary\":[${vocabulary}],\"replacements\":[${replacements}]}"
+}
+
+priv fn hwt_term(term: str) -> str { "{\"term\":\"${term}\"}" }
+
+priv fn hwt_rep(heard: str, write: str) -> str { "{\"heard\":\"${heard}\",\"write\":\"${write}\"}" }
+
+test "hexwords refuses files that are not Hex words files" {
+    assert hwt_refusal("") == "empty" // empty
+    assert hwt_refusal("  \n\t\r\n  ") == "empty" // whitespace-only
+    assert hwt_refusal("{\n  \"format\": \"hex.words\",\n  \"version\": 1,\n  \"madeBy\": {\n    \"app\": \"Hex for Mac\",\n    \"version\": \"3.1.0\"\n  },\n  \"vocabu") == "notJSON" // truncated
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1, "vocabulary": [{"term": "Hex"},]}"#) == "notJSON" // trailing-comma
+    assert hwt_refusal("{\"format\": \"hex.words\", // words\n \"version\": 1}\n") == "notJSON" // comment
+    assert hwt_refusal("{'format': 'hex.words', 'version': 1}") == "notJSON" // single-quotes
+    assert hwt_refusal(r#"{"format": "hex.words", "version": NaN}"#) == "notJSON" // nan
+    assert hwt_refusal("{\"format\": \"hex.words\", \"version\": 1, \"vocabulary\": [{\"term\": \"a\tb\"}]}") == "notJSON" // raw-control-character
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1, "vocabulary": [{"term": "a\ud800b"}]}"#) == "notJSON" // lone-surrogate
+    assert hwt_refusal("{\"format\": \"hex.words\", \"version\": 1}\n{\"format\": \"hex.words\", \"version\": 1}\n") == "notJSON" // two-values
+    assert hwt_refusal(r#"[{"format": "hex.words", "version": 1}]"#) == "notAnObject" // top-level-list
+    assert hwt_refusal("\"hex.words\"") == "notAnObject" // top-level-string
+    assert hwt_refusal(r#"{"format": "hex.typing-config", "version": 0, "id": "cfg-0123456789abcdef", "words": {"keep": [], "neverCorrectTo": [], "fixes": [], "dictation": []}}"#) == "notHexWords" // typing-config
+    assert hwt_refusal(r#"{"version": 1, "vocabulary": [{"term": "Hex"}]}"#) == "notHexWords" // no-format
+    assert hwt_refusal(r#"{"format": "Hex.Words", "version": 1}"#) == "notHexWords" // format-case
+    assert hwt_refusal(r#"{"format": "hex.words", "vocabulary": [{"term": "Hex"}]}"#) == "badVersion" // no-version
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 0}"#) == "badVersion" // version-zero
+    assert hwt_refusal(r#"{"format": "hex.words", "version": "1"}"#) == "badVersion" // version-string
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1.5}"#) == "badVersion" // version-fraction
+    assert hwt_refusal(r#"{"format": "hex.words", "version": -1}"#) == "badVersion" // version-negative
+    assert hwt_refusal(r#"{"format": "hex.words", "version": true}"#) == "badVersion" // version-true
+    assert hwt_refusal(r#"{"format":"hex.words","version":1,"extra":[[[[[[[[1]]]]]]]]}"#) == "tooDeep" // depth-nine
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1, "version": 2}"#) == "duplicateKey" // duplicate-key
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1, "versio\u006e": 2}"#) == "duplicateKey" // duplicate-key-escaped
+    assert hwt_refusal(r#"{"format":"hex.words","version":1,"a":1,"a":2,"extra":[[[[[[[[1]]]]]]]]}"#) == "duplicateKey" // first-problem-duplicate-key
+    assert hwt_refusal(r#"{"format":"hex.words","version":1,"extra":[[[[[[[[1]]]]]]]],"a":1,"a":2}"#) == "tooDeep" // first-problem-too-deep
+    assert hwt_refusal(r#"{"format":"hex.words","version":1,,"a":1,"a":2}"#) == "notJSON" // first-problem-not-json
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1e400}"#) == "notJSON" // number-out-of-range
+    assert hwt_refusal(r#"{"format": "hex.words", "version": 1, "vocabulary": [{"term": "Hex", "term": "Kex"}]}"#) == "duplicateKey" // duplicate-key-in-entry
+}
+
+test "hexwords reads the shared fixtures" {
+    hwt_expect(r#"{"format":"hex.words","version":1,"madeBy":{"app":"Hex for Mac","version":"3.1.0"},"vocabulary":[{"term":"OpenCode","soundsLike":["open code","open coat"]},{"term":"Rune"},{"term":"Dax Raad","soundsLike":["dax rad"]}],"replacements":[{"heard":"jet hub","write":"GitHub"},{"heard":"cloud code","write":"Cloud Code","learned":true},{"heard":"dash dash","write":"--"}]}"#, HexWordsFile {
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("3.1.0"),
+        vocabulary: [
+            HexWordsTerm { term: "OpenCode", sounds_like: ["open code", "open coat"] },
+            HexWordsTerm { term: "Rune" },
+            HexWordsTerm { term: "Dax Raad", sounds_like: ["dax rad"] },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+            HexWordsReplacement { heard: "cloud code", write: "Cloud Code", learned: true },
+            HexWordsReplacement { heard: "dash dash", write: "--" },
+        ],
+    }, "")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":[{"term":"Hex"}]}"#, HexWordsFile { vocabulary: [HexWordsTerm { term: "Hex" }] }, "")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":[],"replacements":[]}"#, HexWordsFile {}, "")
+    hwt_expect(r#"{"format":"hex.words","version":1}"#, HexWordsFile {}, "")
+    hwt_expect(r#"{"format":"hex.words","version":1.0,"vocabulary":[{"term":"Hex"}]}"#, HexWordsFile { vocabulary: [HexWordsTerm { term: "Hex" }] }, "")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":[{"term":"שלום","soundsLike":["shalom"]},{"term":"مرحبا بك"},{"term":"abc\u202edef"},{"term":"\u200fשלום עולם"}],"replacements":[{"heard":"toda","write":"תודה"},{"heard":"shukran","write":"شكرا"},{"heard":"evil","write":"\u2066text\u2069"}]}"#, HexWordsFile {
+        vocabulary: [
+            HexWordsTerm { term: "שלום", sounds_like: ["shalom"] },
+            HexWordsTerm { term: "مرحبا بك" },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "toda", write: "תודה" },
+            HexWordsReplacement { heard: "shukran", write: "شكرا" },
+        ],
+    }, "replacements[2]=hiddenCharacters vocabulary[2]=hiddenCharacters vocabulary[3]=hiddenCharacters")
+    hwt_expect(r#"{"format":"hex.words","version":1,"replacements":[{"heard":"um","write":""},{"heard":"you know","write":""},{"heard":"space bar","write":" "},{"heard":"new paragraph","write":"\n\n"},{"heard":"tab key","write":"\t"},{"heard":"sign off","write":"Best,\r\nRyan"},{"heard":"old mac","write":"Best,\rRyan"},{"heard":"  Padded   Phrase  ","write":"  kept as written  "}]}"#, HexWordsFile {
+        replacements: [
+            HexWordsReplacement { heard: "um", write: "" },
+            HexWordsReplacement { heard: "you know", write: "" },
+            HexWordsReplacement { heard: "space bar", write: " " },
+            HexWordsReplacement { heard: "new paragraph", write: "\n\n" },
+            HexWordsReplacement { heard: "tab key", write: "\t" },
+            HexWordsReplacement { heard: "sign off", write: "Best,\nRyan" },
+            HexWordsReplacement { heard: "old mac", write: "Best,\nRyan" },
+            HexWordsReplacement { heard: "Padded Phrase", write: "  kept as written  " },
+        ],
+    }, "")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":[{"term":"OpenCode","soundsLike":["open code","Open  Code","OPENCODE","open coat"]},{"term":"opencode","soundsLike":["something new"]},{"term":" open  code "}],"replacements":[{"heard":"jet hub","write":"GitHub"},{"heard":"Jet  Hub","write":"Jet Hub"},{"heard":"jet hub","write":"GitHub"}]}"#, HexWordsFile {
+        vocabulary: [
+            HexWordsTerm { term: "OpenCode", sounds_like: ["open code", "open coat"] },
+            HexWordsTerm { term: "open code" },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+        ],
+    }, "replacements[1]=duplicate replacements[2]=duplicate vocabulary[0].soundsLike[1]=duplicate vocabulary[0].soundsLike[2]=sameAsTerm vocabulary[1]=duplicate")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":["Rune",{},{"term":5},null,{"term":"Kit","soundsLike":"kitt"},{"term":"Dax","soundsLike":["dacks",7,null,["nested"]]},{"term":"..."}],"replacements":[{"heard":"only heard"},{"heard":"null output","write":null},{"write":"no heard"},{"heard":"gee","write":"g","learned":"yes"},{"heard":"!!!","write":"x"},[],{"heard":"fine","write":"Fine","learned":false}]}"#, HexWordsFile {
+        vocabulary: [
+            HexWordsTerm { term: "Kit" },
+            HexWordsTerm { term: "Dax", sounds_like: ["dacks"] },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "gee", write: "g" },
+            HexWordsReplacement { heard: "fine", write: "Fine" },
+        ],
+    }, "replacements[0]=badEntry replacements[1]=badEntry replacements[2]=badEntry replacements[3].learned=badField replacements[4]=noLetters replacements[5]=badEntry vocabulary[0]=badEntry vocabulary[1]=badEntry vocabulary[2]=badEntry vocabulary[3]=badEntry vocabulary[4].soundsLike=badField vocabulary[5].soundsLike[1]=badEntry vocabulary[5].soundsLike[2]=badEntry vocabulary[5].soundsLike[3]=badEntry vocabulary[6]=noLetters")
+    hwt_expect(r#"{"format":"hex.words","version":1,"madeBy":"Hex","vocabulary":{"term":"Hex"},"replacements":"none"}"#, HexWordsFile {}, "madeBy=badField replacements=badPart vocabulary=badPart")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":[{"term":"Open\u200bCode"},{"term":"co\u00adop"},{"term":"Hex\ufeff"},{"term":"Bell\u0007"},{"term":"Kept","soundsLike":["ke\u2060pt","kept it"]}],"replacements":[{"heard":"nul\u0000l","write":"x"},{"heard":"bell","write":"ding\u0007"},{"heard":"flip","write":"abc\u202edef"},{"heard":"family","write":"👨\u200d👩\u200d👧"}]}"#, HexWordsFile {
+        vocabulary: [
+            HexWordsTerm { term: "Kept", sounds_like: ["kept it"] },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "family", write: "👨\u{200d}👩\u{200d}👧" },
+        ],
+    }, "replacements[0]=hiddenCharacters replacements[1]=hiddenCharacters replacements[2]=hiddenCharacters vocabulary[0]=hiddenCharacters vocabulary[1]=hiddenCharacters vocabulary[2]=hiddenCharacters vocabulary[3]=hiddenCharacters vocabulary[4].soundsLike[0]=hiddenCharacters")
+    hwt_expect(r#"{"format":"hex.words","version":2,"madeBy":{"app":"Hex for Mac","version":"9.0.0","build":"900"},"vocabulary":[{"term":"Hex","weight":3}],"replacements":[{"heard":"jet hub","write":"GitHub","scope":"mail"}],"colors":["red"]}"#, HexWordsFile {
+        version: 2,
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("9.0.0"),
+        vocabulary: [
+            HexWordsTerm { term: "Hex" },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+        ],
+    }, "colors=unknownField madeBy.build=unknownField replacements[0].scope=unknownField vocabulary[0].weight=unknownField")
+    hwt_expect(r#"{"format":"hex.words","version":1,"madeBy":{"app":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","version":"1.0"},"vocabulary":[{"term":"Hex"}]}"#, HexWordsFile {
+        made_by_version: .Some("1.0"),
+        vocabulary: [
+            HexWordsTerm { term: "Hex" },
+        ],
+    }, "madeBy.app=badField")
+    hwt_expect(r#"{"format":"hex.words","version":1,"extra":[[[[[[[1]]]]]]],"vocabulary":[{"term":"Hex"}]}"#, HexWordsFile { vocabulary: [HexWordsTerm { term: "Hex" }] }, "extra=unknownField")
+    hwt_expect(r#"{"format":"hex.words","version":1,"vocabulary":[{"term":"C [[[[[[[[[[ ]]","soundsLike":["see \"{{{{{{{{{{\\"]}]}"#, HexWordsFile { vocabulary: [HexWordsTerm { term: "C [[[[[[[[[[ ]]", sounds_like: ["see \"{{{{{{{{{{\\"] }] }, "")
+}
+
+test "hexwords writes the shared fixtures" {
+    let none_t: Vec<HexWordsTerm> = []
+    let none_r: Vec<HexWordsReplacement> = []
+    hwt_expect_write([
+        HexWordsTerm { term: "OpenCode", sounds_like: ["open code"] },
+        HexWordsTerm { term: "Rune" },
+    ], [
+        HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+        HexWordsReplacement { heard: "um", write: "" },
+    ], HexWordsFile {
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("1.0"),
+        vocabulary: [
+            HexWordsTerm { term: "OpenCode", sounds_like: ["open code"] },
+            HexWordsTerm { term: "Rune" },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+            HexWordsReplacement { heard: "um", write: "" },
+        ],
+    }, "")
+    hwt_expect_write([
+        HexWordsTerm { term: "Open\u{200b}Code" },
+        HexWordsTerm { term: "Hex", sounds_like: ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "hex", "hecks"] },
+        HexWordsTerm { term: "--" },
+    ], [
+        HexWordsReplacement { heard: "one two three four five six seven eight nine", write: "9" },
+        HexWordsReplacement { heard: ":)", write: "🙂" },
+        HexWordsReplacement { heard: "fine", write: "Fine" },
+    ], HexWordsFile {
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("1.0"),
+        vocabulary: [
+            HexWordsTerm { term: "Hex", sounds_like: ["hecks"] },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "fine", write: "Fine" },
+        ],
+    }, "replacements[0]=tooManyWords replacements[1]=noLetters vocabulary[0]=hiddenCharacters vocabulary[1].soundsLike[0]=tooLong vocabulary[1].soundsLike[1]=sameAsTerm vocabulary[2]=noLetters")
+    hwt_expect_write(none_t, none_r, HexWordsFile {
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("1.0"),
+    }, "")
+    hwt_expect_write([
+        HexWordsTerm { term: "OpenCode" },
+        HexWordsTerm { term: "Rune" },
+    ], [
+        HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+    ], HexWordsFile {
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("1.0"),
+        vocabulary: [
+            HexWordsTerm { term: "OpenCode" },
+            HexWordsTerm { term: "Rune" },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+        ],
+    }, "")
+    let fixes: Vec<HexWordsLearnedFix> = [
+        HexWordsLearnedFix { heard: "cloud code", meant: "Cloud Code", active: true },
+        HexWordsLearnedFix { heard: "Jet Hub", meant: "JetHub", active: true },
+        HexWordsLearnedFix { heard: "pie torch", meant: "PyTorch", active: false },
+    ]
+    let own: Vec<HexWordsReplacement> = [HexWordsReplacement { heard: "jet hub", write: "GitHub" }]
+    hwt_expect_output(hwt_written(hexwords_write("Hex for Mac", "1.0", [HexWordsTerm { term: "OpenCode" }], own, fixes)), HexWordsFile {        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("1.0"),
+        vocabulary: [
+            HexWordsTerm { term: "OpenCode" },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: "jet hub", write: "GitHub" },
+            HexWordsReplacement { heard: "cloud code", write: "Cloud Code", learned: true },
+        ],
+    }, "learnedFixes[1]=duplicate")
+}
+
+test "hexwords refuses bad bytes, oversized files, and very deep nesting" {
+    let latin1: Vec<u8> = ['{', '"', 'c', 'a', 'f', 0xe9, '"', ':', '1', '}']
+    let utf16: Vec<u8> = [0xff, 0xfe, '{', 0x00, '}', 0x00]
+    let surrogate: Vec<u8> = ['"', 0xed, 0xa0, 0x80, '"']
+    assert hexwords_read(latin1) == .Err(.NotUtf8)
+    assert hexwords_read(utf16) == .Err(.NotUtf8)
+    assert hexwords_read(surrogate) == .Err(.NotUtf8)
+
+    let big: Vec<u8> = Vec.filled(HEXWORDS_MAX_BYTES + 1, ' ')
+    assert hexwords_read(big) == .Err(.TooLarge)
+    let head = hwt_file(hwt_term("Hex"), "")
+    for i in 0..head.len() { big[i] = head.byte(i) }
+    match hexwords_read(big.view_of()[0..HEXWORDS_MAX_BYTES]) {
+        .Ok(f) => assert f.vocabulary.len() == 1
+        .Err(r) => assert r.name() == "read"
+    }
+
+    let deep = "{\"format\":\"hex.words\",\"version\":1,\"extra\":${std.text.repeat("[", 10000)}${std.text.repeat("]", 10000)}}"
+    assert hwt_refusal(deep) == "tooDeep"
+    let digits = "{\"format\":\"hex.words\",\"version\":1,\"extra\":1${std.text.repeat("0", 399)}}"
+    assert hwt_refusal(digits) == "notJSON"
+}
+
+test "hexwords ignores a byte order mark and accepts any whole version" {
+    hwt_expect("\u{feff}${hwt_file(hwt_term("Hex"), "")}", HexWordsFile { vocabulary: [HexWordsTerm { term: "Hex" }] }, "")
+    assert !hwt_read(hwt_file("", "")).is_newer_version()
+    let newer = hwt_read(r#"{"format":"hex.words","version":2e0}"#)
+    assert newer.version == 2 && newer.is_newer_version()
+    assert hwt_read(r#"{"format":"hex.words","version":1e30}"#).is_newer_version()
+    assert hwt_refusal(r#"{"format":"hex.words","version":01}"#) == "notJSON"
+    assert hwt_refusal(r#"{"format":"hex.words","version":1,"x":"\ud83d\ude00"}"#) == "read"
+    assert hwt_refusal(r#"{"format":"hex.words","version":1,"x":"\udc00"}"#) == "notJSON"
+}
+
+priv fn hwt_version(number: str) -> str {
+    "{\"format\":\"hex.words\",\"version\":${number}}"
+}
+
+test "hexwords reads the version as a whole double" {
+    for one in ["1", "1.00", "1e+0", "10e-1", "0.1e1", "1.00000000000000001"] {
+        assert hwt_read(hwt_version(one)).version == 1
+    }
+    assert hwt_read(hwt_version("1.5e1")).version == 15
+    assert hwt_read(hwt_version("9007199254740993")).version == 9_007_199_254_740_992
+    for big in ["9223372036854775807", "9223372036854775808", "1e308"] {
+        assert hwt_read(hwt_version(big)).version == std.i64.MAX.to_u64()
+    }
+    for bad in ["0.0", "-0", "-1e30", "0.5", "1e-400", "null", "[1]", "{}"] {
+        assert "${bad} -> ${hwt_refusal(hwt_version(bad))}" == "${bad} -> badVersion"
+    }
+    // Only the top-level key counts, however it is spelled.
+    hwt_expect(r#"{"versio\u006e": 3.0e0, "format": "hex.words"}"#, HexWordsFile { version: 3 }, "")
+    assert hwt_refusal(r#"{"format":"hex.words","madeBy":{"version":1}}"#) == "badVersion"
+}
+test "hexwords cleans text outside ASCII and compares keys without case" {
+    let terms: Vec<str> = [
+        hwt_term("Zoë"),
+        hwt_term("東京タワー"),
+        hwt_term("İstanbul"),
+        hwt_term("ΟΔΟΣ"),
+        hwt_term("οδος"),
+        hwt_term("می\\u200cخواهم"),
+        hwt_term("Hex\\u00a0\\u3000Labs"),
+        hwt_term("\\u24b6"),
+        hwt_term("\\u093e"),
+        hwt_term("½"),
+    ]
+    let want = HexWordsFile {
+        vocabulary: [
+            HexWordsTerm { term: "Zoë" },
+            HexWordsTerm { term: "東京タワー" },
+            HexWordsTerm { term: "İstanbul" },
+            HexWordsTerm { term: "ΟΔΟΣ" },
+            HexWordsTerm { term: "می\u{200c}خواهم" },
+            HexWordsTerm { term: "Hex Labs" },
+            HexWordsTerm { term: "½" },
+        ],
+        replacements: [HexWordsReplacement { heard: "open code", write: "OpenCode" }],
+    }
+    hwt_expect(hwt_file(std.text.join(terms, ","), hwt_rep("open\\tcode", "OpenCode")), want, "vocabulary[4]=duplicate vocabulary[7]=noLetters vocabulary[8]=noLetters")
+
+    assert hexwords_key("OpenCode") == "opencode"
+    assert hexwords_key("ΟΔΟΣ") == hexwords_key("οδος")
+    assert hexwords_key("İ") == "i\u{307}"
+}
+
+test "hexwords skips mark-only entries when reading and writing" {
+    let marks: Vec<str> = ["\u{05C8}", "\u{05C9}", "\u{10ECB}", "\u{10EF3}", "\u{11DF0}"]
+    let read_terms: Vec<str> = []
+    let write_terms: Vec<HexWordsTerm> = []
+    let skipped: Vec<str> = []
+    for i in 0..marks.len() {
+        read_terms.push(hwt_term(marks[i]))
+        write_terms.push(HexWordsTerm { term: marks[i].clone() })
+        skipped.push("vocabulary[${i}]=noLetters")
+    }
+    read_terms.push(hwt_term("a\u{05C8}"))
+    read_terms.push(hwt_term("e\u{0301}"))
+    write_terms.push(HexWordsTerm { term: "a\u{05C8}" })
+    write_terms.push(HexWordsTerm { term: "e\u{0301}" })
+    let want_skips = std.text.join(skipped, " ")
+    hwt_expect(hwt_file(std.text.join(read_terms, ","), ""), HexWordsFile {
+        vocabulary: [HexWordsTerm { term: "a\u{05C8}" }, HexWordsTerm { term: "\u{e9}" }],
+    }, want_skips)
+    let none_r: Vec<HexWordsReplacement> = []
+    hwt_expect_write(write_terms, none_r, HexWordsFile {
+        made_by_app: .Some("Hex for Mac"),
+        made_by_version: .Some("1.0"),
+        vocabulary: [HexWordsTerm { term: "a\u{05C8}" }, HexWordsTerm { term: "\u{e9}" }],
+    }, want_skips)
+}
+test "hexwords counts lengths in code points and words after cleaning" {
+    let e64 = std.text.repeat("é", 64)
+    let thumbs = "${std.text.repeat("👍", 63)}a"
+    let eight = "one two three four five six seven eight"
+    let nine = "${eight} nine"
+    let x64 = std.text.repeat("x", 64)
+    let h128 = std.text.repeat("h", 128)
+    let w1000 = std.text.repeat("w", 1000)
+    let terms: Vec<str> = [
+        hwt_term(e64),
+        hwt_term("${e64}é"),
+        hwt_term(thumbs),
+        hwt_term("🚀🚀"),
+        hwt_term("   "),
+        "{\"term\":\"Hex\",\"soundsLike\":[\"${eight}\",\"${nine}\",\"${x64}x\",\"${x64}\"]}",
+        hwt_term(std.text.repeat("a", 100000)),
+    ]
+    let reps: Vec<str> = [
+        hwt_rep(eight, "8"),
+        hwt_rep(nine, "9"),
+        hwt_rep(h128, w1000),
+        hwt_rep("${h128}i", "w"),
+        hwt_rep("long output", "${w1000}w"),
+    ]
+    let want = HexWordsFile {
+        vocabulary: [
+            HexWordsTerm { term: e64 },
+            HexWordsTerm { term: thumbs },
+            HexWordsTerm { term: "Hex", sounds_like: [eight.clone(), x64] },
+        ],
+        replacements: [
+            HexWordsReplacement { heard: eight, write: "8" },
+            HexWordsReplacement { heard: h128, write: w1000 },
+        ],
+    }
+    hwt_expect(hwt_file(std.text.join(terms, ","), std.text.join(reps, ",")), want, "replacements[1]=tooManyWords replacements[3]=tooLong replacements[4]=tooLong vocabulary[1]=tooLong vocabulary[3]=noLetters vocabulary[4]=noLetters vocabulary[5].soundsLike[1]=tooManyWords vocabulary[5].soundsLike[2]=tooLong vocabulary[6]=tooLong")
+}
+
+test "hexwords stops at each count limit before checking later entries" {
+    let sounds: Vec<str> = []
+    for i in 0..17 { sounds.push("\"sound ${i}\"") }
+    let terms: Vec<str> = ["{\"term\":\"Term 0\",\"soundsLike\":[${std.text.join(sounds, ",")}]}"]
+    for i in 1..500 { terms.push(hwt_term("Term ${i}")) }
+    terms.push("{\"oops\":true}")
+    terms.push("\"not even an object\"")
+    let reps: Vec<str> = []
+    for i in 0..1001 { reps.push(hwt_rep("heard ${i}", "x")) }
+    hwt_expect_limits(hwt_file(std.text.join(terms, ","), std.text.join(reps, ",")))
+}
+
+test "hexwords bounds the skipped paths it keeps and counts them all" {
+    let many = hwt_read(hwt_file(hwt_term("Hex"), "{},${std.text.repeat("0,", 99998)}0,${hwt_rep("...", "x")}"))
+    assert many.vocabulary.len() == 1 && many.replacements.len() == 0
+    assert many.skipped.len() == HEXWORDS_MAX_SKIPS
+    assert many.skipped[HEXWORDS_MAX_SKIPS - 1] == HexWordsSkip { path: "replacements[${HEXWORDS_MAX_SKIPS - 1}]", reason: .BadEntry }
+    assert many.skipped_total() == 100001
+    let want: Vec<HexWordsSkipCount> = [
+        HexWordsSkipCount { reason: .BadEntry, count: 100000 },
+        HexWordsSkipCount { reason: .NoLetters, count: 1 },
+    ]
+    assert many.skipped_counts == want
+
+    let keys: Vec<str> = []
+    for i in 0..300 { keys.push("\"k${i}\":0") }
+    let extra = hwt_read("{\"format\":\"hex.words\",\"version\":1,${std.text.join(keys, ",")},\"madeBy\":{\"x\":1,\"app\":\"Hex\"}}")
+    assert extra.skipped.len() == HEXWORDS_MAX_SKIPS && extra.skipped_total() == 301
+    assert extra.made_by_app == .Some("Hex")
+}
+
+priv fn hwt_expect_limits(text: str) {
+    let f = hwt_read(text)
+    assert f.vocabulary.len() == 500 && f.vocabulary[0].sounds_like.len() == 16 && f.replacements.len() == 1000
+    assert hwt_skips(f.skipped) == "replacements[1000]=overLimit vocabulary[0].soundsLike[16]=overLimit vocabulary[500]=overLimit vocabulary[501]=overLimit"
+}
+
+test "hexwords writes cleaned text and leaves out optional fields" {
+    let terms: Vec<HexWordsTerm> = [HexWordsTerm { term: "  Zoe\u{308}  Smith ", sounds_like: ["zoey  smith"] }, HexWordsTerm { term: "Rune" }]
+    let reps: Vec<HexWordsReplacement> = [HexWordsReplacement { heard: " sign   off ", write: "Best,\r\nRyan" }]
+    let out = hwt_write(terms, reps)
+    assert out.text.contains("{\"term\": \"Zo\u{eb} Smith\", \"soundsLike\": [\"zoey smith\"]}")
+    assert out.text.contains(r#"{"term": "Rune"}"#)
+    assert out.text.contains(r#"{"heard": "sign off", "write": "Best,\nRyan"}"#)
+    assert out.not_exported.len() == 0
+}
+
+test "hexwords refuses to write without a usable app name" {
+    let none_t: Vec<HexWordsTerm> = []
+    let none_r: Vec<HexWordsReplacement> = []
+    let none_f: Vec<HexWordsLearnedFix> = []
+    let apps: Vec<str> = ["", "  \t", "Hex\u{200b}", std.text.repeat("a", 65)]
+    for app in apps {
+        assert hexwords_write(app, "1.0", none_t, none_r, none_f) == .Err(.BadApp)
+    }
+    let out = hwt_written(hexwords_write("  Hex  for Linux ", "", none_t, none_r, none_f))
+    assert out.text.contains(r#""madeBy": {"app": "Hex for Linux"}"#)
+    hwt_expect(out.text, HexWordsFile { made_by_app: .Some("Hex for Linux") }, "")
+}
+
+test "hexwords applies the count limits when writing" {
+    let terms: Vec<HexWordsTerm> = []
+    for i in 0..800 { terms.push(HexWordsTerm { term: "Term ${i}" }) }
+    let none_r: Vec<HexWordsReplacement> = []
+    let out = hwt_write(terms, none_r)
+    assert out.terms == 500 && out.not_exported_total() == 300
+    assert out.not_exported.len() == HEXWORDS_MAX_SKIPS
+    assert out.not_exported[0] == HexWordsSkip { path: "vocabulary[500]", reason: .OverLimit }
+    assert hwt_read(out.text).skipped_total() == 0
+}
+
+test "hexwords composes strings after decoding JSON escapes" {
+    let text = r#"{"format":"hex.words","version":1,"madeBy":{"app":"Cafe\u0301"},"vocabulary":[{"term":"Zo\u0065\u0308","soundsLike":["zoe\u0308","zu\u0308"]},{"term":"Zo\u00eb"}],"replacements":[{"heard":"kafe\u0301","write":"cafe\u0301"}]}"#
+    let want = HexWordsFile {
+        made_by_app: .Some("Caf\u{e9}"),
+        vocabulary: [HexWordsTerm { term: "Zo\u{eb}", sounds_like: ["z\u{fc}"] }],
+        replacements: [HexWordsReplacement { heard: "kaf\u{e9}", write: "caf\u{e9}" }],
+    }
+    hwt_expect(text, want, "vocabulary[0].soundsLike[0]=sameAsTerm vocabulary[1]=duplicate")
+    // Lengths count the composed text.
+    let e64 = std.text.repeat("e\\u0301", 64)
+    hwt_expect(hwt_file(hwt_term(e64), ""), HexWordsFile { vocabulary: [HexWordsTerm { term: std.text.repeat("\u{e9}", 64) }] }, "")
+}

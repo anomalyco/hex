@@ -1,0 +1,306 @@
+/// Reader for version 1 of the Hex words file (`.hexwords`), following `docs/specs/hex-words.md`
+/// on the `dev` branch. A file that is not one is refused whole. Otherwise each entry that
+/// breaks a rule is skipped with a reason and the rest is read.
+namespace hex.core
+
+pub const HEXWORDS_FORMAT: str = "hex.words"
+pub const HEXWORDS_VERSION: u64 = 1
+pub const HEXWORDS_MAX_BYTES: u64 = 8_388_608
+
+/// Why a whole file was refused. Nothing of it is kept.
+@derive(Copy, Eq, Show)
+pub enum HexWordsRefusal {
+    TooLarge
+    NotUtf8
+    Empty
+    TooDeep
+    DuplicateKey
+    NotJson
+    NotAnObject
+    NotHexWords
+    BadVersion
+}
+
+/// The stable identifier the spec gives this reason.
+pub fn HexWordsRefusal.name(r: HexWordsRefusal) -> str {
+    match r {
+        .TooLarge => "tooLarge"
+        .NotUtf8 => "notUTF8"
+        .Empty => "empty"
+        .TooDeep => "tooDeep"
+        .DuplicateKey => "duplicateKey"
+        .NotJson => "notJSON"
+        .NotAnObject => "notAnObject"
+        .NotHexWords => "notHexWords"
+        .BadVersion => "badVersion"
+    }
+}
+
+/// Why one part of a file was left out.
+@derive(Copy, Eq, Show)
+pub enum HexWordsSkipReason {
+    BadPart
+    BadEntry
+    BadField
+    UnknownField
+    HiddenCharacters
+    NoLetters
+    TooLong
+    TooManyWords
+    Duplicate
+    SameAsTerm
+    OverLimit
+}
+
+/// The stable identifier the spec gives this reason.
+pub fn HexWordsSkipReason.name(r: HexWordsSkipReason) -> str {
+    match r {
+        .BadPart => "badPart"
+        .BadEntry => "badEntry"
+        .BadField => "badField"
+        .UnknownField => "unknownField"
+        .HiddenCharacters => "hiddenCharacters"
+        .NoLetters => "noLetters"
+        .TooLong => "tooLong"
+        .TooManyWords => "tooManyWords"
+        .Duplicate => "duplicate"
+        .SameAsTerm => "sameAsTerm"
+        .OverLimit => "overLimit"
+    }
+}
+
+/// A place in the file, such as `vocabulary[3].soundsLike[0]`, and why it was skipped.
+@derive(Eq, Show)
+pub struct HexWordsSkip {
+    path: str
+    reason: HexWordsSkipReason
+}
+
+@derive(Eq, Show)
+pub struct HexWordsTerm {
+    term: str
+    sounds_like: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub struct HexWordsReplacement {
+    heard: str
+    write: str
+    learned: bool = false
+}
+
+/// A file that was read: its cleaned entries and what was skipped.
+@derive(Eq, Show)
+pub struct HexWordsFile {
+    /// The file's `version`. Values past the signed 64-bit range saturate at its maximum.
+    version: u64 = 1
+    /// `madeBy` is the file's own claim and is never trusted.
+    made_by_app: Option<str> = .None
+    made_by_version: Option<str> = .None
+    vocabulary: Vec<HexWordsTerm> = []
+    replacements: Vec<HexWordsReplacement> = []
+    /// The first `HEXWORDS_MAX_SKIPS` skipped parts.
+    skipped: Vec<HexWordsSkip> = []
+    /// Exact counts of every skipped part by reason, including those `skipped` leaves out.
+    skipped_counts: Vec<HexWordsSkipCount> = []
+}
+
+pub fn HexWordsFile.is_newer_version(f: HexWordsFile) -> bool { f.version > HEXWORDS_VERSION }
+
+/// How many parts were skipped in all.
+pub fn HexWordsFile.skipped_total(f: HexWordsFile) -> u64 { hw_skip_total(f.skipped_counts) }
+
+/// Reads the bytes of a Hex words file. Values are read straight from the bytes one entry at a
+/// time, so memory follows what is kept and not how many values the file holds.
+pub fn hexwords_read(bytes: [u8]) -> Result<HexWordsFile, HexWordsRefusal> {
+    if bytes.len() > HEXWORDS_MAX_BYTES { return .Err(.TooLarge) }
+    let bom = bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf
+    let start: u64 = if bom { 3 } else { 0 }
+    let body = bytes[start..bytes.len()]
+    if !std.bytes.is_valid_utf8(body) { return .Err(.NotUtf8) }
+    if std.json.skip_ws(body, 0) >= body.len() { return .Err(.Empty) }
+    if hw_check(body) is .Some(r) { return .Err(r) }
+    try { hw_read_root(std.json.Cursor.new(body))? } catch {
+        std.json.Bad { .. } => .Err(.NotJson)
+    }
+}
+
+priv fn hw_is(v: std.json.Cursor, kind: std.json.Kind) -> bool fails { std.json.Bad } { v.kind()? == kind }
+
+priv fn hw_str(v: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if hw_is(v, .Str)? { .Some(v.as_str()?) } else { .None }
+}
+
+/// The string in field `key` of `v`, which is `.None` when `v` is not an object.
+priv fn hw_field_str(v: std.json.Cursor, key: str) -> Option<str> fails { std.json.Bad } {
+    if !hw_is(v, .Object)? { return .None }
+    let .Some(field) = v.get_field(key)? else { return .None }
+    hw_str(field)?
+}
+
+priv fn hw_read_root(root: std.json.Cursor) -> Result<HexWordsFile, HexWordsRefusal> fails { std.json.Bad } {
+    if !hw_is(root, .Object)? { return .Err(.NotAnObject) }
+    if (hw_field_str(root, "format")? ?? "") != HEXWORDS_FORMAT { return .Err(.NotHexWords) }
+    let .Some(version) = hw_version(root)? else { return .Err(.BadVersion) }
+
+    let f = HexWordsFile { version }
+    let skips = HwSkips {}
+    hw_skip_unknown(root, "", ["format", "version", "madeBy", "vocabulary", "replacements"], mut skips)?
+    if root.get_field("madeBy")? is .Some(made_by) {
+        hw_read_made_by(made_by, mut f, mut skips)?
+    }
+    if root.get_field("vocabulary")? is .Some(part) {
+        if hw_is(part, .Array)? {
+            f.vocabulary = hw_read_vocabulary(part, mut skips)?
+        } else {
+            hw_skip(mut skips, "vocabulary", .BadPart)
+        }
+    }
+    if root.get_field("replacements")? is .Some(part) {
+        if hw_is(part, .Array)? {
+            f.replacements = hw_read_replacements(part, mut skips)?
+        } else {
+            hw_skip(mut skips, "replacements", .BadPart)
+        }
+    }
+    f.skipped = skips.kept
+    f.skipped_counts = skips.counts
+    .Ok(f)
+}
+
+/// A whole number of at least 1. Values past the signed 64-bit range saturate.
+priv fn hw_version(root: std.json.Cursor) -> Option<u64> fails { std.json.Bad } {
+    let .Some(field) = root.get_field("version")? else { return .None }
+    if !hw_is(field, .Number)? { return .None }
+    // Read as a double, the same check the Swift and Kotlin readers make.
+    let v = field.as_f64()?
+    if !std.f64.is_finite(v) || v != std.f64.floor(v) || v < 1.0 { return .None }
+    if v >= 9_223_372_036_854_775_808.0 { return .Some(std.i64.MAX.to_u64()) }
+    .Some(v.to_u64())
+}
+
+/// Skips each key of `entry` outside `known`. An empty `path` names the top level.
+priv fn hw_skip_unknown(entry: std.json.Cursor, path: str, known: [str], mut skips: HwSkips) fails { std.json.Bad } {
+    let it = entry
+    while it.next_field()? is .Some(field) {
+        let hit = false
+        for k in known {
+            if field.key_eq(k) { hit = true }
+        }
+        if !hit && hw_count_skip(mut skips, .UnknownField) {
+            let key = field.key_str()?
+            let place = if path.len() == 0 { key } else { "${path}.${key}" }
+            skips.kept.push(HexWordsSkip { path: place, reason: .UnknownField })
+        }
+    }
+}
+
+priv fn hw_read_made_by(made_by: std.json.Cursor, mut f: HexWordsFile, mut skips: HwSkips) fails { std.json.Bad } {
+    if !hw_is(made_by, .Object)? {
+        hw_skip(mut skips, "madeBy", .BadField)
+        return
+    }
+    let it = made_by
+    while it.next_field()? is .Some(field) {
+        let is_app = field.key_eq("app")
+        if !is_app && !field.key_eq("version") {
+            if hw_count_skip(mut skips, .UnknownField) {
+                skips.kept.push(HexWordsSkip { path: "madeBy.${field.key_str()?}", reason: .UnknownField })
+            }
+            continue
+        }
+        let limit = if is_app { HW_MAX_APP_LEN } else { HW_MAX_APP_VERSION_LEN }
+        let value = hw_made_by_field(hw_str(field.value)? ?? "", limit)
+        if value is .None {
+            hw_skip(mut skips, if is_app { "madeBy.app" } else { "madeBy.version" }, .BadField)
+        } else if is_app {
+            f.made_by_app = value
+        } else {
+            f.made_by_version = value
+        }
+    }
+}
+
+priv fn hw_admit_read(mut gate: HwGate, raw: Option<str>) -> Result<str, HexWordsSkipReason> {
+    let .Some(text) = raw else { return .Err(hw_misshapen(gate)) }
+    hw_admit_line(mut gate, text)
+}
+
+priv fn hw_admit_read_replacement(mut gate: HwGate, heard: Option<str>, write: Option<str>) -> Result<HexWordsReplacement, HexWordsSkipReason> {
+    let .Some(h) = heard else { return .Err(hw_misshapen(gate)) }
+    let .Some(w) = write else { return .Err(hw_misshapen(gate)) }
+    hw_admit_replacement(mut gate, h, w, false)
+}
+
+priv fn hw_read_vocabulary(part: std.json.Cursor, mut skips: HwSkips) -> Vec<HexWordsTerm> fails { std.json.Bad } {
+    let terms: Vec<HexWordsTerm> = []
+    let gate = hw_term_gate()
+    let it = part
+    let i: u64 = 0
+    while it.next_elem()? is .Some(entry) {
+        let raw: Option<str> = if hw_is_full(gate) { .None } else { hw_field_str(entry, "term")? }
+        match hw_admit_read(mut gate, raw) {
+            .Err(r) => hw_skip_at(mut skips, "vocabulary", i, r)
+            .Ok(term) => {
+                let path = "vocabulary[${i}]"
+                hw_skip_unknown(entry, path, ["term", "soundsLike"], mut skips)?
+                let sounds: Vec<str> = []
+                if entry.get_field("soundsLike")? is .Some(list) {
+                    if hw_is(list, .Array)? {
+                        sounds = hw_read_spellings(list, term, "${path}.soundsLike", mut skips)?
+                    } else {
+                        hw_skip(mut skips, "${path}.soundsLike", .BadField)
+                    }
+                }
+                terms.push(HexWordsTerm { term, sounds_like: sounds })
+            }
+        }
+        i += 1
+    }
+    terms
+}
+
+priv fn hw_read_spellings(list: std.json.Cursor, term: str, path: str, mut skips: HwSkips) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let gate = hw_spelling_gate(term)
+    let it = list
+    let i: u64 = 0
+    while it.next_elem()? is .Some(item) {
+        let raw: Option<str> = if hw_is_full(gate) { .None } else { hw_str(item)? }
+        match hw_admit_read(mut gate, raw) {
+            .Err(r) => hw_skip_at(mut skips, path, i, r)
+            .Ok(spelling) => out.push(spelling)
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn hw_read_replacements(part: std.json.Cursor, mut skips: HwSkips) -> Vec<HexWordsReplacement> fails { std.json.Bad } {
+    let out: Vec<HexWordsReplacement> = []
+    let gate = hw_replacement_gate()
+    let it = part
+    let i: u64 = 0
+    while it.next_elem()? is .Some(entry) {
+        let heard: Option<str> = if hw_is_full(gate) { .None } else { hw_field_str(entry, "heard")? }
+        let write: Option<str> = if heard is .None { .None } else { hw_field_str(entry, "write")? }
+        match hw_admit_read_replacement(mut gate, heard, write) {
+            .Err(r) => hw_skip_at(mut skips, "replacements", i, r)
+            .Ok(rep) => {
+                let path = "replacements[${i}]"
+                hw_skip_unknown(entry, path, ["heard", "write", "learned"], mut skips)?
+                let learned = false
+                if entry.get_field("learned")? is .Some(flag) {
+                    if hw_is(flag, .Bool)? {
+                        learned = flag.as_bool()?
+                    } else {
+                        hw_skip(mut skips, "${path}.learned", .BadField)
+                    }
+                }
+                out.push(HexWordsReplacement { heard: rep.heard, write: rep.write, learned })
+            }
+        }
+        i += 1
+    }
+    out
+}
