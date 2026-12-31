@@ -3,14 +3,14 @@
 // and opening the page on localhost lists any spot where the two disagree.
 
 export const release = {
-  version: "4.0.0-beta.38",
+  version: "4.0.0-beta.39",
   baseline: "Rust Hex 3.9.1 / dev-2388",
 }
 
 // Blood Hex against Rust Hex (macOS Apple silicon, decimal MB). The smaller number wins every time.
 export const pairs = {
-  bundle: { blood: 27.1, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
-  binary: { blood: 17.5, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
+  bundle: { blood: 27.0, rust: 125.4, unit: "MB", digits: 1, win: "smaller" },
+  binary: { blood: 17.4, rust: 124.1, unit: "MB", digits: 1, win: "smaller" },
   dmg: { blood: 10.9, rust: 49.8, unit: "MB", digits: 1, win: "smaller" },
   zip: { blood: 14.1, rust: 48.9, unit: "MB", digits: 1, win: "smaller" },
   libs: { blood: 32, rust: 70, unit: "", digits: 0, win: "fewer" },
@@ -25,7 +25,7 @@ export const pairs = {
 
 const RELEASE_BASE = "https://anoma.ly/release/hex/desktop/beta"
 
-// Direct beta-channel downloads (decimal MB from 4.0.0-beta.38 beta.json).
+// Direct beta-channel downloads (decimal MB from 4.0.0-beta.39 beta.json).
 export const downloads = {
   "macos-arm64-dmg": {
     url: `${RELEASE_BASE}/macos-arm64-dmg`,
@@ -43,7 +43,7 @@ export const downloads = {
     url: `${RELEASE_BASE}/linux-x64-deb`,
     label: "Download for Linux",
     meta: "Linux x64 · .deb",
-    sizeMb: 11.4,
+    sizeMb: 11.5,
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-x64-deb && sudo apt install /tmp/hex.deb`,
   },
   "linux-x64-tar": {
@@ -56,7 +56,7 @@ export const downloads = {
     url: `${RELEASE_BASE}/linux-arm64-deb`,
     label: "Download for Linux",
     meta: "Linux arm64 · .deb",
-    sizeMb: 11.0,
+    sizeMb: 11.1,
     install: `curl -fLo /tmp/hex.deb ${RELEASE_BASE}/linux-arm64-deb && sudo apt install /tmp/hex.deb`,
   },
   "linux-arm64-tar": {
