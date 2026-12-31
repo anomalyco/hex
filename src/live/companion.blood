@@ -112,7 +112,15 @@ priv fn prune_history(mut db: bsqlite.Database, r: HistoryRetention, recordings_
     }
 }
 
-priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64) -> SettingsSnap needs { hex_host.AsrHost } {
+priv fn companion_model_state(models: WarmModelPool) -> AsrReadyState needs { hex_host.AsrHost } {
+    if models.active_handle == 0 && models.is_warming() {
+        AsrReadyState.Loading
+    } else {
+        host_asr_ready_state(models.active_handle)
+    }
+}
+
+priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, models: WarmModelPool, now_ns: u64) -> SettingsSnap needs { hex_host.AsrHost } {
     SettingsSnap {
         scope: hs.scope_style,
         hotkey: ls.binding,
@@ -120,7 +128,8 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, asr: u64, now_ns: u64
         anchor: normalize_anchor_for_os(hs.anchor_pref),
         preview_active: now_ns < hs.preview_until_ns,
         perms: ls.perms,
-        model_state: host_asr_ready_state(asr),
+        model_state: companion_model_state(models),
+        model_unloaded_idle: models.is_idle_unloaded(),
         cleanup_available: ls.cleanup_available,
         download: ls.download,
         app_name: ls.app_name.clone(),

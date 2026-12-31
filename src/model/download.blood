@@ -232,6 +232,9 @@ priv fn model_row_display_label(snap: SettingsSnap, model_label: str, model_coun
     if snap.download.is_speech_active() && (model_count == 0 || !(snap.model_state is .Ready)) {
         return dl_progress_label(snap.download)
     }
+    if model_row_is_idle_unloaded(snap, model_count) {
+        return "Unloaded"
+    }
     model_row_status_label(snap.model_state, model_label, model_count)
 }
 
@@ -248,6 +251,9 @@ priv fn model_row_display_label_for(snap: SettingsSnap, model_label: str, models
                 return m.display_name.clone()
             }
         }
+    }
+    if model_row_is_idle_unloaded(snap, models.len()) {
+        return "Unloaded"
     }
     model_row_status_label(snap.model_state, model_label, models.len())
 }

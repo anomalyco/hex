@@ -57,6 +57,12 @@ pub fn WarmModelPool.is_warming(m: WarmModelPool) -> bool {
     m.staging_handle != 0
 }
 
+/// True when the active model was intentionally unloaded while idle and no reload or swap is running.
+@budget(max_heap_allocs: 0)
+pub fn WarmModelPool.is_idle_unloaded(m: WarmModelPool) -> bool {
+    m.unloaded_idle && m.active_handle == 0 && m.staging_handle == 0
+}
+
 /// Begins staging a new model handle (returns any superseded staging handle for caller to free).
 pub fn WarmModelPool.begin_stage(
     mut m: WarmModelPool,
@@ -114,6 +120,7 @@ pub fn WarmModelPool.poll_stage(
             m.staging_retried_cpu = false
             m.last_error = ""
             m.draft_failed = false
+            m.unloaded_idle = false
             .Promoted { old_handle: old }
         }
         AsrReadyState.Failed => {

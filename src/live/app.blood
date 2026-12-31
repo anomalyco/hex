@@ -418,7 +418,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         let hud_vsync = false
         let hud_tick_ns: u64 = 0
         let comp_open = app.history_open && app.companion.is_open()
-        let snap = if comp_open { companion_snap(app.hud, app.settings, app.models.active_handle, pre_ns) } else { SettingsSnap {} }
+        let snap = if comp_open { companion_snap(app.hud, app.settings, app.models, pre_ns) } else { SettingsSnap {} }
         provide { Arena } {
             let hud_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
             let comp_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(if comp_open { 32 } else { 0 }, zero_host_event())

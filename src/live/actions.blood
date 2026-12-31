@@ -358,7 +358,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
                 // Switching to Off preserves `live_preview` for when the indicator is re-enabled.
                 apply_live_hud_visibility(mut app, .Some(false), .None, true, mut db)
             }
-            clamp_page_scroll(mut app.history, companion_snap(app.hud, app.settings, app.models.active_handle, now_ns))
+            clamp_page_scroll(mut app.history, companion_snap(app.hud, app.settings, app.models, now_ns))
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.SetPreviewState { index } => {
