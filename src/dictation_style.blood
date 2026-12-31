@@ -27,13 +27,14 @@ pub fn DictationStyle.label(style: DictationStyle) -> str {
     }
 }
 
+priv const DICTATION_STYLES: [DictationStyle; 4] = [.Verbatim, .Polished, .Casual, .Notes]
+
 pub fn DictationStyle.from_slug(raw: str) -> Option<DictationStyle> {
-    let t: str = std.text.lower(raw.trim())
-    if t == "verbatim" { .Some(.Verbatim) }
-    else if t == "polished" { .Some(.Polished) }
-    else if t == "casual" { .Some(.Casual) }
-    else if t == "notes" { .Some(.Notes) }
-    else { .None }
+    let t = std.text.lower(raw.trim_view())
+    for style in DICTATION_STYLES {
+        if style.slug() == t { return .Some(style) }
+    }
+    .None
 }
 
 pub fn DictationStyle.next(style: DictationStyle) -> DictationStyle {
@@ -45,254 +46,144 @@ pub fn DictationStyle.next(style: DictationStyle) -> DictationStyle {
     }
 }
 
-priv fn dst_is_ascii_upper_byte(b: u8) -> bool {
-    b >= 'A' && b <= 'Z'
-}
+/// Han, kana, and Hangul blocks.
+priv const DST_CJK_RANGES: [(u32, u32); 11] = [
+    (0x1100, 0x11ff), (0x3040, 0x30ff), (0x3130, 0x318f), (0x31f0, 0x31ff), (0x3400, 0x4dbf),
+    (0x4e00, 0x9fff), (0xa960, 0xa97f), (0xac00, 0xd7ff), (0xf900, 0xfaff), (0xff66, 0xff9d),
+    (0x20000, 0x323af),
+]
 
-priv fn dst_is_ascii_alpha_byte(b: u8) -> bool {
-    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
-}
-
-priv fn dst_is_ascii_alnum_byte(b: u8) -> bool {
-    dst_is_ascii_alpha_byte(b) || (b >= '0' && b <= '9')
-}
-
-priv fn dst_ascii_lower_byte(b: u8) -> u8 {
-    if dst_is_ascii_upper_byte(b) { b + 32u8 } else { b }
-}
-
-priv fn dst_is_ws_byte(b: u8) -> bool {
-    b == ' ' || b == '\t' || b == '\n' || b == '\r'
-}
-
-priv fn dst_is_cjk(cp: u32) -> bool {
-    (cp >= 0x3400u32 && cp <= 0x4dbfu32)
-        || (cp >= 0x4e00u32 && cp <= 0x9fffu32)
-        || (cp >= 0xf900u32 && cp <= 0xfaffu32)
-        || (cp >= 0x20000u32 && cp <= 0x323afu32)
-        || (cp >= 0x3040u32 && cp <= 0x309fu32)
-        || (cp >= 0x30a0u32 && cp <= 0x30ffu32)
-        || (cp >= 0x31f0u32 && cp <= 0x31ffu32)
-        || (cp >= 0xff66u32 && cp <= 0xff9du32)
-        || (cp >= 0x1100u32 && cp <= 0x11ffu32)
-        || (cp >= 0x3130u32 && cp <= 0x318fu32)
-        || (cp >= 0xa960u32 && cp <= 0xa97fu32)
-        || (cp >= 0xac00u32 && cp <= 0xd7afu32)
-        || (cp >= 0xd7b0u32 && cp <= 0xd7ffu32)
-}
-
-priv fn dst_match_ci(s: str, at: u64, needle: str) -> bool {
-    if at > s.len() || needle.len() > s.len() - at { return false }
-    let j: u64 = 0
-    while j < needle.len() {
-        if dst_ascii_lower_byte(s.byte(at + j)) != dst_ascii_lower_byte(needle.byte(j)) { return false }
-        j += 1
-    }
-    true
-}
+priv const DST_URL_PREFIXES: [str; 4] = ["https://", "http://", "ftp://", "www."]
 
 priv fn dst_is_url_start(s: str, at: u64) -> bool {
-    if at > s.len() { return false }
-    if at > 0 && dst_is_ascii_alnum_byte(s.byte(at - 1)) { return false }
-    dst_match_ci(s, at, "https://")
-        || dst_match_ci(s, at, "http://")
-        || dst_match_ci(s, at, "ftp://")
-        || dst_match_ci(s, at, "www.")
-}
-
-priv fn apply_cjk_spacing(text: str) -> str {
-    if text.len() == 0 { return "" }
-    let out = std.text.with_capacity(text.len())
-    let i: u64 = 0
-    let prev_kind: u64 = 0
-    while i < text.len() {
-        if dst_is_url_start(text, i) {
-            let end: u64 = i
-            while end < text.len() && !dst_is_ws_byte(text.byte(end)) { end += 1 }
-            if prev_kind == 2 { out.push_byte(' ') }
-            out.push(text[i..end])
-            prev_kind = 1
-            i = end
-            continue
-        }
-        let b: u8 = text.byte(i)
-        if b < 128 {
-            if dst_is_ascii_alnum_byte(b) {
-                if prev_kind == 2 { out.push_byte(' ') }
-                out.push_byte(b)
-                prev_kind = 1
-            } else {
-                out.push_byte(b)
-                prev_kind = 0
-            }
-            i += 1
-        } else {
-            let step: u64 = std.text.scalar_len(b)
-            let cp: u32 = std.text.scalar_at(text, i)
-            if dst_is_cjk(cp) {
-                if prev_kind == 1 { out.push_byte(' ') }
-                out.push(text[i..i + step])
-                prev_kind = 2
-            } else {
-                out.push(text[i..i + step])
-                prev_kind = 0
-            }
-            i += step
-        }
-    }
-    out
-}
-
-priv fn dst_preserve_initial_upper(text: str) -> bool {
-    if text.len() == 0 || !dst_is_ascii_upper_byte(text.byte(0)) { return true }
-    if text.byte(0) == 'I' {
-        if text.len() == 1 { return true }
-        if text.byte(1) == '\'' { return true }
-    }
-    let end: u64 = 1
-    while end < text.len() {
-        let b: u8 = text.byte(end)
-        if dst_is_ascii_alpha_byte(b) || b == '\'' { end += 1 } else { break }
-    }
-    if end == 1 { return text.byte(0) == 'I' }
-    let i: u64 = 1
-    while i < end {
-        if dst_is_ascii_upper_byte(text.byte(i)) { return true }
-        i += 1
+    if !(std.text.ascii_lower(s.byte(at)) is 'h' | 'f' | 'w') { return false }
+    if at > 0 && std.text.is_ascii_alnum(s.byte(at - 1)) { return false }
+    for prefix in DST_URL_PREFIXES {
+        if matches_ci_at(s, at, prefix) { return true }
     }
     false
 }
 
-/// Shares `apply_app_mode_formatting`'s single-sentence Casual trailing-period rule
-/// (keeps ellipses, abbreviations, internal sentence breaks, newlines, and `> 12` words).
-priv fn dst_casual_strips_period(text: str) -> bool {
-    !text.contains("\r") && apply_app_mode_formatting(text, .Casual).len() < text.len()
+@derive(Copy, Eq)
+priv enum DstScript {
+    Other
+    Latin
+    Cjk
+}
+
+priv fn apply_cjk_spacing(text: str) -> str {
+    if std.text.is_ascii(text) { return text.clone() }
+    let bytes: [u8] = text
+    let out = std.text.with_capacity(text.len() + 16)
+    let copied: u64 = 0
+    let i: u64 = 0
+    let prev = DstScript.Other
+    while i < bytes.len() {
+        let b = bytes[i]
+        let kind = DstScript.Other
+        let end = i + 1
+        if b < 0x80 {
+            if std.text.is_ascii_alnum(b) {
+                kind = .Latin
+                if dst_is_url_start(text, i) { end = next_space_word(text, i).end }
+            }
+        } else {
+            let d = std.text.decode_char(text, i)
+            end = i + d.len
+            let cp: u32 = d.c
+            if (cp >= 0x4e00 && cp <= 0x9fff) || cp_in_ranges(cp, DST_CJK_RANGES) { kind = .Cjk }
+        }
+        if kind != .Other && prev != .Other && kind != prev {
+            out.push(text[copied..i])
+            out.push_byte(' ')
+            copied = i
+        }
+        prev = kind
+        i = end
+    }
+    out.push(text[copied..text.len()])
+    out
 }
 
 priv fn apply_casual_style(text: str) -> str {
-    if text.len() == 0 { return "" }
-    let b0 = text.byte(0)
-    let lower_first: bool = b0 >= 'A' && b0 <= 'Z' && !dst_preserve_initial_upper(text)
-    let end: u64 = text.len()
-    if dst_casual_strips_period(text) { end = text.len() - 1 }
-    if !lower_first && end == text.len() { return text.clone() }
-    let out = std.text.with_capacity(text.len())
-    let start: u64 = 0
-    if lower_first && b0 >= 'A' && b0 <= 'Z' {
-        out.push_byte(b0 + 32u8)
-        start = 1
+    let lower = !should_preserve_initial_cap(text)
+    // Shares `apply_app_mode_formatting`'s single-sentence trailing-period rule.
+    let strip = has_lone_trailing_period(text) && !text.contains("\r")
+    if !lower && !strip { return text.clone() }
+    let end = if strip { text.len() - 1 } else { text.len() }
+    join_with_case(false, lower, text[0..end])
+}
+
+/// Spoken bullet markers; longer phrases come before their prefixes.
+priv const DST_BULLET_MARKERS: [str; 4] = ["next point", "bullet point", "next bullet", "bullet"]
+
+/// End of the Notes separator starting at `at`, or `at` when there is none.
+priv fn dst_separator_end(s: str, at: u64) -> u64 {
+    let b = s.byte(at)
+    if b == '\n' || b == '\r' { return at + 1 }
+    if b == ';' && at + 1 < s.len() && is_blank_byte(s.byte(at + 1)) {
+        return s.skip_bytes(at + 1, is_blank_byte)
     }
-    if start < end { out.push(text[start..end]) }
-    out
-}
-
-priv fn dst_marker_end_if(s: str, at: u64, token: str) -> u64 {
-    if !dst_match_ci(s, at, token) { return 0 }
-    let end: u64 = at + token.len()
-    if end < s.len() && dst_is_ascii_alnum_byte(s.byte(end)) { return 0 }
-    end
-}
-
-priv fn dst_bullet_marker_end(s: str, at: u64) -> u64 {
-    if at > 0 && !dst_is_ws_byte(s.byte(at - 1)) { return 0 }
-    let a = dst_marker_end_if(s, at, "next point")
-    if a != 0 { return a }
-    let b = dst_marker_end_if(s, at, "bullet point")
-    if b != 0 { return b }
-    let c = dst_marker_end_if(s, at, "next bullet")
-    if c != 0 { return c }
-    dst_marker_end_if(s, at, "bullet")
-}
-
-priv fn dst_skip_marker_tail(s: str, at: u64) -> u64 {
-    let i: u64 = at
-    while i < s.len() {
-        let b: u8 = s.byte(i)
-        if b == ':' || b == ',' || b == '-' || b == ' ' || b == '\t' { i += 1 } else { break }
+    if !(b is 'b' | 'B' | 'n' | 'N') || (at > 0 && !is_space_byte(s.byte(at - 1))) { return at }
+    for marker in DST_BULLET_MARKERS {
+        let end = at + marker.len()
+        if matches_ci_at(s, at, marker) && (end == s.len() || !std.text.is_ascii_alnum(s.byte(end))) {
+            return s.skip_bytes(end, |c| byte_in(c, ":,- \t"))
+        }
     }
-    i
+    at
+}
+
+priv fn dst_push_item(mut out: str, seg: str) {
+    let item = seg.trim_view()
+    if item.len() == 0 { return }
+    if out.len() > 0 { out.push_byte('\n') }
+    out.push("- ")
+    out.push(item)
 }
 
 priv fn apply_notes_style(text: str) -> str {
-    let trimmed = text.trim()
-    if trimmed.len() == 0 { return "" }
-    let items: Vec<str> = []
-    let saw_separator: bool = false
+    let trimmed = text.trim_view()
+    let out = ""
+    let saw_separator = false
     let start: u64 = 0
     let i: u64 = 0
     while i < trimmed.len() {
-        let b: u8 = trimmed.byte(i)
-        if b == '\n' || b == '\r' {
-            if i > start {
-                let seg = trimmed[start..i].trim()
-                if seg.len() > 0 { items.push(seg) }
-            }
+        if !(trimmed.byte(i) is '\n' | '\r' | ';' | 'b' | 'B' | 'n' | 'N') {
             i += 1
-            if b == '\r' && i < trimmed.len() && trimmed.byte(i) == '\n' { i += 1 }
-            start = i
-            saw_separator = true
             continue
         }
-        if b == ';' && i + 1 < trimmed.len() {
-            let nb: u8 = trimmed.byte(i + 1)
-            if nb == ' ' || nb == '\t' {
-                if i > start {
-                    let seg = trimmed[start..i].trim()
-                    if seg.len() > 0 { items.push(seg) }
-                }
-                i += 1
-                while i < trimmed.len() && (trimmed.byte(i) == ' ' || trimmed.byte(i) == '\t') { i += 1 }
-                start = i
-                saw_separator = true
-                continue
-            }
+        let end = dst_separator_end(trimmed, i)
+        if end == i {
+            i += 1
+            continue
         }
-        if b == 'b' || b == 'B' || b == 'n' || b == 'N' {
-            let marker_end: u64 = dst_bullet_marker_end(trimmed, i)
-            if marker_end != 0 {
-                if i > start {
-                    let seg = trimmed[start..i].trim()
-                    if seg.len() > 0 { items.push(seg) }
-                }
-                i = dst_skip_marker_tail(trimmed, marker_end)
-                start = i
-                saw_separator = true
-                continue
-            }
-        }
-        i += 1
+        if !saw_separator { out.reserve(trimmed.len() + 16) }
+        saw_separator = true
+        dst_push_item(mut out, trimmed[start..i])
+        start = end
+        i = end
     }
-    if i > start {
-        let seg = trimmed[start..i].trim()
-        if seg.len() > 0 { items.push(seg) }
-    }
-    if !saw_separator { return trimmed.clone() }
-    let out = std.text.with_capacity(trimmed.len())
-    let k: u64 = 0
-    while k < items.len() {
-        if k > 0 { out.push_byte('\n') }
-        out.push("- ")
-        out.push(items[k])
-        k += 1
-    }
+    if !saw_separator { return trimmed.to_owned() }
+    dst_push_item(mut out, trimmed[start..i])
     out
 }
 
-priv fn apply_dictation_style(text: str, style: DictationStyle, cjk_spacing: bool) -> str {
-    let trimmed = text.trim()
-    if trimmed.len() == 0 { return "" }
+priv fn apply_style_trimmed(text: str, style: DictationStyle, space: bool) -> str {
     match style {
-        DictationStyle.Verbatim => trimmed.clone(),
-        DictationStyle.Polished => {
-            if cjk_spacing { apply_cjk_spacing(trimmed) } else { trimmed.clone() }
-        }
-        DictationStyle.Casual => {
-            let spaced: str = if cjk_spacing { apply_cjk_spacing(trimmed) } else { trimmed.clone() }
-            apply_casual_style(spaced)
-        }
-        DictationStyle.Notes => {
-            let spaced: str = if cjk_spacing { apply_cjk_spacing(trimmed) } else { trimmed.clone() }
-            apply_notes_style(spaced)
-        }
+        .Verbatim => text.clone()
+        .Polished => if space { apply_cjk_spacing(text) } else { text.clone() }
+        .Casual => if space { apply_casual_style(apply_cjk_spacing(text)) } else { apply_casual_style(text) }
+        .Notes => if space { apply_notes_style(apply_cjk_spacing(text)) } else { apply_notes_style(text) }
     }
+}
+
+priv fn apply_dictation_style(text: str, style: DictationStyle, cjk_spacing: bool) -> str {
+    let trimmed = text.trim_view()
+    let tlen = trimmed.len()
+    if tlen == 0 { return "" }
+    let space = cjk_spacing && !std.text.is_ascii(trimmed)
+    if tlen == text.len() { return apply_style_trimmed(text, style, space) }
+    let owned = trimmed.to_owned()
+    apply_style_trimmed(owned, style, space)
 }

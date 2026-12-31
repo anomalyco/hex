@@ -205,7 +205,7 @@ priv fn validate_model_lang(val: str) -> Result<str, str> {
                 return .Err("expected auto or ISO language code")
             }
             for i in 0..part.len() {
-                if !is_ascii_lower(part.byte(i)) {
+                if !std.text.is_ascii_lower(part.byte(i)) {
                     return .Err("expected auto or ISO language code")
                 }
             }
@@ -215,7 +215,7 @@ priv fn validate_model_lang(val: str) -> Result<str, str> {
             }
             for i in 0..part.len() {
                 let b = part.byte(i)
-                if !is_ascii_lower(b) && !(b >= '0' && b <= '9') {
+                if !std.text.is_ascii_lower(b) && !(b >= '0' && b <= '9') {
                     return .Err("expected auto or ISO language code")
                 }
             }

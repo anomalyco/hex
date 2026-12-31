@@ -463,3 +463,34 @@ priv fn labs_format_json_fragment(l: LabsSettings, sig_text: str, clip_phrase: s
     }
     s
 }
+
+/// Runs all enabled pure-Blood Labs text transformations in canonical order.
+priv fn labs_apply_text_pipeline(
+    text: str,
+    labs: LabsSettings,
+    texts: LabsTexts,
+    clip_text: str,
+    commands_enabled: bool,
+) -> str {
+    let cur = text.clone()
+    if cur.len() == 0 { return cur }
+    if labs.spoken_formatting_enabled && !commands_enabled {
+        cur = apply_spoken_formatting(cur)
+    }
+    if labs.filler_words_enabled && cur.len() > 0 {
+        cur = labs_remove_filler_words(cur)
+    }
+    if labs.tech_words_enabled && cur.len() > 0 {
+        cur = labs_normalize_tech_words(cur)
+    }
+    if labs.clipboard_phrase_enabled && cur.len() > 0 && clip_text.len() > 0 {
+        cur = labs_expand_clipboard_phrase(cur, texts.clipboard_phrase_text, clip_text)
+    }
+    if labs.strip_trailing_period && cur.len() > 0 {
+        cur = labs_strip_trailing_period(cur)
+    }
+    if labs.signature_enabled && cur.len() > 0 {
+        cur = labs_append_signature(cur, texts.signature_text, labs.signature_same_line)
+    }
+    cur
+}

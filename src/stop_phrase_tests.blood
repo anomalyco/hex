@@ -119,6 +119,18 @@ test "a committed phrase fires the detector at once and never twice until reset"
     assert detector.observe("we ship friday. stop dictation.", "", DEFAULT_STOP_PHRASE)
 }
 
+test "a committed phrase records whether the combined partial ends with it" {
+    let bare = StopPhraseDetector.new()
+    let trailing = StopPhraseDetector.new()
+    let punct = StopPhraseDetector.new()
+    assert bare.observe("stop dictation", "", DEFAULT_STOP_PHRASE)
+    assert trailing.observe("stop dictation", "please", DEFAULT_STOP_PHRASE)
+    assert punct.observe("stop dictation", " ...", DEFAULT_STOP_PHRASE)
+    assert bare.ended && !trailing.ended
+    assert bare != trailing
+    assert bare == punct
+}
+
 test "a tentative phrase fires once after two observations in a row" {
     let detector = StopPhraseDetector.new()
     assert !detector.observe("we ship friday. stop", "dictation", DEFAULT_STOP_PHRASE)

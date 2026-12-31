@@ -15,243 +15,171 @@ priv const DEFAULT_STOP_PHRASE: str = "stop dictation"
 /// Longest UTF-8 byte length a normalized stop phrase may have.
 priv const STOP_PHRASE_MAX_LEN: u64 = 120
 
-priv struct StpWord {
-    key: str
-    start: u64
-    end: u64
-}
+/// Non-ASCII letters and digits across the scripts Hex transcribes.
+priv const STP_ALNUM_RANGES: [(u32, u32); 43] = [
+    (0xaa, 0xaa), (0xb2, 0xb3), (0xb5, 0xb5), (0xb9, 0xba), (0xbc, 0xbe), (0xc0, 0xd6),
+    (0xd8, 0xf6), (0xf8, 0x2ff), (0x370, 0x52f), (0x531, 0x556), (0x561, 0x587), (0x5d0, 0x5ea),
+    (0x620, 0x64a), (0x660, 0x669), (0x671, 0x6d3), (0x6f0, 0x6f9), (0x750, 0x77f),
+    (0x900, 0x10fa), (0x1100, 0x137f), (0x13a0, 0x167f), (0x16a0, 0x16ea), (0x1780, 0x18af),
+    (0x1e00, 0x1fff), (0x2100, 0x218f), (0x2460, 0x24ff), (0x2c00, 0x2c5f), (0x2c80, 0x2d7f),
+    (0x3040, 0x30ff), (0x31a0, 0x31ff), (0x3400, 0x4dbf), (0x4e00, 0xa4cf), (0xa640, 0xa69f),
+    (0xa720, 0xa7ff), (0xa960, 0xa97f), (0xac00, 0xd7ff), (0xf900, 0xfb17), (0xfb1d, 0xfb4f),
+    (0xff10, 0xff19), (0xff21, 0xff3a), (0xff41, 0xff5a), (0xff66, 0xff9d), (0x1d400, 0x1d7ff),
+    (0x20000, 0x2fa1f),
+]
 
-priv fn stp_is_ws_cp(cp: u32) -> bool {
-    (cp >= 9u32 && cp <= 13u32)
-        || cp == 32u32
-        || cp == 133u32
-        || cp == 160u32
-        || cp == 5760u32
-        || (cp >= 8192u32 && cp <= 8202u32)
-        || (cp >= 8232u32 && cp <= 8233u32)
-        || cp == 8239u32
-        || cp == 8287u32
-        || cp == 12288u32
-}
+/// Digits and other non-letters that do not count toward the six-letter minimum.
+priv const STP_NONLETTER_RANGES: [(u32, u32); 24] = [
+    (0x30, 0x39), (0xb2, 0xb3), (0xb9, 0xb9), (0xbc, 0xbe), (0x300, 0x36f), (0x660, 0x669),
+    (0x6f0, 0x6f9), (0x966, 0x96f), (0x9e6, 0x9ef), (0xa66, 0xa6f), (0xae6, 0xaef),
+    (0xb66, 0xb6f), (0xbe6, 0xbef), (0xc66, 0xc6f), (0xce6, 0xcef), (0xd66, 0xd6f),
+    (0xde6, 0xdef), (0xe50, 0xe59), (0xed0, 0xed9), (0xf20, 0xf29), (0x1040, 0x1049),
+    (0x1090, 0x1099), (0x2460, 0x24ff), (0xff10, 0xff19),
+]
 
 /// Unicode Alphabetic/Number approximation for word keys: letters and digits
 /// across the scripts Hex transcribes, with whitespace and joining punctuation
 /// left out.
 priv fn stp_is_alnum(cp: u32) -> bool {
-    if stp_is_ws_cp(cp) { return false }
-    if cp < 128u32 {
-        return (cp >= 0x30u32 && cp <= 0x39u32)
-            || (cp >= 0x41u32 && cp <= 0x5au32)
-            || (cp >= 0x61u32 && cp <= 0x7au32)
-    }
-    cp == 0xaau32 || cp == 0xb2u32 || cp == 0xb3u32 || cp == 0xb5u32 || cp == 0xb9u32 || cp == 0xbau32
-        || (cp >= 0xbcu32 && cp <= 0xbeu32)
-        || (cp >= 0xc0u32 && cp <= 0xd6u32)
-        || (cp >= 0xd8u32 && cp <= 0xf6u32)
-        || (cp >= 0xf8u32 && cp <= 0x2ffu32)
-        || (cp >= 0x370u32 && cp <= 0x3ffu32)
-        || (cp >= 0x400u32 && cp <= 0x52fu32)
-        || (cp >= 0x531u32 && cp <= 0x556u32)
-        || (cp >= 0x561u32 && cp <= 0x587u32)
-        || (cp >= 0x5d0u32 && cp <= 0x5eau32)
-        || (cp >= 0x620u32 && cp <= 0x64au32)
-        || (cp >= 0x660u32 && cp <= 0x669u32)
-        || (cp >= 0x671u32 && cp <= 0x6d3u32)
-        || (cp >= 0x6f0u32 && cp <= 0x6f9u32)
-        || (cp >= 0x750u32 && cp <= 0x77fu32)
-        || (cp >= 0x900u32 && cp <= 0x109fu32)
-        || (cp >= 0x10a0u32 && cp <= 0x10fau32)
-        || (cp >= 0x1100u32 && cp <= 0x11ffu32)
-        || (cp >= 0x1200u32 && cp <= 0x137fu32)
-        || (cp >= 0x13a0u32 && cp <= 0x13ffu32)
-        || (cp >= 0x1400u32 && cp <= 0x167fu32)
-        || (cp >= 0x16a0u32 && cp <= 0x16eau32)
-        || (cp >= 0x1780u32 && cp <= 0x18afu32)
-        || (cp >= 0x1e00u32 && cp <= 0x1fffu32)
-        || (cp >= 0x2100u32 && cp <= 0x218fu32)
-        || (cp >= 0x2460u32 && cp <= 0x24ffu32)
-        || (cp >= 0x2c00u32 && cp <= 0x2c5fu32)
-        || (cp >= 0x2c80u32 && cp <= 0x2cffu32)
-        || (cp >= 0x2d00u32 && cp <= 0x2d2fu32)
-        || (cp >= 0x2d30u32 && cp <= 0x2d7fu32)
-        || (cp >= 0x3040u32 && cp <= 0x30ffu32)
-        || (cp >= 0x31a0u32 && cp <= 0x31ffu32)
-        || (cp >= 0x3400u32 && cp <= 0x4dbfu32)
-        || (cp >= 0x4e00u32 && cp <= 0x9fffu32)
-        || (cp >= 0xa000u32 && cp <= 0xa4cfu32)
-        || (cp >= 0xa640u32 && cp <= 0xa69fu32)
-        || (cp >= 0xa720u32 && cp <= 0xa7ffu32)
-        || (cp >= 0xa960u32 && cp <= 0xa97fu32)
-        || (cp >= 0xac00u32 && cp <= 0xd7ffu32)
-        || (cp >= 0xf900u32 && cp <= 0xfaffu32)
-        || (cp >= 0xfb00u32 && cp <= 0xfb17u32)
-        || (cp >= 0xfb1du32 && cp <= 0xfb4fu32)
-        || (cp >= 0xff10u32 && cp <= 0xff19u32)
-        || (cp >= 0xff21u32 && cp <= 0xff3au32)
-        || (cp >= 0xff41u32 && cp <= 0xff5au32)
-        || (cp >= 0xff66u32 && cp <= 0xff9du32)
-        || (cp >= 0x1d400u32 && cp <= 0x1d7ffu32)
-        || (cp >= 0x20000u32 && cp <= 0x2fa1fu32)
+    if cp < 0x80 { return std.text.is_ascii_alnum(cp.to_u8()) }
+    cp_in_ranges(cp, STP_ALNUM_RANGES)
 }
 
 priv fn stp_is_word_joiner(cp: u32) -> bool {
-    cp == 0x27u32 || cp == 0x2019u32 || cp == 0x2du32
+    cp is '\'' | '-' | 0x2019
 }
 
-priv fn stp_is_joining_cp(cp: u32) -> bool {
-    stp_is_ws_cp(cp)
-        || cp == 0x2cu32
-        || cp == 0x3bu32
-        || cp == 0x3au32
-        || cp == 0x2013u32
-        || cp == 0x2014u32
+priv fn stp_in_word(cp: u32) -> bool {
+    stp_is_alnum(cp) || stp_is_word_joiner(cp)
 }
 
-
-priv fn stp_utf8_len(cp: u32) -> u64 {
-    if cp < 0x80u32 { 1 }
-    else if cp < 0x800u32 { 2 }
-    else if cp < 0x10000u32 { 3 }
-    else { 4 }
+/// Whitespace, `, ; :`, and en/em dashes.
+priv fn stp_is_joining(c: std.text.Char) -> bool {
+    let cp: u32 = c
+    std.text.is_whitespace(c) || cp is ',' | ';' | ':' | 0x2013 | 0x2014
 }
 
-/// Appends the simple lowercase form of one alphanumeric scalar to `out`.
-/// U+0130 uses Unicode's full lowercase expansion (i + combining dot above).
-priv fn stp_push_lower(mut out: str, cp: u32) {
-    if cp < 128u32 {
-        if cp >= 0x41u32 && cp <= 0x5au32 {
-            out.push_byte((cp + 32u32).to_u8())
-        } else {
-            out.push_byte(cp.to_u8())
+/// Writes the comparison key of one word span into `key`: simple lowercase
+/// without joiners. U+0130 uses Unicode's full lowercase expansion.
+priv fn stp_key_into(word: str, mut key: str) {
+    key.clear()
+    for c in word.chars() {
+        let cp: u32 = c
+        if cp < 0x80 {
+            if std.text.is_ascii_alnum(cp.to_u8()) { key.push_byte(std.text.ascii_lower(cp.to_u8())) }
+        } else if cp == 0x130 {
+            key.push("i\u{307}")
+        } else if cp != 0x2019 {
+            key.push_char(std.text.lower_char(c))
         }
-    } else if cp == 0x130u32 {
-        out.push("i")
-        out.push(std.text.from_scalar(0x307u32))
-    } else {
-        let low = std.text.lower(std.text.from_scalar(cp))
-        out.push(low)
     }
 }
 
-/// The words of `text` at their exact UTF-8 byte offsets. Letters and digits
-/// form a word; apostrophes and hyphens join its span without entering the key.
-priv fn stp_words(text: str) -> Vec<StpWord> {
-    let out: Vec<StpWord> = []
+/// The word spans of `text` in order. Letters and digits form a word; apostrophes
+/// and hyphens join its span, and spans made only of joiners are skipped.
+priv fn stp_words(text: str) -> Vec<TextSpan> {
+    let out: Vec<TextSpan> = []
     let i: u64 = 0
-    let in_word: bool = false
-    let key: str = std.text.with_capacity(16)
-    let start: u64 = 0
-    let end: u64 = 0
     while i < text.len() {
-        let (cp, next) = decode_utf8_at(text, i)
-        let alnum = stp_is_alnum(cp)
-        if alnum || stp_is_word_joiner(cp) {
-            if !in_word {
-                in_word = true
-                key = std.text.with_capacity(16)
-                start = i
+        let start = i
+        let has_key = false
+        while i < text.len() {
+            let d = std.text.decode_char(text, i)
+            if stp_is_alnum(d.c) {
+                has_key = true
+            } else if !stp_is_word_joiner(d.c) {
+                if i == start { i += d.len }
+                break
             }
-            if alnum { stp_push_lower(mut key, cp) }
-            end = next
-        } else if in_word {
-            if key.len() > 0 {
-                out.push(StpWord { key: key.clone(), start, end })
-            }
-            in_word = false
+            i += d.len
         }
-        i = next
-    }
-    if in_word && key.len() > 0 {
-        out.push(StpWord { key: key.clone(), start, end })
+        if has_key { out.push(TextSpan { start, end: i }) }
     }
     out
 }
 
+/// The last word span of `text[..limit]` under the same rules as `stp_words`.
+priv fn stp_last_word(text: str, limit: u64) -> Option<TextSpan> {
+    let i = limit
+    while i > 0 {
+        let end = i
+        let has_key = false
+        while i > 0 {
+            let prev = std.text.char_start_before(text, i)
+            let cp = std.text.scalar_at(text, prev)
+            if !stp_in_word(cp) { break }
+            if !stp_is_word_joiner(cp) { has_key = true }
+            i = prev
+        }
+        if has_key { return .Some(TextSpan { start: i, end }) }
+        if i > 0 { i = std.text.char_start_before(text, i) }
+    }
+    .None
+}
+
+/// Start of the trailing words of `text` that spell `phrase`, scanning back from the end.
 priv fn stp_trailing_start(text: str, phrase: str) -> Option<u64> {
-    let pwords = stp_words(phrase)
-    if pwords.len() == 0 { return .None }
-    let twords = stp_words(text)
-    if twords.len() < pwords.len() { return .None }
-    let base = twords.len() - pwords.len()
-    let k: u64 = 0
-    while k < pwords.len() {
-        if twords[base + k].key != pwords[k].key { return .None }
-        k += 1
+    let p_at = phrase.len()
+    let t_at = text.len()
+    let matched = false
+    let p_key = ""
+    let t_key = ""
+    while stp_last_word(phrase, p_at) is .Some(p) {
+        let .Some(t) = stp_last_word(text, t_at) else { return .None }
+        let pw = phrase[p.start..p.end]
+        let tw = text[t.start..t.end]
+        if !std.text.eq_ignore_ascii_case(pw, tw) {
+            stp_key_into(pw, mut p_key)
+            stp_key_into(tw, mut t_key)
+            if p_key != t_key { return .None }
+        }
+        matched = true
+        p_at = p.start
+        t_at = t.start
     }
-    .Some(twords[base].start)
-}
-
-priv fn stp_prev_start(text: str, end: u64) -> u64 {
-    let at: u64 = end - 1
-    while at > 0 && (text.byte(at) & 0xc0u8) == 0x80u8 { at -= 1 }
-    at
-}
-
-priv fn stp_trim_joining_end_limit(text: str, limit: u64) -> u64 {
-    let end = limit
-    while end > 0 {
-        let prev = stp_prev_start(text, end)
-        let (cp, _) = decode_utf8_at(text, prev)
-        if stp_is_joining_cp(cp) { end = prev } else { break }
-    }
-    end
+    if matched { .Some(t_at) } else { .None }
 }
 
 /// Trims leading/trailing whitespace, collapses internal whitespace runs to one
 /// ASCII space, and caps the result at `STOP_PHRASE_MAX_LEN` UTF-8 bytes without
 /// splitting a multibyte scalar.
 priv fn stop_phrase_normalize(raw: str) -> str {
-    if raw.len() == 0 { return "" }
-    let cap = if raw.len() < STOP_PHRASE_MAX_LEN { raw.len() } else { STOP_PHRASE_MAX_LEN }
-    let out: Vec<u8> = Vec.with_capacity(cap)
+    let out = std.text.with_capacity(std.num.min(raw.len(), STOP_PHRASE_MAX_LEN))
     let i: u64 = 0
-    let have_content: bool = false
-    let pending_space: bool = false
+    let pending_space = false
     while i < raw.len() {
-        let (cp, next) = decode_utf8_at(raw, i)
-        i = next
-        if stp_is_ws_cp(cp) {
-            if have_content { pending_space = true }
-            continue
-        }
-        let spaced: u64 = if pending_space && have_content { 1 } else { 0 }
-        if out.len() + spaced + stp_utf8_len(cp) > STOP_PHRASE_MAX_LEN { break }
-        if spaced == 1u64 {
-            out.push(' ')
+        let d = std.text.decode_char(raw, i)
+        if std.text.is_whitespace(d.c) {
+            pending_space = out.len() > 0
+        } else {
+            let spaced: u64 = if pending_space { 1 } else { 0 }
+            if out.len() + spaced + d.len > STOP_PHRASE_MAX_LEN { break }
+            if pending_space { out.push_byte(' ') }
             pending_space = false
+            out.push(raw[i..(i + d.len)])
         }
-        push_utf8_scalar(mut out, cp)
-        have_content = true
+        i += d.len
     }
-    if out.len() == 0 { return "" }
-    // decode_utf8_at emits only valid Unicode scalars; if ever malformed, truncate safely.
-    try { std.text.from_utf8(out)? } catch { Malformed { .. } => {
-        let t = raw.trim()
-        let end = if t.len() > STOP_PHRASE_MAX_LEN { STOP_PHRASE_MAX_LEN } else { t.len() }
-        while end > 0 && end < t.len() && (t.byte(end) & 0xC0u8) == 0x80u8 { end -= 1 }
-        if end > 0 && end < t.len() && t.byte(end - 1) >= 0xC0u8 && end - 1 + utf8_seq_len(t.byte(end - 1)) > end { end -= 1 }
-        t[0..end].clone()
-    } }
+    out
 }
 
 /// Whether the last words of `text` are exactly `phrase`'s, whole words and
 /// ignoring case and punctuation.
 priv fn stop_phrase_ends_with(text: str, phrase: str) -> bool {
-    match stp_trailing_start(text, phrase) {
-        .Some(_) => true,
-        .None => false,
-    }
+    stp_trailing_start(text, phrase).is_some()
 }
 
 /// `text` without its trailing `phrase`, or `.None` when it doesn't end with
 /// it. Whitespace and joining punctuation (`, ; :` and en/em dashes) leave with
 /// the phrase, while the sentence's own final `.?!` stays.
 priv fn stop_phrase_strip_trailing(text: str, phrase: str) -> Option<str> {
-    let start: u64 = match stp_trailing_start(text, phrase) {
-        .Some(s) => s,
-        .None => return .None,
+    let .Some(start) = stp_trailing_start(text, phrase) else { return .None }
+    let end = start
+    while end > 0 {
+        let prev = std.text.char_start_before(text, end)
+        if !stp_is_joining(std.text.decode_char(text, prev).c) { break }
+        end = prev
     }
-    let end = stp_trim_joining_end_limit(text, start)
     .Some(text[0..end].clone())
 }
 
@@ -302,33 +230,11 @@ pub fn StopPhraseDetector.observe(
     }
     if d.fired { return false }
     let committed = stop_phrase_ends_with(stable, phrase)
-    let combined = "${stable} ${tentative}"
-    let ended = stop_phrase_ends_with(combined, phrase)
+    let ended = if tentative.len() == 0 { committed } else { stop_phrase_ends_with("${stable} ${tentative}", phrase) }
     let fire = committed || (ended && d.ended)
     d.ended = ended
-    if fire { d.fired = true }
+    d.fired = fire
     fire
-}
-
-/// Validates a stop phrase using Hex's rules: at least 2 words and 6 letters.
-priv fn stp_is_digit_or_nonletter(cp: u32) -> bool {
-    (cp >= 0x30u32 && cp <= 0x39u32)
-        || (cp >= 0xb2u32 && cp <= 0xb3u32)
-        || cp == 0xb9u32
-        || (cp >= 0xbcu32 && cp <= 0xbeu32)
-        || (cp >= 0x0300u32 && cp <= 0x036fu32)
-        || (cp >= 0x0660u32 && cp <= 0x0669u32)
-        || (cp >= 0x06f0u32 && cp <= 0x06f9u32)
-        || (cp >= 0x0966u32 && cp <= 0x096fu32) || (cp >= 0x09e6u32 && cp <= 0x09efu32)
-        || (cp >= 0x0a66u32 && cp <= 0x0a6fu32) || (cp >= 0x0ae6u32 && cp <= 0x0aefu32)
-        || (cp >= 0x0b66u32 && cp <= 0x0b6fu32) || (cp >= 0x0be6u32 && cp <= 0x0befu32)
-        || (cp >= 0x0c66u32 && cp <= 0x0c6fu32) || (cp >= 0x0ce6u32 && cp <= 0x0cefu32)
-        || (cp >= 0x0d66u32 && cp <= 0x0d6fu32) || (cp >= 0x0de6u32 && cp <= 0x0defu32)
-        || (cp >= 0x0e50u32 && cp <= 0x0e59u32) || (cp >= 0x0ed0u32 && cp <= 0x0ed9u32)
-        || (cp >= 0x0f20u32 && cp <= 0x0f29u32) || (cp >= 0x1040u32 && cp <= 0x1049u32)
-        || (cp >= 0x1090u32 && cp <= 0x1099u32)
-        || (cp >= 0x2460u32 && cp <= 0x24ffu32)
-        || (cp >= 0xff10u32 && cp <= 0xff19u32)
 }
 
 /// Validates a stop phrase using Hex's rules: at least 2 words and 6 letters.
@@ -337,15 +243,8 @@ priv fn stop_phrase_validate(raw: str) -> Result<str, str> {
     let ws = stp_words(norm)
     if ws.len() < 2 { return .Err("stop phrase must have at least 2 words") }
     let letters: u64 = 0
-    for w in ws {
-        let i: u64 = w.start
-        while i < w.end {
-            let (cp, next) = decode_utf8_at(norm, i)
-            i = next
-            if stp_is_alnum(cp) && !stp_is_digit_or_nonletter(cp) {
-                letters += 1
-            }
-        }
+    for c in norm.chars() {
+        if stp_is_alnum(c) && !cp_in_ranges(c, STP_NONLETTER_RANGES) { letters += 1 }
     }
     if letters < 6 { return .Err("stop phrase must have at least 6 letters") }
     .Ok(norm)
