@@ -1,12 +1,13 @@
 /*
- * hex_dsp.h — Standalone pure-Blood C11 ABI for Blood Hex speech/audio core (`caps: []`, 0 unsafe).
+ * hex_dsp.h — Standalone pure-Blood C11 ABI for Blood Hex speech/audio core (`caps: [.Scheduler]`, 0 unsafe).
  *
- * Compiler-proved zero filesystem, network, env, or process access. Drop-in usable from Rust Hex,
+ * Compiler-proved zero filesystem, network, env, or process access (`.Scheduler` is declared
+ * solely for the parallel Mel threadpool). Drop-in usable from Rust Hex,
  * C/C++, Swift, or Bun FFI with no Blood toolchain or runtime required on the user's machine.
  *
  * Build & verify:
  *   ./scripts/build.sh --cdylib   # -> .build/libhex_dsp.dylib (macOS) or libhex_dsp.so (Linux)
- *   ./scripts/verify-dsp.sh       # poison/nocache, 64-seed VM sim, ASan+UBSan C11 torture test
+ *   ./scripts/verify-dsp.sh       # poison/nocache, 128-seed sim, ASan+UBSan C11 torture test
  *
  * Slice parameters follow Blood's symmetric @export C ABI: every [T] crosses as (ptr, count).
  * NULL is accepted when count == 0; when count > 0, ptr must be non-null and valid for count elements.
@@ -121,6 +122,7 @@ uint32_t hex_dsp_mel_n_mels(uint64_t handle);
 int64_t  hex_dsp_mel_out_frames(uint64_t handle, uint64_t n_samples);
 int64_t  hex_dsp_mel_compute(uint64_t handle, const float *pcm, uint64_t pcm_len, float *out, uint64_t out_cap);
 int64_t  hex_dsp_mel_compute_parallel(uint64_t handle, const float *pcm, uint64_t pcm_len, float *out, uint64_t out_cap);
+/* Compatibility alias for hex_dsp_mel_compute_parallel (kept exported for C-ABI stability). */
 int64_t  hex_dsp_mel_compute_par(uint64_t handle, const float *pcm, uint64_t pcm_len, float *out, uint64_t out_cap);
 void     hex_dsp_mel_close(uint64_t handle);
 
@@ -216,8 +218,8 @@ int64_t  hex_dsp_rnnt_decode_flat(const hex_dsp_rnnt_config *cfg,
  *   - hex_dsp_rnnt_i8_decode_proj: emitted token count (>= 0) on ok.
  *   - Negative errors: HEX_DSP_ERR_HANDLE (-1) invalid/stale/busy handle;
  *     HEX_DSP_ERR_BUFFER (-2) undersized out_tokens buffer;
- *     HEX_DSP_ERR_INPUT (-3) invalid/oversized config, unprepared slot or cfg shape mismatch,
- *     undersized slice, short non-empty bias, or iteration-cap overrun.
+ *     HEX_DSP_ERR_INPUT (-3) invalid/oversized config, negative frame_offset, unprepared slot
+ *     or cfg shape mismatch, undersized slice, short non-empty bias, or iteration-cap overrun.
  */
 float    hex_dsp_quantize_vec_i8(const float *x, uint64_t x_len,
                                  int8_t *xq, uint64_t xq_cap, uint64_t cols);

@@ -1,5 +1,5 @@
 /// Unit and adversarial security/correctness tests for `hex.dsp` GGUF validator and
-/// TDT/CTC/LocalAgreement-2 ASR decoding primitives. Zero OS capabilities (`caps: []`).
+/// TDT/CTC/LocalAgreement-2 ASR decoding primitives. No OS/I/O capabilities (`hex.dsp` declares `caps: [.Scheduler]` solely for parallel Mel).
 namespace hex.dsp
 
 priv fn push_u32(mut b: Vec<u8>, v: u32) {

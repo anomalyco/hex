@@ -1,5 +1,5 @@
 /// Pure-Blood SIMD RNN-T & NeMo FastConformer-TDT (Token-and-Duration Transducer) greedy decoder
-/// (`caps: []`, `0 unsafe`, `@budget(max_heap_allocs = 0)` across every steady-state kernel & step).
+/// (no OS/I/O caps — `hex.dsp` declares `caps: [.Scheduler]` solely for parallel Mel; `0 unsafe`, `@budget(max_heap_allocs: 0)` across every steady-state kernel & step).
 ///
 /// Bit-for-bit aligned with `transcribe.cpp` (`src/arch/parakeet/decoder.cpp`):
 /// - Start-of-sequence embedding (`last_token < 0` / `-1`): feeds `pred_hidden` zeros (`0.0f32`),
@@ -220,6 +220,100 @@ priv fn joint_step_f32(
     true
 }
 
+/// Shared greedy TDT/RNN-T frame cursor, advance, and runaway-termination policy
+/// consumed by both `rnnt_decode_greedy` (f32) and `RnntI8Decoder` (INT8).
+@derive(Copy, Eq, Show)
+priv struct RnntGreedyCursor {
+    step: u64
+    t_enc: u64
+    new_symbols: u32
+    max_symbols: u32
+    iter: u64
+    max_iters: u64
+    is_tdt: bool
+    global_budget: bool
+    steps_remaining: i64
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_config_and_offset_ok(cfg: RnntConfig, frame_offset: i32) -> bool {
+    cfg.is_valid() && frame_offset >= 0i32
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_cursor_new(cfg: RnntConfig, t_enc: u64) -> RnntGreedyCursor {
+    let is_tdt = cfg.head_kind == RNNT_HEAD_TDT
+    let global_budget = is_tdt && cfg.tdt_global_budget != 0u32
+    let budget_sym: u32 = if cfg.tdt_max_symbols > 0u32 { cfg.tdt_max_symbols } else { 10u32 }
+    RnntGreedyCursor {
+        step: 0,
+        t_enc,
+        new_symbols: 0u32,
+        max_symbols: cfg.tdt_max_symbols,
+        iter: 0,
+        max_iters: 16 * t_enc + 1024,
+        is_tdt,
+        global_budget,
+        steps_remaining: budget_sym.to_i64() * t_enc.to_i64(),
+    }
+}
+
+/// Consumes one iteration while frames, `max_iters`, and any global budget remain.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_cursor_next(mut cur: RnntGreedyCursor) -> bool {
+    if cur.step >= cur.t_enc || cur.iter >= cur.max_iters { return false }
+    if cur.global_budget && cur.steps_remaining <= 0 { return false }
+    cur.iter += 1
+    true
+}
+
+/// Advances the cursor after decoding one token (and its TDT `duration`, ignored for RNN-T).
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_cursor_advance(mut cur: RnntGreedyCursor, is_blank: bool, duration: u64) {
+    if !cur.is_tdt {
+        if is_blank {
+            cur.step += 1
+            cur.new_symbols = 0u32
+        } else {
+            cur.new_symbols += 1u32
+            if cur.max_symbols > 0u32 && cur.new_symbols >= cur.max_symbols {
+                cur.step += 1
+                cur.new_symbols = 0u32
+            }
+        }
+    } else if cur.global_budget {
+        cur.step += if is_blank && duration == 0 { 1 } else { duration }
+        cur.steps_remaining -= 1
+    } else {
+        cur.step += duration
+        cur.new_symbols += 1u32
+        if duration != 0 {
+            cur.new_symbols = 0u32
+        } else if cur.max_symbols > 0u32 && cur.new_symbols >= cur.max_symbols {
+            cur.step += 1
+            cur.new_symbols = 0u32
+        } else if is_blank && cur.max_symbols > 0u32 {
+            let skip = (cur.max_symbols - cur.new_symbols).to_u64()
+            if skip > 0 && cur.iter + skip < cur.max_iters {
+                cur.iter += skip
+                cur.step += 1
+                cur.new_symbols = 0u32
+            }
+        }
+    }
+}
+
+/// Returns `true` when the loop stopped on the `max_iters` runaway guard before finishing.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn rnnt_cursor_exhausted(cur: RnntGreedyCursor) -> bool {
+    cur.step < cur.t_enc && cur.iter >= cur.max_iters && (!cur.global_budget || cur.steps_remaining > 0)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn rnnt_decode_core(
     cfg: RnntConfig, weights: RnntWeights, enc_out: [f32], t_enc: u64,
@@ -252,22 +346,16 @@ priv fn rnnt_decode_core(
         zero_slice_f32(mut sc0, lh)
     }
 
-    let step: u64 = 0
-    let new_symbols: u32 = 0u32
-    let max_iters: u64 = 16 * t_enc + 1024
-    let iter: u64 = 0
+    let cur = rnnt_cursor_new(cfg, t_enc)
     let predictor_dirty = true
-    let global_budget = is_tdt && cfg.tdt_global_budget != 0u32
-    let steps_remaining: i64 = cfg.tdt_max_symbols.to_i64() * t_enc.to_i64()
     let emitted: u64 = 0
 
-    while step < t_enc && iter < max_iters && (!global_budget || steps_remaining > 0) {
-        iter += 1
+    while rnnt_cursor_next(mut cur) {
         if predictor_dirty {
             if !predictor_step_f32(weights, l_cnt, h, jh, last_token, mut sc) { return RNNT_ERR_INPUT }
             predictor_dirty = false
         }
-        if !joint_step_f32(weights.out_w, weights.out_b, step, jh, jn, cfg.activation, mut sc) { return RNNT_ERR_INPUT }
+        if !joint_step_f32(weights.out_w, weights.out_b, cur.step, jh, jn, cfg.activation, mut sc) { return RNNT_ERR_INPUT }
 
         let lg_view = sc.logits.view_of()[0..jn]
         let tok_res = argmax_f32(lg_view[0..pv])
@@ -275,60 +363,26 @@ priv fn rnnt_decode_core(
         let pred_token = tok_res.index
         let is_blank = pred_token == cfg.blank_id
 
+        let dur_i32: i32 = 1i32
         if is_tdt {
             let dur_res = argmax_f32(lg_view[pv .. pv + n_dur])
             if dur_res.valid == 0u32 { return RNNT_ERR_INPUT }
-            let dur_i32 = weights.tdt_durations[dur_res.index.to_u64()]
+            dur_i32 = weights.tdt_durations[dur_res.index.to_u64()]
             if dur_i32 < 0i32 { return RNNT_ERR_INPUT }
-            let duration = dur_i32.to_u64()
+        }
 
-            if !is_blank {
-                if emitted >= out_tokens.len() { return RNNT_ERR_BUFFER }
-                commit_emitted_token(pred_token, frame_offset + step.to_i32(), dur_i32, tok_res.value, pv, lh, mut sc, mut out_tokens, emitted)
-                emitted += 1
-                last_token = pred_token.to_i32()
-                predictor_dirty = true
-            }
-
-            if global_budget {
-                step += if is_blank && duration == 0 { 1 } else { duration }
-                steps_remaining -= 1
-            } else {
-                step += duration
-                new_symbols += 1u32
-                if duration != 0 {
-                    new_symbols = 0u32
-                } else if cfg.tdt_max_symbols > 0u32 && new_symbols >= cfg.tdt_max_symbols {
-                    step += 1
-                    new_symbols = 0u32
-                } else if is_blank && cfg.tdt_max_symbols > 0u32 {
-                    let skip = (cfg.tdt_max_symbols - new_symbols).to_u64()
-                    if skip > 0 && iter + skip < max_iters {
-                        iter += skip
-                        step += 1
-                        new_symbols = 0u32
-                    }
-                }
-            }
-        } else if is_blank {
-            step += 1
-            new_symbols = 0u32
-        } else {
+        if !is_blank {
             if emitted >= out_tokens.len() { return RNNT_ERR_BUFFER }
-            commit_emitted_token(pred_token, frame_offset + step.to_i32(), 1i32, tok_res.value, pv, lh, mut sc, mut out_tokens, emitted)
+            commit_emitted_token(pred_token, frame_offset + cur.step.to_i32(), dur_i32, tok_res.value, pv, lh, mut sc, mut out_tokens, emitted)
             emitted += 1
             last_token = pred_token.to_i32()
             predictor_dirty = true
-
-            new_symbols += 1u32
-            if cfg.tdt_max_symbols > 0u32 && new_symbols >= cfg.tdt_max_symbols {
-                step += 1
-                new_symbols = 0u32
-            }
         }
+
+        rnnt_cursor_advance(mut cur, is_blank, dur_i32.to_u64())
     }
 
-    if iter >= max_iters && !global_budget { return RNNT_ERR_INPUT }
+    if rnnt_cursor_exhausted(cur) { return RNNT_ERR_INPUT }
 
     if streaming {
         let sh = sc.state_h.view_of()[0..lh]
@@ -351,7 +405,7 @@ pub fn rnnt_decode_greedy(
     mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
     mut sc: RnntScratch, mut out_tokens: [RnntToken],
 ) -> i64 {
-    if !config.is_valid() || frame_offset < 0i32 { return RNNT_ERR_INPUT }
+    if !rnnt_config_and_offset_ok(config, frame_offset) { return RNNT_ERR_INPUT }
     let h = config.pred_hidden.to_u64()
     let l_cnt = config.pred_n_layers.to_u64()
     let pv = config.pred_vocab.to_u64()
