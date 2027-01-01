@@ -439,6 +439,7 @@ fn is_navigation_key(code: u16) -> bool {
 /// (`suppression::paste_action`), and the capture shortcut, pressed once to start and again to finish, and the
 /// send-to list's need a key.
 pub(super) fn validate_hotkey(
+    _: &crate::app_settings::AppSettings,
     target: ShortcutTarget,
     binding: &HotkeyBinding,
 ) -> Result<(), &'static str> {
@@ -1486,15 +1487,26 @@ mod tests {
             key: None,
         };
         assert_eq!(
-            validate_hotkey(ShortcutTarget::PasteLast, &modifiers_only),
+            validate_hotkey(
+                &Default::default(),
+                ShortcutTarget::PasteLast,
+                &modifiers_only
+            ),
             Err(tr("Add a key"))
         );
         assert_eq!(
-            validate_hotkey(ShortcutTarget::Dictation, &modifiers_only),
+            validate_hotkey(
+                &Default::default(),
+                ShortcutTarget::Dictation,
+                &modifiers_only
+            ),
             Ok(())
         );
         let chord = HotkeyBinding::paste_last_default();
-        assert_eq!(validate_hotkey(ShortcutTarget::PasteLast, &chord), Ok(()));
+        assert_eq!(
+            validate_hotkey(&Default::default(), ShortcutTarget::PasteLast, &chord),
+            Ok(())
+        );
     }
 
     #[test]
@@ -1513,12 +1525,16 @@ mod tests {
             ShortcutTarget::ScreenshotText,
         ] {
             assert_eq!(
-                validate_hotkey(target, &modifiers_only),
+                validate_hotkey(&Default::default(), target, &modifiers_only),
                 Err(tr("Add a key")),
                 "{target:?}"
             );
             assert_eq!(
-                validate_hotkey(target, &HotkeyBinding::screenshot_default()),
+                validate_hotkey(
+                    &Default::default(),
+                    target,
+                    &HotkeyBinding::screenshot_default()
+                ),
                 Ok(()),
                 "{target:?}"
             );

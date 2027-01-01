@@ -1590,7 +1590,7 @@ mod tests {
         // there (#3590).
         let rules = settings::ShortcutRules {
             key_named: |name| Err(format!("no key {name}")),
-            rule: |_, _| Ok(()),
+            rule: |_, _, _| Ok(()),
         };
         let apply = |payload: serde_json::Value| {
             settings::apply_all(&settings, payload.as_object().unwrap(), &rules)

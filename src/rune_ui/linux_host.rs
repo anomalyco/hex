@@ -8,10 +8,14 @@ use std::sync::Arc;
 use color_eyre::Result;
 use color_eyre::eyre::eyre;
 
-use super::{HostState, ServiceView};
+use rune::{El, PointerButton};
+
+use super::settings::{self, Capture};
+use super::{HostState, ServiceView, Ui};
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::desktop::i18n::tr;
 use crate::desktop::login_item::LoginItemStatus;
+use crate::labs::Feature;
 use crate::linux::app::HostHandle;
 pub(super) use crate::linux::app::{HostRequest as Request, ShortcutTarget};
 use crate::linux::input::LinuxHotkey;
@@ -161,7 +165,8 @@ impl Backend {
         })
     }
 
-    /// Keyboard capture remains in Rune; X11 supplies mouse button edges.
+    /// Keyboard capture remains in Rune; X11 supplies mouse button edges, and
+    /// on Wayland the window does (`record_side_buttons`).
     pub(super) fn take_chord(&mut self) -> Option<super::settings::Chord> {
         let Self::Host(_, capture) = self else {
             return None;
@@ -191,25 +196,65 @@ pub(super) fn history(
     connect.as_ref()?.history()
 }
 
+/// While a shortcut records on Wayland with Labs › Compositor shortcuts on,
+/// the window's own side-button presses record too: no X11 grab sees them.
+pub(super) fn record_side_buttons(ui: &Ui, root: El) -> El {
+    if !matches!(ui.capture, Capture::Listening { .. })
+        || !Feature::CompositorShortcuts.saved_on(&ui.settings)
+        || !crate::linux::session::LinuxSession::detect().is_wayland()
+    {
+        return root;
+    }
+    root.on_any_press(|ui: &mut Ui, button, _, tx| {
+        if let Capture::Listening { target, .. } = ui.capture
+            && let Some(binding) = side_button_binding(button, tx.mods())
+        {
+            settings::record(ui, target, Ok(binding));
+        }
+    })
+}
+
+/// The shortcut a side button records with the modifiers held.
+fn side_button_binding(button: PointerButton, mods: rune::Mods) -> Option<HotkeyBinding> {
+    let key = match button {
+        PointerButton::Back => "mouse4",
+        PointerButton::Forward => "mouse5",
+        _ => return None,
+    };
+    Some(HotkeyBinding::from(&LinuxHotkey {
+        control: mods.ctrl,
+        alt: mods.alt,
+        shift: mods.shift,
+        super_key: mods.logo,
+        key: key.into(),
+    }))
+}
+
 /// The window's recorder and `hex settings set` both refuse a key X11 or
-/// the shortcuts portal can't bind, before it is saved.
+/// Wayland can't bind, before it is saved.
 pub(super) fn validate_hotkey(
+    settings: &AppSettings,
     target: ShortcutTarget,
     binding: &HotkeyBinding,
 ) -> Result<(), &'static str> {
     let wayland = crate::linux::session::LinuxSession::detect().is_wayland();
-    if binding.key.as_ref().is_some_and(|key| key.is_mouse()) && wayland {
+    let hotkey = LinuxHotkey::from(binding);
+    let lab = Feature::CompositorShortcuts.saved_on(settings);
+    // No Wayland desktop is ever asked for the cancel key.
+    if wayland
+        && binding.key.as_ref().is_some_and(|key| key.is_mouse())
+        && (target == ShortcutTarget::Cancel || hotkey.check_wayland(lab).is_err())
+    {
         return Err(tr(
             "Configure mouse shortcuts in your Wayland desktop using the hex commands",
         ));
     }
-    let hotkey = LinuxHotkey::from(binding);
     hotkey
         .validate()
         // The cancel key is never asked of the portal.
         .and_then(|()| match target {
             ShortcutTarget::Cancel => Ok(()),
-            _ if wayland => hotkey.portal_trigger().map(drop),
+            _ if wayland => hotkey.check_wayland(lab),
             _ => Ok(()),
         })
         .map_err(|_| tr("Add a key Linux can register"))
@@ -316,5 +361,33 @@ mod opening_size_tests {
     fn the_smallest_screen_decides_and_the_least_size_holds() {
         let size = opening_size(&[display((3840, 2160), 1.0), display((1280, 720), 1.5)]);
         assert_eq!(size, Some((860.0, 560.0)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn side_buttons_record_with_the_modifiers_held() {
+        let control = rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let recorded = |button, mods| {
+            side_button_binding(button, mods).map(|binding| {
+                let key = LinuxHotkey::from(&binding);
+                (key.key, key.control)
+            })
+        };
+        assert_eq!(
+            recorded(PointerButton::Back, Default::default()),
+            Some(("mouse4".into(), false))
+        );
+        assert_eq!(
+            recorded(PointerButton::Forward, control),
+            Some(("mouse5".into(), true))
+        );
+        assert_eq!(recorded(PointerButton::Middle, control), None);
     }
 }

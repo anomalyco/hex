@@ -45,8 +45,11 @@ compositor answers `bound` or `denied` and then sends presses and releases.
 Settings shows a bound key as granted and a denied or revoked one as not
 granted; the compositor's reason goes to the log. The bindings live only as
 long as the listener's own Wayland connection, so stopping Hex releases every
-key and nothing is written to the compositor's config. Escape and mouse
-buttons stay unbound, as on the portal. Without the protocol, or with the lab
+key and nothing is written to the compositor's config. A mouse's side buttons
+(`mouse4` and `mouse5`, `BTN_SIDE` and `BTN_EXTRA`) bind this way too, alone or
+with modifiers, and Settings records them while the lab is on; the portal can't
+name them. Escape and every other mouse button stay unbound, as on the portal.
+Without the protocol, or with the lab
 off, the portal path above runs unchanged. Settings › Labs lists the card only
 where the compositor offers the protocol (or while it is on). The `xx-`
 namespace is experimental and will likely be renamed when it is stabilised.
@@ -620,6 +623,12 @@ dictation rules:
 hl.bind("End", hl.dsp.global("anomaly.hex:dictation"))
 hl.bind("F10", hl.dsp.global("anomaly.hex:paste-last"))
 ```
+
+  A mouse button bound this way can't hold to draw in Annotate: while any
+  button is down, Hyprland keeps the pointer on the window underneath, so the
+  ink never gets it. Use a keyboard key, or on 0.57 and newer turn on
+  **Labs › Compositor shortcuts** and record a side button in Settings
+  (#5103).
 
   Traditional Hyprland configs write
   `bind = , End, global, anomaly.hex:dictation`. Hex 3.3 and earlier put the

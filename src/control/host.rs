@@ -847,7 +847,7 @@ mod tests {
         fn shortcut_rules(&self) -> settings::ShortcutRules {
             settings::ShortcutRules {
                 key_named: |name| Ok(crate::app_settings::HotkeyKey::named(name)),
-                rule: |_, _| Ok(()),
+                rule: |_, _, _| Ok(()),
             }
         }
     }

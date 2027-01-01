@@ -1638,6 +1638,8 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     #[cfg(not(hex_live_knobs))]
     let root = rune_kit::root(window, layer);
     let root = root.on_window_focus(window_focused);
+    #[cfg(target_os = "linux")]
+    let root = host::record_side_buttons(ui, root);
     // The lab off leaves the window with no drop target at all.
     if drop_transcribe::on(ui) {
         drop_transcribe::drop_target(root)

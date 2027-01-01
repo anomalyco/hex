@@ -244,6 +244,7 @@ impl Drop for ChordWatch {
 /// A dictation shortcut needs a modifier, a function key, or a mouse button,
 /// and Paste Last fires on a key press.
 pub(super) fn validate_hotkey(
+    _: &crate::app_settings::AppSettings,
     target: ShortcutTarget,
     binding: &HotkeyBinding,
 ) -> Result<(), &'static str> {
