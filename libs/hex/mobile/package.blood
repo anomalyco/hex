@@ -2,7 +2,7 @@ Package {
     name: "hex.mobile"
     // Required by the desktop DSP export package until its C ABI moves out.
     caps: [.Scheduler]
-    ffi: Ffi { symbols: ["hex_core_*", "hex_mel_*", "hex_tdt_*", "hex_host_tdt_step"] }
+    ffi: Ffi { symbols: ["hex_core_*", "hex_mel_*", "hex_tdt_*", "hex_text_process", "hex_host_tdt_step"] }
     deps: [
         Dep { name: "hex.core" }
         Dep { name: "hex.dsp", caps: [.Scheduler], allow_ffi: true }

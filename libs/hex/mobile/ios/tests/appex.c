@@ -8,7 +8,7 @@ static const void *volatile roots[] = {
     hex_tdt_text, hex_tdt_reset, hex_tdt_free, hex_mel_new, hex_mel_compute,
     hex_mel_free, hexm_thread_enter, hexm_thread_leave, hexm_last_trap_code,
     hexm_last_trap_msg, hexm_cdylib_last_trap, hx_load, hx_free, hx_begin,
-    hx_window, hx_merge, hx_commit, hx_cancel
+    hx_window, hx_merge, hx_commit, hx_cancel, hx_load_with_mel, hex_text_process
 };
 
 int main(int argc, char **argv) {

@@ -13,10 +13,43 @@ out of TestFlight and the App Store. Recheck the archive and final extension
 with `blood-dev ci ios-audit check FILE --minos 18.0 --extension --strict` using
 a version that includes the iOS audit command.
 
+## Deterministic dictation text
+
+Call `hex_text_process(raw, raw_len, config, config_len, out, capacity, &action)`
+with UTF-8 byte counts and a writable `uint8_t` action. Use disjoint buffers.
+A zero-length buffer may be null. A nonnegative result is the required UTF-8
+byte count without a terminator. If it exceeds capacity, the output is
+untouched: allocate that many bytes and repeat with identical inputs. Check
+`hexm_last_trap_code()` after every call, including zero-length results.
+Action 0 means insert the returned text. Action 1 means undo the last dictation
+(no text); apply the action once, after the final successful call.
+
+Omit config for shared whitespace, sentence and stutter processing. Otherwise
+pass a JSON object. All fields are optional. For example:
+
+```json
+{"replacements":[["open code","OpenCode"]],"spoken_symbols":true,"caret_prefix":"try"}
+```
+
+- `replacements`: ordered whole-word pairs of find and replacement strings.
+- `commands`: enables scratch/undo and spoken formatting. `spoken_symbols`,
+  `spoken_formatting`, `remove_fillers`, `tech_words` and `strip_period` are
+  independent switches. All switches default to false.
+- `app_mode`: `code`, `casual` or `prose`. `style`: `verbatim`, `polished`,
+  `casual` or `notes`, with optional boolean `cjk_spacing`.
+- `caret_prefix`: text immediately before insertion, used for spacing and case.
+
+Invalid input returns -3 without writing either output. Each input is limited
+to 256 KiB. Use at most 1024 rules, with nonblank matches and at most 4 MiB
+for the product of transcript bytes and longest replacement bytes. Unknown or
+duplicate keys, invalid JSON, types and UTF-8 are rejected. The host owns
+translation, optional Cleanup v3 inference and insertion.
+
 ## Inference worker
 
 Provide the three compiled graphs and vocabulary described in `ios/hex_coreml.h`.
-Use `hx_load` once per worker. Pass matching V2 or V3 assets explicitly.
+Use `hx_load` for Blood mel, or `hx_load_with_mel` with `HX_MEL_COREML`
+for the optional `Preprocessor.mlmodelc` graph. Load once per worker. Pass matching V2 or V3 assets explicitly.
 The input is finite, normalized, mono float32 PCM at 16 kHz. Convert other
 sample rates in the host. The shared FP32 mel frontend can differ numerically
 from a quantized preprocessor graph.
