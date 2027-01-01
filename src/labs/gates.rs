@@ -335,6 +335,13 @@ pub fn skip_short_rewrites() -> bool {
     feature_on(Feature::SkipShortRewrites)
 }
 
+/// Labs › Keep long dictations whole: a rewrite that lost most of a long
+/// dictation is set aside for the corrected transcript (read as each
+/// dictation's processing starts).
+pub fn keep_long_dictations() -> bool {
+    feature_on(Feature::KeepLongDictations)
+}
+
 /// A pasted dictation gets one leading space when the character before the
 /// cursor asks for one (macOS; read as each paste commits).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

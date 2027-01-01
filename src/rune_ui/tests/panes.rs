@@ -577,6 +577,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
         "lab-neutral-voice",
         "lab-prompt-rewrite",
         "lab-skip-short-rewrites",
+        "lab-keep-long-dictations",
         "lab-spoken-symbols",
         "lab-caps-lock-dictation",
         "lab-copy-dictation-audio",

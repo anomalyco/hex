@@ -844,6 +844,19 @@
       "title": "Paste short dictations fast"
     },
     {
+      "added": "2027-01-01",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "keep-long-dictations",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "If the OpenCode rewrite drops most of a long dictation, paste your words without it. Modes with their own prompt are skipped.",
+      "title": "Keep long dictations whole"
+    },
+    {
       "added": "2026-11-13",
       "group": "models",
       "groupTitle": "Models",

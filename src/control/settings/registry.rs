@@ -688,6 +688,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: paste dictations shorter than a mode's word cutoff without the OpenCode rewrite; set the cutoff for each mode in Modes",
     ),
     key(
+        "labs.keep_long_dictations",
+        Kind::Bool,
+        "Labs: paste the corrected transcript when the OpenCode rewrite drops most of a long dictation; modes with their own prompt are never checked",
+    ),
+    key(
         "labs.second_dictation_shortcut",
         Kind::Bool,
         "Labs: second_dictation_hotkey dictates like the dictation shortcut",

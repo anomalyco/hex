@@ -85,6 +85,7 @@ impl Feature {
             Self::StopPhrase => "Stop phrase",
             Self::HoldThroughKeys => "Hold through other keys",
             Self::ModesEditor => "Modes editor",
+            Self::KeepLongDictations => "Keep long dictations whole",
             Self::SkipShortRewrites => "Paste short dictations fast",
             Self::DropTranscribe => "Transcribe dropped audio",
             Self::KeepCancelledWords => "Keep cancelled words",
@@ -377,6 +378,9 @@ impl Feature {
             }
             Self::ModesEditor => {
                 "Edit each mode's apps, corrections and OpenCode rewrite in a Modes pane"
+            }
+            Self::KeepLongDictations => {
+                "If the OpenCode rewrite drops most of a long dictation, paste your words without it. Modes with their own prompt are skipped."
             }
             Self::SkipShortRewrites => {
                 "Short dictations paste without the OpenCode rewrite, under a word count you set per mode"
