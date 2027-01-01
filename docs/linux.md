@@ -886,7 +886,8 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   Automated coverage uses synthetic frames, pure dispatch/error-mapping tests,
   and headless UI scenes. In one physical Sway live session, Remote Dictation
   Screenshot captured an XWayland window's BGR888 shm frame and reached OpenCode
-  Console with HTTP 200, covering the packed 24-bit BGR888 decode path. The X11,
+  Console with HTTP 200, covering the packed 24-bit BGR888 decode path but not
+  its colors; the channel order is checked only by unit tests. The X11,
   Sway, and KWin capture backends themselves predate Remote Dictation (from local
   OCR); signed-in Remote Screenshot has not been re-verified end-to-end on KWin or
   X11 on this branch, and macOS and Windows Remote Screenshot remain live-unverified

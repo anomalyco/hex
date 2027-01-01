@@ -61,8 +61,9 @@ impl ShmFormat {
     /// One pixel as exactly `bytes_per_pixel` bytes. 32-bit wl_shm formats
     /// are native-endian packed u32 values; reading the packed value instead of
     /// assuming little-endian byte positions also works on big-endian Linux.
-    /// The packed 24-bit formats have no padding or endianness: a DRM fourcc
-    /// orders them first byte lowest, so bgr888 is B, G, R in memory.
+    /// The packed 24-bit formats are little-endian on every host, and their
+    /// names list channels from the highest bits down, so the last letter is
+    /// the first byte: bgr888 is R, G, B in memory and rgb888 is B, G, R.
     /// Alpha-bearing wl_shm pixels are premultiplied; JPEG is straight-alpha,
     /// so those channels are unpremultiplied exactly once.
     fn rgba(self, pixel: &[u8]) -> [u8; 4] {
@@ -76,8 +77,8 @@ impl ShmFormat {
             Self::Xrgb8888 => [channel(16), channel(8), channel(0), 255],
             Self::Abgr8888 => [channel(0), channel(8), channel(16), channel(24)],
             Self::Xbgr8888 => [channel(0), channel(8), channel(16), 255],
-            Self::Bgr888 => [pixel[2], pixel[1], pixel[0], 255],
-            Self::Rgb888 => [pixel[0], pixel[1], pixel[2], 255],
+            Self::Bgr888 => [pixel[0], pixel[1], pixel[2], 255],
+            Self::Rgb888 => [pixel[2], pixel[1], pixel[0], 255],
         };
         if matches!(self, Self::Argb8888 | Self::Abgr8888) {
             let alpha = rgba[3];
@@ -453,8 +454,9 @@ mod tests {
             assert_eq!(format.bytes_per_pixel(), 3);
             assert!(format.preference() > ShmFormat::Xrgb8888.preference());
         }
-        assert_eq!(ShmFormat::Bgr888.rgba(&[1, 2, 3]), [3, 2, 1, 255]);
-        assert_eq!(ShmFormat::Rgb888.rgba(&[1, 2, 3]), [1, 2, 3, 255]);
+        // wl_shm defines bgr888 as [23:0] B:G:R little endian: red comes first.
+        assert_eq!(ShmFormat::Bgr888.rgba(&[1, 2, 3]), [1, 2, 3, 255]);
+        assert_eq!(ShmFormat::Rgb888.rgba(&[1, 2, 3]), [3, 2, 1, 255]);
 
         // A 2x2 bgr888 frame whose stride pads one byte past each row.
         let bytes = [10, 20, 30, 40, 50, 60, 0, 70, 80, 90, 100, 110, 120, 0, 0];
@@ -471,7 +473,7 @@ mod tests {
         assert_eq!(
             image.pixels,
             [
-                30, 20, 10, 255, 60, 50, 40, 255, 90, 80, 70, 255, 120, 110, 100, 255
+                10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255
             ]
         );
         let normal = wl_output::Transform::Normal;
