@@ -4,58 +4,6 @@
 /// Zero host imports.
 namespace hex
 
-@budget(max_heap_allocs: 0)
-priv fn scope_style_at(i: u64) -> ScopeStyle {
-    match i {
-        0 => ScopeStyle.HexPearl
-        1 => ScopeStyle.HexEmber
-        2 => ScopeStyle.GhostMatrix
-        3 => ScopeStyle.SilkBraid
-        _ => ScopeStyle.HorizonLine
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn scope_style_index(s: ScopeStyle) -> u64 {
-    match s {
-        ScopeStyle.HexPearl => 0
-        ScopeStyle.HexEmber => 1
-        ScopeStyle.GhostMatrix => 2
-        ScopeStyle.SilkBraid => 3
-        ScopeStyle.HorizonLine => 4
-    }
-}
-
-/// The three distinct styles the picker offers (the others stay valid for saved settings and CLI).
-priv const VISIBLE_SCOPE_COUNT: u64 = 3
-/// `scope_style_at` indices of Hex Pearl, Silk Braid and Horizon Line.
-priv const VISIBLE_SCOPE_INDICES: [u64; 3] = [0, 3, 4]
-
-@budget(max_heap_allocs: 0)
-priv fn visible_scope_style_at(i: u64) -> ScopeStyle {
-    scope_style_at(VISIBLE_SCOPE_INDICES[if i < VISIBLE_SCOPE_COUNT { i } else { VISIBLE_SCOPE_COUNT - 1 }])
-}
-
-priv fn scope_style_name(s: ScopeStyle) -> str {
-    match s {
-        ScopeStyle.HexPearl => "Hex Pearl"
-        ScopeStyle.HexEmber => "Hex Ember"
-        ScopeStyle.GhostMatrix => "Ghost Matrix"
-        ScopeStyle.SilkBraid => "Silk Braid"
-        ScopeStyle.HorizonLine => "Horizon Line"
-    }
-}
-
-priv fn scope_style_blurb(s: ScopeStyle) -> str {
-    match s {
-        ScopeStyle.HexPearl => "A warm grid of pearl dots"
-        ScopeStyle.HexEmber => "A soft amber glow"
-        ScopeStyle.GhostMatrix => "Floating dots on dark glass"
-        ScopeStyle.SilkBraid => "Two soft braided ribbons"
-        ScopeStyle.HorizonLine => "A single fine line"
-    }
-}
-
 /// Vertical space reserved below the controls card for the 1-line Live Words fallback note.
 priv const APPEARANCE_NOTE_H: f32 = DS_SPACE_6
 
