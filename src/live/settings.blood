@@ -27,7 +27,6 @@ priv struct LiveSettings {
     hud_visible: bool = true
     live_words_available: bool = true
     live_words_note: LiveWordsNote = LiveWordsNote.Hidden
-    live_words_rim: LiveWordsRim = LiveWordsRim.Sanguine
     hud_hovering_pill: bool = false
     model_path: str
     model_label: str
@@ -309,7 +308,6 @@ priv fn load_live_startup_settings(
         user_streaming: load_bool_setting(mut db, "streaming", false),
         live_preview: load_bool_setting(mut db, "live_preview", false),
         hud_visible: load_bool_setting(mut db, "hud_visible", true),
-        live_words_rim: load_live_words_rim(mut db),
         model_path: model_path.clone(),
         model_label: path_basename(model_path),
         home_dir: home_dir.clone(),
@@ -375,7 +373,7 @@ priv fn load_live_startup_settings(
         pill_height_pt: load_hud_height(mut db),
         bottom_gap_pt: effective_hud_bottom_gap(ls.labs.hud_height, ls.labs.hud_bottom_gap),
         live_words_max_width: parse_live_words_width(load_text_setting(mut db, "live_words_max_width") ?? "") ?? LIVE_WORDS_DEFAULT_WIDTH,
-        live_words_rim: ls.live_words_rim,
+        live_words_rim: load_live_words_rim(mut db),
         anchor_pref: load_anchor_pref(mut db),
         haptics_enabled: load_bool_setting(mut db, "haptics", true),
     }

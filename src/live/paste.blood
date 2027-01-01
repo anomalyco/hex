@@ -1,0 +1,279 @@
+/// Clipboard adapter, auto-submit classification, pending-paste queue, and paste execution.
+namespace hex
+
+/// In-memory clipboard state for deterministic paste-and-restore tests (never touches the OS pasteboard).
+priv struct MemClipboard {
+    content: str = ""
+    change_count: i64 = 1
+    next_snap: u64 = 1
+    snapshots: Vec<(u64, str)> = []
+    pastes: Vec<str> = []
+    restores: u64 = 0
+    drops: u64 = 0
+    ax_trusted: bool = true
+}
+
+/// Clipboard adapter shared by `execute_paste_now` and `live_step_post_paste_with`.
+priv struct PasteBoard {
+    in_memory: bool = false
+    mem: MemClipboard = MemClipboard {}
+}
+
+priv fn pb_host() -> PasteBoard {
+    PasteBoard {}
+}
+
+priv fn pb_memory(initial: str) -> PasteBoard {
+    PasteBoard { in_memory: true, mem: MemClipboard { content: initial.clone() } }
+}
+
+priv fn pb_clock_ns(pb: PasteBoard, fallback_ns: u64) -> u64 needs { hex.host.AsrHost } {
+    if pb.in_memory { fallback_ns } else { host_now_ns() }
+}
+
+priv fn pb_change_count(pb: PasteBoard) -> i64 needs { hex.host.PasteHost } {
+    if pb.in_memory { pb.mem.change_count } else { host_paste_change_count() }
+}
+
+priv fn pb_snapshot(mut pb: PasteBoard) -> u64 needs { hex.host.PasteHost } {
+    if !pb.in_memory { return host_paste_snapshot() }
+    let id = pb.mem.next_snap
+    pb.mem.next_snap += 1
+    pb.mem.snapshots.push((id, pb.mem.content.clone()))
+    id
+}
+
+priv fn pb_take_mem_snap(mut pb: PasteBoard, snap: u64) -> Option<str> {
+    if snap == 0 { return .None }
+    for i in 0..pb.mem.snapshots.len() {
+        if pb.mem.snapshots[i].0 == snap {
+            let entry = pb.mem.snapshots.remove(i) ?? return .None
+            return .Some(entry.1)
+        }
+    }
+    .None
+}
+
+priv fn pb_restore(mut pb: PasteBoard, snap: u64) needs { hex.host.PasteHost } {
+    if !pb.in_memory {
+        host_paste_restore(snap)
+        return
+    }
+    if pb_take_mem_snap(mut pb, snap) is .Some(saved) {
+        pb.mem.content = saved
+        pb.mem.change_count += 1
+        pb.mem.restores += 1
+    }
+}
+
+priv fn pb_drop_snap(mut pb: PasteBoard, snap: u64) needs { hex.host.PasteHost } {
+    if !pb.in_memory {
+        host_paste_drop(snap)
+        return
+    }
+    if pb_take_mem_snap(mut pb, snap) is .Some {
+        pb.mem.drops += 1
+    }
+}
+
+priv fn pb_perform(mut pb: PasteBoard, text: str) -> (bool, i64) needs { hex.host.PasteHost } {
+    if !pb.in_memory { return host_paste_perform(text) }
+    if !pb.mem.ax_trusted { return (false, pb.mem.change_count) }
+    pb.mem.content = text.clone()
+    pb.mem.change_count += 1
+    pb.mem.pastes.push(text.clone())
+    (true, pb.mem.change_count)
+}
+
+priv fn pb_copy_user(mut pb: PasteBoard, text: str) -> bool needs { hex.host.PasteHost } {
+    if !pb.in_memory { return host_paste_copy_user(text) }
+    pb.mem.content = text.clone()
+    pb.mem.change_count += 1
+    true
+}
+
+@derive(Copy, Eq, Show)
+priv enum AutoSubmitKind {
+    Off
+    Bundle
+    VerifyUrl
+}
+
+@derive(Copy)
+priv struct AutoSubmitInputs {
+    bundle_auto: bool = false
+    bundle_mode_sub: bool = false
+    resolved_mode_sub: bool = false
+    has_url: bool = false
+}
+
+priv fn classify_auto_submit(inp: AutoSubmitInputs) -> AutoSubmitKind {
+    if !inp.bundle_auto && !inp.resolved_mode_sub { return .Off }
+    if !inp.bundle_auto && !inp.bundle_mode_sub && inp.has_url { return .VerifyUrl }
+    .Bundle
+}
+
+priv fn refresh_dictation_target_url(mut app: LiveRuntime) needs { hex.host.PasteHost } {
+    app.hud.target_url = ""
+    app.hud.target_url_tok = if app.settings.app_modes_enabled && app.modes.custom_modes {
+        host_ax_url_prefetch()
+    } else {
+        0u64
+    }
+}
+
+/// Freezes the dictation's start-time URL snapshot once so cleanup, transform, and auto-submit agree.
+priv fn latch_dictation_target_url(mut app: LiveRuntime) -> str needs { hex.host.PasteHost } {
+    if !app.settings.app_modes_enabled || !app.modes.custom_modes {
+        app.hud.target_url_tok = 0
+        app.hud.target_url = ""
+        return ""
+    }
+    if app.hud.target_url_tok != 0 {
+        let tok = app.hud.target_url_tok
+        app.hud.target_url_tok = 0
+        app.hud.target_url = host_ax_url_poll(tok) ?? ""
+    }
+    app.hud.target_url.clone()
+}
+
+priv const MAX_PENDING_PASTE_QUEUE: u64 = 8
+priv const PENDING_PASTE_GAP_NS: u64 = 16_000_000
+
+/// Places `item` at `head` when idle, otherwise appends it to the bounded FIFO tail (dropping
+/// the oldest queued entry if the tail is already at `MAX_PENDING_PASTE_QUEUE`).
+priv fn enqueue_pending_paste(mut head: Option<PendingPaste>, mut q: Vec<PendingPaste>, move item: PendingPaste) {
+    if head is .None {
+        head = .Some(move item)
+        return
+    }
+    if q.len() >= MAX_PENDING_PASTE_QUEUE {
+        let _ = try {
+            let _ = q.remove(0)?
+            true
+        } catch {
+            NotFound => false
+        }
+    }
+    q.push(move item)
+}
+
+/// Promotes the oldest queued paste into `head` when `head` is empty, spacing its `due_ns`
+/// by at least `PENDING_PASTE_GAP_NS` and the remaining `PasteGate` settle window after `now_ns`.
+priv fn advance_pending_paste(mut head: Option<PendingPaste>, mut q: Vec<PendingPaste>, gate: PasteGate, now_ns: u64) {
+    if head is .Some || q.len() == 0 {
+        return
+    }
+    let next = q.remove(0) ?? return
+    let wait = gate.wait_ns(now_ns)
+    let gap = if wait > PENDING_PASTE_GAP_NS {
+        wait
+    } else {
+        PENDING_PASTE_GAP_NS
+    }
+    let min_due = if now_ns > std.u64.MAX - gap {
+        std.u64.MAX
+    } else {
+        now_ns + gap
+    }
+    if next.due_ns < min_due {
+        next.due_ns = min_due
+    }
+    head = .Some(move next)
+}
+
+priv fn execute_paste_now(
+    mut app: LiveRuntime,
+    text: str,
+    now_ns: u64,
+    release_ns: u64,
+    submit_kind: AutoSubmitKind,
+    target_bundle: str,
+    target_url: str,
+    submitted_ns: u64,
+    escape_seq: u64,
+    mut events: Vec<Event>,
+    mut pb: PasteBoard,
+) needs { hex.host.PasteHost, hex.host.AsrHost, hex.host.StatusHost, std.sys.Stdio } {
+    app.auto_submit.cancel()
+    app.hud.auto_submit_url = ""
+    let paste_start = pb_clock_ns(pb, now_ns)
+    let pre_cc = pb_change_count(pb)
+    // Preserve original clipboard across back-to-back pastes, or adopt key-down pre_snap with zero IPC.
+    if app.pending_snap != 0 && app.paste_gate.should_keep_snapshot(pre_cc) {
+        pb_drop_snap(mut pb, app.hud.pre_snap)
+        app.hud.pre_snap = 0
+    } else if app.hud.pre_snap != 0 && pre_cc == app.hud.pre_snap_cc {
+        pb_drop_snap(mut pb, app.pending_snap)
+        app.pending_snap = app.hud.pre_snap
+        app.hud.pre_snap = 0
+    } else {
+        pb_drop_snap(mut pb, app.hud.pre_snap)
+        app.hud.pre_snap = 0
+        pb_drop_snap(mut pb, app.pending_snap)
+        app.pending_snap = pb_snapshot(mut pb)
+    }
+    let out_text = text.clone()
+    if release_ns > 0 && app.settings.labs.clipboard_phrase_enabled && out_text.len() > 0 {
+        let clip_t = labs_read_clipboard_if_needed(out_text, app.settings)
+        if clip_t.len() > 0 { out_text = hex.core.labs_expand_clipboard_phrase(out_text, app.settings.labs_texts.clipboard_phrase_text, clip_t) }
+    }
+    if release_ns > 0 && app.settings.labs.copy_only {
+        app.settings.return_deadline_ns = 0
+        pb_drop_snap(mut pb, app.pending_snap)
+        app.pending_snap = 0
+        app.paste_gate.cancel_restore()
+        let ok = pb_copy_user(mut pb, out_text)
+        if !ok { events.push(Event.ErrorOccurred { message: "Copy failed", t_ns: now_ns }) }
+        return
+    }
+    if release_ns > 0 {
+        match labs_check_return_to_app(mut app.settings, target_bundle, now_ns) {
+            ReturnToAppCheck.Proceed => ()
+            ReturnToAppCheck.Defer => {
+                let deferred = PendingPaste { text: text.clone(), due_ns: now_ns + PENDING_PASTE_GAP_NS, submit_kind, target_bundle: target_bundle.clone(), target_url: target_url.clone(), submitted_ns, release_ns, escape_seq }
+                enqueue_pending_paste(mut app.pending_paste, mut app.pending_paste_queue, move deferred)
+                return
+            }
+            ReturnToAppCheck.CopyFallback => {
+                pb_drop_snap(mut pb, app.pending_snap)
+                app.pending_snap = 0
+                app.paste_gate.cancel_restore()
+                let _ = pb_copy_user(mut pb, out_text)
+                events.push(Event.ErrorOccurred { message: "Copied (could not return to app)", t_ns: now_ns })
+                return
+            }
+        }
+    }
+    let (sent, post_cc) = pb_perform(mut pb, out_text)
+    let t_pasted = pb_clock_ns(pb, now_ns)
+    let paste_ms: u64 = if release_ns > 0 && t_pasted > release_ns { (t_pasted - release_ns) / 1_000_000 } else { 0 }
+    let clipboard_us = (t_pasted - paste_start) / 1000
+    std.sys.Stdio.eprintln("[blood-hex] paste paste_after_release_ms=${paste_ms} sent=${sent} clipboard_us=${clipboard_us} prepare_us=${app.hud.paste_prepare_us}")
+    if sent {
+        let _ = app.paste_gate.begin_paste(post_cc, t_pasted)
+        let submit_scheduled = false
+        if !(submit_kind is .Off) && host_frontmost_bundle() == target_bundle {
+            submit_scheduled = app.auto_submit.schedule(target_bundle, submitted_ns, t_pasted, escape_seq)
+            // Verifies sanitized scheme+host+port+path (query/fragment stripped so secrets never leave AX).
+            let verify = submit_scheduled && submit_kind is .VerifyUrl
+            app.hud.auto_submit_url = if verify { target_url.clone() } else { "" }
+            app.hud.auto_submit_url_tok = if verify { host_ax_url_prefetch() } else { 0u64 }
+        }
+        if release_ns > 0 && app.settings.labs.keep_on_clipboard {
+            pb_drop_snap(mut pb, app.pending_snap)
+            app.pending_snap = 0
+            app.paste_gate.cancel_restore()
+            if !submit_scheduled {
+                let _ = pb_copy_user(mut pb, out_text)
+            }
+        }
+    } else {
+        // AX permission missing or send failed: leave transcript safely on clipboard!
+        pb_drop_snap(mut pb, app.pending_snap)
+        app.pending_snap = 0
+        app.paste_gate.cancel_restore()
+        let msg = if std.os.macos() { "Copied (enable Accessibility)" } else if std.os.windows() { "Copied (paste blocked)" } else { "Copied to clipboard" }
+        events.push(Event.ErrorOccurred { message: msg, t_ns: now_ns })
+    }
+}

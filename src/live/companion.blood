@@ -163,7 +163,7 @@ priv fn companion_snap(hs: LiveHudState, ls: LiveSettings, models: WarmModelPool
         motion_preset: hs.motion_preset,
         hud_height_pt: hs.pill_height_pt,
         live_words_max_width: hs.live_words_max_width,
-        live_words_rim: ls.live_words_rim,
+        live_words_rim: hs.live_words_rim,
         sfx_preset: ls.sfx.preset,
         media_policy: ls.media_policy,
         compute_device: ls.compute_device,

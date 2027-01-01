@@ -89,11 +89,11 @@ test "ctl_set_setting and apply_history_action agree on shared typed, boolean, a
         let evs: Vec<Event> = []
         let reload = false
 
-        // Live Words rim updates both settings and HUD state.
+        // Live Words rim updates HUD state (single source of truth).
         assert ctl_set_setting(mut a_ctl, "live_words_rim", "prism", false, 0, mut db_ctl, mut reload) == "ok live_words_rim=prism\n"
         apply_history_action(mut a_ui, .SetLiveWordsRim { rim: .Prism }, 1, mut db_ui, mut evs)
-        assert a_ctl.settings.live_words_rim == .Prism && a_ctl.hud.live_words_rim == .Prism
-        assert a_ui.settings.live_words_rim == .Prism && a_ui.hud.live_words_rim == .Prism
+        assert a_ctl.hud.live_words_rim == .Prism
+        assert a_ui.hud.live_words_rim == .Prism
         assert a_ctl.history.dirty && a_ui.history.dirty
         assert history_get_setting(mut db_ctl, "live_words_rim")? == .Some("prism")
         assert history_get_setting(mut db_ui, "live_words_rim")? == .Some("prism")

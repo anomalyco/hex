@@ -1,0 +1,282 @@
+/// Startup initialization and shutdown teardown helpers for `run_live_app`.
+namespace hex
+
+/// Initial HUD surface metadata captured before `LiveRuntime` is assembled.
+priv struct LiveHudInit {
+    anchor: Option<HudAnchor>
+    layer_shell: bool
+    wl_conn: str
+    wl_out: Option<u32>
+    resources: str
+    shader_name: str
+    shader_pending: bool
+}
+
+/// Ensures the database directory exists and redirects a null stderr to `stderr.log`.
+priv fn init_live_stderr_log(db_path: str) needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
+    let log_dir = path_dirname(db_path)
+    if log_dir.len() == 0 { return }
+    let _ = try {
+        std.sys.Fs.make_dir_all(log_dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let log_pid = host_redirect_stderr_if_null(path_join(log_dir, "stderr.log"))
+    if log_pid != 0 {
+        std.sys.Stdio.eprintln("[blood-hex] start version=${host_app_version()} pid=${log_pid}")
+    }
+}
+
+/// Opens the overlay HUD surface and queues its platform shader when the window succeeds.
+priv fn open_initial_hud(mut db: bsqlite.Database) -> (ui.Window, LiveHudInit)
+    needs { ui.WindowHost, ui.WaylandHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
+{
+    let init_anchor = load_anchor_pref(mut db)
+    let (init_wl_conn, init_wl_out) = if std.os.linux() { host_wayland_focused_output() } else { ("", Option<u32>.None) }
+    let (hud, init_layer_shell) = open_hud_surface(HUD_WIN_W, HUD_WIN_H, init_anchor, init_wl_out)
+    let shader_name = if std.os.windows() { "hex_hud.hlsl" } else if std.os.linux() { "hex_hud.wgsl" } else { "hex_hud.metal" }
+    if !hud.is_open() {
+        return (move hud, LiveHudInit {
+            anchor: init_anchor,
+            layer_shell: init_layer_shell,
+            wl_conn: move init_wl_conn,
+            wl_out: init_wl_out,
+            resources: "",
+            shader_name,
+            shader_pending: false,
+        })
+    }
+    let resources = host_bundle_resources_dir() ?? ""
+    let shader_pending = load_hud_shader(mut hud, resources)
+    if !shader_pending { std.sys.Stdio.eprintln("[blood-hex] ${shader_name}: failed to queue shader") }
+    (move hud, LiveHudInit {
+        anchor: init_anchor,
+        layer_shell: init_layer_shell,
+        wl_conn: move init_wl_conn,
+        wl_out: init_wl_out,
+        resources,
+        shader_name,
+        shader_pending,
+    })
+}
+
+/// Starts the global hotkey listener and logs a platform-specific hint if unavailable.
+priv fn start_initial_hotkey() -> (u64, bool) needs { hex.host.HotkeyHost, std.sys.Stdio } {
+    let hk_init_listen = std.os.macos() && host_hotkey_listen_access()
+    let hk = host_hotkey_start()
+    if hk == 0 {
+        let hk_hint = if std.os.macos() {
+            " (grant Input Monitoring / Accessibility)"
+        } else if std.os.linux() {
+            " (add your user to the input group on Wayland)"
+        } else {
+            ""
+        }
+        std.sys.Stdio.eprintln("warning: global hotkey listener unavailable${hk_hint}")
+    }
+    (hk, hk_init_listen)
+}
+
+/// Validates and starts loading the initial ASR model asynchronously when enabled.
+priv fn start_initial_asr(model_path: str, ls: LiveSettings, launch: LiveLaunchOptions) -> u64
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Stdio }
+{
+    if launch.no_model || model_path.len() == 0 {
+        if !launch.no_model { std.sys.Stdio.eprintln("[blood-hex] no speech model installed") }
+        return 0
+    }
+    match validate_gguf_model_file(model_path) {
+        .Err(reason) => {
+            std.sys.Stdio.eprintln("error: refused invalid model ${model_path}: ${reason}")
+            0
+        }
+        .Ok(_) => {
+            let ah = host_asr_load_async_device(model_path, ls.compute_device, 0)
+            if ah == 0 { std.sys.Stdio.eprintln("error: failed to start ASR loader for ${model_path}: ${host_asr_last_error()}") }
+            else { let _ = host_asr_set_language(ah, runtime_language_for_model(model_path, ls.model_lang)) }
+            ah
+        }
+    }
+}
+
+/// Loads persisted settings, starts background loaders and listeners, and assembles `LiveRuntime`.
+/// Returns `(app, hk_init_listen)`.
+priv fn build_live_runtime(launch: LiveLaunchOptions, move hud: ui.Window, hud_init: LiveHudInit, status: u64, mut db: bsqlite.Database) -> (LiveRuntime, bool)
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.LocalApi, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.os.Libc }
+{
+    let db_path = launch.db_path
+    let cleanup_loader = cleanup_start_default(launch.no_model)
+    let (model_path, ls, hs) = load_live_startup_settings(
+        mut db,
+        launch.model_path,
+        launch.home_dir,
+        db_path,
+        launch.cli_hotkey,
+        launch.cli_scope,
+        hud_init.resources,
+        LiveStartupFlags { model_pinned: launch.model_pinned, no_model: launch.no_model, shader_pending: hud_init.shader_pending, cleanup_available: false, use_env_hex_dirs: true },
+    )
+    hs.layer_shell = hud_init.layer_shell
+    hs.layer_top = hud_wayland_is_top(hud_init.anchor)
+    hs.layer_output = hud_init.wl_out
+    hs.layer_conn = hud_init.wl_conn.clone()
+    if hud_init.layer_shell { hs.caption_above = !hs.layer_top }
+
+    let (hk, hk_init_listen) = start_initial_hotkey()
+    let asr = start_initial_asr(model_path, ls, launch)
+
+    let cfg = DictationConfig {}
+    cfg.streaming_enabled = false
+    cfg.toggle_stop_immediately = ls.labs.toggle_stop_immediately
+    let machine = DictationMachine.new(cfg)
+    machine.set_replacements(history_load_replacements(mut db))
+    sync_asr_vocabulary(asr, machine.replacements.view_of(), false)
+
+    let model_swap = WarmModelPool.new(asr, ls.model_path, ls.compute_device, ls.model_lang)
+    if ls.model_path.len() > 0 {
+        let meta = read_gguf_model_meta(ls.model_path)
+        model_swap.active_family = model_family_from_meta(meta, ls.model_path)
+        model_swap.active_streams = model_streams_from_meta(meta, ls.model_path)
+    }
+
+    let audio = AudioPipeline.new()
+    load_live_mic_settings(mut audio, mut db)
+    audio.avoid_bt_hfp = ls.avoid_bt_hfp
+    audio.keep_mic_open = ls.keep_mic_open
+    if ls.keep_mic_open { let _ = audio_ensure_open(mut audio) }
+
+    ls.login_available = host_login_item_available()
+    ls.login_enabled = host_login_item_enabled()
+    ls.login_init_done = true
+    ls.dock_icon_available = dock_icon_supported(hud.caps)
+    let bundle_id = host_bundle_id()
+    let use_mac_cap_defaults = capture_uses_macos_default_hotkeys(std.os.macos(), bundle_id, env_or("BLOOD_HEX_CHANNEL", ""))
+    ls.app_name = hex_bundle_display_name(bundle_id)
+    let app = LiveRuntime {
+        machine: move machine,
+        settings: move ls,
+        models: move model_swap,
+        cleanup: .None,
+        cleanup_loader: move cleanup_loader,
+        audio: move audio,
+        chunks: ChunkDecodeQueue.new(),
+        pauses: LivePauseCapture.new(),
+        media: MediaGuard.new(),
+        paste_gate: PasteGate.new(),
+        auto_submit: AutoSubmitGate.new(),
+        panel: move hud,
+        hud: move hs,
+        companion: ui.Window.headless(ui.tokens.Theme.Dark),
+        history: HistoryUiState.new(),
+        meetings: init_live_meetings(mut db, db_path),
+        capture: init_live_capture_for(mut db, db_path, use_mac_cap_defaults),
+        paste_picker: init_live_paste_picker(),
+        modes: init_live_modes(mut db),
+        local_api: init_live_local_api(db_path),
+        status,
+        hotkey_handle: hk,
+        menu: LiveStatusState.new(),
+    }
+    init_blood_meeting_capsule(mut app.meetings, env_or("BLOOD_HEX_BLOOD_CAPSULE", ""))
+    app.capture.last_now_ms = host_epoch_ms().to_u64()
+    app.capture.sym_hotkeys_available = host_sym_hotkeys_available()
+    app.capture.tz_offset_secs = host_local_tz_offset_secs(app.capture.last_now_ms)
+    capture_maybe_sweep_history(mut app, app.capture.last_now_ms, true)
+    drop_sweep_temp_files(dta_scratch_dir(app), app.capture.last_now_ms)
+    cap_sweep_still_leases(app.capture.base_dir, app.capture.last_now_ms)
+    init_blood_shot_editor(mut app.capture, env_or("BLOOD_HEX_BLOOD_SHOT_EDITOR", ""))
+    app.history.model_lang = app.settings.model_lang.clone()
+    load_appearance(mut app.history, status, mut db)
+    labs_sync_runtime(mut app)
+    qa_sync_thumb_settings(app.capture.settings)
+    host_overlays_set_show_in_recordings(app.capture.settings.show_overlays_in_recordings)
+    init_updater(mut app, mut db, db_path, host_now_ns())
+    app.scripting = init_live_scripting(launch.home_dir, db_path, env_or("HEX_CONFIG_DIR", ""))
+    (move app, hk_init_listen)
+}
+
+/// Queues the Live Words draft model alongside the final model before the first hotkey.
+priv fn init_live_preview_mode(mut app: LiveRuntime)
+    needs { hex.host.AsrHost, std.sys.Fs }
+{
+    let asr = app.models.active_handle
+    if asr != 0 && app.settings.live_preview && app.settings.hud_visible {
+        sync_live_preview_mode(mut app)
+    } else if asr == 0 {
+        app.settings.live_words_available = false
+    }
+}
+
+/// Refreshes permissions, opens onboarding/companion when required, and prewarms OCR.
+priv fn finish_live_startup(mut app: LiveRuntime, launch: LiveLaunchOptions, hk_init_listen: bool, mut db: bsqlite.Database)
+    needs { ui.WindowHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+{
+    app.settings.hk_open_listen = app.hotkey_handle != 0 && hk_init_listen
+    let _ = refresh_perms(mut app.settings, 1)
+    let first_launch = is_first_launch(mut db)
+    let launch_policy = LaunchWindowPolicy {
+        open_settings: launch.open_settings,
+        first_launch,
+        no_model: launch.no_model,
+        has_model: app.models.active_handle != 0,
+        perms: app.settings.perms,
+    }
+    let onb_open = init_live_onboarding(mut app, launch_policy, mut db)
+    if onb_open || should_open_companion_on_launch(launch_policy) {
+        open_companion_window(mut app, .General, mut db)
+        if first_launch { save_setting_quiet(mut db, "first_launch_done", "1") }
+    }
+    surface_pending_history_error(mut app)
+    sync_live_dock_icon(mut app)
+    cap_ocr_maybe_prewarm(mut app, host_epoch_ms().to_u64())
+}
+
+/// Closes overlay surfaces, scripting, downloads, local API, capture, and meeting runtimes.
+/// Called from `run_live_app`'s deferred shutdown in exact LIFO order (after models and audio).
+priv fn close_live_runtime_surfaces(mut app: LiveRuntime, mut db: bsqlite.Database)
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LocalApi, std.sys.Fs, std.os.Libc }
+{
+    app.panel.close()
+    host_jsc_unload()
+    host_download_cancel()
+    close_blood_meeting_capsule(mut app.meetings)
+    host_meeting_capsule_close()
+    close_live_local_api(mut app.local_api)
+    close_live_paste_picker(mut app.paste_picker)
+    close_live_annotate(mut app.annot)
+    cap_ocr_close(mut app.capture)
+    let _ = captures_flush_pending_removal(mut app)
+    flush_and_close_native_capture_history(mut app, mut db)
+    close_live_capture(mut app.capture)
+    close_live_meetings(mut app.meetings, host_epoch_ms().to_u64())
+}
+
+/// Cancels in-flight drop-transcribe and cleanup jobs before freeing the active ASR model.
+priv fn close_live_runtime_models(mut app: LiveRuntime)
+    needs { hex.host.AsrHost, hex.host.CleanupHost, hex.host.StatusHost, std.sys.Fs }
+{
+    close_live_drop_transcribe(mut app)
+    cancel_pending_cleanup(mut app)
+    if app.cleanup is .Some(rt) { rt.close() }
+    app.cleanup_loader.close()
+    host_asr_free(app.models.active_handle)
+}
+
+/// Releases staged/draft models, media guard, hotkeys, companion window, and updater child on exit.
+priv fn teardown_live_app(mut app: LiveRuntime, hk: u64, move upd_child: Option<std.sys.IoChild>)
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Stdio, std.sys.Process, std.os.Libc }
+{
+    let dead_stg = app.models.clear_staging()
+    if dead_stg != 0 { host_asr_free(dead_stg) }
+    let dead_draft = app.models.take_draft_handle()
+    if dead_draft != 0 { host_asr_free(dead_draft) }
+    media_guard_on_stop(mut app.media, app.settings.silent_gate, host_now_ns())
+    host_muffle_teardown()
+    host_play_stop()
+    app.hotkey_handle = 0
+    host_hotkey_stop(hk)
+    if app.history_open {
+        let _ = captures_release_thumbs(mut app.history.captures, mut app.companion)
+        app.companion.close()
+    }
+    finish_updater_on_exit(mut app, move upd_child)
+}

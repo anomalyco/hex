@@ -1,0 +1,127 @@
+/// Meeting deadline, offer, call-ended, and capsule-meter helpers for the live loop.
+namespace hex
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_min_deadline(best: Option<u64>, cand: u64) -> Option<u64> {
+    if cand == 0 {
+        return best
+    }
+    match best {
+        .Some(cur) => .Some(if cand < cur { cand } else { cur })
+        .None => .Some(cand)
+    }
+}
+
+/// Earliest pending monotonic deadline (`ns`) across meeting copy feedback, call-ended
+/// countdown, offer timeout, and saved toast; `.None` when all meeting timers are idle.
+@budget(max_heap_allocs: 0)
+priv fn meeting_next_deadline_ns(rt: LiveMeetingRuntime, ui_st: MeetingUiState) -> Option<u64> {
+    let best: Option<u64> = .None
+    best = meeting_min_deadline(best, ui_st.copied_meeting_until_ns)
+    best = meeting_min_deadline(best, rt.call_ended_deadline_ns)
+    if !rt.offer_more_open { best = meeting_min_deadline(best, rt.offer_expires_ns) }
+    best = meeting_min_deadline(best, rt.saved_toast_until_ns)
+    best = meeting_min_deadline(best, meeting_capsule_next_deadline_ns(rt))
+    best
+}
+
+priv fn meeting_expire_copied_note(mut st: HistoryUiState, now_ns: u64) {
+    if !st.meetings.expire_copied(now_ns) {
+        return
+    }
+    if st.status_note == "Copied Markdown" || st.status_note == "Copied agent prompt" {
+        st.status_note = ""
+    }
+    st.dirty = true
+}
+
+priv fn meeting_clear_offer(mut rt: LiveMeetingRuntime) {
+    rt.active_offer = .None
+    rt.offer_expires_ns = 0
+    rt.offer_more_open = false
+}
+
+priv fn meeting_set_offer(mut rt: LiveMeetingRuntime, candidate: MeetingCandidate, now_ns: u64) {
+    rt.active_offer = .Some(candidate.clone())
+    rt.offer_expires_ns = meeting_sat_add_u64(now_ns, MEETING_OFFER_TIMEOUT_NS)
+    rt.offer_more_open = false
+}
+
+priv fn meeting_expire_offer(mut rt: LiveMeetingRuntime, now_ms: u64, now_ns: u64) -> bool {
+    if rt.active_offer is .None {
+        rt.offer_expires_ns = 0
+        return false
+    }
+    if rt.offer_more_open || rt.offer_expires_ns == 0 || now_ns < rt.offer_expires_ns {
+        return false
+    }
+    rt.detector.dismiss_offer(now_ms)
+    meeting_clear_offer(mut rt)
+    true
+}
+
+priv fn meeting_clear_call_ended(mut rt: LiveMeetingRuntime) {
+    rt.call_ended_active = false
+    rt.call_ended_deadline_ns = 0
+    rt.call_ended_app = ""
+}
+
+priv fn meeting_reset_call_state(mut rt: LiveMeetingRuntime) {
+    meeting_clear_call_ended(mut rt)
+    rt.sys_level = 0.0f32
+    rt.system_pcm.clear()
+}
+
+priv fn meeting_on_call_ended(mut rt: LiveMeetingRuntime, app_label: str, auto_stop_at_ms: Option<u64>, now_ms: u64, now_ns: u64) {
+    if !(rt.menu_state is .Recording) {
+        return
+    }
+    rt.call_ended_active = true
+    rt.call_ended_app = app_label.clone()
+    rt.call_ended_deadline_ns = match auto_stop_at_ms {
+        .Some(stop_ms) => {
+            let rem_ms = if stop_ms > now_ms { stop_ms - now_ms } else { 0u64 }
+            let delta_ns = if rem_ms > std.u64.MAX / NS_PER_MS { std.u64.MAX } else { rem_ms * NS_PER_MS }
+            let due = meeting_sat_add_u64(now_ns, delta_ns)
+            if due == 0 { 1u64 } else { due }
+        }
+        .None => if rt.settings.stop_when_call_ends { meeting_sat_add_u64(now_ns, MEETING_AUTO_STOP_GRACE_NS) } else { 0u64 }
+    }
+}
+
+priv fn meeting_call_ended_due(mut rt: LiveMeetingRuntime, now_ns: u64) -> bool {
+    if !(rt.menu_state is .Recording) || rt.call_ended_deadline_ns == 0 || now_ns < rt.call_ended_deadline_ns {
+        return false
+    }
+    rt.call_ended_deadline_ns = 0
+    if !rt.settings.stop_when_call_ends {
+        return false
+    }
+    meeting_clear_call_ended(mut rt)
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_countdown_sec(deadline_ns: u64, now_ns: u64) -> u64 {
+    if deadline_ns <= now_ns {
+        0u64
+    } else {
+        (deadline_ns - now_ns - 1u64) / 1_000_000_000u64 + 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_capsule_level(mute: MeetingMute, mic_level: f32, sys_level: f32) -> f32 {
+    if mute.paused {
+        return 0.0f32
+    }
+    let mic = if mute.mic_muted { 0.0f32 } else { mic_level }
+    hex.dsp.f32_max(mic, sys_level)
+}
+
+priv fn meeting_extend_saved_toast(mut rt: LiveMeetingRuntime, now_ns: u64) {
+    let min_until = meeting_sat_add_u64(now_ns, MEETING_COPIED_FEEDBACK_NS)
+    if rt.saved_toast_until_ns < min_until {
+        rt.saved_toast_until_ns = min_until
+    }
+}
