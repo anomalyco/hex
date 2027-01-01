@@ -220,7 +220,7 @@ pub struct OfflineOutput {
 pub enum OfflineOutcome {
     Ok(OfflineOutput)
     Aborted
-    Err(str)
+    Err(Error)
 }
 
 /// Output of one synchronous `Engine.stream_feed` call.
@@ -260,15 +260,41 @@ pub fn JobTiming.format_log(t: JobTiming) -> str {
     out
 }
 
+/// Structured category for `Error`, classified at the engine/worker boundary.
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    /// Backend/driver failure (`TRANSCRIBE_ERR_BACKEND` = 8); triggers GPU reload recovery.
+    Backend
+    /// Operation aborted or cancelled (`TRANSCRIBE_ERR_ABORTED` = 13 or worker cancel).
+    Cancelled
+    /// Model or session is not loaded or ready (`handle == 0`).
+    NotLoaded
+    /// Invalid path, PCM slice, or parameter (`TRANSCRIBE_ERR_INVALID_ARG` = 1, etc.).
+    InvalidInput
+    /// Model-load, format, memory, unsupported-feature, or general runtime failure.
+    Runtime
+}
+
 /// Error returned by `Engine`, `Worker`, and `SyncHandle` operations.
 @derive(Eq, Show)
 pub struct Error {
+    pub kind: ErrorKind = .Runtime
     pub message: str
 }
 
-/// Wraps a diagnostic message in an `Error`.
+/// Wraps a diagnostic message in an `Error` with `ErrorKind.Runtime`.
 pub fn Error.new(move message: str) -> Error {
-    Error { message: move message }
+    Error { kind: .Runtime, message: move message }
+}
+
+/// Wraps a diagnostic message in an `Error` with an explicit `ErrorKind`.
+pub fn Error.with_kind(kind: ErrorKind, move message: str) -> Error {
+    Error { kind, message: move message }
+}
+
+/// Wraps a backend/driver failure (`TRANSCRIBE_ERR_BACKEND`) in an `Error`.
+pub fn Error.backend(move message: str) -> Error {
+    Error { kind: .Backend, message: move message }
 }
 
 /// Narrow, synchronous, thread-safe ASR backend service.

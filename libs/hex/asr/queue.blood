@@ -65,6 +65,11 @@ pub enum ResultKind {
     ModelError
 }
 
+/// Returns `true` for error result kinds (`.StreamError`, `.OfflineError`, `.ModelError`).
+pub fn ResultKind.is_error(k: ResultKind) -> bool {
+    k is .StreamError || k is .OfflineError || k is .ModelError
+}
+
 /// Returns the legacy `HEX_ASR_RES_*` numeric code (`1..=7`).
 pub fn ResultKind.to_u64(k: ResultKind) -> u64 {
     match k {

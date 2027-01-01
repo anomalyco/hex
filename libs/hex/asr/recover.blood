@@ -7,12 +7,6 @@
 /// must free and reload the model itself rather than only resetting the stream.
 namespace hex.asr
 
-/// Returns `true` when `err` encodes `TRANSCRIBE_ERR_BACKEND` (`8`) as formatted
-/// by `asr_shim.c` (`"backend error (8)"`, optionally prefixed by `"<where>: "`).
-pub fn is_backend_error(err: str) -> bool {
-    err == "backend error (8)" || err.ends_with(": backend error (8)")
-}
-
 /// Returns `true` when `slot` is configured for GPU and bound to a GPU backend
 /// (Metal or Vulkan). CPU backends never trigger reload loops.
 priv fn can_recover_gpu(slot: SessionSlot) -> bool {
@@ -31,10 +25,10 @@ priv fn can_start_recovery(kind: JobKind) -> bool {
     kind is .Offline || kind is .OfflineTimed || kind is .StreamBegin
 }
 
-/// Marks `slot` poisoned when `err` is `TRANSCRIBE_ERR_BACKEND` on a GPU backend.
+/// Marks `slot` poisoned when `err` is `ErrorKind.Backend` on a GPU backend.
 /// Returns `true` iff `err` is a recoverable GPU backend error.
-priv fn note_backend_error(mut slot: SessionSlot, err: str) -> bool {
-    if can_recover_gpu(slot) && is_backend_error(err) {
+priv fn note_backend_error(mut slot: SessionSlot, err: Error) -> bool {
+    if can_recover_gpu(slot) && err.kind is .Backend {
         slot.backend_poisoned = true
         true
     } else {
@@ -45,11 +39,18 @@ priv fn note_backend_error(mut slot: SessionSlot, err: str) -> bool {
 priv enum ReloadOutcome {
     Reloaded
     Cancelled
-    Failed(str)
+    Failed(Error)
 }
 
 priv enum RecoverOfflineResult {
     Done(OfflineOutcome)
+    Cancelled
+    NotReady
+}
+
+priv enum RecoverStreamBeginResult {
+    Done(Result<(), Error>)
+    ReloadFailed(Error)
     Cancelled
     NotReady
 }
@@ -92,7 +93,7 @@ priv fn reload_slot_backend(
                 slot.backend_poisoned = true
                 set_last_error(state, msg)
                 Engine.on_log("[blood-hex] asr_recover: reload failed: $msg\n")
-                return .Failed(msg)
+                return .Failed(Error.new(msg))
             }
             let stopped = std.sync.Shared.with_mutex(state) { mut st =>
                 if st.queue.is_stopped() {
@@ -119,12 +120,12 @@ priv fn reload_slot_backend(
             Engine.on_log("[blood-hex] asr_recover: reloaded backend=${loaded.caps.backend.slug()} after backend error (8)\n")
             .Reloaded
         }
-        .Err(Error { message: err }) => {
+        .Err(Error { kind, message: err }) => {
             let msg = if err.is_empty() { "model load failed" } else { move err }
             slot.backend_poisoned = true
             set_last_error(state, msg)
             Engine.on_log("[blood-hex] asr_recover: reload failed: $msg\n")
-            .Failed(move msg)
+            .Failed(Error.with_kind(kind, move msg))
         }
     }
 }
@@ -177,7 +178,7 @@ priv fn run_cpu_fallback_once(
                 let msg = "cpu fallback load_model returned null handle"
                 set_last_error(state, msg)
                 Engine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
-                return .Done(.Err(msg))
+                return .Done(.Err(Error.new(msg)))
             }
             let cpu_handle = loaded.handle
             let started = std.sync.Shared.with_mutex(state) { mut st =>
@@ -206,11 +207,11 @@ priv fn run_cpu_fallback_once(
             }
             .Done(move outcome)
         }
-        .Err(Error { message: err }) => {
+        .Err(Error { kind, message: err }) => {
             let msg = if err.is_empty() { "cpu fallback load failed" } else { move err }
             set_last_error(state, msg)
             Engine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
-            .Done(.Err(move msg))
+            .Done(.Err(Error.with_kind(kind, move msg)))
         }
     }
 }
@@ -302,7 +303,7 @@ priv fn publish_offline_outcome(
             publish_and_wake(state, sig, job_id, .OfflineFinal, us, move text, move tsv)
         }
         .Aborted => {}
-        .Err(err) => {
+        .Err(Error { message: err, .. }) => {
             let msg = if err.is_empty() { "offline failed" } else { move err }
             publish_and_wake(state, sig, job_id, .OfflineError, us, move msg, .None)
         }
@@ -335,43 +336,64 @@ priv fn run_offline_job(
     }
 }
 
+/// Begins one streaming session, reloading a poisoned GPU backend first when allowed.
+/// Shared by async `run_stream_begin_job` and sync `stream_begin_on`.
+/// Caller MUST hold `session` (`sync_mu`) and MUST NOT hold `state`.
+priv fn stream_begin_with_recovery(
+    state: std.sync.Shared<std.sync.Mutex<SharedState>>,
+    sig: std.sync.Shared<WorkerSignals>,
+    mut slot: SessionSlot,
+    job_id: u64,
+) -> RecoverStreamBeginResult needs { Engine } {
+    if slot.backend_poisoned && can_recover_gpu(slot) {
+        match reload_slot_backend(state, sig, mut slot, true, job_id) {
+            .Reloaded => {}
+            .Cancelled => { return .Cancelled }
+            .Failed(err) => { return .ReloadFailed(move err) }
+        }
+    }
+    if slot.handle == 0 {
+        return .NotReady
+    }
+    if !begin_active_job(state, slot.handle, true, job_id) {
+        return .Cancelled
+    }
+    Engine.stream_reset(slot.handle)
+    let params = snapshot_run_params(state, slot.caps.vocab_support, .Stream)
+    let res = begin_stream_with_policy(slot.handle, slot.caps, slot.config.stream_geometry, params)
+    if res is .Err(err) {
+        let _ = note_backend_error(mut slot, err)
+    }
+    end_active_job(state)
+    .Done(move res)
+}
+
 priv fn run_stream_begin_job(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     sig: std.sync.Shared<WorkerSignals>,
     mut slot: SessionSlot,
     job_id: u64,
 ) -> bool needs { Engine, std.sys.Clock } {
-    if slot.backend_poisoned && can_recover_gpu(slot) {
-        match reload_slot_backend(state, sig, mut slot, true, job_id) {
-            .Reloaded => {}
-            .Cancelled => { return false }
-            .Failed(err) => {
-                if !job_cancelled_sig(sig, true, job_id) {
-                    publish_and_wake(state, sig, job_id, .StreamError, 0, move err, .None)
-                }
-                return false
+    match stream_begin_with_recovery(state, sig, mut slot, job_id) {
+        .Done(res) => {
+            if res is .Err(err) && !job_cancelled_sig(sig, true, job_id) {
+                let msg = if err.message.is_empty() { "stream begin failed" } else { err.message.clone() }
+                publish_and_wake(state, sig, job_id, .StreamError, 0, move msg, .None)
             }
+            true
         }
-    }
-    if slot.handle == 0 {
-        if !job_cancelled_sig(sig, true, job_id) {
-            publish_and_wake(state, sig, job_id, .StreamError, 0, "model not ready", .None)
+        .ReloadFailed(Error { message: err, .. }) => {
+            if !job_cancelled_sig(sig, true, job_id) {
+                publish_and_wake(state, sig, job_id, .StreamError, 0, move err, .None)
+            }
+            false
         }
-        return false
-    }
-    if !begin_active_job(state, slot.handle, true, job_id) {
-        return false
-    }
-    Engine.stream_reset(slot.handle)
-    let params = snapshot_run_params(state, slot.caps.vocab_support, .Stream)
-    let res = begin_stream_with_policy(slot.handle, slot.caps, slot.config.stream_geometry, params)
-    if res is .Err(err) {
-        let _ = note_backend_error(mut slot, err.message)
-        if !job_cancelled_sig(sig, true, job_id) {
-            let msg = if err.message.is_empty() { "stream begin failed" } else { err.message.clone() }
-            publish_and_wake(state, sig, job_id, .StreamError, 0, move msg, .None)
+        .NotReady => {
+            if !job_cancelled_sig(sig, true, job_id) {
+                publish_and_wake(state, sig, job_id, .StreamError, 0, "model not ready", .None)
+            }
+            false
         }
+        .Cancelled => false
     }
-    end_active_job(state)
-    true
 }

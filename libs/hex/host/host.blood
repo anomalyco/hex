@@ -424,7 +424,7 @@ pub fn asr_last_error() -> str needs { hex.host.AsrHost } {
 
 /// Synchronous offline transcription of 16 kHz mono f32 PCM.
 pub fn asr_run_offline(handle: u64, pcm: [f32]) -> Result<str, hex.asr.Error> needs { hex.host.AsrHost } {
-    if handle == 0 { return .Err(hex.asr.Error.new("ASR model not loaded")) }
+    if handle == 0 { return .Err(hex.asr.Error.with_kind(.NotLoaded, "ASR model not loaded")) }
     provide { Arena } {
         let buf: [u8] = std.slice.new<u8>(65_536, 0u8)
         let n = hex.host.AsrHost.run_offline(handle, pcm, mut buf)
