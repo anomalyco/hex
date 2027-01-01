@@ -1,4 +1,4 @@
-/// Pure-Blood ASR decoding primitives shared across Blood Hex and C/Rust consumers (`caps: []`,
+/// Pure-Blood ASR decoding primitives shared across Blood Hex and C/Rust consumers (no OS/I/O caps,
 /// 0 `unsafe`, `@budget(max_heap_allocs = 0)` on every hot loop):
 /// - NaN-safe, deterministic 4-wide unrolled `argmax_f32`
 /// - NeMo FastConformer-TDT (Token-and-Duration Transducer) greedy step with infinite-loop guard

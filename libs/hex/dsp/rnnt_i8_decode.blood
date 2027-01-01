@@ -566,19 +566,12 @@ priv fn rnnt_i8_decode_core(
         predictor_dirty = false
     }
 
-    let step: u64 = 0
-    let new_symbols: u32 = 0u32
+    let cur = rnnt_cursor_new(cfg, t_enc)
     let emitted: u64 = 0
-    let max_iters: u64 = 16 * t_enc + 1024
-    let iter: u64 = 0
-    let max_sym: u32 = if cfg.tdt_max_symbols > 0u32 { cfg.tdt_max_symbols } else { 10u32 }
-    let global_budget = is_tdt && cfg.tdt_global_budget != 0u32
-    let steps_remaining: i64 = max_sym.to_i64() * t_enc.to_i64()
     let batch_base: u64 = 0
     let batch_len: u64 = 0
 
-    while step < t_enc && iter < max_iters && (!global_budget || steps_remaining > 0) {
-        iter += 1
+    while rnnt_cursor_next(mut cur) {
         if predictor_dirty {
             let bank: StateBank = if cur_second { .Second } else { .First }
             let start: PredictorStart = if !streaming && emitted == 0 && last_token < 0i32 { .OfflineSos } else { .Normal }
@@ -588,17 +581,17 @@ priv fn rnnt_i8_decode_core(
             predictor_dirty = false
             batch_len = 0
         }
-        if batch_len == 0 || step < batch_base || step >= batch_base + batch_len {
-            let rem = t_enc - step
+        if batch_len == 0 || cur.step < batch_base || cur.step >= batch_base + batch_len {
+            let rem = t_enc - cur.step
             let nb = if rem < k_batch { rem } else { k_batch }
-            if !run_joint_batch_i8(mut s, enc_proj, step, nb, cfg.activation) {
+            if !run_joint_batch_i8(mut s, enc_proj, cur.step, nb, cfg.activation) {
                 return RNNT_ERR_INPUT
             }
-            batch_base = step
+            batch_base = cur.step
             batch_len = nb
         }
 
-        let l_off = (step - batch_base) * jn
+        let l_off = (cur.step - batch_base) * jn
         let cur_logits = s.logits.view_of()[l_off..l_off + jn]
         let tok_res = argmax_f32(cur_logits[0..pv])
         if tok_res.valid == 0u32 { return RNNT_ERR_INPUT }
@@ -612,7 +605,6 @@ priv fn rnnt_i8_decode_core(
             dur_i32 = tdt_durations[dur_res.index.to_u64()]
             if dur_i32 < 0i32 { return RNNT_ERR_INPUT }
         }
-        let duration = dur_i32.to_u64()
 
         if !is_blank {
             if emitted >= out_tokens.len() { return RNNT_ERR_BUFFER }
@@ -624,8 +616,8 @@ priv fn rnnt_i8_decode_core(
             }
             out_tokens[emitted] = RnntToken {
                 id: pred_token.to_i32(),
-                step_at_emit: frame_offset + step.to_i32(),
-                duration_frames: if is_tdt { dur_i32 } else { 1i32 },
+                step_at_emit: frame_offset + cur.step.to_i32(),
+                duration_frames: dur_i32,
                 p: conf,
             }
             emitted += 1
@@ -634,40 +626,10 @@ priv fn rnnt_i8_decode_core(
             predictor_dirty = true
         }
 
-        if !is_tdt {
-            if is_blank {
-                step += 1
-                new_symbols = 0u32
-            } else {
-                new_symbols += 1u32
-                if cfg.tdt_max_symbols > 0u32 && new_symbols >= max_sym {
-                    step += 1
-                    new_symbols = 0u32
-                }
-            }
-        } else if global_budget {
-            step += if is_blank && duration == 0 { 1 } else { duration }
-            steps_remaining -= 1
-        } else {
-            step += duration
-            new_symbols += 1u32
-            if duration != 0 {
-                new_symbols = 0u32
-            } else if cfg.tdt_max_symbols > 0u32 && new_symbols >= cfg.tdt_max_symbols {
-                step += 1
-                new_symbols = 0u32
-            } else if is_blank && cfg.tdt_max_symbols > 0u32 {
-                let skip = (cfg.tdt_max_symbols - new_symbols).to_u64()
-                if skip > 0 && iter + skip < max_iters {
-                    iter += skip
-                    step += 1
-                    new_symbols = 0u32
-                }
-            }
-        }
+        rnnt_cursor_advance(mut cur, is_blank, dur_i32.to_u64())
     }
 
-    if step < t_enc && iter >= max_iters { return RNNT_ERR_INPUT }
+    if rnnt_cursor_exhausted(cur) { return RNNT_ERR_INPUT }
     if streaming {
         let ch = if cur_second { s.h1.view_of()[0..lh] } else { s.h0.view_of()[0..lh] }
         let cc = if cur_second { s.c1.view_of()[0..lh] } else { s.c0.view_of()[0..lh] }
@@ -707,7 +669,7 @@ pub fn RnntI8Decoder.decode_from_enc_proj(
     mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
     mut out_tokens: [RnntToken],
 ) -> i64 {
-    if model_key == 0 || !config.is_valid() || !rnnt_i8_dims_ok(config) || input.t_enc == 0 || out_tokens.is_empty() { return RNNT_ERR_INPUT }
+    if model_key == 0 || !rnnt_config_and_offset_ok(config, options.frame_offset) || !rnnt_i8_dims_ok(config) || input.t_enc == 0 || out_tokens.is_empty() { return RNNT_ERR_INPUT }
     let h = config.pred_hidden.to_u64()
     let lh = config.pred_n_layers.to_u64() * h
     let jh = config.joint_h.to_u64()

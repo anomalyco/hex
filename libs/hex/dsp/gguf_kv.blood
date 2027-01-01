@@ -1,6 +1,6 @@
 /// Zero-copy GGUF v2/v3 typed KV metadata reader, automatic `MelConfig` builder (`stt.frontend.*`),
 /// and single-pass CSR `TokenVocab` loader (`tokenizer.ggml.tokens`) straight from `.gguf` header
-/// bytes (`caps: []`, 0 `unsafe`).
+/// bytes (no OS/I/O caps, 0 `unsafe`).
 ///
 /// Every scalar/span lookup is `@budget(max_heap_allocs = 0)` — zero intermediate `String` or
 /// hash-map allocations.

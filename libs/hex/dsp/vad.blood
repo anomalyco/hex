@@ -1,7 +1,7 @@
 /// Pure-Blood Silero VAD v6.2.3 probability-to-segment hysteresis state machine (matching
 /// `transcribe-vad.cpp` / `silero_vad.utils_vad.get_speech_timestamps_from_probs` sample-for-sample)
 /// PLUS a zero-allocation `LiveVadEndpoint` streaming detector for real-time dictation release tails
-/// (`caps: []`, 0 `unsafe`).
+/// (no OS/I/O caps, 0 `unsafe`).
 namespace hex.dsp
 
 priv const VAD_SAMPLE_RATE: f64 = 16_000.0

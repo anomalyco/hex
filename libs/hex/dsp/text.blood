@@ -1,5 +1,5 @@
 /// Pure-Blood, zero-allocation UTF-8 transcript post-processing primitives shared via C11 ABI
-/// (`caps: []`, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on every function).
+/// (no OS/I/O caps, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on every function).
 ///
 /// Mirrors `Hex/src/continuation.rs` and `src/text_pipeline.blood`:
 /// - `text_normalize_ws`: trims leading/trailing whitespace & collapses space/tab runs (keeps `\n`)

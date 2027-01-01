@@ -1,9 +1,9 @@
-/// Standalone pure-Blood C11 ABI for `hex.dsp` (`caps: []`, 0 `unsafe`).
+/// Standalone pure-Blood C11 ABI for `hex.dsp` (`caps: [.Scheduler]` solely for parallel Mel, 0 `unsafe`).
 ///
 /// Build a shared library usable from Rust `Hex`, C/C++, Swift, or Bun FFI:
 ///   ./scripts/build.sh --cdylib
 ///   # or directly:
-///   blood build hex.dsp.c.cdylib_root --cdylib -o .build/libhex_dsp.dylib
+///   blood build hex.dsp.c --emit cdylib -o .build/libhex_dsp.dylib
 ///
 /// See `libs/hex/dsp/hex_dsp.h` for the matching C11 header and error codes.
 /// Handles may move between threads. Serialize access, including close: each call
@@ -314,7 +314,7 @@ pub fn c_mel_compute_parallel(handle: u64, pcm: [f32], mut out: [f32]) -> i64 {
     res
 }
 
-/// Multi-threaded log-Mel via Blood `std.tasks.PoolTasks` (short alias for `hex_dsp_mel_compute_parallel`).
+/// Compatibility alias for `hex_dsp_mel_compute_parallel` (kept exported for C-ABI stability).
 @export("hex_dsp_mel_compute_par")
 pub fn c_mel_compute_par(handle: u64, pcm: [f32], mut out: [f32]) -> i64 {
     c_mel_compute_parallel(handle, pcm, mut out)

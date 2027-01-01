@@ -1,5 +1,5 @@
 /// Pure-Blood SentencePiece / BPE vocabulary table and zero-allocation UTF-8 detokenizer
-/// (`caps: []`, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on the hot `decode` path).
+/// (no OS/I/O caps, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on the hot `decode` path).
 ///
 /// Handles:
 /// - SentencePiece word-boundary `▁` (U+2581 = `0xE2 0x96 0x81`) -> ASCII space `' '`

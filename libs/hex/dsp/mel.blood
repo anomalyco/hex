@@ -6,7 +6,7 @@
 ///   with fused window-load + radix-4 DIT stages (4 passes instead of 8 for `n_fft = 512`).
 /// - Sparse banded CSR Slaney mel filterbank (~504 non-zero weights vs 32,896 dense entries),
 ///   fused per-frame while `power[]` stays hot in L1 cache.
-/// - Branchless Estrin-form `fast_ln_pos_f64` (< 4e-10 relative error, ~300x tighter than f32)
+/// - Branchless degree-7 `fast_ln_unchecked_f32` (in `mel_fft4.blood`, `< 0.5 ULP` of `f32`)
 ///   for strictly positive normal mel energies (`sum + 2^-24`).
 /// - Reusable `MelScratch` workspace so `compute_into` performs zero heap allocations once sized.
 namespace hex.dsp

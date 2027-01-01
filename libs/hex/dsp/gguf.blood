@@ -1,5 +1,5 @@
 /// Safe, zero-copy, zero-allocation GGUF v2/v3 header, KV metadata, and tensor-table validator
-/// (`caps: []`, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on the entire parser!).
+/// (no OS/I/O caps, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on the entire parser!).
 ///
 /// Designed to inspect untrusted/downloaded `.gguf` model headers in microseconds BEFORE handing
 /// them to C++ `ggml`/`transcribe.cpp`, preventing OOB reads, integer-overflow length bombs,

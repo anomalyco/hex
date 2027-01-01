@@ -533,3 +533,139 @@ test "rnnt_i8: decode_proj rejects cfg shape mismatch and keeps handle usable" {
     )
     assert n_ok == 1 && toks[0].id == 1i32 && toks[0].duration_frames == 1i32
 }
+
+priv fn parity_tokens_eq(a: [RnntToken], b: [RnntToken], n: u64) -> bool {
+    for i in 0..n {
+        if a[i].id != b[i].id || a[i].step_at_emit != b[i].step_at_emit || a[i].duration_frames != b[i].duration_frames {
+            return false
+        }
+    }
+    true
+}
+
+priv fn run_parity_pair(
+    cfg: RnntConfig, key: u64, enc: [f32], t_enc: u64, frame_offset: i32,
+    embed: [f32], durs: [i32], weights: RnntWeights,
+    mut sc: RnntScratch, mut dec: RnntI8Decoder,
+    mut out_f32: [RnntToken], mut out_i8: [RnntToken],
+) -> i64 {
+    let eh: Vec<f32> = []
+    let ec: Vec<f32> = []
+    let ei: Vec<i32> = [-1i32]
+    let nf = rnnt_decode_greedy(
+        cfg, weights, enc, t_enc, false, frame_offset,
+        mut std.buf.slice_mut<f32>(mut eh.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut ec.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut ei.items, 0, 1),
+        mut sc, mut out_f32,
+    )
+    let ni = dec.decode_from_enc_proj(
+        key, cfg,
+        RnntI8Input { embed_w: embed, tdt_durations: durs, enc_proj: enc, t_enc },
+        RnntI8Options { streaming: false, compute_conf: false, frame_offset },
+        mut std.buf.slice_mut<f32>(mut eh.items, 0, 0),
+        mut std.buf.slice_mut<f32>(mut ec.items, 0, 0),
+        mut std.buf.slice_mut<i32>(mut ei.items, 0, 1),
+        mut out_i8,
+    )
+    assert nf == ni
+    if nf > 0 {
+        assert parity_tokens_eq(out_f32, out_i8, nf.to_u64())
+    }
+    nf
+}
+
+test "rnnt greedy policy parity: frame_offset, blank/duration, max_symbols, and max_iters" {
+    // Identity-projected 6-wide joint (vocab=3, blank=2, durations=[0, 1, 2]) so f32 and INT8
+    // pick identical argmax tokens and durations on every frame.
+    let tdt_cfg = RnntConfig {
+        head_kind: RNNT_HEAD_TDT, d_enc: 6u32, pred_hidden: 4u32, pred_n_layers: 1u32,
+        pred_vocab: 3u32, joint_h: 6u32, joint_n: 6u32, blank_id: 2u32,
+        activation: RNNT_ACT_RELU, tdt_max_symbols: 3u32, tdt_global_budget: 0u32, n_durations: 3u32,
+    }
+    let durs: Vec<i32> = [0i32, 1i32, 2i32]
+    let embed: Vec<f32> = Vec.filled(12, 0.0f32)
+    let wx: Vec<f32> = Vec.filled(64, 0.0f32)
+    let lb: Vec<f32> = Vec.filled(16, 0.0f32)
+    let pred_w: Vec<f32> = Vec.filled(24, 0.0f32)
+    let eye: Vec<f32> = Vec.filled(36, 0.0f32)
+    for i in 0..6u64 { eye[i * 6 + i] = 1.0f32 }
+    let empty_b: Vec<f32> = []
+    let weights = RnntWeights {
+        embed_w: embed.view_of(), lstm_wx: wx.view_of(), lstm_wh: wx.view_of(), lstm_b: lb.view_of(),
+        enc_w: eye.view_of(), enc_b: empty_b.view_of(), pred_w: pred_w.view_of(), pred_b: empty_b.view_of(),
+        out_w: eye.view_of(), out_b: empty_b.view_of(), tdt_durations: durs.view_of(),
+    }
+
+    let sc = RnntScratch.new()
+    let dec = RnntI8Decoder.new()
+    let tdt_key: u64 = 0x5001
+    assert dec.prepare(tdt_key, tdt_cfg) == 0i32
+    assert dec.set_layer(tdt_key, 0, wx.view_of(), wx.view_of(), lb.view_of())
+    assert dec.set_joint(tdt_key, pred_w.view_of(), empty_b.view_of(), eye.view_of(), empty_b.view_of())
+
+    let ztok = RnntToken { id: -1i32, step_at_emit: -1i32, duration_frames: -1i32, p: 0.0f32 }
+    let cap: u64 = 1100
+    let out_f32: Vec<RnntToken> = Vec.filled(cap, ztok)
+    let out_i8: Vec<RnntToken> = Vec.filled(cap, ztok)
+    let sf = std.buf.slice_mut<RnntToken>(mut out_f32.items, 0, cap)
+    let si = std.buf.slice_mut<RnntToken>(mut out_i8.items, 0, cap)
+
+    // 1. Blank+dur==0 fast-forward, duration jump skipping frame 2, and trailing blank+dur==1.
+    let jump_enc: Vec<f32> = [
+        0.0, 0.0, 4.0, 4.0, 0.0, 0.0, // frame 0: blank, dur=0 -> fast-forward to 1
+        0.0, 4.0, 0.0, 0.0, 0.0, 4.0, // frame 1: tok 1, dur=2 -> jump to 3
+        4.0, 0.0, 0.0, 0.0, 4.0, 0.0, // frame 2: skipped
+        0.0, 0.0, 4.0, 0.0, 4.0, 0.0, // frame 3: blank, dur=1 -> done
+    ]
+    assert run_parity_pair(tdt_cfg, tdt_key, jump_enc.view_of(), 4, -1i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == RNNT_ERR_INPUT
+    assert run_parity_pair(tdt_cfg, tdt_key, jump_enc.view_of(), 4, -100i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == RNNT_ERR_INPUT
+    assert run_parity_pair(tdt_cfg, tdt_key, jump_enc.view_of(), 4, 10i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == 1
+    assert sf[0].id == 1i32 && sf[0].step_at_emit == 11i32 && sf[0].duration_frames == 2i32
+
+    // 2. TDT max_symbols_per_step cap on repeated dur=0 non-blank emissions.
+    let stuck_tok: Vec<f32> = [
+        4.0, 0.0, 0.0, 4.0, 0.0, 0.0,
+        4.0, 0.0, 0.0, 4.0, 0.0, 0.0,
+    ]
+    assert run_parity_pair(tdt_cfg, tdt_key, stuck_tok.view_of(), 2, 0i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == 6
+    assert sf[0].step_at_emit == 0i32 && sf[2].step_at_emit == 0i32 && sf[3].step_at_emit == 1i32 && sf[5].step_at_emit == 1i32
+
+    // 3. max_iters exhaustion & exact-boundary parity (for t_enc = 1, max_iters = 16 + 1024 = 1040).
+    let stuck_blank: Vec<f32> = [0.0, 0.0, 4.0, 4.0, 0.0, 0.0]
+    let c = tdt_cfg
+    c.tdt_max_symbols = 0u32
+    assert run_parity_pair(c, tdt_key, stuck_blank.view_of(), 1, 0i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == RNNT_ERR_INPUT
+
+    // Finishing frame 0 on the exact 1040th iteration succeeds; needing 1041 fails in both.
+    c.tdt_max_symbols = 1040u32
+    assert run_parity_pair(c, tdt_key, stuck_tok.view_of()[0..6], 1, 0i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == 1040
+    c.tdt_max_symbols = 1041u32
+    assert run_parity_pair(c, tdt_key, stuck_tok.view_of()[0..6], 1, 0i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == RNNT_ERR_INPUT
+
+    // Global budget: exhausting steps_remaining at 1040 succeeds; hitting max_iters with budget left fails.
+    c.tdt_global_budget = 1u32
+    c.tdt_max_symbols = 1040u32
+    assert run_parity_pair(c, tdt_key, stuck_tok.view_of()[0..6], 1, 0i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == 1040
+    c.tdt_max_symbols = 2000u32
+    assert run_parity_pair(c, tdt_key, stuck_tok.view_of()[0..6], 1, 0i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == RNNT_ERR_INPUT
+
+    // 4. RNN-T blank advance and max_symbols_per_step parity.
+    let rnnt_cfg = RnntConfig {
+        head_kind: RNNT_HEAD_RNNT, d_enc: 6u32, pred_hidden: 4u32, pred_n_layers: 1u32,
+        pred_vocab: 3u32, joint_h: 6u32, joint_n: 6u32, blank_id: 2u32,
+        activation: RNNT_ACT_RELU, tdt_max_symbols: 2u32, tdt_global_budget: 0u32, n_durations: 0u32,
+    }
+    let rnnt_key: u64 = 0x5002
+    assert dec.prepare(rnnt_key, rnnt_cfg) == 0i32
+    assert dec.set_layer(rnnt_key, 0, wx.view_of(), wx.view_of(), lb.view_of())
+    assert dec.set_joint(rnnt_key, pred_w.view_of(), empty_b.view_of(), eye.view_of(), empty_b.view_of())
+    let rnnt_enc: Vec<f32> = [
+        0.0, 0.0, 4.0, 0.0, 0.0, 0.0, // frame 0: blank -> advance
+        0.0, 4.0, 0.0, 0.0, 0.0, 0.0, // frame 1: tok 1 x2 -> advance
+        4.0, 0.0, 0.0, 0.0, 0.0, 0.0, // frame 2: tok 0 x2 -> done
+    ]
+    assert run_parity_pair(rnnt_cfg, rnnt_key, rnnt_enc.view_of(), 3, 5i32, embed.view_of(), durs.view_of(), weights, mut sc, mut dec, mut sf, mut si) == 4
+    assert sf[0].id == 1i32 && sf[0].step_at_emit == 6i32 && sf[1].step_at_emit == 6i32
+    assert sf[2].id == 0i32 && sf[2].step_at_emit == 7i32 && sf[3].step_at_emit == 7i32
+}
