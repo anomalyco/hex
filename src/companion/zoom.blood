@@ -1,16 +1,14 @@
 /// Companion window UI zoom math, shortcut matching, and SQLite persistence.
 ///
-/// Applies only to the companion document window via `ui.Window.set_ui_scale`;
-/// the floating dictation HUD pill stays at its own scale.
+/// Applies only to the companion document window (`ui.SurfaceMode.Standard`) via
+/// `ui.Window.set_ui_scale`; the floating dictation HUD pill stays at its own scale.
+/// `pkg/ui` clamps standard document windows to `ui.UI_SCALE_MIN_MILLI..=ui.UI_SCALE_MAX_MILLI`
+/// (`750..=2000`, 0.75x–2.0x) across macOS, Linux, and Windows (floating panels and overlays
+/// stay clamped to `ui.UI_SCALE_PANEL_MAX_MILLI`).
 namespace hex
 
 priv const UI_SCALE_SETTING_KEY: str = "ui_scale_milli"
 priv const UI_SCALE_DEFAULT_MILLI: u64 = 1000
-priv const UI_SCALE_MIN_MILLI: u64 = 750
-priv const UI_SCALE_MAX_MILLI: u64 = 1600
-/// `pkg/ui` allows macOS document windows (`SurfaceMode.Standard`) up to 2.0x;
-/// Linux, Windows, and macOS panels clamp to `UI_SCALE_MAX_MILLI` (1.6x).
-priv const UI_SCALE_MAX_MAC_DOC_MILLI: u64 = 2000
 priv const UI_SCALE_STEP_MILLI: u64 = 100
 
 /// One user-requested zoom adjustment on the companion window.
@@ -21,26 +19,21 @@ priv enum UiZoomStep {
     Reset
 }
 
-/// Upper UI scale bound (milli-units) matching `pkg/ui`'s `Window.set_ui_scale` clamp.
+/// Clamps a UI scale in milli-units to `ui.UI_SCALE_MIN_MILLI..=ui.UI_SCALE_MAX_MILLI` (`750..=2000`).
 @budget(max_heap_allocs: 0)
-priv fn ui_scale_max_milli_for(is_macos: bool) -> u64 {
-    if is_macos { UI_SCALE_MAX_MAC_DOC_MILLI } else { UI_SCALE_MAX_MILLI }
-}
-
-/// Clamps a UI scale in milli-units to `750..=max_milli`.
-@budget(max_heap_allocs: 0)
-priv fn ui_scale_clamp(milli: u64, max_milli: u64) -> u64 {
-    std.num.clamp(milli, UI_SCALE_MIN_MILLI, max_milli)
+priv fn ui_scale_clamp(milli: u64) -> u64 {
+    std.num.clamp(milli, ui.UI_SCALE_MIN_MILLI, ui.UI_SCALE_MAX_MILLI)
 }
 
 /// Steps `cur_milli` to the next/previous 10% (`100` milli-unit) multiple, keeping the
-/// `750` (75%) floor so `1000 -> 900 -> 800 -> 750` and `750 -> 800 -> 900 -> 1000`.
+/// `750` (75%) floor so `1000 -> 900 -> 800 -> 750` and `750 -> 800 -> 900 -> 1000`,
+/// and clamping at `ui.UI_SCALE_MAX_MILLI` (`2000`, 200%).
 @budget(max_heap_allocs: 0)
-priv fn ui_scale_step(cur_milli: u64, step: UiZoomStep, max_milli: u64) -> u64 {
-    let cur = ui_scale_clamp(cur_milli, max_milli)
+priv fn ui_scale_step(cur_milli: u64, step: UiZoomStep) -> u64 {
+    let cur = ui_scale_clamp(cur_milli)
     match step {
         .Reset => UI_SCALE_DEFAULT_MILLI
-        .In => ui_scale_clamp((cur / UI_SCALE_STEP_MILLI + 1) * UI_SCALE_STEP_MILLI, max_milli)
+        .In => ui_scale_clamp((cur / UI_SCALE_STEP_MILLI + 1) * UI_SCALE_STEP_MILLI)
         .Out => {
             let rem = cur % UI_SCALE_STEP_MILLI
             let prev = if rem == 0 {
@@ -48,25 +41,25 @@ priv fn ui_scale_step(cur_milli: u64, step: UiZoomStep, max_milli: u64) -> u64 {
             } else {
                 cur - rem
             }
-            ui_scale_clamp(prev, max_milli)
+            ui_scale_clamp(prev)
         }
     }
 }
 
 /// Converts a `Window.ui_scale()` factor back into clamped milli-units.
 @budget(max_heap_allocs: 0)
-priv fn ui_scale_from_factor(factor: f32, max_milli: u64) -> u64 {
+priv fn ui_scale_from_factor(factor: f32) -> u64 {
     if !std.f32.is_finite(factor) || factor <= 0.0 { return UI_SCALE_DEFAULT_MILLI }
     let rounded = std.f32.round(factor * 1000.0)
-    if rounded <= 0.0 { return UI_SCALE_MIN_MILLI }
-    if rounded >= max_milli.to_f32() { return max_milli }
-    ui_scale_clamp(rounded.to_u64(), max_milli)
+    if rounded <= 0.0 { return ui.UI_SCALE_MIN_MILLI }
+    if rounded >= ui.UI_SCALE_MAX_MILLI.to_f32() { return ui.UI_SCALE_MAX_MILLI }
+    ui_scale_clamp(rounded.to_u64())
 }
 
 /// Parses a persisted `ui_scale_milli` string, falling back to `1000` on empty/invalid/zero values.
-priv fn parse_ui_scale_milli(raw: str, max_milli: u64) -> u64 {
+priv fn parse_ui_scale_milli(raw: str) -> u64 {
     match parse_u64_opt(raw.trim()) {
-        .Some(v) if v > 0 => ui_scale_clamp(v, max_milli)
+        .Some(v) if v > 0 => ui_scale_clamp(v)
         _ => UI_SCALE_DEFAULT_MILLI
     }
 }
@@ -116,7 +109,7 @@ priv fn load_ui_scale_milli(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs 
     let .Some(raw) = load_text_setting(mut db, UI_SCALE_SETTING_KEY) else {
         return UI_SCALE_DEFAULT_MILLI
     }
-    parse_ui_scale_milli(raw, ui_scale_max_milli_for(std.os.macos()))
+    parse_ui_scale_milli(raw)
 }
 
 /// Applies one zoom step to the open companion window and persists changes to SQLite.
@@ -124,10 +117,9 @@ priv fn apply_companion_zoom(mut app: LiveRuntime, step: UiZoomStep, mut db: bsq
     needs { ui.WindowHost, std.sys.Fs }
 {
     if !app.history_open || !app.companion.is_open() { return }
-    let max_milli = ui_scale_max_milli_for(std.os.macos())
-    let next = ui_scale_step(app.settings.ui_scale_milli, step, max_milli)
+    let next = ui_scale_step(app.settings.ui_scale_milli, step)
     if !app.companion.set_ui_scale(next) { return }
-    let applied = ui_scale_from_factor(app.companion.ui_scale(), max_milli)
+    let applied = ui_scale_from_factor(app.companion.ui_scale())
     if applied != app.settings.ui_scale_milli {
         app.settings.ui_scale_milli = applied
         save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "${applied}")
