@@ -183,14 +183,14 @@ priv fn cmd_headless_daemon(
     }
     defer { sh.close() }
 
-    let saved_gpu = match load_text_setting(mut db, "compute_device") {
-        .Some(v) => (ComputeDevice.from_slug(v) ?? ComputeDevice.Auto).use_gpu()
-        .None => true
+    let saved_device = match load_text_setting(mut db, "compute_device") {
+        .Some(v) => ComputeDevice.from_slug(v) ?? ComputeDevice.Auto
+        .None => ComputeDevice.Auto
     }
-    let use_gpu = cli_use_gpu && saved_gpu
+    let device = if cli_use_gpu { saved_device } else { ComputeDevice.Cpu }
     let asr: u64 = if preload_model {
         // Use the async loader so Vulkan models run the worker-thread prewarm before serving.
-        let ah = host_asr_load_async(model_path, use_gpu, 0)
+        let ah = host_asr_load_async_device(model_path, device, 0)
         if ah == 0 {
             eprintln("warning: preload failed: ${host_asr_last_error()}")
             0
@@ -288,7 +288,7 @@ priv fn cmd_headless_daemon(
                         if sh.screenshot(path) { "ok ${path}\n" } else { "err screenshot failed\n" }
                     }
                     CtlCommand.Transcribe { path } => {
-                        if asr == 0 { asr = host_asr_load(model_path, use_gpu, 0) }
+                        if asr == 0 { asr = host_asr_load_device(model_path, device, 0) }
                         if asr == 0 {
                             "err model load: ${host_asr_last_error()}\n"
                         } else {

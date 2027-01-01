@@ -35,7 +35,14 @@ static inline uint64_t hex_utf8_safe_prefix(const char *s, uint64_t len, uint64_
 #define HEX_ASR_STATE_READY   1u
 #define HEX_ASR_STATE_FAILED  2u
 
+#define HEX_ASR_DEVICE_CPU    0u
+#define HEX_ASR_DEVICE_GPU    1u
+#define HEX_ASR_DEVICE_AUTO   2u
+
 void     hex_asr_init_logging(uint64_t verbose);
+// use_gpu: 0 = CPU, 1 = GPU without one-shot CPU retry on repeated backend error
+// (existing non-Apple load-time CPU fallback in asr_shim.c still applies),
+// 2 = GPU with one-shot CPU retry on repeated backend error.
 uint64_t hex_asr_load_model(const uint8_t *path, uint64_t path_len, uint64_t use_gpu, uint64_t n_threads);
 uint64_t hex_asr_load_model_async(const uint8_t *path, uint64_t path_len, uint64_t use_gpu, uint64_t n_threads);
 uint64_t hex_asr_is_ready(uint64_t handle);

@@ -122,6 +122,22 @@ priv fn host_asr_load_async(path: str, use_gpu: bool, n_threads: u64) -> u64 nee
     hex.host.asr_load_async(path, use_gpu, n_threads)
 }
 
+priv fn host_asr_device_mode(device: ComputeDevice) -> u64 {
+    match device {
+        ComputeDevice.Auto => hex.host.ASR_DEVICE_AUTO
+        ComputeDevice.Metal => hex.host.ASR_DEVICE_GPU
+        ComputeDevice.Cpu => hex.host.ASR_DEVICE_CPU
+    }
+}
+
+priv fn host_asr_load_device(path: str, device: ComputeDevice, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
+    hex.host.asr_load_mode(path, host_asr_device_mode(device), n_threads)
+}
+
+priv fn host_asr_load_async_device(path: str, device: ComputeDevice, n_threads: u64) -> u64 needs { hex.host.AsrHost } {
+    hex.host.asr_load_async_mode(path, host_asr_device_mode(device), n_threads)
+}
+
 priv fn host_asr_ready_state(handle: u64) -> AsrReadyState needs { hex.host.AsrHost } {
     if handle == 0 { return .Failed }
     let raw = hex.host.AsrHost.is_ready(handle)

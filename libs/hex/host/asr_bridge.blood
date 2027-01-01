@@ -231,6 +231,7 @@ priv fn open_model_impl(path: [u8], use_gpu: u64, n_threads: u64, async_load: bo
     let cfg = hex.asr.ModelConfig {
         path: move path_str,
         use_gpu: use_gpu != 0,
+        allow_cpu_fallback: use_gpu == ASR_DEVICE_AUTO,
         n_threads,
         stream_geometry: current_stream_geometry(),
         prewarm,

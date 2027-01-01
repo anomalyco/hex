@@ -131,6 +131,13 @@ pub enum StreamPolicy {
 pub struct ModelConfig {
     pub path: str
     pub use_gpu: bool = true
+    /// Allows a single one-shot CPU fallback for an offline job when a freshly
+    /// reloaded GPU backend fails again with `TRANSCRIBE_ERR_BACKEND` (`8`) or
+    /// its GPU reload fails. The CPU handle is freed afterward so the next job
+    /// retries the GPU. Used for `compute_device = auto`. Independent of any
+    /// load-time CPU fallback inside the host `AsrEngine` (such as Vulkan on
+    /// Windows and Linux, where a successful CPU reload stays on CPU).
+    pub allow_cpu_fallback: bool = false
     pub n_threads: u64 = 0
     pub stream_geometry: StreamGeometry = StreamGeometry {}
     /// Runs cancelable, empty-vocabulary silence passes after an async Vulkan load

@@ -640,7 +640,7 @@ test "host ABI parity: shared HK_EV, ASR, and MOD constants match across Blood a
         let hdr_src = abi_read_norm("${hh}/mac/hex_host.h")?
 
         let asr_blood = abi_parse_blood_consts(host_src, "ASR_")
-        assert asr_blood.len() == 10
+        assert asr_blood.len() == 13
         abi_check_map_eq("ASR constants", asr_blood, abi_parse_c_defines(hdr_src, "HEX_ASR_", "ASR_"), mut issues)
 
         // HK_EV_* in host.blood vs windows/hotkey_win.c (and mac/linux once named constants exist;

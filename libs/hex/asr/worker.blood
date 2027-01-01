@@ -432,7 +432,11 @@ priv fn run_active_job(
         .StreamFeed => {
             // A feed while inactive is stale (cancelled, finalized, or begin failed).
             // Finalize publishes "stream inactive"; avoid duplicating errors here.
-            if AsrEngine.stream_is_active(handle) {
+            if slot.backend_poisoned {
+                if AsrEngine.stream_is_active(handle) {
+                    AsrEngine.stream_reset(handle)
+                }
+            } else if AsrEngine.stream_is_active(handle) {
                 let res = AsrEngine.stream_feed(handle, job.pcm.view_of())
                 // Poison before checking cancellation so a cancelled in-flight
                 // GPU failure still triggers a reload on the next dictation.
