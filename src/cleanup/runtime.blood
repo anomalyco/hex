@@ -98,7 +98,7 @@ priv fn cleanup_load_bpe_cached(folder: str, tok_path: str, cache_dir: str) -> R
     let src_sig = hex.core.bpe_source_sig_str(folder, tok_json)
     let bpe = match hex.core.CleanupBpe.from_json(tok_json) {
         .Ok(b) => b
-        .Err(e) => return .Err(e)
+        .Err(e) => return .Err(e.message)
     }
     if cache_dir.len() > 0 && cache_path.len() > 0 {
         let btok = bpe.to_btok_bytes(src_len, src_sig)
@@ -181,11 +181,7 @@ pub struct PendingCleanup {
     priv n_words: u64
     priv started_ns: u64
     priv deadline_ns: u64
-    priv act_all: Vec<f32>
-    priv left_all: Vec<f32>
-    priv right_all: Vec<f32>
-    priv case_all: Vec<f32>
-    priv span_all: Vec<f32>
+    priv logits: hex.core.CleanupLogits
     priv margins: Vec<u64>
     priv job: u64 = 0
 }
@@ -219,11 +215,7 @@ priv fn pending_cleanup_from_prepared(
         n_words,
         started_ns: prep.started_ns,
         deadline_ns: prep.deadline_ns,
-        act_all: Vec.filled(n_words * 15, 0.0f32),
-        left_all: Vec.filled(n_words * 64, 0.0f32),
-        right_all: Vec.filled(n_words * 64, 0.0f32),
-        case_all: Vec.filled(n_words * 4, 0.0f32),
-        span_all: Vec.filled(n_words * 11, 0.0f32),
+        logits: hex.core.CleanupLogits.zeros(n_words),
         margins: Vec.filled(n_words, 0),
         job: 0,
     }
@@ -254,20 +246,11 @@ priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: hex.core.CleanupConf
         if pc.margins[i] == 0 { return .Err("cleanup v3 missing atom scores") }
     }
     if host_now_ns() >= pc.deadline_ns { return .Err("cleanup v3 deadline exceeded") }
-    let action: Vec<f32> = std.mem.replace(mut pc.act_all, [])
-    let left: Vec<f32> = std.mem.replace(mut pc.left_all, [])
-    let right: Vec<f32> = std.mem.replace(mut pc.right_all, [])
-    let casing: Vec<f32> = std.mem.replace(mut pc.case_all, [])
-    let span: Vec<f32> = std.mem.replace(mut pc.span_all, [])
-    let logits = hex.core.CleanupLogits {
-        n_words: pc.n_words,
-        action: move action,
-        left: move left,
-        right: move right,
-        casing: move casing,
-        span: move span,
+    let logits = std.mem.replace(mut pc.logits, hex.core.CleanupLogits.zeros(0))
+    let cleaned = match hex.core.cleanup_v3_decode(pc.atoms, logits, cfg, pc.asr) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e.message)
     }
-    let cleaned = hex.core.cleanup_v3_decode(pc.atoms, logits, cfg, pc.asr)?
     let t1 = host_now_ns()
     if t1 >= pc.deadline_ns { return .Err("cleanup v3 deadline exceeded") }
     let ms = if t1 > pc.started_ns { ((t1 - pc.started_ns) / NS_PER_MS).to_i64() } else { 0 }
@@ -334,7 +317,7 @@ pub fn PendingCleanup.poll(
         if st == 1 {
             hex.core.cleanup_merge_window(
                 pc.windows[pc.win_idx], a_buf, l_buf, r_buf, c_buf, s_buf,
-                mut pc.margins, mut pc.act_all, mut pc.left_all, mut pc.right_all, mut pc.case_all, mut pc.span_all,
+                mut pc.margins, mut pc.logits,
             )
         }
     }
@@ -368,15 +351,17 @@ pub fn CleanupRuntime.clean(
     text: str,
     asr: hex.core.CleanupAsr,
     casual: bool,
-) -> Result<str, str> needs { hex.host.CleanupHost, hex.host.AsrHost } {
+) -> Result<str, hex.core.CleanupError> needs { hex.host.CleanupHost, hex.host.AsrHost } {
     let prep = match cleanup_prepare(rt, text, asr, casual) {
         .Ok(.Some(p)) => p
         .Ok(.None) => return .Ok(text.clone())
-        .Err(e) => return .Err(e)
+        .Err(e) => return .Err(hex.core.CleanupError { message: e })
     }
     let pc = pending_cleanup_from_prepared(0, false, "", asr, move prep)
     for wi in 0..pc.windows.len() {
-        if host_now_ns() >= pc.deadline_ns { return .Err("cleanup v3 deadline exceeded") }
+        if host_now_ns() >= pc.deadline_ns {
+            return .Err(hex.core.CleanupError { message: "cleanup v3 deadline exceeded" })
+        }
         let t_len = pc.windows[wi].input_ids.len()
         if t_len == 0 { continue }
         provide { Arena } {
@@ -391,17 +376,19 @@ pub fn CleanupRuntime.clean(
                 mut a_buf, mut l_buf, mut r_buf, mut c_buf, mut s_buf,
             )
             if !ok {
-                return .Err(std.text.concat("cleanup v3 inference failed: ", host_cleanup_last_error()))
+                return .Err(hex.core.CleanupError {
+                    message: std.text.concat("cleanup v3 inference failed: ", host_cleanup_last_error()),
+                })
             }
             hex.core.cleanup_merge_window(
                 pc.windows[wi], a_buf, l_buf, r_buf, c_buf, s_buf,
-                mut pc.margins, mut pc.act_all, mut pc.left_all, mut pc.right_all, mut pc.case_all, mut pc.span_all,
+                mut pc.margins, mut pc.logits,
             )
         }
     }
     match pending_cleanup_decode(mut pc, rt.cfg) {
         .Ok((cleaned, _)) => .Ok(cleaned)
-        .Err(e) => .Err(e)
+        .Err(e) => .Err(hex.core.CleanupError { message: e })
     }
 }
 
@@ -471,7 +458,7 @@ priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> need
         .Ok(c) => c
         .Err(e) => {
             host_cleanup_close(model_h)
-            std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (${e})")
+            std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (${e.message})")
             return .None
         }
     }
@@ -486,7 +473,7 @@ priv fn cleanup_poll_loader(mut l: CleanupLoader) -> Option<CleanupRuntime> need
     let rt = CleanupRuntime { handle: model_h, bpe, cfg, folder: folder.clone() }
     if rt.clean("We can, uh, ship today.", hex.core.CleanupAsr.Parakeet, false) is .Err(e) {
         rt.close()
-        std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (cleanup v3 warm-up failed: ${e})")
+        std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=unavailable (cleanup v3 warm-up failed: ${e.message})")
         return .None
     }
     std.sys.Stdio.eprintln("[blood-hex] cleanup_v3=ready dir=${folder}")

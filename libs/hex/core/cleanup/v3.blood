@@ -14,6 +14,18 @@ pub struct CleanupLogits {
     span: Vec<f32>     // n_words * 11
 }
 
+/// Allocates zero-filled 5-head logits sized for `n_words` atoms.
+pub fn CleanupLogits.zeros(n_words: u64) -> CleanupLogits {
+    CleanupLogits {
+        n_words,
+        action: Vec.filled(n_words * 15, 0.0f32),
+        left: Vec.filled(n_words * 64, 0.0f32),
+        right: Vec.filled(n_words * 64, 0.0f32),
+        casing: Vec.filled(n_words * 4, 0.0f32),
+        span: Vec.filled(n_words * 11, 0.0f32),
+    }
+}
+
 priv fn softmax_winner(logits: [f32], floor: f64) -> u64 {
     let peak = logits[0]
     let best: u64 = 0
@@ -83,9 +95,21 @@ priv fn push_punct_edit(mut out: str, core: str, sep: str, edit: u64, has_next: 
     }
 }
 
-priv fn punct_edit_allowed(edit: u64, punct_asr: bool, seam: bool, raw_p: bool, has_next: bool) -> bool {
-    if !has_next && edit >= 7 { return false }
-    if punct_asr { (seam || raw_p) && edit <= 4 } else { seam || (!raw_p && edit >= 2 && edit <= 4) }
+@derive(Copy)
+priv struct PunctEditContext {
+    punct_asr: bool
+    seam: bool
+    raw_punct: bool
+    has_next: bool
+}
+
+priv fn punct_edit_allowed(edit: u64, context: PunctEditContext) -> bool {
+    if !context.has_next && edit >= 7 { return false }
+    if context.punct_asr {
+        (context.seam || context.raw_punct) && edit <= 4
+    } else {
+        context.seam || (!context.raw_punct && edit >= 2 && edit <= 4)
+    }
 }
 
 /// Scores the punctuation edits in the `allowed` mask. The rest sit at negative infinity.
@@ -111,17 +135,17 @@ priv fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
 pub fn cleanup_v3_decode(
     atoms: CleanupAtoms,
     logits: CleanupLogits,
-    cfg: CleanupConfig,
+    config: CleanupConfig,
     asr: CleanupAsr,
-) -> Result<str, str> {
+) -> Result<str, CleanupError> {
     let items = atoms.items.view_of()
     let n = items.len()
     if n == 0 { return .Ok(atoms.leading.clone()) }
-    if logits.n_words != n { return .Err("cleanup v3 atom count mismatch") }
+    if logits.n_words != n { return .Err(CleanupError { message: "cleanup v3 atom count mismatch" }) }
 
-    let dec = cleanup_decode_for(cfg, asr)
+    let dec = cleanup_decode_for(config, asr)
     let states = crf_gated_15(
-        cfg.crf_start, cfg.crf_end, cfg.crf_trans,
+        config.crf_start, config.crf_end, config.crf_trans,
         dec.keep_bias, dec.delete_openers, dec.min_span_prob, logits.action, n,
     )
     let spans: Vec<u64> = if dec.use_itn { crf_span_viterbi_11(logits.span, n) } else { [] }
@@ -187,10 +211,15 @@ pub fn cleanup_v3_decode(
 
         let punct_edit: u64 = 0
         if !(lock is .Surface) {
-            let raw_p = core_has_raw_punct(atom.core, atom.trailing_sep)
+            let edit_context = PunctEditContext {
+                punct_asr,
+                seam,
+                raw_punct: core_has_raw_punct(atom.core, atom.trailing_sep),
+                has_next,
+            }
             let allowed: u64 = 1
             for edit in 1..9u64 {
-                if punct_edit_allowed(edit, punct_asr, seam, raw_p, has_next) { allowed |= 1u64 << edit }
+                if punct_edit_allowed(edit, edit_context) { allowed |= 1u64 << edit }
             }
             let fl = if punct_asr && !seam { dec.min_nonseam_punct_edit_prob } else { dec.min_punct_edit_prob }
             // Eight masked edits tie, so none can reach a probability above 1/8.
@@ -204,7 +233,7 @@ pub fn cleanup_v3_decode(
                 feats[128] = flag(seam)
                 feats[129] = flag(atom.core.ends_with(",") || sep_has_dash(atom.trailing_sep))
                 feats[130] = flag(items[(i + 1)..right].any(|a| core_ends_terminal(a.core)))
-                punct_scores(cfg, feats, allowed, mut scores)
+                punct_scores(config, feats, allowed, mut scores)
                 punct_edit = softmax_winner(scores, fl)
             }
         }

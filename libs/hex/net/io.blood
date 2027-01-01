@@ -305,29 +305,43 @@ priv enum RecvOutcome {
     Failed
 }
 
+/// Level-triggered readiness interest for `wait_registered_until` and `wait_fd_once`.
+@derive(Copy, Eq)
+priv enum PollInterest {
+    /// Readable, treating peer hangup as ready so the caller observes EOF.
+    Read
+    /// Writable, treating peer hangup as failure (including refused non-blocking connects).
+    Write
+}
+
+@derive(Copy, Eq)
+priv struct WaitOptions {
+    interest: PollInterest
+    deadline_ns: u64
+    max_slice_ns: u64
+    check_stop: bool = false
+}
+
 /// Waits (level-triggered only; never `InterestFlag.Edge`) for an already-registered `token`
-/// on `p` until `deadline_ns`. When `check_stop` is `true`, exits with `.Stopped` as soon as
-/// `stop` is observed true (including immediately on a `WAKE_TOKEN_RAW` wake event).
+/// on `p` until `options.deadline_ns`. When `options.check_stop` is `true`, exits with `.Stopped`
+/// as soon as `stop` is observed true (including immediately on a `WAKE_TOKEN_RAW` wake event).
 priv fn wait_registered_until(
     mut p: std.sys.Poller,
     mut evs: Vec<std.sys.PollEvent>,
     token_raw: u64,
-    want_write: bool,
-    fail_on_hup: bool,
-    deadline_ns: u64,
-    max_slice_ns: u64,
-    check_stop: bool,
+    options: WaitOptions,
     stop: std.sync.Shared<std.sync.Atomic<bool>>,
 ) -> WaitOutcome needs { std.sys.Poll, std.sys.Clock } {
+    let want_write = options.interest is .Write
     loop {
-        if check_stop && load_bool(stop) {
+        if options.check_stop && load_bool(stop) {
             return .Stopped
         }
-        let rem = remaining_ns(deadline_ns)
+        let rem = remaining_ns(options.deadline_ns)
         if rem == 0 {
             return .TimedOut
         }
-        let slice = if rem > max_slice_ns { max_slice_ns } else { rem }
+        let slice = if rem > options.max_slice_ns { options.max_slice_ns } else { rem }
         let wait_res = try std.sys.Poll.wait(mut p, mut evs, .Some(slice))
         let count = match wait_res {
             .Ok(n) => n
@@ -342,10 +356,10 @@ priv fn wait_registered_until(
             if p.was_interrupted() {
                 continue
             }
-            if check_stop && load_bool(stop) {
+            if options.check_stop && load_bool(stop) {
                 return .Stopped
             }
-            if remaining_ns(deadline_ns) == 0 {
+            if remaining_ns(options.deadline_ns) == 0 {
                 return .TimedOut
             }
             continue
@@ -355,11 +369,11 @@ priv fn wait_registered_until(
         for i in 0..evs.len() {
             let ev = evs[i]
             if ev.token.raw == WAKE_TOKEN_RAW {
-                if check_stop && load_bool(stop) {
+                if options.check_stop && load_bool(stop) {
                     return .Stopped
                 }
             } else if ev.token.raw == token_raw {
-                if ev.error || (fail_on_hup && ev.hangup) {
+                if ev.error || (want_write && ev.hangup) {
                     saw_err = true
                 } else if want_write {
                     if ev.writable {
@@ -379,38 +393,27 @@ priv fn wait_registered_until(
     }
 }
 
-/// Temporarily registers `fd` for one level-triggered `interest`, waits until `deadline_ns`,
-/// and deregisters `fd` before returning.
+/// Temporarily registers `fd` for one level-triggered `options.interest`, waits until
+/// `options.deadline_ns`, and deregisters `fd` before returning.
 priv fn wait_fd_once(
     mut p: std.sys.Poller,
     mut evs: Vec<std.sys.PollEvent>,
     fd: std.os.Fd,
     token_raw: u64,
-    want_write: bool,
-    fail_on_hup: bool,
-    deadline_ns: u64,
-    max_slice_ns: u64,
-    check_stop: bool,
+    options: WaitOptions,
     stop: std.sync.Shared<std.sync.Atomic<bool>>,
 ) -> WaitOutcome needs { std.sys.Poll, std.sys.Clock } {
-    let flag = if want_write { std.sys.InterestFlag.Writable } else { std.sys.InterestFlag.Readable }
+    let flag = match options.interest {
+        .Read => std.sys.InterestFlag.Readable
+        .Write => std.sys.InterestFlag.Writable
+    }
     let interest = std.sys.Interest.of(flag)
     let raw = fd.borrow().raw_fd()
     let reg = try std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: token_raw }, interest)
     if reg is .Err {
         return .Failed
     }
-    let out = wait_registered_until(
-        mut p,
-        mut evs,
-        token_raw,
-        want_write,
-        fail_on_hup,
-        deadline_ns,
-        max_slice_ns,
-        check_stop,
-        stop,
-    )
+    let out = wait_registered_until(mut p, mut evs, token_raw, options, stop)
     deregister_quiet(mut p, raw)
     out
 }
@@ -460,11 +463,7 @@ priv fn send_all_until(
                     mut evs,
                     fd,
                     token_raw,
-                    true,
-                    true,
-                    deadline_ns,
-                    max_slice_ns,
-                    check_stop,
+                    WaitOptions { interest: .Write, deadline_ns, max_slice_ns, check_stop },
                     stop,
                 )
                 if !(w is .Ready) {
@@ -521,11 +520,7 @@ priv fn recv_some_until(
                     mut evs,
                     fd,
                     token_raw,
-                    false,
-                    false,
-                    deadline_ns,
-                    max_slice_ns,
-                    check_stop,
+                    WaitOptions { interest: .Read, deadline_ns, max_slice_ns, check_stop },
                     stop,
                 )
                 match w {

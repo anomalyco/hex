@@ -1,6 +1,12 @@
 /// Cleanup v3 `runtime.json` schema: CRF and punctuation weights plus per-ASR decode thresholds.
 namespace hex.core
 
+/// Why loading, decoding, or running Cleanup v3 failed.
+@derive(Eq, Show)
+pub struct CleanupError {
+    message: str
+}
+
 @derive(Copy, Eq, Show)
 pub enum CleanupAsr {
     Qwen3
@@ -87,11 +93,11 @@ priv fn cfg_read_mat(v: std.json.DocNode, rows: u64, cols: u64, mut out: Vec<f64
 }
 
 /// Required weights under `group.key`: a `rows x cols` matrix, or a flat vector when `rows == 0`.
-priv fn cfg_weights(obj: std.json.DocNode, group: str, key: str, rows: u64, cols: u64) -> Result<Vec<f64>, str> {
-    let .Some(v) = obj.get(key) else { return .Err("missing ${group}.${key}") }
+priv fn cfg_weights(obj: std.json.DocNode, group: str, key: str, rows: u64, cols: u64) -> Result<Vec<f64>, CleanupError> {
+    let .Some(v) = obj.get(key) else { return .Err(CleanupError { message: "missing ${group}.${key}" }) }
     let out: Vec<f64> = Vec.with_capacity(std.num.max(rows, 1) * cols)
     let ok = if rows == 0 { cfg_read_row(v, cols, mut out) } else { cfg_read_mat(v, rows, cols, mut out) }
-    if ok { .Ok(out) } else { .Err("bad ${group}.${key}") }
+    if ok { .Ok(out) } else { .Err(CleanupError { message: "bad ${group}.${key}" }) }
 }
 
 priv fn cfg_decode(parent: std.json.DocNode, key: str, base: CleanupDecodeConfig) -> CleanupDecodeConfig {
@@ -108,18 +114,20 @@ priv fn cfg_decode(parent: std.json.DocNode, key: str, base: CleanupDecodeConfig
 }
 
 /// Parses and validates Cleanup v3 `runtime.json`.
-pub fn CleanupConfig.from_json(json_text: str) -> Result<CleanupConfig, str> {
-    let doc = std.json.Doc.parse(json_text) catch { std.json.Bad => return .Err("cleanup runtime.json parse error") }
+pub fn CleanupConfig.from_json(json_text: str) -> Result<CleanupConfig, CleanupError> {
+    let doc = std.json.Doc.parse(json_text) catch {
+        std.json.Bad => return .Err(CleanupError { message: "cleanup runtime.json parse error" })
+    }
     let root = doc.root()
     let max_seq = cfg_u64(root, "max_seq_len")
     if cfg_u64(root, "schema_version") != 3 || max_seq < 5 || max_seq > 512 {
-        return .Err("cleanup v3 requires schema_version 3 and max_seq_len 5..512")
+        return .Err(CleanupError { message: "cleanup v3 requires schema_version 3 and max_seq_len 5..512" })
     }
-    let .Some(crf) = root.get("action_crf") else { return .Err("missing action_crf") }
+    let .Some(crf) = root.get("action_crf") else { return .Err(CleanupError { message: "missing action_crf" }) }
     let crf_start = cfg_weights(crf, "action_crf", "start", 0, 15)?
     let crf_end = cfg_weights(crf, "action_crf", "end", 0, 15)?
     let crf_trans = cfg_weights(crf, "action_crf", "trans", 15, 15)?
-    let .Some(pair) = root.get("punct_pair") else { return .Err("missing punct_pair") }
+    let .Some(pair) = root.get("punct_pair") else { return .Err(CleanupError { message: "missing punct_pair" }) }
     let weights = cfg_weights(pair, "punct_pair", "weight", 9, 131)?
     let bias = cfg_weights(pair, "punct_pair", "bias", 0, 9)?
 

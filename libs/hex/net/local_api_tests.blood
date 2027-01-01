@@ -61,7 +61,7 @@ priv fn raw_tcp_exchange(port: u16, req: [u8], close_write: bool, timeout_ms: u6
     let no_stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move no_stop)
     let dl = deadline_after_ns(ms_to_ns_sat(timeout_ms))
-    let fd_opt = lb_connect(mut p, mut evs, false, port, dl, false, no_stop)
+    let fd_opt = lb_connect(mut p, mut evs, .V4, port, dl, false, no_stop)
     let fd = match move fd_opt {
         .Some(f) => f
         .None => return ""

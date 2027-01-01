@@ -153,7 +153,7 @@ priv fn ctl_test_connect_tcp(port: u16, timeout_ms: u64) -> std.os.Fd
     let no_stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move no_stop)
     let dl = deadline_after_ns(ms_to_ns_sat(timeout_ms))
-    let fd_opt = lb_connect(mut p, mut evs, false, port, dl, false, no_stop)
+    let fd_opt = lb_connect(mut p, mut evs, .V4, port, dl, false, no_stop)
     match move fd_opt {
         .Some(fd) => fd
         .None => fail std.sys.io_of(std.os.ECONNREFUSED, "127.0.0.1")
@@ -258,7 +258,7 @@ priv fn mock_ctl_srv(move arg: MockCtlSrvArg) -> str
     let no_stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move no_stop)
     let dl = deadline_after_ns(2_000_000_000)
-    let w = wait_fd_once(mut p, mut evs, listen_fd, IO_TOKEN_RAW, false, false, dl, 500_000_000, false, no_stop)
+    let w = wait_fd_once(mut p, mut evs, listen_fd, IO_TOKEN_RAW, WaitOptions { interest: .Read, deadline_ns: dl, max_slice_ns: 500_000_000 }, no_stop)
     if !(w is .Ready) {
         return ""
     }

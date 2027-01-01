@@ -51,33 +51,33 @@ test "cleanup v3 real CoreML bundle end-to-end parity (when installed)" {
 
         let r1 = match rt.clean("We can, uh, ship today.", hex.core.CleanupAsr.Parakeet, false) {
             .Ok(s) => s
-            .Err(e) => e
+            .Err(e) => e.message
         }
         assert r1 == "We can ship today."
 
         let r2 = match rt.clean("Keep useState and --no-verify unchanged.", hex.core.CleanupAsr.Parakeet, false) {
             .Ok(s) => s
-            .Err(e) => e
+            .Err(e) => e.message
         }
         assert r2 == "Keep useState and --no-verify unchanged."
 
         let r3 = match rt.clean("Send the report on Tuesday, no wait, Wednesday.", hex.core.CleanupAsr.Parakeet, false) {
             .Ok(s) => s
-            .Err(e) => e
+            .Err(e) => e.message
         }
         assert r3 == "Send the report on Wednesday."
 
         let r4 = match rt.clean("The trench is six feet below the ground at 2.30 p.m.", hex.core.CleanupAsr.Parakeet, false) {
             .Ok(s) => s
-            .Err(e) => e
+            .Err(e) => e.message
         }
         let r5 = match rt.clean("We need fifty megabytes of cache.", hex.core.CleanupAsr.Parakeet, false) {
             .Ok(s) => s
-            .Err(e) => e
+            .Err(e) => e.message
         }
         let r6 = match rt.clean("The total came to forty two dollars and fifty cents.", hex.core.CleanupAsr.Parakeet, false) {
             .Ok(s) => s
-            .Err(e) => e
+            .Err(e) => e.message
         }
         assert r4 == "The trench is six feet below the ground at 2:30 p.m."
         assert r5 == "We need 50 MB of cache."
@@ -143,7 +143,7 @@ test "cleanup BPE .btok roundtrip matches the installed tokenizer, or a syntheti
         let real_a = match hex.core.CleanupBpe.from_json(real_json) {
             .Ok(v) => v
             .Err(e) => {
-                assert e == ""
+                assert e.message == ""
                 return
             }
         }
@@ -157,7 +157,7 @@ test "cleanup BPE .btok roundtrip matches the installed tokenizer, or a syntheti
         let real_b = match hex.core.CleanupBpe.from_btok_bytes(real_btok.view_of(), real_json.len(), real_sig) {
             .Ok(v) => v
             .Err(e) => {
-                assert e == ""
+                assert e.message == ""
                 return
             }
         }
@@ -211,7 +211,7 @@ test "cleanup_prepare handles empty input, missing prefix tokens, and valid wind
         let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
             .Ok(v) => v
             .Err(e) => {
-                assert e == ""
+                assert e.message == ""
                 return
             }
         }
@@ -230,7 +230,7 @@ test "cleanup_prepare handles empty input, missing prefix tokens, and valid wind
         rt.bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(["<asr:parakeet>"])) {
             .Ok(v) => v
             .Err(e) => {
-                assert e == ""
+                assert e.message == ""
                 return
             }
         }
@@ -245,14 +245,14 @@ test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job ==
         let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
             .Ok(v) => v
             .Err(e) => {
-                assert e == ""
+                assert e.message == ""
                 return
             }
         }
         let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
         assert rt.clean("", .Parakeet, false) is .Ok(s) && s == ""
         assert rt.clean("   ", .Parakeet, false) is .Ok(s) && s == "   "
-        assert rt.clean("hello", .Qwen3, false) is .Err(e) && e == "missing cleanup asr prefix token"
+        assert rt.clean("hello", .Qwen3, false) is .Err(e) && e.message == "missing cleanup asr prefix token"
         assert rt.clean("hello world", .Parakeet, false) is .Err
 
         let pc = PendingCleanup {
@@ -266,28 +266,24 @@ test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job ==
             n_words: 2,
             started_ns: 0,
             deadline_ns: 1,
-            act_all: Vec.filled(2 * 15, 0.0f32),
-            left_all: Vec.filled(2 * 64, 0.0f32),
-            right_all: Vec.filled(2 * 64, 0.0f32),
-            case_all: Vec.filled(2 * 4, 0.0f32),
-            span_all: Vec.filled(2 * 11, 0.0f32),
+            logits: hex.core.CleanupLogits.zeros(2),
             margins: Vec.filled(2, 0),
             job: 0,
         }
         assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 missing atom scores"
-        assert pc.act_all.len() == 30
+        assert pc.logits.action.len() == 30
         pc.margins[0] = 1
         pc.margins[1] = 1
         assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 deadline exceeded"
-        assert pc.act_all.len() == 30
+        assert pc.logits.action.len() == 30
         pc.started_ns = host_now_ns()
         pc.deadline_ns = pc.started_ns + 10_000_000_000
         match pending_cleanup_decode(mut pc, rt.cfg) {
             .Ok((cleaned, ms)) => assert cleaned == "hello world" && ms >= 0
             .Err(e) => assert e == ""
         }
-        assert pc.act_all.len() == 0 && pc.left_all.len() == 0 && pc.right_all.len() == 0
-        assert pc.case_all.len() == 0 && pc.span_all.len() == 0
+        assert pc.logits.action.len() == 0 && pc.logits.left.len() == 0 && pc.logits.right.len() == 0
+        assert pc.logits.casing.len() == 0 && pc.logits.span.len() == 0
 
         pc.deadline_ns = 1_000
         assert pc.poll(rt, 500) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0

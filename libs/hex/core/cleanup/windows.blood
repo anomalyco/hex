@@ -7,10 +7,9 @@ priv fn copy_head_row(mut dst: Vec<f32>, to: u64, src: [f32], from: u64, width: 
 
 pub fn cleanup_merge_window(
     win: BpeWindow,
-    a_buf: [f32], l_buf: [f32], r_buf: [f32], c_buf: [f32], s_buf: [f32],
+    action: [f32], left: [f32], right: [f32], casing: [f32], span: [f32],
     mut margins: Vec<u64>,
-    mut act_all: Vec<f32>, mut left_all: Vec<f32>, mut right_all: Vec<f32>,
-    mut case_all: Vec<f32>, mut span_all: Vec<f32>,
+    mut out: CleanupLogits,
 ) {
     let nf = win.first.len()
     for local in 0..nf {
@@ -19,11 +18,11 @@ pub fn cleanup_merge_window(
         let margin = std.num.min(local, nf - 1 - local) + 1
         if margin > margins[atom] {
             margins[atom] = margin
-            copy_head_row(mut act_all, atom, a_buf, tok, 15)
-            copy_head_row(mut left_all, atom, l_buf, tok, 64)
-            copy_head_row(mut right_all, atom, r_buf, tok, 64)
-            copy_head_row(mut case_all, atom, c_buf, tok, 4)
-            copy_head_row(mut span_all, atom, s_buf, tok, 11)
+            copy_head_row(mut out.action, atom, action, tok, 15)
+            copy_head_row(mut out.left, atom, left, tok, 64)
+            copy_head_row(mut out.right, atom, right, tok, 64)
+            copy_head_row(mut out.casing, atom, casing, tok, 4)
+            copy_head_row(mut out.span, atom, span, tok, 11)
         }
     }
 }

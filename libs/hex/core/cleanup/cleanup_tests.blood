@@ -252,7 +252,7 @@ test "cleanup BPE flat merge table and .btok binary roundtrip are bit-for-bit to
     let bpe_json = match CleanupBpe.from_json(synth) {
         .Ok(v) => v
         .Err(e) => {
-            assert e == ""
+            assert e.message == ""
             return
         }
     }
@@ -278,7 +278,7 @@ test "cleanup BPE flat merge table and .btok binary roundtrip are bit-for-bit to
     let bpe_btok = match CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig) {
         .Ok(v) => v
         .Err(e) => {
-            assert e == ""
+            assert e.message == ""
             return
         }
     }
@@ -320,14 +320,14 @@ test "cleanup BPE added_first_mask matches full unmasked scan across plain and t
     let bpe_masked = match CleanupBpe.from_json(synth) {
         .Ok(v) => v
         .Err(e) => {
-            assert e == ""
+            assert e.message == ""
             return
         }
     }
     let bpe_raw = match CleanupBpe.from_json(synth) {
         .Ok(v) => v
         .Err(e) => {
-            assert e == ""
+            assert e.message == ""
             return
         }
     }
@@ -344,7 +344,7 @@ test "cleanup BPE added_first_mask matches full unmasked scan across plain and t
     let bpe_btok = match CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig) {
         .Ok(v) => v
         .Err(e) => {
-            assert e == ""
+            assert e.message == ""
             return
         }
     }
@@ -423,11 +423,7 @@ test "cpost_clock_format_text skips digit-free text and formats clock times iden
 
 test "cleanup_merge_window keeps strictly larger center margins across all heads" {
     let margins: Vec<u64> = Vec.filled(3, 0)
-    let act_all: Vec<f32> = Vec.filled(3 * 15, 0.0f32)
-    let left_all: Vec<f32> = Vec.filled(3 * 64, 0.0f32)
-    let right_all: Vec<f32> = Vec.filled(3 * 64, 0.0f32)
-    let case_all: Vec<f32> = Vec.filled(3 * 4, 0.0f32)
-    let span_all: Vec<f32> = Vec.filled(3 * 11, 0.0f32)
+    let out = CleanupLogits.zeros(3)
 
     let w1 = BpeWindow { word_start: 0, word_end: 2, input_ids: [10i32, 11i32], first: [0, 1] }
     let a1: Vec<f32> = Vec.filled(2 * 15, 1.0f32)
@@ -437,7 +433,7 @@ test "cleanup_merge_window keeps strictly larger center margins across all heads
     let s1: Vec<f32> = Vec.filled(2 * 11, 1.0f32)
     cleanup_merge_window(
         w1, a1.view_of(), l1.view_of(), r1.view_of(), c1.view_of(), s1.view_of(),
-        mut margins, mut act_all, mut left_all, mut right_all, mut case_all, mut span_all,
+        mut margins, mut out,
     )
 
     let w2 = BpeWindow { word_start: 0, word_end: 3, input_ids: [10i32, 11i32, 12i32], first: [0, 1, 2] }
@@ -448,7 +444,7 @@ test "cleanup_merge_window keeps strictly larger center margins across all heads
     let s2: Vec<f32> = Vec.filled(3 * 11, 2.0f32)
     cleanup_merge_window(
         w2, a2.view_of(), l2.view_of(), r2.view_of(), c2.view_of(), s2.view_of(),
-        mut margins, mut act_all, mut left_all, mut right_all, mut case_all, mut span_all,
+        mut margins, mut out,
     )
 
     let w3 = BpeWindow { word_start: 1, word_end: 3, input_ids: [10i32, 11i32, 12i32], first: [1, 2] }
@@ -459,11 +455,11 @@ test "cleanup_merge_window keeps strictly larger center margins across all heads
     let s3: Vec<f32> = Vec.filled(3 * 11, 9.0f32)
     cleanup_merge_window(
         w3, a3.view_of(), l3.view_of(), r3.view_of(), c3.view_of(), s3.view_of(),
-        mut margins, mut act_all, mut left_all, mut right_all, mut case_all, mut span_all,
+        mut margins, mut out,
     )
 
     assert margins[0] == 1 && margins[1] == 2 && margins[2] == 1
-    assert act_all[0] == 1.0f32 && left_all[0] == 1.0f32 && right_all[0] == 1.0f32 && case_all[0] == 1.0f32 && span_all[0] == 1.0f32
-    assert act_all[15] == 2.0f32 && left_all[64] == 2.0f32 && right_all[64] == 2.0f32 && case_all[4] == 2.0f32 && span_all[11] == 2.0f32
-    assert act_all[30] == 2.0f32 && left_all[128] == 2.0f32 && right_all[128] == 2.0f32 && case_all[8] == 2.0f32 && span_all[22] == 2.0f32
+    assert out.action[0] == 1.0f32 && out.left[0] == 1.0f32 && out.right[0] == 1.0f32 && out.casing[0] == 1.0f32 && out.span[0] == 1.0f32
+    assert out.action[15] == 2.0f32 && out.left[64] == 2.0f32 && out.right[64] == 2.0f32 && out.casing[4] == 2.0f32 && out.span[11] == 2.0f32
+    assert out.action[30] == 2.0f32 && out.left[128] == 2.0f32 && out.right[128] == 2.0f32 && out.casing[8] == 2.0f32 && out.span[22] == 2.0f32
 }

@@ -24,7 +24,8 @@ priv fn mock_http_once(move arg: MockHttpArg) -> str
     let no_stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move no_stop)
     let dl = deadline_after_ns(3_000_000_000)
-    if !(wait_fd_once(mut p, mut evs, listen_fd, IO_TOKEN_RAW, false, false, dl, 500_000_000, false, no_stop) is .Ready) {
+    let wait_options = WaitOptions { interest: .Read, deadline_ns: dl, max_slice_ns: 500_000_000 }
+    if !(wait_fd_once(mut p, mut evs, listen_fd, IO_TOKEN_RAW, wait_options, no_stop) is .Ready) {
         return ""
     }
     let acc = try std.sys.Net.accept_nonblocking(listen_fd)
