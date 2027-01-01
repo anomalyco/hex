@@ -130,8 +130,8 @@ priv fn read_shim_timings(handle: u64) -> hex.asr.Timings needs { AsrShim } {
     }
 }
 
-/// Stateless production `hex.asr.AsrEngine` layer backed by `AsrShim`.
-pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
+/// Stateless production `hex.asr.Engine` layer backed by `AsrShim`.
+pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
     fn set_worker_qos(qos: hex.asr.WorkerQos) {
         let code: u32 = match qos {
             .UserInteractive => 0u32
@@ -140,14 +140,14 @@ pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
         AsrShim.set_worker_qos(code)
     }
 
-    fn load_model(path: str, use_gpu: bool, n_threads: u64) -> Result<hex.asr.LoadedModel, str> {
+    fn load_model(path: str, use_gpu: bool, n_threads: u64) -> Result<hex.asr.LoadedModel, hex.asr.Error> {
         provide { std.mem.Arena } {
             let caps_w: [u64] = std.slice.new<u64>(7, 0)
             let err_buf: [u8] = std.slice.new<u8>(ASR_ERR_BYTES, 0u8)
             let gpu: u64 = if use_gpu { 1 } else { 0 }
             let h = AsrShim.load(path, gpu, n_threads, mut caps_w, mut err_buf)
             if h == 0 {
-                return .Err(slice_to_str(err_buf, caps_w[0]))
+                return .Err(hex.asr.Error.new(slice_to_str(err_buf, caps_w[0])))
             }
             AsrShim.arm_atexit(AsrShim.shutdown_atexit_cb())
             let caps = hex.asr.ModelCaps {
@@ -157,7 +157,7 @@ pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
                 n_languages: caps_w[3],
                 vocab_support: hex.asr.VocabSupport.from_u32(caps_w[4].to_u32()),
                 accepts_parakeet_buffered_stream: caps_w[5] != 0,
-                backend: hex.asr.AsrBackend.from_u64(caps_w[6]),
+                backend: hex.asr.Backend.from_u64(caps_w[6]),
             }
             .Ok(hex.asr.LoadedModel { handle: h, caps })
         }
@@ -206,7 +206,7 @@ pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
         }
     }
 
-    fn stream_begin(handle: u64, params: hex.asr.RunParams, policy: hex.asr.StreamPolicy) -> Result<(), str> {
+    fn stream_begin(handle: u64, params: hex.asr.RunParams, policy: hex.asr.StreamPolicy) -> Result<(), hex.asr.Error> {
         let (pcode, p0, p1, p2): (u32, i32, i32, i32) = match policy {
             .Default => (0u32, 0i32, 0i32, 0i32)
             .ParakeetBuffered { left_ms, chunk_ms, right_ms } => (1u32, left_ms, chunk_ms, right_ms)
@@ -234,18 +234,18 @@ pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
             } else {
                 let mag = std.i64.unsigned_abs(rc)
                 let elen = if mag > 0 { mag - 1 } else { 0 }
-                .Err(slice_to_str(err_buf, elen))
+                .Err(hex.asr.Error.new(slice_to_str(err_buf, elen)))
             }
         }
     }
 
-    fn stream_feed(handle: u64, pcm: [f32]) -> Result<hex.asr.StreamFeedOutput, str> {
+    fn stream_feed(handle: u64, pcm: [f32]) -> Result<hex.asr.StreamFeedOutput, hex.asr.Error> {
         provide { std.mem.Arena } {
             let meta: [u64] = std.slice.new<u64>(2, 0)
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
             let rc = AsrShim.stream_feed(handle, pcm, mut meta, mut buf)
             if rc < 0 {
-                return .Err(slice_to_str(buf, meta[0]))
+                return .Err(hex.asr.Error.new(slice_to_str(buf, meta[0])))
             }
             let changed = meta[0] != 0
             let text: Option<str> = if meta[1] != 0 {
@@ -257,13 +257,13 @@ pub layer AsrEngineLive: hex.asr.AsrEngine needs { AsrShim } {
         }
     }
 
-    fn stream_finish(handle: u64) -> Result<str, str> {
+    fn stream_finish(handle: u64) -> Result<str, hex.asr.Error> {
         provide { std.mem.Arena } {
             let meta: [u64] = std.slice.new<u64>(1, 0)
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
             let rc = AsrShim.stream_finish(handle, mut meta, mut buf)
             if rc < 0 {
-                return .Err(slice_to_str(buf, meta[0]))
+                return .Err(hex.asr.Error.new(slice_to_str(buf, meta[0])))
             }
             .Ok(read_shim_text(handle, buf, rc.to_u64()))
         }

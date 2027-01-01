@@ -20,7 +20,7 @@ pub const MAX_TIMINGS_BYTES: u64 = 4 * 1024 * 1024
 
 /// Queued ASR job kind (matches `AsrJobKind` in `asr_queue.h`).
 @derive(Copy, Eq, Show)
-pub enum AsrJobKind {
+pub enum JobKind {
     LoadModel
     Offline
     StreamBegin
@@ -30,7 +30,7 @@ pub enum AsrJobKind {
 }
 
 /// Returns `true` for streaming jobs (`StreamBegin`, `StreamFeed`, `StreamFinalize`).
-pub fn AsrJobKind.is_stream(k: AsrJobKind) -> bool {
+pub fn JobKind.is_stream(k: JobKind) -> bool {
     match k {
         .StreamBegin => true
         .StreamFeed => true
@@ -42,7 +42,7 @@ pub fn AsrJobKind.is_stream(k: AsrJobKind) -> bool {
 }
 
 /// Short diagnostic label matching `transcribe_mac.m`'s `asr_slow` log.
-pub fn AsrJobKind.label(k: AsrJobKind) -> str {
+pub fn JobKind.label(k: JobKind) -> str {
     match k {
         .LoadModel => "load_model"
         .Offline => "offline"
@@ -55,7 +55,7 @@ pub fn AsrJobKind.label(k: AsrJobKind) -> str {
 
 /// Published ASR result kind (matches `HEX_ASR_RES_*` in `hex_host.h`).
 @derive(Copy, Eq, Show)
-pub enum AsrResultKind {
+pub enum ResultKind {
     StreamPartial
     StreamFinal
     OfflineFinal
@@ -66,7 +66,7 @@ pub enum AsrResultKind {
 }
 
 /// Returns the legacy `HEX_ASR_RES_*` numeric code (`1..=7`).
-pub fn AsrResultKind.to_u64(k: AsrResultKind) -> u64 {
+pub fn ResultKind.to_u64(k: ResultKind) -> u64 {
     match k {
         .StreamPartial => 1
         .StreamFinal => 2
@@ -81,7 +81,7 @@ pub fn AsrResultKind.to_u64(k: AsrResultKind) -> u64 {
 /// Timestamp granularity matching `transcribe_timestamp_kind` in `transcribe.h`.
 @derive(Copy, Eq, Show)
 pub enum TimestampKind {
-    None
+    Untimed
     Auto
     Segment
     Word
@@ -91,7 +91,7 @@ pub enum TimestampKind {
 /// Returns the `transcribe_timestamp_kind` integer discriminant (`0..=4`).
 pub fn TimestampKind.to_i32(k: TimestampKind) -> i32 {
     match k {
-        .None => 0
+        .Untimed => 0
         .Auto => 1
         .Segment => 2
         .Word => 3
@@ -99,7 +99,7 @@ pub fn TimestampKind.to_i32(k: TimestampKind) -> i32 {
     }
 }
 
-/// Decodes a `transcribe_timestamp_kind` integer; unknown values map to `.None`.
+/// Decodes a `transcribe_timestamp_kind` integer; unknown values map to `.Untimed`.
 pub fn TimestampKind.from_i32(raw: i32) -> TimestampKind {
     if raw == 1 {
         .Auto
@@ -110,7 +110,7 @@ pub fn TimestampKind.from_i32(raw: i32) -> TimestampKind {
     } else if raw == 4 {
         .Token
     } else {
-        .None
+        .Untimed
     }
 }
 
@@ -144,30 +144,30 @@ pub fn Timings.to_tsv(t: Timings) -> Option<str> {
     format_timings_tsv(t.kind, t.segments.view_of(), t.words.view_of())
 }
 
-/// One owned job stored in or popped from `AsrQueue`.
+/// One owned job stored in or popped from `Queue`.
 @derive(Eq, Show)
-pub struct AsrJob {
-    pub kind: AsrJobKind
+pub struct Job {
+    pub kind: JobKind
     pub job_id: u64
     pub enqueued_ns: u64
     pub pcm: Vec<f32>
 }
 
 /// Byte size of `j.pcm`.
-pub fn AsrJob.pcm_bytes(j: AsrJob) -> u64 {
+pub fn Job.pcm_bytes(j: Job) -> u64 {
     j.pcm.len() * PCM_SAMPLE_BYTES
 }
 
 /// Sample count of `j.pcm`.
-pub fn AsrJob.n_samples(j: AsrJob) -> u64 {
+pub fn Job.n_samples(j: Job) -> u64 {
     j.pcm.len()
 }
 
-/// Lossless owned result returned by `AsrQueue.poll` (no `-2` retry needed).
+/// Lossless owned result returned by `Queue.poll` (no `-2` retry needed).
 @derive(Eq, Show)
 pub struct AsrResult {
     pub job_id: u64
-    pub kind: AsrResultKind
+    pub kind: ResultKind
     pub elapsed_us: u64
     pub published_ns: u64
     pub ready_to_poll_us: u64
@@ -178,7 +178,7 @@ pub struct AsrResult {
 
 priv struct QueuedResult {
     job_id: u64
-    kind: AsrResultKind
+    kind: ResultKind
     elapsed_us: u64
     published_ns: u64
     text: str
@@ -222,15 +222,15 @@ pub fn is_job_cancelled(job_id: u64, cutoff: u64) -> bool {
     job_id != 0 && job_id <= cutoff
 }
 
-/// Validates sample count and builds a sanitized `AsrJob` outside any queue lock.
+/// Validates sample count and builds a sanitized `Job` outside any queue lock.
 /// Returns `.None` when `pcm.len()` exceeds `MAX_SYNC_PCM_SAMPLES` or `max_pcm_bytes / 4`.
 pub fn prepare_job(
-    kind: AsrJobKind,
+    kind: JobKind,
     job_id: u64,
     pcm: [f32],
     enqueued_ns: u64,
     max_pcm_bytes: u64,
-) -> Option<AsrJob> {
+) -> Option<Job> {
     let n = pcm.len()
     if n > 0 {
         if n > MAX_SYNC_PCM_SAMPLES || n > max_pcm_bytes / PCM_SAMPLE_BYTES {
@@ -238,7 +238,7 @@ pub fn prepare_job(
         }
     }
     let clean = if n > 0 { sanitize_pcm(pcm) } else { [] }
-    .Some(AsrJob {
+    .Some(Job {
         kind,
         job_id,
         enqueued_ns,
@@ -249,9 +249,9 @@ pub fn prepare_job(
 /// Pure, deterministic FIFO job and result queue with bounded PCM/timings bytes,
 /// contiguous `StreamFeed` merging, tail `StreamPartial` coalescing, and a
 /// single-slot `last_timings` sidecar matching `asr_queue.c`.
-pub struct AsrQueue {
+pub struct Queue {
     priv stopped: bool
-    priv jobs: std.VecDeque<AsrJob>
+    priv jobs: std.VecDeque<Job>
     priv bytes: u64
     priv max_pcm_bytes: u64
     priv max_timings_bytes: u64
@@ -260,14 +260,14 @@ pub struct AsrQueue {
     priv last_timings: Option<str>
 }
 
-/// Creates an `AsrQueue` with the standard 64 MiB PCM and 4 MiB timings caps.
-pub fn AsrQueue.new() -> AsrQueue {
-    AsrQueue.with_limits(MAX_QUEUED_PCM_BYTES, MAX_TIMINGS_BYTES)
+/// Creates an `Queue` with the standard 64 MiB PCM and 4 MiB timings caps.
+pub fn Queue.new() -> Queue {
+    Queue.with_limits(MAX_QUEUED_PCM_BYTES, MAX_TIMINGS_BYTES)
 }
 
-/// Creates an `AsrQueue` with custom byte caps (useful for compact boundary tests).
-pub fn AsrQueue.with_limits(max_pcm_bytes: u64, max_timings_bytes: u64) -> AsrQueue {
-    AsrQueue {
+/// Creates an `Queue` with custom byte caps (useful for compact boundary tests).
+pub fn Queue.with_limits(max_pcm_bytes: u64, max_timings_bytes: u64) -> Queue {
+    Queue {
         stopped: false,
         jobs: std.VecDeque.new(),
         bytes: 0,
@@ -280,42 +280,42 @@ pub fn AsrQueue.with_limits(max_pcm_bytes: u64, max_timings_bytes: u64) -> AsrQu
 }
 
 /// Marks the queue stopped; subsequent `enqueue` returns `false` and `try_take` returns `.None`.
-pub fn AsrQueue.stop(mut q: AsrQueue) {
+pub fn Queue.stop(mut q: Queue) {
     q.stopped = true
 }
 
-pub fn AsrQueue.is_stopped(q: AsrQueue) -> bool {
+pub fn Queue.is_stopped(q: Queue) -> bool {
     q.stopped
 }
 
-pub fn AsrQueue.has_result(q: AsrQueue) -> bool {
+pub fn Queue.has_result(q: Queue) -> bool {
     !q.results.is_empty()
 }
 
-pub fn AsrQueue.pending_jobs(q: AsrQueue) -> u64 {
+pub fn Queue.pending_jobs(q: Queue) -> u64 {
     q.jobs.len()
 }
 
-pub fn AsrQueue.pending_results(q: AsrQueue) -> u64 {
+pub fn Queue.pending_results(q: Queue) -> u64 {
     q.results.len()
 }
 
-pub fn AsrQueue.queued_pcm_bytes(q: AsrQueue) -> u64 {
+pub fn Queue.queued_pcm_bytes(q: Queue) -> u64 {
     q.bytes
 }
 
-pub fn AsrQueue.max_pcm_bytes(q: AsrQueue) -> u64 {
+pub fn Queue.max_pcm_bytes(q: Queue) -> u64 {
     q.max_pcm_bytes
 }
 
-pub fn AsrQueue.max_timings_bytes(q: AsrQueue) -> u64 {
+pub fn Queue.max_timings_bytes(q: Queue) -> u64 {
     q.max_timings_bytes
 }
 
 /// Drops pending jobs with `job_id != 0 && job_id <= upto` (restricted to stream
 /// jobs when `stream_only` is `true`). When `!stream_only`, also clears a staged
 /// `last_timings` slot with `job_id != 0 && job_id <= upto`. Returns dropped count.
-pub fn AsrQueue.prune(mut q: AsrQueue, stream_only: bool, upto: u64) -> u64 {
+pub fn Queue.prune(mut q: Queue, stream_only: bool, upto: u64) -> u64 {
     let count = q.jobs.len()
     let dropped: u64 = 0
     let any_match = for i in 0..count {
@@ -328,7 +328,7 @@ pub fn AsrQueue.prune(mut q: AsrQueue, stream_only: bool, upto: u64) -> u64 {
         false
     }
     if any_match {
-        let kept: std.VecDeque<AsrJob> = std.VecDeque.with_capacity(count)
+        let kept: std.VecDeque<Job> = std.VecDeque.with_capacity(count)
         while q.jobs.pop_front() is .Some(job) {
             let drop = is_job_cancelled(job.job_id, upto) && (!stream_only || job.kind.is_stream())
             if drop {
@@ -350,7 +350,7 @@ pub fn AsrQueue.prune(mut q: AsrQueue, stream_only: bool, upto: u64) -> u64 {
 /// Enqueues a pre-sanitized job, enforcing `stopped` and `max_pcm_bytes`.
 /// Zero-sample jobs (e.g. `StreamBegin`, `StreamFinalize`, `LoadModel`) remain
 /// accepted even when `queued_pcm_bytes == max_pcm_bytes`, matching `asr_queue.c`.
-pub fn AsrQueue.enqueue_owned(mut q: AsrQueue, move job: AsrJob) -> bool {
+pub fn Queue.enqueue_owned(mut q: Queue, move job: Job) -> bool {
     let n = job.pcm.len()
     if n > MAX_SYNC_PCM_SAMPLES || n > q.max_pcm_bytes / PCM_SAMPLE_BYTES {
         return false
@@ -366,9 +366,9 @@ pub fn AsrQueue.enqueue_owned(mut q: AsrQueue, move job: AsrJob) -> bool {
 
 /// Sanitizes `pcm` and enqueues a job at `now_ns`. Rejects without allocating
 /// when stopped or over the PCM budget.
-pub fn AsrQueue.enqueue(
-    mut q: AsrQueue,
-    kind: AsrJobKind,
+pub fn Queue.enqueue(
+    mut q: Queue,
+    kind: JobKind,
     job_id: u64,
     pcm: [f32],
     now_ns: u64,
@@ -395,7 +395,7 @@ pub fn AsrQueue.enqueue(
 /// Pops the next job, returning `.None` when stopped or empty. Contiguous
 /// `StreamFeed` jobs sharing the same `job_id` are merged in a single reserve
 /// while preserving the first feed's `enqueued_ns`.
-pub fn AsrQueue.try_take(mut q: AsrQueue) -> Option<AsrJob> {
+pub fn Queue.try_take(mut q: Queue) -> Option<Job> {
     if q.stopped {
         return .None
     }
@@ -433,30 +433,17 @@ pub fn AsrQueue.try_take(mut q: AsrQueue) -> Option<AsrJob> {
     .Some(move job)
 }
 
-/// Publishes a result without a timings sidecar. Returns `true` if coalesced
-/// into an unpolled trailing `StreamPartial` for the same `job_id`.
-pub fn AsrQueue.publish(
-    mut q: AsrQueue,
-    job_id: u64,
-    kind: AsrResultKind,
-    elapsed_us: u64,
-    move text: str,
-    now_ns: u64,
-) -> bool {
-    q.publish_timed(job_id, kind, elapsed_us, move text, .None, now_ns)
-}
-
 /// Publishes a result with an optional timings TSV sidecar. Empty or oversized
 /// (`> max_timings_bytes`) timings are dropped while the result itself is kept.
 /// Returns `true` when coalesced into a trailing `StreamPartial` for `job_id`.
-pub fn AsrQueue.publish_timed(
-    mut q: AsrQueue,
+pub fn Queue.publish(
+    mut q: Queue,
     job_id: u64,
-    kind: AsrResultKind,
+    kind: ResultKind,
     elapsed_us: u64,
     move text: str,
-    move timings: Option<str>,
     now_ns: u64,
+    move timings: Option<str> = .None,
 ) -> bool {
     let kept_timings: Option<str> = match move timings {
         .Some(t) => {
@@ -505,7 +492,7 @@ pub fn AsrQueue.publish_timed(
 /// Dequeues the oldest published result, staging any attached timings sidecar
 /// for `take_timings(job_id)`. Results without timings leave any prior staged
 /// sidecar untouched (matching `asr_queue.c`).
-pub fn AsrQueue.poll(mut q: AsrQueue, now_ns: u64) -> Option<AsrResult> {
+pub fn Queue.poll(mut q: Queue, now_ns: u64) -> Option<AsrResult> {
     let .Some(r) = q.results.pop_front() else {
         return .None
     }
@@ -531,7 +518,7 @@ pub fn AsrQueue.poll(mut q: AsrQueue, now_ns: u64) -> Option<AsrResult> {
 
 /// Consumes and returns the staged timings TSV for `job_id`, or `.None` if
 /// absent, `job_id == 0`, or staged for a different job.
-pub fn AsrQueue.take_timings(mut q: AsrQueue, job_id: u64) -> Option<str> {
+pub fn Queue.take_timings(mut q: Queue, job_id: u64) -> Option<str> {
     if job_id == 0 || q.last_timings_job_id != job_id {
         return .None
     }

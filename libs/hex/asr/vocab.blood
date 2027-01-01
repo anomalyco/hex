@@ -23,7 +23,7 @@ priv const FNV1A_PRIME: u64 = 1099511628211
 /// Backend vocabulary capability matching `AsrVocabSupport`.
 @derive(Copy, Eq, Show)
 pub enum VocabSupport {
-    None
+    Unsupported
     Offline
     Parakeet
 }
@@ -31,20 +31,20 @@ pub enum VocabSupport {
 /// Converts a `VocabSupport` tag to its C-shim discriminant (`0`, `1`, `2`).
 pub fn VocabSupport.to_u32(s: VocabSupport) -> u32 {
     match s {
-        .None => 0
+        .Unsupported => 0
         .Offline => 1
         .Parakeet => 2
     }
 }
 
-/// Decodes a C-shim discriminant (`0`, `1`, `2`); unknown values map to `.None`.
+/// Decodes a C-shim discriminant (`0`, `1`, `2`); unknown values map to `.Unsupported`.
 pub fn VocabSupport.from_u32(raw: u32) -> VocabSupport {
     if raw == 2 {
         .Parakeet
     } else if raw == 1 {
         .Offline
     } else {
-        .None
+        .Unsupported
     }
 }
 
@@ -67,7 +67,7 @@ pub fn vocab_apply_mode(support: VocabSupport, term_count: u64, is_stream: bool)
     match support {
         .Parakeet => .ParakeetExt
         .Offline => if is_stream { .Skip } else { .TermsOnly }
-        .None => .Skip
+        .Unsupported => .Skip
     }
 }
 
@@ -467,7 +467,7 @@ pub fn VocabSet.pack(v: VocabSet) -> PackedVocab {
 
 /// Parses `term[\tcontextual[\tsounds_like1|sounds_like2]]` TSV bytes, matching
 /// `parse_vocab_tsv` in `asr_vocab.c`. Returns `.None` when no valid term survives.
-pub fn parse_vocab_tsv_bytes(tsv: [u8]) -> Option<VocabSet> {
+pub fn parse_vocab_tsv(tsv: [u8]) -> Option<VocabSet> {
     let total = tsv.len()
     if total == 0 {
         return .None
@@ -520,10 +520,6 @@ pub fn parse_vocab_tsv_bytes(tsv: [u8]) -> Option<VocabSet> {
     }
 }
 
-/// Parses a UTF-8 TSV string into a `VocabSet`. Returns `.None` when empty.
-pub fn parse_vocab_tsv(tsv: str) -> Option<VocabSet> {
-    parse_vocab_tsv_bytes(tsv)
-}
 
 /// Creates an empty `PackedVocab`.
 pub fn PackedVocab.empty() -> PackedVocab {

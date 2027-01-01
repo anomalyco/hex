@@ -2,7 +2,7 @@
 /// `transcribe_mac.m` and `retire_main` in `asr_linux.c`) so joining a worker
 /// and freeing a ~600 MB model never blocks the UI thread or the next load.
 ///
-/// Call `AsrRetirer.shutdown` (via `defer` in `main`) before process exit so
+/// Call `Retirer.shutdown` (via `defer` in `main`) before process exit so
 /// all pending teardowns complete before `ggml-metal`/Vulkan destructors run.
 namespace hex.asr
 
@@ -11,21 +11,21 @@ priv struct RetireStats {
     retired: std.sync.Atomic<u64>
 }
 
-/// Linear entry token for `AsrRetirer.start_with_spawner`.
+/// Linear entry token for `Retirer.start_with_spawner`.
 pub linear struct RetireLoop {
-    priv ch: std.sync.Channel<AsrWorker>
+    priv ch: std.sync.Channel<Worker>
     priv stats: std.sync.Shared<RetireStats>
 }
 
 /// Owned handle to the serial background model-retire thread.
-pub linear struct AsrRetirer {
-    priv tx: std.sync.Sink<AsrWorker>
+pub linear struct Retirer {
+    priv tx: std.sync.Sink<Worker>
     priv stats: std.sync.Shared<RetireStats>
     priv thread: std.sys.Thread<()>
 }
 
-priv fn finish_one(stats: std.sync.Shared<RetireStats>, move w: AsrWorker) needs { AsrEngine } {
-    AsrWorker.close(move w)
+priv fn finish_one(stats: std.sync.Shared<RetireStats>, move w: Worker) needs { Engine } {
+    Worker.close(move w)
     stats.with { s =>
         let _ = s.pending.fetch_sub(1, .AcqRel)
         let _ = s.retired.fetch_add(1, .Release)
@@ -33,7 +33,7 @@ priv fn finish_one(stats: std.sync.Shared<RetireStats>, move w: AsrWorker) needs
 }
 
 /// Drains and releases a `RetireLoop` without spawning (for spawn-failure cleanup).
-pub fn RetireLoop.discard(move rl: RetireLoop) needs { AsrEngine } {
+pub fn RetireLoop.discard(move rl: RetireLoop) needs { Engine } {
     let RetireLoop { ch, stats } = move rl
     std.sync.Channel.close_drain(move ch) { move w =>
         finish_one(stats, move w)
@@ -43,8 +43,8 @@ pub fn RetireLoop.discard(move rl: RetireLoop) needs { AsrEngine } {
 
 /// Runs the serial retire loop until its sender is closed and all queued
 /// workers have been joined and freed.
-pub fn RetireLoop.run(move rl: RetireLoop) needs { AsrEngine } {
-    AsrEngine.set_worker_qos(.Utility)
+pub fn RetireLoop.run(move rl: RetireLoop) needs { Engine } {
+    Engine.set_worker_qos(.Utility)
     let RetireLoop { ch, stats } = move rl
     loop {
         let .Ok(w) = try ch.recv() else {
@@ -58,12 +58,12 @@ pub fn RetireLoop.run(move rl: RetireLoop) needs { AsrEngine } {
     std.sync.Shared.release(move stats)
 }
 
-/// Starts an `AsrRetirer` using a caller-supplied thread spawner so stateful
-/// `AsrEngine` layers may be provided inside the retire thread.
-pub fn AsrRetirer.start_with_spawner(
+/// Starts an `Retirer` using a caller-supplied thread spawner so stateful
+/// `Engine` layers may be provided inside the retire thread.
+pub fn Retirer.start_with_spawner(
     spawn: (move RetireLoop, std.sys.Thread.Options) -> Result<std.sys.Thread<()>, std.sys.IoError>,
-) -> Result<AsrRetirer, std.sys.IoError> {
-    let ch = std.sync.Channel.new<AsrWorker>(0)
+) -> Result<Retirer, std.sys.IoError> {
+    let ch = std.sync.Channel.new<Worker>(0)
     let tx = ch.sink()
     let stats = std.sync.Shared.new(RetireStats {
         pending: std.sync.Atomic.new(0),
@@ -72,7 +72,7 @@ pub fn AsrRetirer.start_with_spawner(
     let rl = RetireLoop { ch: move ch, stats: stats.share() }
     let opts = std.sys.Thread.Options { name: .Some("hex-asr-retire") }
     match spawn(move rl, opts) {
-        .Ok(th) => .Ok(AsrRetirer { tx: move tx, stats: move stats, thread: move th })
+        .Ok(th) => .Ok(Retirer { tx: move tx, stats: move stats, thread: move th })
         .Err(err) => {
             std.sync.Sink.release(move tx)
             std.sync.Shared.release(move stats)
@@ -81,9 +81,9 @@ pub fn AsrRetirer.start_with_spawner(
     }
 }
 
-/// Starts the serial background model-retire thread (requires a stateless `AsrEngine` layer).
-pub fn AsrRetirer.start() -> Result<AsrRetirer, std.sys.IoError> needs { std.sys.Threads, AsrEngine } {
-    AsrRetirer.start_with_spawner { move rl, opts =>
+/// Starts the serial background model-retire thread (requires a stateless `Engine` layer).
+pub fn Retirer.start() -> Result<Retirer, std.sys.IoError> needs { std.sys.Threads, Engine } {
+    Retirer.start_with_spawner { move rl, opts =>
         match std.sys.Thread.spawn(move rl, opts, { move r => RetireLoop.run(move r) }) {
             .Ok(th) => .Ok(move th)
             .Err(err) => {
@@ -97,8 +97,8 @@ pub fn AsrRetirer.start() -> Result<AsrRetirer, std.sys.IoError> needs { std.sys
 
 /// Immediately cancels and stops `w` on the calling thread, then hands it to the
 /// background retire thread to join and free serially. Falls back to synchronous
-/// `AsrWorker.close` if the channel is already closed.
-pub fn AsrRetirer.retire(r: AsrRetirer, move w: AsrWorker) needs { AsrEngine } {
+/// `Worker.close` if the channel is already closed.
+pub fn Retirer.retire(r: Retirer, move w: Worker) needs { Engine } {
     w.request_stop()
     r.stats.with { s =>
         let _ = s.pending.fetch_add(1, .AcqRel)
@@ -111,18 +111,18 @@ pub fn AsrRetirer.retire(r: AsrRetirer, move w: AsrWorker) needs { AsrEngine } {
 }
 
 /// Number of workers currently queued or in the middle of teardown.
-pub fn AsrRetirer.pending_count(r: AsrRetirer) -> u64 {
+pub fn Retirer.pending_count(r: Retirer) -> u64 {
     r.stats.with { s => s.pending.load(.Acquire) }
 }
 
 /// Total number of workers fully joined and freed by this retirer.
-pub fn AsrRetirer.retired_count(r: AsrRetirer) -> u64 {
+pub fn Retirer.retired_count(r: Retirer) -> u64 {
     r.stats.with { s => s.retired.load(.Acquire) }
 }
 
 /// Closes the retire queue and blocks until every queued worker is joined and freed.
-pub fn AsrRetirer.shutdown(move r: AsrRetirer) {
-    let AsrRetirer { tx, stats, thread } = move r
+pub fn Retirer.shutdown(move r: Retirer) {
+    let Retirer { tx, stats, thread } = move r
     std.sync.Sink.close(tx)
     std.sync.Sink.release(move tx)
     std.sys.Thread.join(move thread)

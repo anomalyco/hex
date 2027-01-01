@@ -28,7 +28,7 @@ priv fn repeat_ascii(ch: u8, count: u64) -> str {
 
 test "vocab: host_mac_tests parity" {
     let input = make_host_mac_vocab_input()
-    let .Some(v) = parse_vocab_tsv_bytes(input.view_of()) else {
+    let .Some(v) = parse_vocab_tsv(input.view_of()) else {
         assert false
         return
     }
@@ -52,26 +52,26 @@ test "vocab: host_mac_tests parity" {
     assert vocab_apply_mode(.Offline, snapshot.term_count(), false) == .TermsOnly
     assert vocab_apply_mode(.Parakeet, snapshot.term_count(), true) == .ParakeetExt
     assert vocab_apply_mode(.Parakeet, snapshot.term_count(), false) == .ParakeetExt
-    assert vocab_apply_mode(.None, snapshot.term_count(), false) == .Skip
-    assert vocab_apply_mode(.None, snapshot.term_count(), true) == .Skip
+    assert vocab_apply_mode(.Unsupported, snapshot.term_count(), false) == .Skip
+    assert vocab_apply_mode(.Unsupported, snapshot.term_count(), true) == .Skip
     assert vocab_apply_mode(.Parakeet, 0, false) == .Skip
     assert vocab_apply_mode(.Offline, 0, false) == .Skip
     assert PARAKEET_VOCAB_DEFAULT_BOOST == -1.0
 
     // Discriminant round-trip.
-    assert VocabSupport.None.to_u32() == 0
+    assert VocabSupport.Unsupported.to_u32() == 0
     assert VocabSupport.Offline.to_u32() == 1
     assert VocabSupport.Parakeet.to_u32() == 2
-    assert VocabSupport.from_u32(0) == .None
+    assert VocabSupport.from_u32(0) == .Unsupported
     assert VocabSupport.from_u32(1) == .Offline
     assert VocabSupport.from_u32(2) == .Parakeet
-    assert VocabSupport.from_u32(99) == .None
+    assert VocabSupport.from_u32(99) == .Unsupported
 
     // Only-NUL term yields `.None`.
     let bad: Vec<u8> = []
     bad.push_byte(0)
     bad.push_str("bad")
-    assert parse_vocab_tsv_bytes(bad.view_of()) is .None
+    assert parse_vocab_tsv(bad.view_of()) is .None
     assert parse_vocab_tsv("") is .None
     assert parse_vocab_tsv("   \r\n\t\n  ") is .None
 }
@@ -104,7 +104,7 @@ test "vocab: ASCII-only case fold, UTF-8, and TSV edge cases" {
     raw.push_byte(0xC3)
     raw.push_byte(0x28)
     raw.push_str("|fine\n")
-    let .Some(v2) = parse_vocab_tsv_bytes(raw.view_of()) else {
+    let .Some(v2) = parse_vocab_tsv(raw.view_of()) else {
         assert false
         return
     }
@@ -180,7 +180,7 @@ test "vocab: structured VocabEntry and VocabSet" {
         return
     }
     let raw = make_host_mac_vocab_input()
-    let .Some(from_tsv) = parse_vocab_tsv_bytes(raw.view_of()) else {
+    let .Some(from_tsv) = parse_vocab_tsv(raw.view_of()) else {
         assert false
         return
     }
@@ -208,7 +208,7 @@ test "vocab: PackedVocab layout, offsets, and FNV-1a" {
     assert empty.sounds_like_at(0) is .None
 
     let raw = make_host_mac_vocab_input()
-    let .Some(v) = parse_vocab_tsv_bytes(raw.view_of()) else {
+    let .Some(v) = parse_vocab_tsv(raw.view_of()) else {
         assert false
         return
     }
@@ -285,7 +285,7 @@ test "vocab: normalize_language" {
 
 test "queue: host_mac_tests queue_order parity" {
     let fake_ns: u64 = 42
-    let q = AsrQueue.new()
+    let q = Queue.new()
     let pcm: Vec<f32> = [1.0, std.f32.NAN, std.f32.INFINITY]
     assert q.enqueue(.StreamFeed, 1, pcm.view_of(), fake_ns)
     assert q.enqueue(.StreamFeed, 1, pcm.view_of()[0..1], fake_ns + 5)
@@ -351,7 +351,7 @@ test "queue: host_mac_tests queue_order parity" {
     assert jt.kind == .OfflineTimed && jt.job_id == 10
 
     let tsv = "K\t4\nW\t80\t240\thi\n"
-    assert !q.publish_timed(10, .OfflineFinal, 50, "hi", .Some(tsv.clone()), fake_ns)
+    assert !q.publish(10, .OfflineFinal, 50, "hi", fake_ns, .Some(tsv.clone()))
     // Not staged until dequeued by poll.
     assert q.take_timings(10) is .None
     let .Some(rt) = q.poll(fake_ns) else {
@@ -373,22 +373,22 @@ test "queue: host_mac_tests queue_order parity" {
     assert q.take_timings(10) is .None
 
     // Full prune clears staged sidecar when job_id <= upto.
-    assert !q.publish_timed(11, .OfflineFinal, 10, "x", .Some(tsv.clone()), fake_ns)
+    assert !q.publish(11, .OfflineFinal, 10, "x", fake_ns, .Some(tsv.clone()))
     assert q.poll(fake_ns) is .Some
     assert q.prune(false, 10) == 0
     assert q.prune(false, 11) == 0
     assert q.take_timings(11) is .None
 
     // Newer timed poll replaces older unconsumed sidecar.
-    assert !q.publish_timed(12, .OfflineFinal, 10, "y", .Some("K\t0\n"), fake_ns)
-    assert !q.publish_timed(13, .OfflineFinal, 10, "z", .Some(tsv.clone()), fake_ns)
+    assert !q.publish(12, .OfflineFinal, 10, "y", fake_ns, .Some("K\t0\n"))
+    assert !q.publish(13, .OfflineFinal, 10, "z", fake_ns, .Some(tsv.clone()))
     assert q.poll(fake_ns) is .Some
     assert q.poll(fake_ns) is .Some
     assert q.take_timings(12) is .None
     assert q.take_timings(13) == .Some(tsv)
 
     // Unpolled timed result dropped cleanly when queue goes out of scope.
-    assert !q.publish_timed(14, .OfflineFinal, 10, "w", .Some("K\t0\n"), fake_ns)
+    assert !q.publish(14, .OfflineFinal, 10, "w", fake_ns, .Some("K\t0\n"))
     assert q.enqueue(.StreamBegin, 4, [], fake_ns)
     q.stop()
     assert q.is_stopped()
@@ -409,7 +409,7 @@ test "queue: PCM sanitization matches dup_sanitized_pcm" {
 }
 
 test "queue: StreamFeed and StreamPartial coalescing boundaries" {
-    let q = AsrQueue.new()
+    let q = Queue.new()
     let a: Vec<f32> = [1.0, 2.0]
     let b: Vec<f32> = [3.0]
     let c: Vec<f32> = [4.0, 5.0]
@@ -445,15 +445,15 @@ test "queue: StreamFeed and StreamPartial coalescing boundaries" {
     assert q.queued_pcm_bytes() == 0
 
     // Partial coalescing only touches the tail for the same job_id without timings.
-    let rq = AsrQueue.with_limits(64, 8)
+    let rq = Queue.with_limits(64, 8)
     assert !rq.publish(1, .StreamPartial, 1, "p1", 1000)
     assert !rq.publish(2, .StreamPartial, 2, "p2", 2000)
     assert !rq.publish(1, .StreamPartial, 3, "p1b", 3000)
     // Empty and oversized timings drop to .None, so they still coalesce.
-    assert rq.publish_timed(1, .StreamPartial, 4, "p1c", .Some(""), 4000)
-    assert rq.publish_timed(1, .StreamPartial, 5, "p1d", .Some("123456789"), 5000)
+    assert rq.publish(1, .StreamPartial, 4, "p1c", 4000, .Some(""))
+    assert rq.publish(1, .StreamPartial, 5, "p1d", 5000, .Some("123456789"))
     // Non-empty in-budget timings prevent coalescing.
-    assert !rq.publish_timed(1, .StreamPartial, 6, "p1e", .Some("K\t0\n"), 6000)
+    assert !rq.publish(1, .StreamPartial, 6, "p1e", 6000, .Some("K\t0\n"))
     assert !rq.publish(1, .StreamFinal, 7, "done", 7000)
     assert rq.pending_results() == 5
 
@@ -472,7 +472,7 @@ test "queue: StreamFeed and StreamPartial coalescing boundaries" {
 }
 
 test "queue: prune preserves job_id 0, FIFO order, and published results" {
-    let q = AsrQueue.new()
+    let q = Queue.new()
     let one: Vec<f32> = [0.5]
     assert q.enqueue(.LoadModel, 0, [], 1)
     assert q.enqueue(.StreamBegin, 1, [], 2)
@@ -508,7 +508,7 @@ test "queue: prune preserves job_id 0, FIFO order, and published results" {
 }
 
 test "queue: PCM byte cap (compact and exact 64 MiB)" {
-    let small = AsrQueue.with_limits(16, 32)
+    let small = Queue.with_limits(16, 32)
     assert small.max_pcm_bytes() == 16
     assert small.max_timings_bytes() == 32
     let s3: Vec<f32> = [1.0, 2.0, 3.0]
@@ -523,7 +523,7 @@ test "queue: PCM byte cap (compact and exact 64 MiB)" {
     // Zero-byte control jobs are still accepted when PCM budget is full.
     assert small.enqueue(.StreamFinalize, 2, [], 0)
     assert !small.enqueue(.StreamFeed, 2, s1.view_of(), 0)
-    assert !small.enqueue_owned(AsrJob { kind: .Offline, job_id: 9, enqueued_ns: 0, pcm: [1.0] })
+    assert !small.enqueue_owned(Job { kind: .Offline, job_id: 9, enqueued_ns: 0, pcm: [1.0] })
     // Prune reclaims budget.
     assert small.prune(true, 1) == 1
     assert small.queued_pcm_bytes() == 4
@@ -533,9 +533,9 @@ test "queue: PCM byte cap (compact and exact 64 MiB)" {
     // Exact 64 MiB default cap.
     assert MAX_QUEUED_PCM_BYTES == 67_108_864
     assert MAX_QUEUED_PCM_SAMPLES == 16_777_216
-    let big_q = AsrQueue.new()
+    let big_q = Queue.new()
     let full = Vec.filled<f32>(MAX_QUEUED_PCM_SAMPLES, 0.0)
-    assert big_q.enqueue_owned(AsrJob { kind: .Offline, job_id: 1, enqueued_ns: 1, pcm: move full })
+    assert big_q.enqueue_owned(Job { kind: .Offline, job_id: 1, enqueued_ns: 1, pcm: move full })
     assert big_q.queued_pcm_bytes() == MAX_QUEUED_PCM_BYTES
     assert !big_q.enqueue(.Offline, 2, s1.view_of(), 2)
     assert big_q.enqueue(.StreamFinalize, 1, [], 3)
@@ -557,7 +557,7 @@ test "queue: timings TSV formatting, escaping, and 4 MiB cap" {
         Word { t0_ms: 80, t1_ms: 240, text: "Move" },
         Word { t0_ms: 320, t1_ms: 560, text: "this.\n" },
     ]
-    assert format_timings_tsv(.None, segs.view_of(), words.view_of()) == .Some("K\t0\n")
+    assert format_timings_tsv(.Untimed, segs.view_of(), words.view_of()) == .Some("K\t0\n")
     assert format_timings_tsv(.Auto, segs.view_of(), words.view_of()) == .Some("K\t1\n")
     let exp_seg = "K\t2\nS\t80\t2400\tMove this.  Now\nS\t0\t0\t\nS\t500\t500\tcafé\n"
     assert format_timings_tsv(.Segment, segs.view_of(), words.view_of()) == .Some(exp_seg)
@@ -568,8 +568,8 @@ test "queue: timings TSV formatting, escaping, and 4 MiB cap" {
     assert tm.to_tsv() == .Some(exp_tok.clone())
 
     // Compact exact boundary (never truncated).
-    assert format_timings_tsv_capped(.None, [], [], 3) is .None
-    assert format_timings_tsv_capped(.None, [], [], 4) == .Some("K\t0\n")
+    assert format_timings_tsv_capped(.Untimed, [], [], 3) is .None
+    assert format_timings_tsv_capped(.Untimed, [], [], 4) == .Some("K\t0\n")
     assert format_timings_tsv_capped(.Token, tm.segments.view_of(), tm.words.view_of(), exp_tok.len()) == .Some(exp_tok.clone())
     assert format_timings_tsv_capped(.Token, tm.segments.view_of(), tm.words.view_of(), exp_tok.len() - 1) is .None
 
@@ -587,11 +587,11 @@ test "queue: timings TSV formatting, escaping, and 4 MiB cap" {
     let over_seg: Vec<Segment> = [Segment { t0_ms: 0, t1_ms: 0, text: over_text }]
     assert format_timings_tsv(.Segment, over_seg.view_of(), []) is .None
 
-    // publish_timed keeps exact 4 MiB and drops 4 MiB + 1 while keeping result text.
-    let q = AsrQueue.new()
+    // publish keeps exact 4 MiB and drops 4 MiB + 1 while keeping result text.
+    let q = Queue.new()
     let over_tsv = repeat_ascii('b', MAX_TIMINGS_BYTES + 1)
-    assert !q.publish_timed(1, .OfflineFinal, 1, "exact", .Some(move exact_tsv), 10)
-    assert !q.publish_timed(2, .OfflineFinal, 1, "over", .Some(move over_tsv), 20)
+    assert !q.publish(1, .OfflineFinal, 1, "exact", 10, .Some(move exact_tsv))
+    assert !q.publish(2, .OfflineFinal, 1, "over", 20, .Some(move over_tsv))
     let .Some(r1) = q.poll(30) else {
         assert false
         return
@@ -610,40 +610,40 @@ test "queue: timings TSV formatting, escaping, and 4 MiB cap" {
     assert q.take_timings(2) is .None
 
     // TimestampKind round-trip.
-    assert TimestampKind.from_i32(0) == .None
+    assert TimestampKind.from_i32(0) == .Untimed
     assert TimestampKind.from_i32(1) == .Auto
     assert TimestampKind.from_i32(2) == .Segment
     assert TimestampKind.from_i32(3) == .Word
     assert TimestampKind.from_i32(4) == .Token
-    assert TimestampKind.from_i32(-1) == .None
-    assert TimestampKind.from_i32(9) == .None
+    assert TimestampKind.from_i32(-1) == .Untimed
+    assert TimestampKind.from_i32(9) == .Untimed
 }
 
 test "engine: discriminants, StreamGeometry, and JobTiming" {
-    assert !AsrJobKind.LoadModel.is_stream()
-    assert !AsrJobKind.Offline.is_stream()
-    assert !AsrJobKind.OfflineTimed.is_stream()
-    assert AsrJobKind.StreamBegin.is_stream()
-    assert AsrJobKind.StreamFeed.is_stream()
-    assert AsrJobKind.StreamFinalize.is_stream()
+    assert !JobKind.LoadModel.is_stream()
+    assert !JobKind.Offline.is_stream()
+    assert !JobKind.OfflineTimed.is_stream()
+    assert JobKind.StreamBegin.is_stream()
+    assert JobKind.StreamFeed.is_stream()
+    assert JobKind.StreamFinalize.is_stream()
 
-    assert AsrResultKind.StreamPartial.to_u64() == 1
-    assert AsrResultKind.StreamFinal.to_u64() == 2
-    assert AsrResultKind.OfflineFinal.to_u64() == 3
-    assert AsrResultKind.StreamError.to_u64() == 4
-    assert AsrResultKind.OfflineError.to_u64() == 5
-    assert AsrResultKind.ModelReady.to_u64() == 6
-    assert AsrResultKind.ModelError.to_u64() == 7
+    assert ResultKind.StreamPartial.to_u64() == 1
+    assert ResultKind.StreamFinal.to_u64() == 2
+    assert ResultKind.OfflineFinal.to_u64() == 3
+    assert ResultKind.StreamError.to_u64() == 4
+    assert ResultKind.OfflineError.to_u64() == 5
+    assert ResultKind.ModelReady.to_u64() == 6
+    assert ResultKind.ModelError.to_u64() == 7
 
-    assert AsrReadyState.from_u64(0) == .Loading
-    assert AsrReadyState.from_u64(1) == .Ready
-    assert AsrReadyState.from_u64(2) == .Failed
-    assert AsrReadyState.from_u64(77) == .Failed
+    assert ReadyState.from_u64(0) == .Loading
+    assert ReadyState.from_u64(1) == .Ready
+    assert ReadyState.from_u64(2) == .Failed
+    assert ReadyState.from_u64(77) == .Failed
 
     let g0 = StreamGeometry {}
-    assert g0.left_ms == DEFAULT_BUF_LEFT_MS && g0.left_ms == 1600
-    assert g0.chunk_ms == DEFAULT_BUF_CHUNK_MS && g0.chunk_ms == 80
-    assert g0.right_ms == DEFAULT_BUF_RIGHT_MS && g0.right_ms == 80
+    assert g0.left_ms == 1600
+    assert g0.chunk_ms == 80
+    assert g0.right_ms == 80
     assert g0.cache_right_frames == -1
 
     let g1 = g0.with_buffered_overrides(.Some(0), .Some(160), .Some(240))

@@ -27,7 +27,7 @@ priv fn can_fallback_cpu(slot: SessionSlot) -> bool {
 
 /// Returns `true` for job kinds that may initiate a reload when `slot.handle == 0`
 /// after an earlier failed reload. Mid-stream feeds and finalizes never reload.
-priv fn can_start_recovery(kind: AsrJobKind) -> bool {
+priv fn can_start_recovery(kind: JobKind) -> bool {
     kind is .Offline || kind is .OfflineTimed || kind is .StreamBegin
 }
 
@@ -60,7 +60,7 @@ priv enum RecoverOfflineResult {
 /// Caller MUST hold `session` (`sync_mu`) and MUST NOT hold `state`.
 /// Clears `st.active_handle` under `state` BEFORE freeing `old_handle` so a
 /// concurrent `cancel*`, `abort_prewarm`, or `request_stop` can never invoke
-/// `AsrEngine.set_abort` on a freed handle. Frees before loading so two copies
+/// `Engine.set_abort` on a freed handle. Frees before loading so two copies
 /// of a model are never resident at once and `blood_decoder_reset()` runs before
 /// the replacement model loads.
 priv fn reload_slot_backend(
@@ -69,7 +69,7 @@ priv fn reload_slot_backend(
     mut slot: SessionSlot,
     is_stream: bool,
     job_id: u64,
-) -> ReloadOutcome needs { AsrEngine } {
+) -> ReloadOutcome needs { Engine } {
     let proceed = std.sync.Shared.with_mutex(state) { mut st =>
         st.active_job_id = 0
         st.active_is_prewarm = false
@@ -82,16 +82,16 @@ priv fn reload_slot_backend(
     let old_handle = slot.handle
     slot.handle = 0
     if old_handle != 0 {
-        AsrEngine.free_model(old_handle)
+        Engine.free_model(old_handle)
     }
-    let res = AsrEngine.load_model(slot.config.path, slot.config.use_gpu, slot.eff_threads)
+    let res = Engine.load_model(slot.config.path, slot.config.use_gpu, slot.eff_threads)
     match move res {
         .Ok(loaded) => {
             if loaded.handle == 0 {
                 let msg = "load_model returned null handle"
                 slot.backend_poisoned = true
                 set_last_error(state, msg)
-                AsrEngine.on_log("[blood-hex] asr_recover: reload failed: $msg\n")
+                Engine.on_log("[blood-hex] asr_recover: reload failed: $msg\n")
                 return .Failed(msg)
             }
             let stopped = std.sync.Shared.with_mutex(state) { mut st =>
@@ -104,7 +104,7 @@ priv fn reload_slot_backend(
                 }
             }
             if stopped {
-                AsrEngine.free_model(loaded.handle)
+                Engine.free_model(loaded.handle)
                 slot.handle = 0
                 slot.backend_poisoned = true
                 return .Cancelled
@@ -114,16 +114,16 @@ priv fn reload_slot_backend(
             slot.backend_poisoned = false
             sig.with { s =>
                 s.supports_streaming.store(loaded.caps.supports_streaming, .Release)
-                s.ready_state.store(AsrReadyState.Ready.to_u64(), .Release)
+                s.ready_state.store(ReadyState.Ready.to_u64(), .Release)
             }
-            AsrEngine.on_log("[blood-hex] asr_recover: reloaded backend=${loaded.caps.backend.slug()} after backend error (8)\n")
+            Engine.on_log("[blood-hex] asr_recover: reloaded backend=${loaded.caps.backend.slug()} after backend error (8)\n")
             .Reloaded
         }
-        .Err(err) => {
+        .Err(Error { message: err }) => {
             let msg = if err.is_empty() { "model load failed" } else { move err }
             slot.backend_poisoned = true
             set_last_error(state, msg)
-            AsrEngine.on_log("[blood-hex] asr_recover: reload failed: $msg\n")
+            Engine.on_log("[blood-hex] asr_recover: reload failed: $msg\n")
             .Failed(move msg)
         }
     }
@@ -134,10 +134,10 @@ priv fn transcribe_once(
     slot: SessionSlot,
     pcm: [f32],
     timed: bool,
-) -> OfflineOutcome needs { AsrEngine } {
-    AsrEngine.stream_reset(slot.handle)
-    let params = snapshot_run_params(state, slot.caps.vocab_support, false, timed)
-    AsrEngine.transcribe(slot.handle, pcm, params)
+) -> OfflineOutcome needs { Engine } {
+    Engine.stream_reset(slot.handle)
+    let params = snapshot_run_params(state, slot.caps.vocab_support, .Offline { timed })
+    Engine.transcribe(slot.handle, pcm, params)
 }
 
 /// Runs a single one-shot CPU fallback for `pcm` after GPU recovery fails.
@@ -154,7 +154,7 @@ priv fn run_cpu_fallback_once(
     pcm: [f32],
     timed: bool,
     job_id: u64,
-) -> RecoverOfflineResult needs { AsrEngine } {
+) -> RecoverOfflineResult needs { Engine } {
     let proceed = std.sync.Shared.with_mutex(state) { mut st =>
         st.active_job_id = 0
         st.active_is_prewarm = false
@@ -168,15 +168,15 @@ priv fn run_cpu_fallback_once(
     slot.handle = 0
     slot.backend_poisoned = true
     if old_handle != 0 {
-        AsrEngine.free_model(old_handle)
+        Engine.free_model(old_handle)
     }
-    let res = AsrEngine.load_model(slot.config.path, false, slot.eff_threads)
+    let res = Engine.load_model(slot.config.path, false, slot.eff_threads)
     match move res {
         .Ok(loaded) => {
             if loaded.handle == 0 {
                 let msg = "cpu fallback load_model returned null handle"
                 set_last_error(state, msg)
-                AsrEngine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
+                Engine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
                 return .Done(.Err(msg))
             }
             let cpu_handle = loaded.handle
@@ -187,29 +187,29 @@ priv fn run_cpu_fallback_once(
                     st.active_is_stream = false
                     st.active_job_id = job_id
                     st.active_handle = cpu_handle
-                    AsrEngine.set_abort(cpu_handle, false)
+                    Engine.set_abort(cpu_handle, false)
                     true
                 }
             }
             if !started {
-                AsrEngine.free_model(cpu_handle)
+                Engine.free_model(cpu_handle)
                 return .Cancelled
             }
-            AsrEngine.on_log("[blood-hex] asr_recover: retrying offline job on cpu after backend error (8)\n")
-            AsrEngine.stream_reset(cpu_handle)
-            let params = snapshot_run_params(state, loaded.caps.vocab_support, false, timed)
-            let outcome = AsrEngine.transcribe(cpu_handle, pcm, params)
+            Engine.on_log("[blood-hex] asr_recover: retrying offline job on cpu after backend error (8)\n")
+            Engine.stream_reset(cpu_handle)
+            let params = snapshot_run_params(state, loaded.caps.vocab_support, .Offline { timed })
+            let outcome = Engine.transcribe(cpu_handle, pcm, params)
             end_active_job(state)
-            AsrEngine.free_model(cpu_handle)
+            Engine.free_model(cpu_handle)
             if outcome is .Ok {
                 set_last_error(state, "")
             }
             .Done(move outcome)
         }
-        .Err(err) => {
+        .Err(Error { message: err }) => {
             let msg = if err.is_empty() { "cpu fallback load failed" } else { move err }
             set_last_error(state, msg)
-            AsrEngine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
+            Engine.on_log("[blood-hex] asr_recover: cpu fallback load failed: $msg\n")
             .Done(.Err(move msg))
         }
     }
@@ -225,7 +225,7 @@ priv fn transcribe_with_recovery(
     pcm: [f32],
     timed: bool,
     job_id: u64,
-) -> RecoverOfflineResult needs { AsrEngine } {
+) -> RecoverOfflineResult needs { Engine } {
     let reloaded = false
     if slot.backend_poisoned && can_recover_gpu(slot) {
         match reload_slot_backend(state, sig, mut slot, false, job_id) {
@@ -287,7 +287,7 @@ priv fn publish_offline_outcome(
     timed: bool,
     us: u64,
     move outcome: OfflineOutcome,
-) needs { AsrEngine, std.sys.Clock } {
+) needs { Engine, std.sys.Clock } {
     match move outcome {
         .Ok(out) => {
             let OfflineOutput { text, timings } = move out
@@ -313,9 +313,9 @@ priv fn run_offline_job(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     sig: std.sync.Shared<WorkerSignals>,
     mut slot: SessionSlot,
-    job: AsrJob,
+    job: Job,
     t0: u64,
-) -> bool needs { AsrEngine, std.sys.Clock } {
+) -> bool needs { Engine, std.sys.Clock } {
     let timed = job.kind is .OfflineTimed
     match transcribe_with_recovery(state, sig, mut slot, job.pcm.view_of(), timed, job.job_id) {
         .Done(outcome) => {
@@ -340,7 +340,7 @@ priv fn run_stream_begin_job(
     sig: std.sync.Shared<WorkerSignals>,
     mut slot: SessionSlot,
     job_id: u64,
-) -> bool needs { AsrEngine, std.sys.Clock } {
+) -> bool needs { Engine, std.sys.Clock } {
     if slot.backend_poisoned && can_recover_gpu(slot) {
         match reload_slot_backend(state, sig, mut slot, true, job_id) {
             .Reloaded => {}
@@ -362,13 +362,13 @@ priv fn run_stream_begin_job(
     if !begin_active_job(state, slot.handle, true, job_id) {
         return false
     }
-    AsrEngine.stream_reset(slot.handle)
-    let params = snapshot_run_params(state, slot.caps.vocab_support, true, false)
+    Engine.stream_reset(slot.handle)
+    let params = snapshot_run_params(state, slot.caps.vocab_support, .Stream)
     let res = begin_stream_with_policy(slot.handle, slot.caps, slot.config.stream_geometry, params)
     if res is .Err(err) {
-        let _ = note_backend_error(mut slot, err)
+        let _ = note_backend_error(mut slot, err.message)
         if !job_cancelled_sig(sig, true, job_id) {
-            let msg = if err.is_empty() { "stream begin failed" } else { err.clone() }
+            let msg = if err.message.is_empty() { "stream begin failed" } else { err.message.clone() }
             publish_and_wake(state, sig, job_id, .StreamError, 0, move msg, .None)
         }
     }

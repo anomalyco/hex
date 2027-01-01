@@ -258,7 +258,7 @@ static bool asr_starts_ci(const char *s, const char *prefix_lower) {
     return true;
 }
 
-// Matches hex.asr.AsrBackend: 0 = cpu, 1 = metal, 2 = vulkan.
+// Matches hex.asr.Backend: 0 = cpu, 1 = metal, 2 = vulkan.
 static uint64_t asr_backend_code(const struct transcribe_model *model, transcribe_backend_request req) {
     const char *name = transcribe_model_backend(model);
     if (name && name[0] != '\0') {
