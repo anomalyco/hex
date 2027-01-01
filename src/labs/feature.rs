@@ -185,6 +185,7 @@ define_features! {
     OutputFixes => labs(output_fixes), "output-fixes", Output, Everyone, EVERY, 20261102;
     ModelInPlace => labs(model_in_place), "model-in-place", Models, Everyone, EVERY, 20261102;
     KQuantModels => labs(k_quant_models), "k-quant-models", Models, Everyone, EVERY, 20261113;
+    SpeechEngineDevice => labs(speech_engine_device), "speech-engine-device", Models, Everyone, WINDOWS_LINUX, 20270101;
     PickerDownloaded => labs(picker_downloaded), "picker-downloaded", Models, Everyone, EVERY, 20261102;
     SectionKeyAlone => labs(section_key_alone), "section-key", Shortcuts, Everyone, MACOS_LINUX, 20261102;
     MicrophoneKeyAlone => labs(microphone_key), "microphone-key", Shortcuts, Everyone, MACOS, 20261115;

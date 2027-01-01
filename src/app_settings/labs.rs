@@ -262,6 +262,9 @@ pub struct LabsSettings {
     pub double_tap_modifiers: bool,
     /// The picker shows each model's raw error rate, benchmark, source, and conditions (issue 647).
     pub benchmark_details: bool,
+    /// General's Speech engine row names the loaded model's device while it is
+    /// set to Auto (Linux and Windows, issue 5096).
+    pub speech_engine_device: bool,
     /// Parakeet Ultra joins the Local transcription picker (issue 648).
     pub parakeet_ultra: bool,
     /// Menu, Pause, and Scroll Lock may be shortcut keys (Linux, issue 767).
@@ -849,6 +852,7 @@ impl Default for LabsSettings {
             toggle_stop_immediately: false,
             double_tap_modifiers: false,
             benchmark_details: false,
+            speech_engine_device: false,
             parakeet_ultra: false,
             standalone_special_keys: false,
             history_stats: false,

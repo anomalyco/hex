@@ -97,6 +97,7 @@ mod space_after_dictation;
 mod speaker_diarization;
 mod speaker_names;
 mod speaker_voice_names;
+mod speech_engine_device;
 mod start_in_menu_bar;
 mod step_markers;
 mod stills;
@@ -448,6 +449,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         step_markers::TRANSLATIONS,
         copy_qr_codes::TRANSLATIONS,
         keep_long_dictations::TRANSLATIONS,
+        speech_engine_device::TRANSLATIONS,
         shortcuts::TRANSLATIONS,
         compositor_shortcuts::TRANSLATIONS,
         history_actions::TRANSLATIONS,

@@ -34,6 +34,8 @@ mod page;
 mod page_v2;
 mod select;
 mod shortcuts;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod speech_engine;
 
 /// Labs › More dictation shortcuts (macOS): General's extra shortcut rows.
 #[cfg(target_os = "macos")]
@@ -859,7 +861,7 @@ fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
     // macOS runs its models on Metal or Apple's speech engine.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if ui.platform.caps.os != super::platform::Os::Macos {
-        rows.push(speech_engine_row(ui, p, layer));
+        rows.push(speech_engine::speech_engine_row(ui, p, layer));
     }
     if v2 {
         rows.push(page_v2::indicator_row(ui, p, layer));
@@ -1261,106 +1263,6 @@ pub(super) fn disclosure_link(
             .key("arrow")
             .color(c.icon_muted),
         )
-}
-
-/// Where the speech model runs (#856): Auto, GPU or CPU, and why this
-/// process runs on the CPU after a GPU failed.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn speech_engine_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> CardRow {
-    use crate::app_settings::TranscriptionDevice;
-    let device = ui.settings.transcription_device;
-    let control = pick_select(
-        ui,
-        p,
-        "speech-engine",
-        tr("Speech engine"),
-        vec![tr("Auto"), tr("GPU"), tr("CPU")],
-        match device {
-            TranscriptionDevice::Auto => 0,
-            TranscriptionDevice::Gpu => 1,
-            TranscriptionDevice::Cpu => 2,
-        },
-        |ui, index| {
-            let device = [
-                TranscriptionDevice::Auto,
-                TranscriptionDevice::Gpu,
-                TranscriptionDevice::Cpu,
-            ][index];
-            // Re-picking Auto or GPU is the retry the note offers, even when
-            // the setting already says GPU; the retry decides whether this
-            // launch registered the CPU alone (#662).
-            #[cfg(target_os = "windows")]
-            if device != TranscriptionDevice::Cpu {
-                crate::transcription::local_transcriber::retry_gpu_start();
-            }
-            if ui.settings.transcription_device != device {
-                ui.update(|settings| settings.transcription_device = device);
-            }
-        },
-        layer,
-    );
-    // Fixtures never read this machine's GPU record.
-    let failed = (ui.live() && device == TranscriptionDevice::Auto)
-        .then(crate::transcription::gpu_health::current)
-        .flatten();
-    // Without a Vulkan 1.2 driver, every choice transcribes on the CPU (#1240).
-    #[cfg(target_os = "windows")]
-    let vulkan_missing = crate::windows::vulkan::missing();
-    #[cfg(target_os = "linux")]
-    let vulkan_missing = false;
-    let vulkan_note = (ui.live() && vulkan_missing).then(|| {
-        tr("Hex uses the CPU because the graphics driver's Vulkan is missing or too old. Update the GPU driver to use the GPU.")
-            .to_owned()
-    });
-    // Launched on CPU, Hex loaded no GPU driver (#1253).
-    let restart_note = (ui.live() && crate::transcription::local_transcriber::gpu_after_restart())
-        .then(|| tr("Turns on when Hex restarts").to_owned());
-    // The last two launches crashed starting the GPU. Re-picking Auto or GPU
-    // retries, even though the setting may already say GPU (#662).
-    let crash_note = (ui.live()
-        && device != TranscriptionDevice::Cpu
-        && crate::transcription::gpu_health::crash_fallback())
-    .then(|| {
-        tr("Hex crashed twice starting the GPU, so speech runs on the CPU. Choose Auto or GPU to try it again.")
-            .to_owned()
-    });
-    // This process fell back after the GPU ran out of memory (#1984). The
-    // record is not saved, so it goes away when a GPU loads again or Hex
-    // restarts.
-    let out_of_memory_note = (ui.live() && device != TranscriptionDevice::Cpu)
-        .then(crate::transcription::gpu_health::out_of_memory_fallback)
-        .flatten()
-        .map(|failure| {
-            tr_named(
-                "Hex switched to the CPU because {device} failed during transcription (out of memory). Restart Hex to use the GPU again.",
-                &[("device", failure.device.as_str())],
-            )
-        });
-    let failed_note = failed.map(|failure| {
-        tr_named(
-            if failure.slow {
-                "Auto uses the CPU because it runs speech faster than {device}. Choose GPU to use it anyway."
-            } else {
-                "Auto uses the CPU because {device} stopped responding. Choose GPU to try it again."
-            },
-            &[("device", failure.device.as_str())],
-        )
-    });
-    let note = vulkan_note
-        .or(restart_note)
-        .or(crash_note)
-        .or(out_of_memory_note)
-        .or(failed_note);
-    icon_row(
-        p,
-        "speech-engine",
-        // Its own icon: the wave is Speech model's, a card above.
-        &ZAP,
-        tr("Speech engine"),
-        note.as_deref(),
-        control,
-    )
-    .into()
 }
 
 /// An icon row choosing one of `labels` from a quiet select.

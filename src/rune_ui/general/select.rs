@@ -83,7 +83,7 @@ pub(in crate::rune_ui) fn quiet_select_sized(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn quiet_select_inner(
+pub(super) fn quiet_select_inner(
     ui: &Ui,
     p: Paint,
     menu: Menu,

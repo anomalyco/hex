@@ -134,6 +134,9 @@ impl Feature {
             Self::KQuantModels => {
                 "Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary."
             }
+            Self::SpeechEngineDevice => {
+                "With Speech engine set to Auto, show whether the loaded speech model runs on the GPU or the CPU"
+            }
             Self::PickerDownloaded => {
                 "Show only downloaded speech models in the list, with the space they take"
             }

@@ -1012,6 +1012,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
         ..row(Feature::KQuantModels, None)
     });
     rows.push(row(Feature::PickerDownloaded, None));
+    // macOS has no Speech engine row to show it in.
+    if caps.os != super::platform::Os::Macos {
+        rows.push(row(Feature::SpeechEngineDevice, None));
+    }
     // Windows' SSPI gives the signed-in user's proxy sign-in.
     if caps.os == super::platform::Os::Windows {
         rows.push(row(Feature::WindowsProxySignIn, None));
