@@ -753,6 +753,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));
+    // macOS always hears a mode's vocabulary.
+    if caps.os != super::platform::Os::Macos {
+        rows.push(row(Feature::ModeVocabulary, None));
+    }
     rows.push(row(Feature::VocabularySpellings, None));
     rows.push(row(Feature::SoundAlikeVocabulary, None));
     // macOS's menu-bar menu offers it, right under Speech Model.

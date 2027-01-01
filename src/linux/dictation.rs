@@ -773,6 +773,11 @@ pub(crate) fn run(
                     recording_by_shortcut = !command;
                     recording_remote =
                         crate::transcription::remote::RemoteCapture::start(&settings);
+                    crate::dictation::mode_vocabulary::pin(
+                        recording_remote.is_none(),
+                        &settings.dictation_processing,
+                        crate::linux::context::hotword_context,
+                    );
                     recording_ocr = recording_remote
                         .is_none()
                         .then(crate::dictation::ocr_capture::OcrCapture::start_for_capture);

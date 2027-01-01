@@ -812,6 +812,8 @@ pub(super) fn drive_stream(
                 offline,
                 job,
                 punctuates_downstream,
+                // The stream already hears with its capture's terms.
+                mode_terms: _,
             } if s == id => {
                 let started = Instant::now();
                 stalled.store(false, Ordering::Release);

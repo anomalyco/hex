@@ -32,6 +32,7 @@ pub(crate) mod italian_cleanup;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod listener_wake;
 pub(crate) mod live_text;
+pub(crate) mod mode_vocabulary;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod modes;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

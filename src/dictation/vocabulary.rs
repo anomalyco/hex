@@ -233,6 +233,7 @@ fn transcription_entries() -> Vec<VocabularyEntry> {
 
 /// The saved list, after a dictation's focused mode's own terms: what
 /// [`transcription_entries`] hears with before screen terms join it.
+#[cfg(target_os = "macos")]
 fn saved_transcription_entries() -> Vec<VocabularyEntry> {
     let shared = entries();
     if !DICTATING.with(Cell::get) {
@@ -243,17 +244,24 @@ fn saved_transcription_entries() -> Vec<VocabularyEntry> {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    #[cfg(target_os = "macos")]
-    let shared = match &focused {
+    match &focused {
         Some(context) => {
             let own = crate::dictation::config::dictation_profiles().vocabulary_for(context);
             merged(&own, &shared)
         }
         None => shared,
-    };
-    #[cfg(not(target_os = "macos"))]
-    let _ = focused;
-    shared
+    }
+}
+
+/// The saved list, after the terms of the mode this dictation pinned at its
+/// press (Labs › Mode vocabulary).
+#[cfg(not(target_os = "macos"))]
+fn saved_transcription_entries() -> Vec<VocabularyEntry> {
+    let shared = entries();
+    if !DICTATING.with(Cell::get) {
+        return shared;
+    }
+    merged(&crate::dictation::mode_vocabulary::terms(), &shared)
 }
 
 /// Saved and mode vocabulary owns the first slots. Screen terms use only

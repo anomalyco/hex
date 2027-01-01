@@ -105,6 +105,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::SkipShortRewrites => "lab-skip-short-rewrites",
         Feature::DropTranscribe => "lab-drop-transcribe",
         Feature::VocabularyFiles => "lab-vocabulary-files",
+        Feature::ModeVocabulary => "lab-mode-vocabulary",
         Feature::VocabularyMenu => "lab-vocabulary-menu",
         Feature::DictationStyle => "lab-dictation-style",
         Feature::StopAnyCallRecording => "lab-stop-any-call-recording",

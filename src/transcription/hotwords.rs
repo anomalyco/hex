@@ -117,6 +117,12 @@ impl HotwordSources {
         }
     }
 
+    /// The modes this snapshot holds, for a local capture's own vocabulary.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn processing(&self) -> &DictationProcessingSettings {
+        &self.processing
+    }
+
     /// Pins the canonical list for `context` (the mode picked by a shortcut,
     /// website, or application at this capture's start). The shared list
     /// follows the active mode's list; screen terms are added later only

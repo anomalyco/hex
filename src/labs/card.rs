@@ -90,6 +90,7 @@ impl Feature {
             Self::DropTranscribe => "Transcribe dropped audio",
             Self::KeepCancelledWords => "Keep cancelled words",
             Self::VocabularyFiles => "Vocabulary files",
+            Self::ModeVocabulary => "Mode vocabulary",
             Self::VocabularyMenu => "Vocabulary menu",
             Self::AnnotateAgentTools => "Agent tools for captures",
             Self::AnnotateAgentInstall => "Install agent skill from Annotate",
@@ -393,6 +394,9 @@ impl Feature {
             }
             Self::VocabularyFiles => {
                 "Import terms from a CSV file in the Vocabulary sheet, or save the whole list as one"
+            }
+            Self::ModeVocabulary => {
+                "Local dictation also hears the vocabulary of the mode for the app in front, ahead of your shared list. Modes matched only by website don't add theirs."
             }
             Self::VocabularyMenu => {
                 "Add terms to Vocabulary from the menu bar, or open the Vocabulary sheet"

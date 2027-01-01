@@ -466,6 +466,10 @@ pub struct LabsSettings {
     /// The Vocabulary sheet imports terms from a CSV file and exports the
     /// list as one (Labs › Vocabulary files).
     pub vocabulary_files: bool,
+    /// A shortcut dictation's local transcription hears with the focused
+    /// app's mode's own vocabulary ahead of the shared list (Windows and
+    /// Linux, issue 5127).
+    pub mode_vocabulary: bool,
     /// The menu bar's Vocabulary submenu adds a term or opens the sheet, and
     /// lists the last five saved terms (macOS; Labs › Vocabulary menu).
     pub vocabulary_menu: bool,
@@ -891,6 +895,7 @@ impl Default for LabsSettings {
             drop_transcribe: false,
             keep_cancelled_words: false,
             vocabulary_files: false,
+            mode_vocabulary: false,
             vocabulary_menu: false,
             vocabulary_spellings: false,
             sound_alike_vocabulary: false,
