@@ -507,6 +507,14 @@ test "shader parity: keycap, app_icon, and icon_fs guards match across backends"
         let first = hud_msl.find(sample)?
         let rest = hud_msl[(first + sample.len())..hud_msl.len()]
         assert !rest.contains(sample)
+
+        // Keep replacement glyph_vs aligned with stock pkg/ui's pixel-extent projection (#5125).
+        let stock_msl = std.sys.Fs.read_text("pkg/ui/mac/shaders.metal.inc")?
+        if stock_msl.contains("constant float2 &proj_px") {
+            assert hud_msl.contains("constant float2 &proj_px       [[buffer(4)]]")
+            assert hud_msl.contains("to_ndc_pt(px, proj_px)")
+            assert !hud_msl.contains("to_ndc_pt(pt, u.viewport_pt)")
+        }
     }
 }
 
