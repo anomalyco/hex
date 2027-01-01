@@ -542,11 +542,18 @@ priv fn draw_history_detail_pane(
     draw_companion_scrollbar(mut fb, st, .HistoryDetail, page_body_rect(st.width, st.height), pal)
 }
 
+@derive(Copy, Eq)
+priv struct HistoryEmptyLayout {
+    split: bool
+    show_controls: bool
+    has_query: bool = false
+}
+
 @budget(max_heap_allocs: 0)
-priv fn history_empty_clip(st: HistoryUiState, split: bool, show_controls: bool) -> ui.Rect {
+priv fn history_empty_clip(st: HistoryUiState, layout: HistoryEmptyLayout) -> ui.Rect {
     let card_bot = hist_card_bottom(st)
-    let empty_top = if split && show_controls { hist_list_top(st) } else { DS_PAGE_CLIP_Y }
-    let empty_bot = if split { card_bot + DS_SPACE_2 } else { card_bot }
+    let empty_top = if layout.split && layout.show_controls { hist_list_top(st) } else { DS_PAGE_CLIP_Y }
+    let empty_bot = if layout.split { card_bot + DS_SPACE_2 } else { card_bot }
     ui.Rect.new(
         DS_SIDEBAR_W + 1.0,
         empty_top,
@@ -566,7 +573,7 @@ priv fn history_empty_cy(clip: ui.Rect, show_import: bool) -> f32 {
 @budget(max_heap_allocs: 0)
 priv fn history_empty_import_rect(st: HistoryUiState) -> Option<ui.Rect> {
     if st.entries.len() > 0 || st.query.value.len() > 0 || !st.hex_import_available { return .None }
-    let clip = history_empty_clip(st, hist_is_split(st.width), history_show_controls(st))
+    let clip = history_empty_clip(st, HistoryEmptyLayout { split: hist_is_split(st.width), show_controls: history_show_controls(st) })
     let cy = history_empty_cy(clip, true)
     let bw = push_button_w("", "Import from Hex 3") + DS_SPACE_3
     .Some(ui.Rect.new(clip.x + (clip.w - bw) * 0.5, cy + DS_SPACE_6 + 16.0 + DS_SPACE_4, bw, DS_BUTTON_H))
@@ -577,14 +584,13 @@ priv fn draw_history_empty_state(
     mut tb: Vec<u8>,
     st: HistoryUiState,
     snap: SettingsSnap,
-    split: bool,
-    show_controls: bool,
-    has_q: bool,
+    layout: HistoryEmptyLayout,
     pal: Palette,
 ) {
-    let clip = history_empty_clip(st, split, show_controls)
+    let clip = history_empty_clip(st, layout)
     let imp = history_empty_import_rect(st)
     let cy = history_empty_cy(clip, imp is .Some)
+    let has_q = layout.has_query
     let off = !has_q && snap.retention.is_disabled()
     let headline = if has_q { "No matching items" } else if off { "History is off" } else { "No transcripts yet" }
     let sub = if has_q { "Try another search" } else if off { "Choose how long to keep dictations to see them here." } else { "${snap.hotkey.label()} in any app." }

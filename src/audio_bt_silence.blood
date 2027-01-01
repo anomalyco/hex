@@ -15,11 +15,23 @@ priv enum BtSilenceAction {
 
 @derive(Copy, Eq, Show)
 priv enum BtSilenceNotice {
-    None
+    Clear
     Reopened(u32)
     FellBack
     ExhaustedPinned
     ExhaustedNoFallback
+}
+
+@derive(Copy, Eq)
+priv struct BtSilenceSample {
+    is_bt: bool
+    all_zero: bool
+}
+
+@derive(Copy, Eq)
+priv struct BtSilenceRoute {
+    is_bt: bool
+    pinned: bool
 }
 
 /// Tracks unbroken runs of exact digital silence on an active Bluetooth input.
@@ -30,7 +42,7 @@ priv struct BtSilenceGuard {
     priv reopens: u32 = 0
     priv fallback_active: bool = false
     priv exhausted: bool = false
-    priv notice: BtSilenceNotice = .None
+    priv notice: BtSilenceNotice = .Clear
 }
 
 /// Clears all silence-recovery state, including any route-scoped System Default fallback.
@@ -40,17 +52,17 @@ priv fn bt_silence_reset(mut g: BtSilenceGuard) {
     g.reopens = 0u32
     g.fallback_active = false
     g.exhausted = false
-    g.notice = .None
+    g.notice = .Clear
 }
 
 /// Records one drained batch of raw (pre-filter, pre-resample) input samples.
 @budget(max_heap_allocs: 0)
-priv fn bt_silence_observe(mut g: BtSilenceGuard, is_bt: bool, all_zero: bool, now_ns: u64) {
-    if !is_bt {
+priv fn bt_silence_observe(mut g: BtSilenceGuard, sample: BtSilenceSample, now_ns: u64) {
+    if !sample.is_bt {
         g.zero_since_ns = 0
         return
     }
-    if !all_zero {
+    if !sample.all_zero {
         g.zero_since_ns = 0
         g.reopens = 0u32
         g.exhausted = false
@@ -66,12 +78,11 @@ priv fn bt_silence_observe(mut g: BtSilenceGuard, is_bt: bool, all_zero: bool, n
 @budget(max_heap_allocs: 0)
 priv fn bt_silence_step(
     g: BtSilenceGuard,
-    is_bt: bool,
-    pinned: bool,
+    route: BtSilenceRoute,
     now_ns: u64,
     reopen_after_ns: u64,
 ) -> BtSilenceAction {
-    if !is_bt || g.exhausted || g.zero_since_ns == 0 || now_ns < reopen_after_ns {
+    if !route.is_bt || g.exhausted || g.zero_since_ns == 0 || now_ns < reopen_after_ns {
         return .Keep
     }
     if now_ns < g.zero_since_ns || now_ns - g.zero_since_ns < AUDIO_BT_SILENCE_NS {
@@ -80,7 +91,7 @@ priv fn bt_silence_step(
     if g.reopens < AUDIO_BT_SILENCE_MAX_REOPENS {
         return .Reopen
     }
-    if !pinned {
+    if !route.pinned {
         return .Fallback
     }
     .GiveUp
@@ -88,11 +99,11 @@ priv fn bt_silence_step(
 
 /// Prints and clears any pending one-shot warning queued during `audio_ensure_open_io`.
 priv fn bt_silence_flush_notice(mut g: BtSilenceGuard, opened_uid: str) needs { std.sys.Stdio } {
-    if g.notice is .None { return }
+    if g.notice is .Clear { return }
     let notice = g.notice
-    g.notice = .None
+    g.notice = .Clear
     match notice {
-        .None => {}
+        .Clear => {}
         .Reopened(n) => std.sys.Stdio.eprintln(
             "[blood-hex] audio: Bluetooth input delivered exact silence for 2s; reopening (${n}/${AUDIO_BT_SILENCE_MAX_REOPENS})",
         )

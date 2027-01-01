@@ -342,7 +342,7 @@ priv fn dta_advance_idle(mut app: LiveRuntime, gate: DropModelGate, dec_busy_in:
             let _ = drop_apply_wait(mut app.drop, drop_wait_for_gate(gate))
             break
         }
-        let _ = drop_apply_wait(mut app.drop, .None)
+        let _ = drop_apply_wait(mut app.drop, .Clear)
         let next_path = app.drop.queue[0].clone()
         if drop_take_prefetch_for(mut app.drop, next_path) is .Some(pf) {
             let _ = dta_pop_front(mut app.drop.queue)
@@ -405,14 +405,14 @@ priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGat
     needs { hex.host.AsrHost, std.sys.Fs }
 {
     if !live_asr_idle_for_swap(app) {
-        let _ = drop_apply_wait(mut app.drop, .None)
+        let _ = drop_apply_wait(mut app.drop, .Clear)
         return
     }
     if !(gate is .Ready) {
         let _ = drop_apply_wait(mut app.drop, drop_wait_for_gate(gate))
         return
     }
-    let _ = drop_apply_wait(mut app.drop, .None)
+    let _ = drop_apply_wait(mut app.drop, .Clear)
     dta_sync_chunk_cap(mut app.drop, app.settings.asr_max_audio_ms)
     let .Some(hdr) = app.drop.wav_hdr else {
         dta_reset_active(mut app.drop)
@@ -477,7 +477,7 @@ priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
 
     dta_clear_stale_prefetch(mut app.drop)
     if !drop_has_work(app.drop) {
-        let _ = drop_apply_wait(mut app.drop, .None)
+        let _ = drop_apply_wait(mut app.drop, .Clear)
         dta_sync_ui_status(mut app)
         return
     }
@@ -500,9 +500,11 @@ priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
     let gate = drop_model_gate(
         asr,
         asr_state,
-        app.models.is_warming(),
-        speech_dl,
-        app.models.unloaded_idle,
+        DropModelFlags {
+            warming: app.models.is_warming(),
+            speech_downloading: speech_dl,
+            unloaded_idle: app.models.unloaded_idle,
+        },
     )
     if gate is .ReloadIdle && drop_has_work(app.drop) {
         let fallback = if speech_dl { DropModelGate.Downloading } else { DropModelGate.Missing }

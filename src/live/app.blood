@@ -260,7 +260,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
     }
 
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     cfg.toggle_stop_immediately = ls.labs.toggle_stop_immediately
     let machine = DictationMachine.new(cfg)

@@ -1,40 +1,51 @@
 /// Zero-CUA offscreen Metal screenshot renderer and headless control-socket daemon.
 namespace hex
 
+@derive(Copy)
+priv struct HeadlessRenderOptions {
+    showcase: bool = false
+    scope_options: bool = false
+    companion_pane: Option<WindowTab> = .None
+    scope_style: ScopeStyle
+    mode: HudMode
+    level: f32
+    hotkey: HotkeyBinding
+}
+
+@derive(Copy, Eq)
+priv struct HeadlessDaemonFlags {
+    preload_model: bool = false
+    use_gpu: bool = true
+}
+
 priv fn cmd_headless_render(
     png_path: str,
-    showcase: bool,
-    scope_options: bool,
-    companion_pane: Option<WindowTab>,
-    scope_style: ScopeStyle,
-    mode: HudMode,
-    level: f32,
+    render: HeadlessRenderOptions,
     live_text: str,
     explicit_db: Option<str>,
     model_path: str,
-    hotkey: HotkeyBinding,
     demo: CompanionDemo,
 ) -> u8 needs { ui.WindowHost, hex.host.AsrHost, std.sys.Stdio, std.sys.Fs, hex.host.PasteHost, hex.host.StatusHost } {
     let mcap_demo: Option<MeetingCapsuleState> = match demo.meeting_capsule {
         .Some(shot) => .Some(mcap_seed_demo(shot, !demo.light))
         .None => .None
     }
-    let (w, h): (u64, u64) = if scope_options {
+    let (w, h): (u64, u64) = if render.scope_options {
         (820, 612)
-    } else if showcase {
+    } else if render.showcase {
         (640, 408)
     } else if mcap_demo is .Some(ms) {
         ((std.f32.ceil(ms.target_w + MCAP_DEMO_PAD * 2.0)).to_u64(), (std.f32.ceil(ms.target_h + MCAP_DEMO_PAD * 2.0)).to_u64())
     } else if demo.onboarding is .Some {
         (ONB_WINDOW_W.to_u64(), ONB_WINDOW_H.to_u64())
-    } else if companion_pane is .Some {
+    } else if render.companion_pane is .Some {
         (DS_WINDOW_W.to_u64(), DS_WINDOW_H.to_u64())
     } else if live_text.len() > 0 {
         (380, 104)
     } else {
         (296, 124)
     }
-    let theme = if (companion_pane is .Some || demo.meeting_capsule is .Some) && demo.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let theme = if (render.companion_pane is .Some || demo.meeting_capsule is .Some) && demo.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     let sh = ui.Window.open(w.to_f32(), h.to_f32(), "Blood Hex", theme, ui.SurfaceMode.Headless {})
     if !sh.is_open() {
         let backend = if std.os.windows() { "D3D12" } else if std.os.linux() { "wgpu" } else { "Metal" }
@@ -43,10 +54,10 @@ priv fn cmd_headless_render(
     }
     defer { sh.close() }
     let tb: Vec<u8> = []
-    if scope_options {
+    if render.scope_options {
         build_scope_options_frame(mut sh.core.fb, mut tb, w.to_f32(), h.to_f32())
-    } else if showcase {
-        build_hud_showcase_frame(mut sh.core.fb, mut tb, scope_style, w.to_f32(), h.to_f32())
+    } else if render.showcase {
+        build_hud_showcase_frame(mut sh.core.fb, mut tb, render.scope_style, w.to_f32(), h.to_f32())
     } else if move mcap_demo is .Some(ms) {
         sync_capsule_text_metrics(mut ms, sh.host_handle())
         ms.snap_to_target()
@@ -62,7 +73,7 @@ priv fn cmd_headless_render(
             ms.snap_to_target()
         }
         build_meeting_capsule_frame(mut sh.core.fb, mut tb, ms, w.to_f32(), h.to_f32(), true)
-    } else if companion_pane is .Some(pane) {
+    } else if render.companion_pane is .Some(pane) {
         let st = HistoryUiState.new()
         st.system_dark = host_system_is_dark()
         if (pane is .General || pane is .AppIcon) && sh.caps.has(ui.CAP_SHADER_RELOAD) {
@@ -93,7 +104,7 @@ priv fn cmd_headless_render(
                 }
             }
         }
-        let snap = SettingsSnap.of(scope_style, hotkey)
+        let snap = SettingsSnap.of(render.scope_style, render.hotkey)
         if demo.onboarding is .Some { st.onboarding.stage.art.load(mut sh) }
         apply_companion_demo(mut st, mut snap, demo, m_lbl, now_ms)
         if pane is .Meetings {
@@ -129,14 +140,14 @@ priv fn cmd_headless_render(
         let sc = DotScope.new(ScopeTuning.default())
         let dt: f32 = 1.0 / 120.0
         for i in 0..165u64 {
-            let sample_lvl = if mode is .Listening && level > 0.08 {
-                hex.dsp.f32_clamp(level * (0.45 + 0.85 * demo_voice_level(i.to_f32() * dt + 0.25)), 0.0, 1.0)
+            let sample_lvl = if render.mode is .Listening && render.level > 0.08 {
+                hex.dsp.f32_clamp(render.level * (0.45 + 0.85 * demo_voice_level(i.to_f32() * dt + 0.25)), 0.0, 1.0)
             } else {
-                level
+                render.level
             }
-            let _ = sc.step(dt, mode, sample_lvl)
+            let _ = sc.step(dt, render.mode, sample_lvl)
         }
-        build_single_pill_frame(mut sh.core.fb, mut tb, sc, scope_style, w.to_f32(), h.to_f32(), 2.0, .MattePreview, live_text)
+        build_single_pill_frame(mut sh.core.fb, mut tb, sc, render.scope_style, w.to_f32(), h.to_f32(), 2.0, .MattePreview, live_text)
     }
 
     {
@@ -155,8 +166,7 @@ priv fn cmd_headless_daemon(
     sock_path: str,
     model_path: str,
     db_path: str,
-    preload_model: bool,
-    cli_use_gpu: bool,
+    flags: HeadlessDaemonFlags,
 ) -> u8 needs { ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio } {
     let db = try {
         history_open(db_path)?
@@ -187,8 +197,8 @@ priv fn cmd_headless_daemon(
         .Some(v) => ComputeDevice.from_slug(v) ?? ComputeDevice.Auto
         .None => ComputeDevice.Auto
     }
-    let device = if cli_use_gpu { saved_device } else { ComputeDevice.Cpu }
-    let asr: u64 = if preload_model {
+    let device = if flags.use_gpu { saved_device } else { ComputeDevice.Cpu }
+    let asr: u64 = if flags.preload_model {
         // Use the async loader so Vulkan models run the worker-thread prewarm before serving.
         let ah = host_asr_load_async_device(model_path, device, 0)
         if ah == 0 {

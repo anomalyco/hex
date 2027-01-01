@@ -64,7 +64,7 @@ priv fn apply_voice_commands_and_snippets(
     let had_lead_space = input.len() > 0 && input.byte(0) == ' '
     let trimmed = input.trim_view()
     if trimmed.len() == 0 { return .Dictate { text: "" } }
-    if !commands_enabled && snippets.len() == 0 { return .Dictate { text: join_with_case(had_lead_space, false, trimmed) } }
+    if !commands_enabled && snippets.len() == 0 { return .Dictate { text: join_with_case(JoinCase { lead_space: had_lead_space }, trimmed) } }
 
     let norm_cmd = strip_trailing_punct_lower(trimmed)
     if commands_enabled && (norm_cmd == "scratch that" || norm_cmd == "undo last dictation") {
@@ -74,7 +74,7 @@ priv fn apply_voice_commands_and_snippets(
     // Exact whole-utterance snippet trigger match (e.g. "my email" -> "kit@example.com").
     for sn in snippets {
         if norm_cmd == strip_trailing_punct_lower(sn.trigger) {
-            return .Dictate { text: join_with_case(had_lead_space, false, sn.expansion) }
+            return .Dictate { text: join_with_case(JoinCase { lead_space: had_lead_space }, sn.expansion) }
         }
     }
 
@@ -89,7 +89,7 @@ priv fn apply_voice_commands_and_snippets(
         cur = apply_spoken_formatting(cur)
     }
     if had_lead_space && cur.len() > 0 && cur.byte(0) != '\n' && cur.byte(0) != ' ' {
-        return .Dictate { text: join_with_case(true, false, cur) }
+        return .Dictate { text: join_with_case(JoinCase { lead_space: true }, cur) }
     }
     .Dictate { text: cur }
 }

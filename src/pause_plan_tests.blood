@@ -138,7 +138,7 @@ priv fn room_frame(mut ap: AudioPipeline, mut m: DictationMachine, at_ms: u64, r
 
 test "live room tone after startup zeros cannot extend the release tail and ambiguous trailing speech keeps full base tail" {
     let ap = AudioPipeline.new()
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
     room_frame(mut ap, mut m, 20, 0.0)
     for i in 2..12 { room_frame(mut ap, mut m, i * 20, 0.014) }
@@ -156,7 +156,7 @@ test "live room tone after startup zeros cannot extend the release tail and ambi
 
     // Ambiguous trailing syllable (rms = 0.019 against room = 0.010, speech = 0.039) must NOT count as quiet!
     let ap2 = AudioPipeline.new()
-    let m2 = DictationMachine.new(DictationConfig.default())
+    let m2 = DictationMachine.new(DictationConfig {})
     let _ = m2.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
     for i in 1..10 { room_frame(mut ap2, mut m2, i * 20, 0.010) }
     for i in 10..20 { room_frame(mut ap2, mut m2, i * 20, 0.039) }
@@ -223,7 +223,7 @@ test "sustained digital silence shortens ReleaseTail and pauses Live Words while
     // 240 ms speech followed by 500 ms of exact zeros: flushes once at 160 ms, pauses Live Words,
     // keeps room_rms intact, and trims ReleaseTail to the 50 ms stale floor.
     let ap = AudioPipeline.new()
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     m.set_stream_mode(.DraftOnly)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
     let speech_feeds: u64 = 0
@@ -254,7 +254,7 @@ test "sustained digital silence shortens ReleaseTail and pauses Live Words while
 
     // A 20 ms exact-zero dropout mid-speech followed by speech neither pauses Live Words nor trims the tail.
     let ap2 = AudioPipeline.new()
-    let m2 = DictationMachine.new(DictationConfig.default())
+    let m2 = DictationMachine.new(DictationConfig {})
     m2.set_stream_mode(.DraftOnly)
     let _ = m2.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
     for i in 1..9 {
@@ -272,7 +272,7 @@ test "sustained digital silence shortens ReleaseTail and pauses Live Words while
 
     // A 20 ms exact-zero dropout right before release stays under the 60 ms credit floor.
     let ap3 = AudioPipeline.new()
-    let m3 = DictationMachine.new(DictationConfig.default())
+    let m3 = DictationMachine.new(DictationConfig {})
     let _ = m3.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
     for i in 1..11 {
         let _ = pcm_frame_feeds(mut ap3, mut m3, i * 20, 0.08)
@@ -284,7 +284,7 @@ test "sustained digital silence shortens ReleaseTail and pauses Live Words while
 
 test "live room tone after startup zeros lets opt-in speculation start" {
     let ap = AudioPipeline.new()
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
@@ -300,7 +300,7 @@ test "live room tone after startup zeros lets opt-in speculation start" {
 
 test "48 kHz callback-sized drains: a noisy mic preserves ongoing speech and ends on room tone" {
     let ap = AudioPipeline.new()
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "", t_ns: 0 })
     // 256 HAL samples -> alternating 85/86 sample drains. Exercise decimator
     // history, DC rejection, digital mute, varying gain, and a word across key-up.
@@ -336,7 +336,7 @@ test "48 kHz callback-sized drains: a noisy mic preserves ongoing speech and end
 
 test "hardware-gated webcam mic: post-speech AGC decay does not extend tail past 160ms base and quiet triggers opt-in speculation" {
     let ap = AudioPipeline.new()
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     // Idle hardware gate shuts to 0.001 before press.
@@ -358,7 +358,7 @@ test "hardware-gated webcam mic: post-speech AGC decay does not extend tail past
 
 test "confirmed 2-frame resumed speech invalidates opt-in speculative pre-finalize and falls back to offline" {
     let ap = AudioPipeline.new()
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     for _ in 0..50 { let _ = ap.voice.classify(0.001, 320, false) }
@@ -423,7 +423,7 @@ test "MediaGuard DuckOutput restores cleanly even when released mid-ramp" {
     // Once ramp settled, manual user volume change is still respected.
     assert mg.begin(.DuckOutput, .Some(0.60f32), .Some(false), true) == MediaAction.SetVolume(0.60f32 * MEDIA_DUCK_RATIO)
     mg.ramp_done_ns = t0 + MEDIA_RAMP_SETTLE_NS
-    assert mg.end_at(.Some(0.40f32), .Some(false), t0 + 500_000_000u64) == MediaAction.None
+    assert mg.end_at(.Some(0.40f32), .Some(false), t0 + 500_000_000u64) == MediaAction.Noop
 }
 
 test "MediaPolicy defaults to duck, suppresses output immediately on key-down, and drops pre-roll while audio plays" {

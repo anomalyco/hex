@@ -19,7 +19,7 @@ priv fn apply_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: b
     }
     let active = app.machine.is_active()
     match r {
-        RecorderResult.None => ()
+        RecorderResult.Unchanged => ()
         RecorderResult.Changed => app.history.dirty = true
         RecorderResult.Cancelled => app.history.dirty = true
         RecorderResult.ResetDefault => set_binding(hotkey_default_like(app.settings.binding), active, mut app.settings, mut app.history, mut db)

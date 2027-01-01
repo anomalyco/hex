@@ -170,7 +170,7 @@ priv const LISTEN_PRE: u64 = 3_840
 
 @derive(Copy, Eq, Show)
 priv enum ListenEdge {
-    None
+    Steady
     Start
     Decode
     Discard
@@ -197,7 +197,7 @@ pub fn ListenGate.push(mut g: ListenGate, samples: [f32], mode: ListenMode) -> L
     let first = !g.active
     if first && !level.speech {
         g.head.push_overwrite(samples)
-        return .None
+        return .Steady
     }
     if first {
         g.active = true
@@ -230,5 +230,5 @@ pub fn ListenGate.push(mut g: ListenGate, samples: [f32], mode: ListenMode) -> L
         if g.overflow || g.voiced < 640 { return .Discard }
         return .Decode
     }
-    if first { .Start } else { .None }
+    if first { .Start } else { .Steady }
 }

@@ -285,7 +285,7 @@ test "hex import persists and applies modes and hotkeys live, idempotently, and 
         // Left Control hotkey and disabled paste_last_hotkey applied live + persisted.
         assert history_get_setting(mut db, "hotkey")? == .Some("custom:lctrl")
         assert app.settings.binding == (HotkeyBinding.from_preset("custom:lctrl") ?? HotkeyBinding {})
-        assert app.settings.matcher.step(.ModifiersChanged { mask: MOD_R_CTRL, t_ns: 10 }, false) is .None
+        assert app.settings.matcher.step(.ModifiersChanged { mask: MOD_R_CTRL, t_ns: 10 }, false) is .Noop
         assert app.settings.matcher.step(.ModifiersChanged { mask: MOD_L_CTRL, t_ns: 20 }, false) is .Start { .. }
         assert history_get_setting(mut db, "paste_last_hotkey")? == .Some("none")
         assert app.settings.paste_last_binding is .None

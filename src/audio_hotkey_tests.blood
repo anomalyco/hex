@@ -44,11 +44,11 @@ test "hotkey HoldOrDoubleTap: hold stops on release, double-tap locks hands-free
     let b3 = hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(1250) }, false)
     assert b3 is HotkeyAction.Start && hm.locked_hands_free
     let b4 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(1330) }, true)
-    assert b4 is HotkeyAction.None && hm.locked_hands_free
+    assert b4 is HotkeyAction.Noop && hm.locked_hands_free
     let b5 = hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(4000) }, true)
     assert b5 is HotkeyAction.Stop && !hm.locked_hands_free
     let b6 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(4080) }, false)
-    assert b6 is HotkeyAction.None
+    assert b6 is HotkeyAction.Noop
 
     assert HotkeyBinding.from_preset("right-option-auto") == .Some(b)
     assert b.slug() == "right-option-auto"
@@ -60,9 +60,9 @@ test "hotkey HoldOrDoubleTap: hold stops on release, double-tap locks hands-free
 test "hotkey DoubleTap mode starts only on second tap within window and Escape cancels" {
     let b = HotkeyBinding { opt: .Right, mode: .DoubleTap }
     let hm = HotkeyMatcher.new(b)
-    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(100) }, false) is HotkeyAction.None
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(160) }, false) is HotkeyAction.None
-    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(310) }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(100) }, false) is HotkeyAction.Noop
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(160) }, false) is HotkeyAction.Noop
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(310) }, false) is HotkeyAction.Noop
     let st = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(380) }, false)
     assert st is HotkeyAction.Start && hm.locked_hands_free
     let esc = hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: w1_ms(1200) }, true)
@@ -113,9 +113,9 @@ test "sfx synthesizer produces finite click-free zero-endpoint waveforms and res
 
 test "media guard: PauseMedia only fires when playing; Duck skips restore if user adjusted volume" {
     let mg = MediaGuard.new()
-    assert mg.begin(.PauseMedia, .Some(0.6f32), .Some(false), false) is MediaAction.None
+    assert mg.begin(.PauseMedia, .Some(0.6f32), .Some(false), false) is MediaAction.Noop
     assert !mg.is_engaged()
-    assert mg.end_at(.Some(0.6f32), .Some(false), std.u64.MAX) is MediaAction.None
+    assert mg.end_at(.Some(0.6f32), .Some(false), std.u64.MAX) is MediaAction.Noop
 
     assert mg.begin(.PauseMedia, .Some(0.6f32), .Some(false), true) is MediaAction.SendPlayPause
     assert mg.is_engaged()
@@ -130,9 +130,9 @@ test "media guard: PauseMedia only fires when playing; Duck skips restore if use
         _ => assert false
     }
     let _ = mg.begin(.DuckOutput, .Some(0.8f32), .Some(false), true)
-    assert mg.end_at(.Some(0.50f32), .Some(false), std.u64.MAX) is MediaAction.None
+    assert mg.end_at(.Some(0.50f32), .Some(false), std.u64.MAX) is MediaAction.Noop
 
-    assert mg.begin(.MuteOutput, .Some(0.5f32), .Some(true), true) is MediaAction.None
+    assert mg.begin(.MuteOutput, .Some(0.5f32), .Some(true), true) is MediaAction.Noop
     assert mg.begin(.MuteOutput, .Some(0.5f32), .Some(false), true) is MediaAction.SetMuted(true)
     assert mg.end_at(.Some(0.5f32), .Some(true), std.u64.MAX) is MediaAction.SetMuted(false)
 }
@@ -204,7 +204,7 @@ test "HUD: quick lock survives key lift; release off cancel and stale events do 
     let hm = HotkeyMatcher.new(HotkeyBinding { cmd: .Any, shift: .Any })
     assert hm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 1 }, false) is HotkeyAction.Start
     hm.lock_hands_free()
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2 }, true) is HotkeyAction.Noop
     assert hm.locked_hands_free && !hm.chord_held
     assert c.pointer(right, 5) is .None && c.pointer(up, 5) is .None
     for _ in 0..60 { let _ = c.step(0.008333, ui.Rect.new(241.0, 63.0, 38.0, 38.0), true, .HandsFree, -1.0, -1.0) }
@@ -217,8 +217,8 @@ test "HUD hands-free also survives releasing modifiers first in a key chord" {
     let hm = HotkeyMatcher.new(HotkeyBinding { ctrl: .Any, key_code: .Some(49), mode: .Hold })
     assert hm.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: false, t_ns: 10 }, false) is HotkeyAction.Start
     hm.lock_hands_free()
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 20 }, true) is HotkeyAction.None
-    assert hm.step(.KeyUp { code: 49, mask: 0, t_ns: 21 }, true) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 20 }, true) is HotkeyAction.Noop
+    assert hm.step(.KeyUp { code: 49, mask: 0, t_ns: 21 }, true) is HotkeyAction.Noop
     assert hm.locked_hands_free && !hm.chord_held
     assert hm.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: false, t_ns: 31 }, true) is HotkeyAction.Stop
     assert !hm.locked_hands_free
@@ -227,7 +227,7 @@ test "HUD hands-free also survives releasing modifiers first in a key chord" {
 test "Cmd Shift starts capture immediately but completing a shortcut suppresses both sounds" {
     let chord = MOD_L_CMD | MOD_L_SHIFT
     let hm = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let t = w1_ms(1000)
     assert hm.step(.ModifiersChanged { mask: chord, t_ns: t }, false) is HotkeyAction.Start
     let commands = m.step(.StartRequested { is_tap_mode: false, app_bundle: "editor", t_ns: t })
@@ -295,10 +295,10 @@ test "media guard restores after a failed release read, once, even after the ram
     assert mg.begin(.DuckOutput, .Some(0.6f32), .None, true) is .SetVolume(_)
     mg.ramp_done_ns = MEDIA_RAMP_SETTLE_NS
     assert mg.end_at(.None, .None, MEDIA_RAMP_SETTLE_NS + 1) == MediaAction.SetVolume(0.6f32)
-    assert mg.end_at(.None, .None, std.u64.MAX) is .None
+    assert mg.end_at(.None, .None, std.u64.MAX) is .Noop
     assert mg.begin(.MuteOutput, .None, .Some(false), true) is .SetMuted(true)
     assert mg.end_at(.None, .None, std.u64.MAX) is .SetMuted(false)
-    assert mg.end_at(.None, .None, std.u64.MAX) is .None
+    assert mg.end_at(.None, .None, std.u64.MAX) is .Noop
     assert mg.begin(.MuteOutput, .Some(0.7f32), .None, true) == MediaAction.SetVolume(0.0f32)
     assert mg.end_at(.None, .None, std.u64.MAX) == MediaAction.SetVolume(0.7f32)
 }
@@ -388,8 +388,8 @@ test "secondary hotkeys preempt held bare-modifier dictation and dirty held tap 
     assert !take.active && !take.capturing && !take.esc_recording
     assert evs.len() == 1 && (evs[0] is Event.CancelRequested)
     // Releasing Shift then Cmd must not trigger Stop or Start.
-    assert hm.step(.ModifiersChanged { mask: MOD_L_CMD, t_ns: 3_000_000 }, false) is .None
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 4_000_000 }, false) is .None
+    assert hm.step(.ModifiersChanged { mask: MOD_L_CMD, t_ns: 3_000_000 }, false) is .Noop
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 4_000_000 }, false) is .Noop
 
     // Locked hands-free, tap-mode active, and key-chord dictation are never preempted.
     let hf = HotkeyMatcher.new(HotkeyBinding { cmd: .Any, shift: .Any, mode: .HoldOrDoubleTap })
@@ -399,14 +399,14 @@ test "secondary hotkeys preempt held bare-modifier dictation and dirty held tap 
     assert !hk_can_preempt_for_secondary(rec_take, hf)
 
     let tap_m = HotkeyMatcher.new(HotkeyBinding { cmd: .Any, shift: .Any, mode: .Tap })
-    assert tap_m.step(.ModifiersChanged { mask: cmd_shift, t_ns: 1_000_000 }, false) is .None
+    assert tap_m.step(.ModifiersChanged { mask: cmd_shift, t_ns: 1_000_000 }, false) is .Noop
     assert !hk_can_preempt_for_secondary(rec_take, tap_m)
     assert hk_can_preempt_for_secondary(idle_take, tap_m)
     let tap_take = idle_take
     let tap_evs: Vec<Event> = []
     hk_consume_secondary_preempt(mut tap_m, mut tap_take, cmd_shift, 2_000_000, mut tap_evs)
     assert tap_evs.len() == 0
-    assert tap_m.step(.ModifiersChanged { mask: 0, t_ns: 3_000_000 }, false) is .None
+    assert tap_m.step(.ModifiersChanged { mask: 0, t_ns: 3_000_000 }, false) is .Noop
 
     let chord_m = HotkeyMatcher.new(HotkeyBinding { ctrl: .Any, key_code: .Some(49u16), mode: .Hold })
     assert chord_m.step(.KeyDown { code: 49u16, mask: MOD_L_CTRL, is_repeat: false, t_ns: 1_000_000 }, false) is .Start
@@ -529,15 +529,15 @@ test "custom:auto:opt with Option->Shift->V cancels or preempts cleanly without 
     // 4. Shift -> Option -> V (chord_held was false): consuming preempt dirties matcher
     // so releasing Shift before Option does not start bare-Option dictation.
     let m4 = HotkeyMatcher.new(opt_auto)
-    assert m4.step(.ModifiersChanged { mask: MOD_L_SHIFT, t_ns: w1_ms(100) }, false) is .None
-    assert m4.step(.ModifiersChanged { mask: opt_shift, t_ns: w1_ms(120) }, false) is .None
+    assert m4.step(.ModifiersChanged { mask: MOD_L_SHIFT, t_ns: w1_ms(100) }, false) is .Noop
+    assert m4.step(.ModifiersChanged { mask: opt_shift, t_ns: w1_ms(120) }, false) is .Noop
     assert !m4.chord_held
     let t4 = HotkeyTakeFlags {}
     let evs4: Vec<Event> = []
     hk_consume_secondary_preempt(mut m4, mut t4, opt_shift, w1_ms(140), mut evs4)
     assert evs4.len() == 0
-    assert m4.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(200) }, false) is .None
-    assert m4.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(220) }, false) is .None
+    assert m4.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(200) }, false) is .Noop
+    assert m4.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(220) }, false) is .Noop
     assert m4.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(400) }, false) is .Start
 }
 
@@ -561,9 +561,9 @@ test "default dictation hotkey uses Left Alt on Windows (AltGr-safe) and decoupl
     // Left-Alt-only binding starts on Left Alt and ignores Right Alt and synthesized AltGr.
     let left_opt = HotkeyBinding { opt: .Left, mode: .HoldOrDoubleTap }
     let lm = HotkeyMatcher.new(left_opt)
-    assert lm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(10) }, false) is .None
-    assert lm.step(.ModifiersChanged { mask: MOD_L_CTRL | MOD_R_OPT, t_ns: w1_ms(20) }, false) is .None
-    assert lm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(30) }, false) is .None
+    assert lm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(10) }, false) is .Noop
+    assert lm.step(.ModifiersChanged { mask: MOD_L_CTRL | MOD_R_OPT, t_ns: w1_ms(20) }, false) is .Noop
+    assert lm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(30) }, false) is .Noop
     assert lm.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(100) }, false) == .Start { swallow: false, emit_chord_breaker: true }
     assert lm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(500) }, true) == .Stop { swallow: false }
 }
@@ -638,8 +638,8 @@ test "default dictation hotkey is either Option (hold or double-tap), saved sett
         hk_consume_secondary_preempt(mut m, mut idle, opt_shift, w1_ms(170), mut evs)
         assert evs.len() == 0
         // Releasing Shift before Option must not start a stray dictation; full release re-arms.
-        assert m.step(.ModifiersChanged { mask: opt_bit, t_ns: w1_ms(220) }, false) is .None
-        assert m.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(250) }, false) is .None
+        assert m.step(.ModifiersChanged { mask: opt_bit, t_ns: w1_ms(220) }, false) is .Noop
+        assert m.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(250) }, false) is .Noop
     }
 }
 
@@ -718,12 +718,12 @@ test "still-capture Cmd+Shift+4 stays armed across Option ReleaseTail, Finalizin
     let mb1 = HotkeyMatcher.new(opt_auto)
     assert mb1.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(100) }, false) is .Start
     assert mb1.step(.ModifiersChanged { mask: MOD_L_OPT | MOD_L_CMD, t_ns: w1_ms(180) }, true) is .Cancel
-    assert mb1.step(.ModifiersChanged { mask: MOD_L_OPT | cmd_shift, t_ns: w1_ms(200) }, false) is .None
-    assert mb1.step(.ModifiersChanged { mask: cmd_shift, t_ns: w1_ms(220) }, false) is .None
+    assert mb1.step(.ModifiersChanged { mask: MOD_L_OPT | cmd_shift, t_ns: w1_ms(200) }, false) is .Noop
+    assert mb1.step(.ModifiersChanged { mask: cmd_shift, t_ns: w1_ms(220) }, false) is .Noop
     let tk_b1 = HotkeyTakeFlags {}
     let evs_b1: Vec<Event> = []
     assert !hk_consume_still_capture(mut mb1, mut tk_b1, area, cmd_shift, w1_ms(230), mut evs_b1)
-    assert mb1.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(300) }, false) is .None
+    assert mb1.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(300) }, false) is .Noop
     assert !mb1.chord_held
     assert mb1.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(500) }, false) is .Start
 
@@ -731,7 +731,7 @@ test "still-capture Cmd+Shift+4 stays armed across Option ReleaseTail, Finalizin
     let mb2 = HotkeyMatcher.new(opt_auto)
     assert mb2.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(100) }, false) is .Start
     assert mb2.step(.ModifiersChanged { mask: MOD_L_OPT | cmd_shift, t_ns: w1_ms(1_300) }, true) is .Stop
-    assert mb2.step(.ModifiersChanged { mask: cmd_shift, t_ns: w1_ms(1_320) }, true) is .None
+    assert mb2.step(.ModifiersChanged { mask: cmd_shift, t_ns: w1_ms(1_320) }, true) is .Noop
     let tk_b2 = tail
     let evs_b2: Vec<Event> = []
     assert !hk_consume_still_capture(mut mb2, mut tk_b2, area, cmd_shift, w1_ms(1_340), mut evs_b2)
@@ -745,15 +745,15 @@ test "still-capture Cmd+Shift+4 stays armed across Option ReleaseTail, Finalizin
     let evs_cs: Vec<Event> = []
     assert hk_consume_still_capture(mut mcs, mut tk_cs, area, cmd_shift, w1_ms(20), mut evs_cs)
     assert !tk_cs.active && evs_cs.len() == 1 && (evs_cs[0] is Event.CancelRequested)
-    assert mcs.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(30) }, false) is .None
+    assert mcs.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(30) }, false) is .Noop
 
     let mtap = HotkeyMatcher.new(HotkeyBinding { cmd: .Any, shift: .Any, mode: .Tap })
-    assert mtap.step(.ModifiersChanged { mask: cmd_shift, t_ns: w1_ms(10) }, true) is .None
+    assert mtap.step(.ModifiersChanged { mask: cmd_shift, t_ns: w1_ms(10) }, true) is .Noop
     let tk_tap = rec
     let evs_tap: Vec<Event> = []
     assert !hk_consume_still_capture(mut mtap, mut tk_tap, area, cmd_shift, w1_ms(20), mut evs_tap)
     assert tk_tap.active && evs_tap.len() == 0
-    assert mtap.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(30) }, true) is .None
+    assert mtap.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(30) }, true) is .Noop
 
     let mi = HotkeyMatcher.new(opt_auto)
     let tk_i = HotkeyTakeFlags {}
@@ -761,8 +761,8 @@ test "still-capture Cmd+Shift+4 stays armed across Option ReleaseTail, Finalizin
     assert !hk_consume_still_capture(mut mi, mut tk_i, area, cmd_shift, w1_ms(10), mut evs_i)
     assert !mi.chord_held
     assert !hk_consume_still_capture(mut mi, mut tk_i, opt_area, MOD_L_OPT | MOD_L_SHIFT, w1_ms(20), mut evs_i)
-    assert mi.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(30) }, false) is .None
-    assert mi.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(40) }, false) is .None
+    assert mi.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(30) }, false) is .Noop
+    assert mi.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(40) }, false) is .Noop
     // Non-shared active hold (e.g. lagging modifier edge) is never cancelled by Cmd+Shift+4.
     let mh = HotkeyMatcher.new(opt_auto)
     assert mh.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(10) }, false) is .Start

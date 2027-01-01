@@ -5,32 +5,32 @@ test "caps lock edge starts, stops, debounces, and ignores held/processing" {
     let base: u64 = 10_000_000_000
     let c = CapsLockTrigger {}
     let r0 = c.on_edge(false, CapsEdge.On, base, .Idle)
-    assert r0.0 == .None && !r0.1 && !c.has_toggled && c.last_toggle_ns == 0
+    assert r0.0 == .Noop && !r0.1 && !c.has_toggled && c.last_toggle_ns == 0
     let r1 = c.on_edge(true, CapsEdge.On, base, .Idle)
     assert r1.0 == .StartHandsFree && r1.1
     assert c.has_toggled && c.last_toggle_ns == base
     // Within 120 ms: debounced, still asks the host to clear Caps Lock when on.
     let r2 = c.on_edge(true, CapsEdge.On, base + CAPS_DEBOUNCE_NS - 1, .Idle)
-    assert r2.0 == .None && r2.1 && c.last_toggle_ns == base
+    assert r2.0 == .Noop && r2.1 && c.last_toggle_ns == base
     let r3 = c.on_edge(true, CapsEdge.On, base + CAPS_DEBOUNCE_NS, .HandsFreeRecording)
     assert r3.0 == .StopHandsFree && r3.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS
     // Held or processing: no action and the debounce timestamp does not move.
     let r4 = c.on_edge(true, CapsEdge.On, base + CAPS_DEBOUNCE_NS * 2, .HeldRecording)
-    assert r4.0 == .None && r4.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS
+    assert r4.0 == .Noop && r4.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS
     let r5 = c.on_edge(true, CapsEdge.On, base + CAPS_DEBOUNCE_NS * 3, .Processing)
-    assert r5.0 == .None && r5.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS
+    assert r5.0 == .Noop && r5.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS
     // Off edge after debounce still toggles but does not request reset_off.
     let r6 = c.on_edge(true, CapsEdge.Off, base + CAPS_DEBOUNCE_NS * 4, .Idle)
     assert r6.0 == .StartHandsFree && !r6.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS * 4
     // Backwards clock jump is treated as debounce, never fires.
     let r7 = c.on_edge(true, CapsEdge.On, base + CAPS_DEBOUNCE_NS * 4 - 1, .Idle)
-    assert r7.0 == .None && r7.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS * 4
+    assert r7.0 == .Noop && r7.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS * 4
     // Disabled ignores the edge and asks for no reset.
     let r8 = c.on_edge(false, CapsEdge.On, base + CAPS_DEBOUNCE_NS * 9, .Idle)
-    assert r8.0 == .None && !r8.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS * 4
+    assert r8.0 == .Noop && !r8.1 && c.last_toggle_ns == base + CAPS_DEBOUNCE_NS * 4
     assert aux_toggle_decision(.HandsFreeRecording) == .StopHandsFree
-    assert aux_toggle_decision(.HeldRecording) == .None
-    assert aux_toggle_decision(.Processing) == .None
+    assert aux_toggle_decision(.HeldRecording) == .Noop
+    assert aux_toggle_decision(.Processing) == .Noop
 }
 
 test "middle mouse long press fires once at 500ms and cancels before" {
@@ -42,19 +42,19 @@ test "middle mouse long press fires once at 500ms and cancels before" {
     m2.on_down(true, base)
     assert m2.down && !m2.fired && m2.next_deadline_ns(true) == .Some(base + MIDDLE_LONG_PRESS_NS)
     assert m2.next_deadline_ns(false) == .None
-    assert m2.poll(true, base + MIDDLE_LONG_PRESS_NS - 1, .Idle) == .None && !m2.fired
+    assert m2.poll(true, base + MIDDLE_LONG_PRESS_NS - 1, .Idle) == .Noop && !m2.fired
     assert m2.poll(true, base + MIDDLE_LONG_PRESS_NS, .Idle) == .StartHandsFree && m2.fired
-    assert m2.poll(true, base + 900_000_000, .Idle) == .None && m2.next_deadline_ns(true) == .None
+    assert m2.poll(true, base + 900_000_000, .Idle) == .Noop && m2.next_deadline_ns(true) == .None
     // Drag/up reset before 500 ms cancels without firing.
     let m3 = MiddleMouseTrigger {}
     m3.on_down(true, base)
     m3.reset()
-    assert !m3.down && !m3.fired && m3.poll(true, base + MIDDLE_LONG_PRESS_NS, .Idle) == .None
+    assert !m3.down && !m3.fired && m3.poll(true, base + MIDDLE_LONG_PRESS_NS, .Idle) == .Noop
     assert m3.next_deadline_ns(true) == .None
     // Disabling while held resets state.
     let m4 = MiddleMouseTrigger {}
     m4.on_down(true, base)
-    assert m4.poll(false, base + 100_000_000, .Idle) == .None
+    assert m4.poll(false, base + 100_000_000, .Idle) == .Noop
     assert !m4.down && !m4.fired && m4.next_deadline_ns(true) == .None
 }
 
@@ -62,12 +62,12 @@ test "middle mouse held or processing marks fired without retrigger, deadline sa
     let base: u64 = 30_000_000_000
     let m = MiddleMouseTrigger {}
     m.on_down(true, base)
-    assert m.poll(true, base + MIDDLE_LONG_PRESS_NS, .HeldRecording) == .None && m.fired
+    assert m.poll(true, base + MIDDLE_LONG_PRESS_NS, .HeldRecording) == .Noop && m.fired
     assert m.next_deadline_ns(true) == .None
-    assert m.poll(true, base + 700_000_000, .Idle) == .None
+    assert m.poll(true, base + 700_000_000, .Idle) == .Noop
     let p = MiddleMouseTrigger {}
     p.on_down(true, base)
-    assert p.poll(true, base + MIDDLE_LONG_PRESS_NS, .Processing) == .None && p.fired
+    assert p.poll(true, base + MIDDLE_LONG_PRESS_NS, .Processing) == .Noop && p.fired
     // Stopping hands-free via middle long press after debounce-ready release.
     let s = MiddleMouseTrigger {}
     s.on_down(true, base)
@@ -77,7 +77,7 @@ test "middle mouse held or processing marks fired without retrigger, deadline sa
     let near = MiddleMouseTrigger {}
     near.on_down(true, max_u - 100)
     assert near.next_deadline_ns(true) == .Some(max_u)
-    assert near.poll(true, max_u, .Idle) == .None
+    assert near.poll(true, max_u, .Idle) == .Noop
     let exact = MiddleMouseTrigger {}
     exact.on_down(true, max_u - MIDDLE_LONG_PRESS_NS)
     assert exact.next_deadline_ns(true) == .Some(max_u)
@@ -108,14 +108,14 @@ test "middle mouse delayed batch evaluates deadline at event timestamp before re
     let m = MiddleMouseTrigger {}
     // Down 0 ms, up 499 ms -> no fire even when drained at 700 ms
     m.on_down(true, 10 * ms)
-    assert m.poll(true, 509 * ms, AuxTakeState.Idle) == .None
+    assert m.poll(true, 509 * ms, AuxTakeState.Idle) == .Noop
     m.reset()
-    assert m.poll(true, 710 * ms, AuxTakeState.Idle) == .None
+    assert m.poll(true, 710 * ms, AuxTakeState.Idle) == .Noop
     // Down 0 ms, up 650 ms -> fires once when polled at 650 ms before reset
     m.on_down(true, 10 * ms)
     assert m.poll(true, 660 * ms, AuxTakeState.Idle) == .StartHandsFree
     m.reset()
-    assert m.poll(true, 710 * ms, AuxTakeState.HandsFreeRecording) == .None
+    assert m.poll(true, 710 * ms, AuxTakeState.HandsFreeRecording) == .Noop
     // Down 0 ms, drag 550 ms -> fires once before drag cancels
     m.on_down(true, 10 * ms)
     assert m.poll(true, 560 * ms, AuxTakeState.HandsFreeRecording) == .StopHandsFree

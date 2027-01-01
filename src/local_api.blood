@@ -389,8 +389,14 @@ priv fn format_meetings_v1_json(items: [LoadedMeeting]) -> str {
     s
 }
 
+@derive(Copy, Eq)
+priv enum CtlReplyFormat {
+    Plain
+    RawJson
+}
+
 /// Wraps a control-command `(is_err, reply)` outcome so free-form text starting with `err` stays HTTP 200.
-priv fn local_api_wrap_ctl_status(is_err: bool, reply: str, raw_json: bool) -> (u64, str) {
+priv fn local_api_wrap_ctl_status(is_err: bool, reply: str, format: CtlReplyFormat) -> (u64, str) {
     let trimmed = reply.trim()
     if is_err {
         let msg = if trimmed.starts_with("err ") {
@@ -402,7 +408,7 @@ priv fn local_api_wrap_ctl_status(is_err: bool, reply: str, raw_json: bool) -> (
         }
         return (400, "{\"ok\":false,\"error\":\"${json_escape_str(msg)}\"}")
     }
-    if raw_json && trimmed.starts_with("{") {
+    if format is .RawJson && trimmed.starts_with("{") {
         let valid: bool = try {
             let _ = std.json.decode<std.json.Value>(trimmed)?
             true

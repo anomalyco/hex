@@ -132,25 +132,25 @@ test "audio_samples_all_zero distinguishes exact +/-0.0 from tiny non-zero sampl
 test "BtSilenceGuard ignores non-BT and resets timer and counter on tiny non-zero sample" {
     let g = BtSilenceGuard {}
     // Non-BT never arms or triggers.
-    bt_silence_observe(mut g, false, true, bt_ms(1000))
-    assert bt_silence_step(g, false, false, bt_ms(10_000), 0) is .Keep
+    bt_silence_observe(mut g, BtSilenceSample { is_bt: false, all_zero: true }, bt_ms(1000))
+    assert bt_silence_step(g, BtSilenceRoute { is_bt: false, pinned: false }, bt_ms(10_000), 0) is .Keep
     assert g.zero_since_ns == 0
 
     // Before any frame arrives, BT does not trigger even long after open.
-    assert bt_silence_step(g, true, false, bt_ms(10_000), 0) is .Keep
+    assert bt_silence_step(g, BtSilenceRoute { is_bt: true, pinned: false }, bt_ms(10_000), 0) is .Keep
 
     // Exact-zero starts the 2 s window; 1999 ms stays Keep, 2000 ms triggers Reopen.
-    bt_silence_observe(mut g, true, true, bt_ms(1000))
-    assert bt_silence_step(g, true, false, bt_ms(2999), 0) is .Keep
-    assert bt_silence_step(g, true, false, bt_ms(3000), bt_ms(3500)) is .Keep
-    assert bt_silence_step(g, true, false, bt_ms(3000), 0) is .Reopen
+    bt_silence_observe(mut g, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(1000))
+    assert bt_silence_step(g, BtSilenceRoute { is_bt: true, pinned: false }, bt_ms(2999), 0) is .Keep
+    assert bt_silence_step(g, BtSilenceRoute { is_bt: true, pinned: false }, bt_ms(3000), bt_ms(3500)) is .Keep
+    assert bt_silence_step(g, BtSilenceRoute { is_bt: true, pinned: false }, bt_ms(3000), 0) is .Reopen
 
     // Simulate one reopen, then a tiny non-zero sample clears both timer and counter.
     g.reopens = 1u32
     g.exhausted = true
-    bt_silence_observe(mut g, true, audio_samples_all_zero([0.0f32, 0.0000001f32]), bt_ms(3100))
+    bt_silence_observe(mut g, BtSilenceSample { is_bt: true, all_zero: audio_samples_all_zero([0.0f32, 0.0000001f32]) }, bt_ms(3100))
     assert g.zero_since_ns == 0 && g.reopens == 0u32 && !g.exhausted
-    assert bt_silence_step(g, true, false, bt_ms(6000), 0) is .Keep
+    assert bt_silence_step(g, BtSilenceRoute { is_bt: true, pinned: false }, bt_ms(6000), 0) is .Keep
 }
 
 test "audio_pipe: BT exact silence reopens twice then falls back on System Default and resets on route change" {
@@ -166,7 +166,7 @@ test "audio_pipe: BT exact silence reopens twice then falls back on System Defau
 
         // Window 1: exact-zero frames from 1000 ms; keep last_audio_ns fresh so stall watchdog stays quiet.
         ap.last_audio_ns = bt_ms(1000)
-        bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, true, bt_ms(1000))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: ap.opened_is_bt, all_zero: true }, bt_ms(1000))
         ap.last_audio_ns = bt_ms(2900)
         assert audio_ensure_open_io(mut ap, false, bt_ms(2900)) is .Authorized
         assert ap.handle == 1
@@ -180,14 +180,14 @@ test "audio_pipe: BT exact silence reopens twice then falls back on System Defau
         assert ap.bt_silence.zero_since_ns == 0 && ap.captured_16k.len() == 1
 
         // Window 2 -> Reopen 2.
-        bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, true, bt_ms(3100))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: ap.opened_is_bt, all_zero: true }, bt_ms(3100))
         ap.last_audio_ns = bt_ms(5100)
         assert audio_ensure_open_io(mut ap, false, bt_ms(5100)) is .Authorized
         assert ap.handle == 3 && ap.opened_uid == "" && ap.bt_silence.reopens == 2u32
         assert ap.bt_silence.notice is .Reopened(2u32)
 
         // Window 3 -> Fallback skips Teams virtual mic and opens built-in.
-        bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, true, bt_ms(5200))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: ap.opened_is_bt, all_zero: true }, bt_ms(5200))
         ap.last_audio_ns = bt_ms(7200)
         assert audio_ensure_open_io(mut ap, false, bt_ms(7200)) is .Authorized
         assert ap.handle == 4 && ap.opened_uid == "bi" && !ap.opened_is_bt
@@ -220,17 +220,17 @@ test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback
         assert audio_select_device_io(mut ap, "bt", bt_ms(100))
         assert ap.handle == 1 && ap.opened_uid == "bt" && ap.opened_is_bt
 
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(1000))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(1000))
         ap.last_audio_ns = bt_ms(3000)
         assert audio_ensure_open_io(mut ap, false, bt_ms(3000)) is .Authorized
         assert ap.handle == 2
 
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(3100))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(3100))
         ap.last_audio_ns = bt_ms(5100)
         assert audio_ensure_open_io(mut ap, false, bt_ms(5100)) is .Authorized
         assert ap.handle == 3
 
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(5200))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(5200))
         ap.last_audio_ns = bt_ms(7200)
         assert audio_ensure_open_io(mut ap, false, bt_ms(7200)) is .Authorized
         assert ap.handle == 3 && ap.opened_uid == "bt"
@@ -238,7 +238,7 @@ test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback
         assert ap.bt_silence.notice is .ExhaustedPinned
 
         // Further silence never reopens again.
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(7300))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(7300))
         ap.last_audio_ns = bt_ms(12_000)
         assert audio_ensure_open_io(mut ap, false, bt_ms(12_000)) is .Authorized
         assert ap.handle == 3
@@ -259,15 +259,15 @@ test "audio_pipe: BT exact silence stops cleanly when pinned or when no fallback
         assert audio_ensure_open_io(mut ap, false, bt_ms(100)) is .Authorized
         assert ap.handle == 1 && ap.opened_is_bt
 
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(1000))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(1000))
         ap.last_audio_ns = bt_ms(3000)
         assert audio_ensure_open_io(mut ap, false, bt_ms(3000)) is .Authorized
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(3100))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(3100))
         ap.last_audio_ns = bt_ms(5100)
         assert audio_ensure_open_io(mut ap, false, bt_ms(5100)) is .Authorized
         assert ap.handle == 3
 
-        bt_silence_observe(mut ap.bt_silence, true, true, bt_ms(5200))
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: true, all_zero: true }, bt_ms(5200))
         ap.last_audio_ns = bt_ms(7200)
         assert audio_ensure_open_io(mut ap, false, bt_ms(7200)) is .Authorized
         assert ap.handle == 3 && ap.opened_uid == ""

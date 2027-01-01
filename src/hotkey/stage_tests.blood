@@ -49,7 +49,7 @@ test "credit footer: one ink, equidistant hover pill, opens opencode.ai" {
 }
 
 test "speech-aware release tail extends cleanly while user finishes last word" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m = DictationMachine.new(cfg)
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -103,7 +103,7 @@ test "hud scope holds tint steady during Hidden fade-out and lands whole on fres
 }
 
 test "adaptive release tail trims wait to 50ms stale floor when quiet and restores full base tail on non-quiet frame" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m = DictationMachine.new(cfg)
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -131,7 +131,7 @@ test "adaptive release tail trims wait to 50ms stale floor when quiet and restor
 }
 
 test "key-up and release tail overlap encoder work without submitting a duplicate finish" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = true
     let m = DictationMachine.new(cfg)
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -219,7 +219,7 @@ test "auto_submit is off by default, matches opted-in apps, encodes/decodes clea
 
     // Escape during window cancels Return.
     assert g.schedule("anomaly.opencode-rune", 2_000_000_000, 2_050_000_000, g.escape_count)
-    g.note_escape()
+    g.note_activity()
     assert !g.is_pending()
 
     // Switching away before due_ns aborts Return.
@@ -228,7 +228,7 @@ test "auto_submit is off by default, matches opted-in apps, encodes/decodes clea
 }
 
 test "small HAL drains sharing a VAD frame cannot count as three frames of sustained speech" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "test", t_ns: 0 })
     let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 300 * NS_PER_MS })
@@ -251,7 +251,7 @@ test "small HAL drains sharing a VAD frame cannot count as three frames of susta
 }
 
 test "speech resuming on the short tail gets a third frame to confirm and cannot exceed the cap" {
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "test", t_ns: 0 })
     let _ = m.step(.AudioLevel { peak: 0.2, rms: 0.1, speech: true, quiet: false, sample_count: 320, t_ns: 300 * NS_PER_MS })
     let _ = m.step(.AudioLevel { peak: 0.024, rms: 0.012, speech: false, quiet: true, sample_count: 160 * 16, t_ns: 460 * NS_PER_MS })
@@ -268,7 +268,7 @@ test "speech resuming on the short tail gets a third frame to confirm and cannot
 }
 
 test "speculative pre-finalize pastes immediately on key-up with zero release tail" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -311,7 +311,7 @@ test "speculative pre-finalize pastes immediately on key-up with zero release ta
 }
 
 test "speculative pre-finalize in-flight skips ReleaseTail and finishes on already-running stream" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -331,7 +331,7 @@ test "speculative pre-finalize in-flight skips ReleaseTail and finishes on alrea
 }
 
 test "resuming speech invalidates speculative pre-finalize and falls back cleanly to offline decode" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -362,7 +362,7 @@ test "resuming speech invalidates speculative pre-finalize and falls back cleanl
 }
 
 test "empty speculative stream result falls back to authoritative offline decode on release" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.speculative_silence_ms = 320u32
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })

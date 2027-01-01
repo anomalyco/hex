@@ -94,7 +94,7 @@ priv fn step_live_local_api(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.D
             LocalApiAction.Ctl { line, raw_json } => {
                 match eval_live_ctl_outcome(mut app, line, 0u64, now_ns, mut db, mut events) {
                     .Some((is_err, reply)) => {
-                        let (st, jbody) = local_api_wrap_ctl_status(is_err, reply, raw_json)
+                        let (st, jbody) = local_api_wrap_ctl_status(is_err, reply, if raw_json { .RawJson } else { .Plain })
                         let _ = host_local_api_respond(req_id, st, "application/json", jbody)
                     }
                     .None => {

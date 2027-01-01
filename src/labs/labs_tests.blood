@@ -76,7 +76,7 @@ test "cancel_any_mode and toggle_stop_immediately guard behavior" {
     assert !escape_should_swallow(hm, EscapeEnv { phase: .Recording, paused: true, now_ns: 1_100_000_000, cancel_any_mode: true })
     assert hm.step(.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 1_100_000_000 }, true) is HotkeyAction.Cancel { swallow: true }
 
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.toggle_stop_immediately = true
     let m = DictationMachine.new(cfg)
     let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.a", t_ns: 1_000_000_000 })

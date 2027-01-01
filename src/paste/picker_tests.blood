@@ -45,45 +45,45 @@ test "PasteLastGesture.on_edge matches tap/hold and cancels on extra key, modifi
     assert g.next_deadline_ns() is .None
 
     // Quick tap (< 200 ms) using edge timestamps pastes latest.
-    assert g.on_down(ppt_ms(100)) == .None
+    assert g.on_down(ppt_ms(100)) == .Noop
     assert g.next_deadline_ns() == .Some(ppt_ms(300))
     // Own-key autorepeat is ignored and keeps the hold alive.
-    assert g.on_edge(pb, .KeyDown { code: KEY_V_ANSI, mask: opt_shift, is_repeat: true, t_ns: ppt_ms(180) }) == .None
+    assert g.on_edge(pb, .KeyDown { code: KEY_V_ANSI, mask: opt_shift, is_repeat: true, t_ns: ppt_ms(180) }) == .Noop
     assert g.held
     assert g.on_edge(pb, .KeyUp { code: KEY_V_ANSI, mask: opt_shift, t_ns: ppt_ms(250) }) == .PasteLatest
     assert !g.held
 
     // Release at/after 200 ms (even before a tick ran) opens the picker once.
-    assert g.on_down(ppt_ms(400)) == .None
+    assert g.on_down(ppt_ms(400)) == .Noop
     assert g.on_edge(pb, .KeyUp { code: KEY_V_ANSI, mask: opt_shift, t_ns: ppt_ms(600) }) == .OpenPicker
     assert !g.held
 
     // Releasing a required modifier before 200 ms resolves as PasteLatest.
-    assert g.on_down(ppt_ms(700)) == .None
+    assert g.on_down(ppt_ms(700)) == .Noop
     assert g.on_edge(pb, .ModifiersChanged { mask: MOD_L_OPT, t_ns: ppt_ms(790) }) == .PasteLatest
     assert !g.held
 
     // Adding an extra modifier (Cmd) while Opt+Shift stay down cancels.
-    assert g.on_down(ppt_ms(900)) == .None
-    assert g.on_edge(pb, .ModifiersChanged { mask: opt_shift | MOD_L_CMD, t_ns: ppt_ms(950) }) == .None
+    assert g.on_down(ppt_ms(900)) == .Noop
+    assert g.on_edge(pb, .ModifiersChanged { mask: opt_shift | MOD_L_CMD, t_ns: ppt_ms(950) }) == .Noop
     assert !g.held
-    assert g.on_tick(ppt_ms(1_300)) == .None
+    assert g.on_tick(ppt_ms(1_300)) == .Noop
 
     // Unrelated key-down cancels.
-    assert g.on_down(ppt_ms(1_400)) == .None
-    assert g.on_edge(pb, .KeyDown { code: 0u16, mask: opt_shift, is_repeat: false, t_ns: ppt_ms(1_450) }) == .None
+    assert g.on_down(ppt_ms(1_400)) == .Noop
+    assert g.on_edge(pb, .KeyDown { code: 0u16, mask: opt_shift, is_repeat: false, t_ns: ppt_ms(1_450) }) == .Noop
     assert !g.held
 
     // Mouse-down cancels.
-    assert g.on_down(ppt_ms(1_600)) == .None
-    assert g.on_edge(pb, .PointerDown { t_ns: ppt_ms(1_650) }) == .None
+    assert g.on_down(ppt_ms(1_600)) == .Noop
+    assert g.on_edge(pb, .PointerDown { t_ns: ppt_ms(1_650) }) == .Noop
     assert !g.held
 
     // Once on_tick fires OpenPicker, deadline clears and subsequent release does not paste.
-    assert g.on_down(ppt_ms(2_000)) == .None
+    assert g.on_down(ppt_ms(2_000)) == .Noop
     assert g.on_tick(ppt_ms(2_200)) == .OpenPicker
     assert g.next_deadline_ns() is .None
-    assert g.on_edge(pb, .KeyUp { code: KEY_V_ANSI, mask: opt_shift, t_ns: ppt_ms(2_350) }) == .None
+    assert g.on_edge(pb, .KeyUp { code: KEY_V_ANSI, mask: opt_shift, t_ns: ppt_ms(2_350) }) == .Noop
     assert !g.held
 }
 

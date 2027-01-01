@@ -51,9 +51,9 @@ priv fn escape_should_swallow(hm: HotkeyMatcher, env: EscapeEnv) -> bool {
 /// mature hold cancels as a pass-through (never swallowed); all other Escape presses pass through.
 @budget(max_heap_allocs: 0)
 priv fn escape_match_action(hm: HotkeyMatcher, key: EscapeKey) -> HotkeyAction {
-    if !key.escape_cancels || !key.active_session || key.is_repeat { return .None }
-    if !key.cancel_any_mode && !escape_hold_mature(hm, key.now_ns) { return .None }
+    if !key.escape_cancels || !key.active_session || key.is_repeat { return .Noop }
+    if !key.cancel_any_mode && !escape_hold_mature(hm, key.now_ns) { return .Noop }
     if key.mask == 0u32 { return .Cancel { swallow: true } }
     if hm.chord_held && binding_mods_match(hm.binding, key.mask) { return .Cancel { swallow: false } }
-    .None
+    .Noop
 }

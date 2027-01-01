@@ -587,7 +587,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
 
         // Bare non-repeat Esc during countdown sets capture_cancel; modified/repeat Esc do not.
         let ls = test_hk_settings(opt_auto)
-        let idle_m = DictationMachine.new(DictationConfig.default())
+        let idle_m = DictationMachine.new(DictationConfig {})
         for (ev, want) in [(test_hk_esc(MOD_L_OPT, false, 500), false), (test_hk_esc(0, true, 500), false), (test_hk_esc(0, false, 500), true)] {
             let tr = HotkeyTriggers {}
             let evs: Vec<Event> = []
@@ -604,7 +604,7 @@ test "drain_hotkeys cancels capture countdown on bare Esc without stealing dicta
         assert !tr_rk.capture_cancel && (rr is RecorderResult.Cancelled)
 
         // While hands-free dictation is active and NOT counting down, Esc still cancels dictation.
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
         assert rec_m.phase is .Recording
         let ls_rec = test_hk_settings(opt_auto)
@@ -635,7 +635,7 @@ test "drain_hotkeys suppresses only new bare-Option Start while capture picker i
         let cap = CaptureSettings { enabled: true }
         let auto_sub = AutoSubmitGate.new()
         let pg = PasteLastGesture {}
-        let idle_m = DictationMachine.new(DictationConfig.default())
+        let idle_m = DictationMachine.new(DictationConfig {})
         let picking = HotkeyActiveModes { capture_picking: true }
 
         // Quick tap of bare Option during .Picking: no Start, modifier state stays tracked,
@@ -651,7 +651,7 @@ test "drain_hotkeys suppresses only new bare-Option Start while capture picker i
         assert evs.len() == 1 && (evs[0] is Event.StartRequested) && !ls.matcher.locked_hands_free
 
         // Active bare-Option hold started before .Picking still emits Stop on release while .Picking.
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.example.app", t_ns: 240 * NS_PER_MS })
         let evs_stop: Vec<Event> = []
         let _ = drain_hotkeys_with(0, [test_hk_mods(0, 900)], mut ls, rec_m, 900 * NS_PER_MS, mut auto_sub, cap, mut tr, mut pg, mut evs_stop, picking)

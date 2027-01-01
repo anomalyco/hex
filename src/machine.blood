@@ -65,9 +65,6 @@ priv struct DictationConfig {
     toggle_stop_immediately: bool = false
 }
 
-pub fn DictationConfig.default() -> DictationConfig {
-    DictationConfig {}
-}
 
 /// Every external input entering `DictationMachine.step`.
 priv enum Event {
@@ -150,8 +147,8 @@ pub struct DictationMachine {
     priv replacements: Vec<Replacement> = []
 }
 
-pub fn DictationMachine.new(cfg: DictationConfig) -> DictationMachine {
-    DictationMachine { cfg }
+pub fn DictationMachine.new(config: DictationConfig) -> DictationMachine {
+    DictationMachine { cfg: config }
 }
 
 @budget(max_heap_allocs: 0)

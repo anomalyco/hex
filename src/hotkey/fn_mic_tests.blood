@@ -38,11 +38,11 @@ test "HotkeyMatcher ignores implied MOD_FN on F-keys, nav keys, and Mic while ke
     assert f13.key_code == .Some(105u16) && !f13.fn_key
     let hm = HotkeyMatcher.new(f13)
     // Extra modifier still rejected.
-    assert hm.step(.KeyDown { code: 105u16, mask: MOD_FN | MOD_L_CMD, is_repeat: false, t_ns: 10 }, false) is .None
+    assert hm.step(.KeyDown { code: 105u16, mask: MOD_FN | MOD_L_CMD, is_repeat: false, t_ns: 10 }, false) is .Noop
     // Implied MOD_FN matches bare F13 for press and release.
     assert hm.step(.KeyDown { code: 105u16, mask: MOD_FN, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
-    assert hm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 30 }, true) is .None
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 40 }, true) is .None
+    assert hm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 30 }, true) is .Noop
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 40 }, true) is .Noop
     assert hm.step(.KeyUp { code: 105u16, mask: MOD_FN, t_ns: 50 }, true) is .Stop { swallow: true }
 
     // Bare F20 (Key90) and bare Mic (176) in toggle mode match with implied MOD_FN.
@@ -57,9 +57,9 @@ test "HotkeyMatcher ignores implied MOD_FN on F-keys, nav keys, and Mic while ke
     assert mic_by_name.slug() == "custom:tap:Key176"
     assert mic_by_name.short_keys_for(.Mac) == "Mic"
     let mm = HotkeyMatcher.new(mic_by_name)
-    assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN | MOD_L_SHIFT, is_repeat: false, t_ns: 10 }, false) is .None
+    assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN | MOD_L_SHIFT, is_repeat: false, t_ns: 10 }, false) is .Noop
     assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
-    assert mm.step(.KeyUp { code: KEY_MICROPHONE, mask: MOD_FN, t_ns: 30 }, true) is .None
+    assert mm.step(.KeyUp { code: KEY_MICROPHONE, mask: MOD_FN, t_ns: 30 }, true) is .Noop
     assert mm.step(.KeyDown { code: KEY_MICROPHONE, mask: MOD_FN, is_repeat: false, t_ns: 40 }, true) is .Stop { swallow: true }
 
     // Previously saved explicit fn+F13 and fn+Key176 bindings keep matching when MOD_FN is present.
@@ -113,7 +113,7 @@ test "HotkeyRecorder strips implied MOD_FN on F-keys, nav keys, and Mic but keep
 
     // Bare Forward Delete (117) with implied MOD_FN is NOT recorded as custom:fn+Key117.
     rec.begin(.Hold)
-    assert rec.step(.KeyDown { code: 117u16, mask: MOD_FN, is_repeat: false, t_ns: 50 }) is .None
+    assert rec.step(.KeyDown { code: 117u16, mask: MOD_FN, is_repeat: false, t_ns: 50 }) is .Unchanged
     assert rec.active
     // Modified Opt+Forward Delete records without fn+.
     match rec.step(.KeyDown { code: 117u16, mask: MOD_L_OPT | MOD_FN, is_repeat: false, t_ns: 60 }) {
@@ -204,60 +204,60 @@ test "HotkeyMatcher supports bare Fn in Tap, HoldOrDoubleTap, and DoubleTap with
     let ms = NS_PER_MS
     // Tap: clean tap starts/stops; Fn+C, Fn+Right (124), and bare KeyDown(Right, MOD_FN) do not trigger.
     let tm = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .Tap })
-    assert tm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 10 * ms }, false) is .None
-    assert tm.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 20 * ms }, false) is .None
+    assert tm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 10 * ms }, false) is .Noop
+    assert tm.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 20 * ms }, false) is .Noop
     assert !tm.chord_held && !tm.toggled_on
-    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .None
-    assert tm.step(.KeyDown { code: 8u16, mask: MOD_FN, is_repeat: false, t_ns: 120 * ms }, false) is .None
-    assert tm.step(.KeyUp { code: 8u16, mask: MOD_FN, t_ns: 140 * ms }, false) is .None
-    assert tm.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .None
-    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 200 * ms }, false) is .None
-    assert tm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 220 * ms }, false) is .None
-    assert tm.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 240 * ms }, false) is .None
-    assert tm.step(.ModifiersChanged { mask: 0, t_ns: 260 * ms }, false) is .None
-    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 400 * ms }, false) is .None
+    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .Noop
+    assert tm.step(.KeyDown { code: 8u16, mask: MOD_FN, is_repeat: false, t_ns: 120 * ms }, false) is .Noop
+    assert tm.step(.KeyUp { code: 8u16, mask: MOD_FN, t_ns: 140 * ms }, false) is .Noop
+    assert tm.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .Noop
+    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 200 * ms }, false) is .Noop
+    assert tm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 220 * ms }, false) is .Noop
+    assert tm.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 240 * ms }, false) is .Noop
+    assert tm.step(.ModifiersChanged { mask: 0, t_ns: 260 * ms }, false) is .Noop
+    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 400 * ms }, false) is .Noop
     assert tm.step(.ModifiersChanged { mask: 0, t_ns: 460 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
-    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 900 * ms }, true) is .None
+    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 900 * ms }, true) is .Noop
     assert tm.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, true) == .Stop { swallow: false }
 
     // DoubleTap: bare Right, Fn+C, and Fn+Right never arm or complete a double-tap; two clean taps lock.
     let dm = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .DoubleTap })
-    assert dm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 10 * ms }, false) is .None
-    assert dm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 50 * ms }, false) is .None
+    assert dm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 10 * ms }, false) is .Noop
+    assert dm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 50 * ms }, false) is .Noop
     assert dm.last_tap_ns == 0
-    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .None
-    assert dm.step(.KeyDown { code: 8u16, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, false) is .None
-    assert dm.step(.KeyUp { code: 8u16, mask: MOD_FN, t_ns: 120 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 130 * ms }, false) is .None
+    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .Noop
+    assert dm.step(.KeyDown { code: 8u16, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, false) is .Noop
+    assert dm.step(.KeyUp { code: 8u16, mask: MOD_FN, t_ns: 120 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 130 * ms }, false) is .Noop
     assert dm.last_tap_ns == 0
-    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 180 * ms }, false) is .None
-    assert dm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 190 * ms }, false) is .None
-    assert dm.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 200 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 210 * ms }, false) is .None
+    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 180 * ms }, false) is .Noop
+    assert dm.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 190 * ms }, false) is .Noop
+    assert dm.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 200 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 210 * ms }, false) is .Noop
     assert dm.last_tap_ns == 0
-    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 500 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 560 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 680 * ms }, false) is .None
+    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 500 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 560 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 680 * ms }, false) is .Noop
     assert dm.step(.ModifiersChanged { mask: 0, t_ns: 740 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
     assert dm.locked_hands_free
     assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1500 * ms }, true) == .Stop { swallow: false }
-    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 1560 * ms }, false) is .None
+    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 1560 * ms }, false) is .Noop
 
     // HoldOrDoubleTap: hold stops, Fn+Right cancels without arming double-tap, double-tap locks hands-free.
     let am = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .HoldOrDoubleTap })
-    assert am.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 10 * ms }, false) is .None
+    assert am.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 10 * ms }, false) is .Noop
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 400 * ms }, true) == .Stop { swallow: false }
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 600 * ms }, false) is .Start
     assert am.step(.KeyDown { code: 124u16, mask: MOD_FN, is_repeat: false, t_ns: 640 * ms }, true) == .Cancel { swallow: false }
-    assert am.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 660 * ms }, false) is .None
-    assert am.step(.ModifiersChanged { mask: 0, t_ns: 680 * ms }, false) is .None
+    assert am.step(.KeyUp { code: 124u16, mask: MOD_FN, t_ns: 660 * ms }, false) is .Noop
+    assert am.step(.ModifiersChanged { mask: 0, t_ns: 680 * ms }, false) is .Noop
     assert am.last_tap_ns == 0
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1000 * ms }, false) is .Start
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1080 * ms }, true) == .Cancel { swallow: false }
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1220 * ms }, false) is .Start
     assert am.locked_hands_free
-    assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .None
+    assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .Noop
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 2000 * ms }, true) == .Stop { swallow: false }
 
     // Wake filter: idle bare Fn watches MOD_FN; wake_all is true while held and drops back to
@@ -314,11 +314,11 @@ test "HotkeyMatcher clears press_ns on release/cancel so wake_all returns to fal
     // 2. Bare-modifier Tap: start tap -> active (toggled_on) -> stop tap -> idle.
     let ls_t = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .Tap })
     assert !compute_hotkey_wake_filter(ls_t, false, false, false, cap_off).wake_all
-    assert ls_t.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .None
+    assert ls_t.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .Noop
     assert compute_hotkey_wake_filter(ls_t, false, false, false, cap_off).wake_all
     assert ls_t.matcher.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .Start
     assert ls_t.matcher.press_ns == 0 && compute_hotkey_wake_filter(ls_t, true, false, false, cap_off).wake_all
-    assert ls_t.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, true) is .None
+    assert ls_t.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, true) is .Noop
     assert ls_t.matcher.step(.ModifiersChanged { mask: 0, t_ns: 660 * ms }, true) is .Stop
     let wf_t = compute_hotkey_wake_filter(ls_t, false, false, false, cap_off)
     assert ls_t.matcher.press_ns == 0 && !wf_t.wake_all && wf_t.bare_mod_spec == ropt_spec
@@ -332,25 +332,25 @@ test "HotkeyMatcher clears press_ns on release/cancel so wake_all returns to fal
     assert ls_a.matcher.press_ns == 0 && !wf_a1.wake_all && wf_a1.bare_mod_spec == ropt_spec
     assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 300 * ms }, false) is .Start
     assert ls_a.matcher.locked_hands_free
-    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 360 * ms }, true) is .None
+    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 360 * ms }, true) is .Noop
     assert ls_a.matcher.press_ns == 0
     assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 900 * ms }, true) is .Stop
-    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .None
+    assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .Noop
     let wf_a2 = compute_hotkey_wake_filter(ls_a, false, false, false, cap_off)
     assert ls_a.matcher.press_ns == 0 && !wf_a2.wake_all && wf_a2.bare_mod_spec == ropt_spec
 
     // 4. Bare-modifier DoubleTap: single tap -> idle (armed), 2nd tap locks -> stop -> idle.
     let ls_d = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .DoubleTap })
-    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .None
+    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .Noop
     assert compute_hotkey_wake_filter(ls_d, false, false, false, cap_off).wake_all
-    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .None
+    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .Noop
     let wf_d1 = compute_hotkey_wake_filter(ls_d, false, false, false, cap_off)
     assert ls_d.matcher.press_ns == 0 && !wf_d1.wake_all && wf_d1.bare_mod_spec == ropt_spec
-    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 280 * ms }, false) is .None
+    assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 280 * ms }, false) is .Noop
     assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 340 * ms }, false) is .Start
     assert ls_d.matcher.locked_hands_free && ls_d.matcher.press_ns == 0
     assert ls_d.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 900 * ms }, true) is .Stop
-    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .None
+    assert ls_d.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .Noop
     let wf_d2 = compute_hotkey_wake_filter(ls_d, false, false, false, cap_off)
     assert ls_d.matcher.press_ns == 0 && !wf_d2.wake_all && wf_d2.bare_mod_spec == ropt_spec
 
@@ -358,13 +358,13 @@ test "HotkeyMatcher clears press_ns on release/cancel so wake_all returns to fal
     let ls_c = mk_wake_test_ls(HotkeyBinding { opt: .Right, mode: .Hold })
     assert ls_c.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 100 * ms }, false) is .Start
     assert ls_c.matcher.step(.KeyDown { code: 8u16, mask: MOD_R_OPT, is_repeat: false, t_ns: 140 * ms }, true) is .Cancel
-    assert ls_c.matcher.step(.ModifiersChanged { mask: 0, t_ns: 200 * ms }, false) is .None
+    assert ls_c.matcher.step(.ModifiersChanged { mask: 0, t_ns: 200 * ms }, false) is .Noop
     assert ls_c.matcher.press_ns == 0 && !compute_hotkey_wake_filter(ls_c, false, false, false, cap_off).wake_all
 
     assert ls_c.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 500 * ms }, false) is .Start
     assert ls_c.matcher.step(.KeyDown { code: KEY_ESCAPE, mask: MOD_R_OPT, is_repeat: false, t_ns: 900 * ms }, true) is .Cancel
     assert ls_c.matcher.press_ns == 0
-    assert ls_c.matcher.step(.ModifiersChanged { mask: 0, t_ns: 950 * ms }, false) is .None
+    assert ls_c.matcher.step(.ModifiersChanged { mask: 0, t_ns: 950 * ms }, false) is .Noop
     assert ls_c.matcher.press_ns == 0 && !compute_hotkey_wake_filter(ls_c, false, false, false, cap_off).wake_all
 
     assert ls_c.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 1200 * ms }, false) is .Start
@@ -401,76 +401,76 @@ test "KEY_GLOBE (179) is ignored for bare Fn and recorder, but still dirties bar
     // Hold: Globe's own key event between press and release neither cancels nor suppresses Stop.
     let hm = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .Hold })
     assert hm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
-    assert hm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, true) is .None
-    assert hm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, true) is .None
+    assert hm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, true) is .Noop
+    assert hm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, true) is .Noop
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 400 * ms }, true) == .Stop { swallow: false }
 
     // Tap: starts on first release and stops on second release despite KEY_GLOBE.
     let tm = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .Tap })
-    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .None
-    assert tm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, false) is .None
-    assert tm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, false) is .None
+    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .Noop
+    assert tm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, false) is .Noop
+    assert tm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, false) is .Noop
     assert tm.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
-    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 500 * ms }, true) is .None
-    assert tm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 510 * ms }, true) is .None
-    assert tm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 520 * ms }, true) is .None
+    assert tm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 500 * ms }, true) is .Noop
+    assert tm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 510 * ms }, true) is .Noop
+    assert tm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 520 * ms }, true) is .Noop
     assert tm.step(.ModifiersChanged { mask: 0, t_ns: 560 * ms }, true) == .Stop { swallow: false }
 
     // HoldOrDoubleTap: hold stops, and two short taps with KEY_GLOBE lock hands-free then stop.
     let am = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .HoldOrDoubleTap })
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
-    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, true) is .None
-    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, true) is .None
+    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, true) is .Noop
+    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, true) is .Noop
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 400 * ms }, true) == .Stop { swallow: false }
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1000 * ms }, false) is .Start
-    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 1010 * ms }, true) is .None
-    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 1020 * ms }, true) is .None
+    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 1010 * ms }, true) is .Noop
+    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 1020 * ms }, true) is .Noop
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1080 * ms }, true) == .Cancel { swallow: false }
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1220 * ms }, false) is .Start
     assert am.locked_hands_free
-    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 1230 * ms }, true) is .None
-    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 1240 * ms }, true) is .None
-    assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .None
+    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 1230 * ms }, true) is .Noop
+    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 1240 * ms }, true) is .Noop
+    assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .Noop
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 2000 * ms }, true) == .Stop { swallow: false }
-    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 2010 * ms }, false) is .None
-    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 2020 * ms }, false) is .None
-    assert am.step(.ModifiersChanged { mask: 0, t_ns: 2060 * ms }, false) is .None
+    assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 2010 * ms }, false) is .Noop
+    assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 2020 * ms }, false) is .Noop
+    assert am.step(.ModifiersChanged { mask: 0, t_ns: 2060 * ms }, false) is .Noop
 
     // DoubleTap: two taps with KEY_GLOBE start/lock hands-free, next tap stops.
     let dm = HotkeyMatcher.new(HotkeyBinding { fn_key: true, mode: .DoubleTap })
-    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .None
-    assert dm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, false) is .None
-    assert dm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 280 * ms }, false) is .None
-    assert dm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 290 * ms }, false) is .None
-    assert dm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 300 * ms }, false) is .None
+    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }, false) is .Noop
+    assert dm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }, false) is .Noop
+    assert dm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 280 * ms }, false) is .Noop
+    assert dm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 290 * ms }, false) is .Noop
+    assert dm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 300 * ms }, false) is .Noop
     assert dm.step(.ModifiersChanged { mask: 0, t_ns: 340 * ms }, false) == .Start { swallow: false, emit_chord_breaker: false }
     assert dm.locked_hands_free
     assert dm.step(.ModifiersChanged { mask: MOD_FN, t_ns: 900 * ms }, true) == .Stop { swallow: false }
-    assert dm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 910 * ms }, false) is .None
-    assert dm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 920 * ms }, false) is .None
-    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .None
+    assert dm.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 910 * ms }, false) is .Noop
+    assert dm.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 920 * ms }, false) is .Noop
+    assert dm.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .Noop
 
     // Bare Option (!fn_key): KEY_GLOBE still counts as a chorded key and cancels/dirties.
     let oh = HotkeyMatcher.new(HotkeyBinding { opt: .Left, mode: .Hold })
     assert oh.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false) is .Start
     assert oh.step(.KeyDown { code: KEY_GLOBE, mask: MOD_L_OPT | MOD_FN, is_repeat: false, t_ns: 120 * ms }, true) == .Cancel { swallow: false }
     assert oh.dirtied_by_other_key
-    assert oh.step(.ModifiersChanged { mask: 0, t_ns: 200 * ms }, false) is .None
+    assert oh.step(.ModifiersChanged { mask: 0, t_ns: 200 * ms }, false) is .Noop
 
     let ot = HotkeyMatcher.new(HotkeyBinding { opt: .Left, mode: .Tap })
-    assert ot.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false) is .None
-    assert ot.step(.KeyDown { code: KEY_GLOBE, mask: MOD_L_OPT | MOD_FN, is_repeat: false, t_ns: 120 * ms }, false) is .None
+    assert ot.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, false) is .Noop
+    assert ot.step(.KeyDown { code: KEY_GLOBE, mask: MOD_L_OPT | MOD_FN, is_repeat: false, t_ns: 120 * ms }, false) is .Noop
     assert ot.dirtied_by_other_key
-    assert ot.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .None
+    assert ot.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }, false) is .Noop
 
     // HotkeyRecorder: KEY_GLOBE during Fn/Globe press commits bare Fn with recorder mode, not Key179.
     let rec = HotkeyRecorder.new()
     rec.begin(.Tap)
     assert rec.step(.ModifiersChanged { mask: MOD_FN, t_ns: 100 * ms }) is .Changed
-    assert rec.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }) is .None
-    assert rec.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }) is .None
+    assert rec.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 110 * ms }) is .Unchanged
+    assert rec.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 120 * ms }) is .Unchanged
     assert rec.active
     match rec.step(.ModifiersChanged { mask: 0, t_ns: 160 * ms }) {
         RecorderResult.Committed { binding } => {
@@ -534,17 +534,17 @@ test "PrintScreen parses, validates, records, matches, swallows, and imports bar
 
     // HotkeyMatcher matches and swallows bare and modified PrintScreen, rejecting mismatched mods.
     let bm = HotkeyMatcher.new(bare)
-    assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_CTRL, is_repeat: false, t_ns: 10 }, false) is .None
+    assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_CTRL, is_repeat: false, t_ns: 10 }, false) is .Noop
     assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
-    assert bm.step(.KeyUp { code: KEY_PRINT_SCREEN, mask: 0u32, t_ns: 30 }, true) is .None
+    assert bm.step(.KeyUp { code: KEY_PRINT_SCREEN, mask: 0u32, t_ns: 30 }, true) is .Noop
     assert bm.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 40 }, true) is .Stop { swallow: true }
 
     let alt_b = HotkeyBinding.from_preset("custom:tap:opt+PrintScreen") ?? HotkeyBinding {}
     let am = HotkeyMatcher.new(alt_b)
-    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 10 }, false) is .None
-    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: false, t_ns: 15 }, false) is .None
+    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: 0u32, is_repeat: false, t_ns: 10 }, false) is .Noop
+    assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: false, t_ns: 15 }, false) is .Noop
     assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT, is_repeat: false, t_ns: 20 }, false) is .Start { swallow: true, .. }
-    assert am.step(.KeyUp { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT, t_ns: 30 }, true) is .None
+    assert am.step(.KeyUp { code: KEY_PRINT_SCREEN, mask: MOD_L_OPT, t_ns: 30 }, true) is .Noop
     assert am.step(.KeyDown { code: KEY_PRINT_SCREEN, mask: MOD_R_OPT, is_repeat: false, t_ns: 40 }, true) is .Stop { swallow: true }
 
     // Wake filter and capture swallow slot c1 arm cleanly for bare and modified PrintScreen.

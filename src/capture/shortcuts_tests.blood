@@ -209,7 +209,7 @@ test "toolbar, history, and repeat-area hotkeys arm wake/swallow slots c12/c13/c
 
     provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let mask = MOD_L_CTRL | MOD_L_OPT | MOD_L_CMD
-        let machine = DictationMachine.new(DictationConfig.default())
+        let machine = DictationMachine.new(DictationConfig {})
         let auto_sub = AutoSubmitGate.new()
         let pg = PasteLastGesture {}
         let evs: Vec<Event> = []

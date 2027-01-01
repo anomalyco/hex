@@ -228,12 +228,12 @@ test "keep_mic_open defaults true, round-trips, gates idle close, and opens on S
     assert validate_setting_kv("keep_mic_open", "maybe") is .Err
 
     // Active-guard matrix: any single active capture (including meetings) keeps the mic open.
-    assert audio_wants_mic(true, false, false, false, false)
-    assert !audio_wants_mic(false, false, false, false, false)
-    assert audio_wants_mic(false, true, false, false, false)
-    assert audio_wants_mic(false, false, true, false, false)
-    assert audio_wants_mic(false, false, false, true, false)
-    assert audio_wants_mic(false, false, false, false, true)
+    assert audio_wants_mic(MicDemand { keep_mic_open: true })
+    assert !audio_wants_mic(MicDemand {})
+    assert audio_wants_mic(MicDemand { is_rec: true })
+    assert audio_wants_mic(MicDemand { mtg_rec: true })
+    assert audio_wants_mic(MicDemand { annot_rec: true })
+    assert audio_wants_mic(MicDemand { cap_mic_rec: true })
 
     // Idle close clears pre_roll, preserves captured_16k & in-flight 48 kHz take, and guards rebinds.
     let fst = std.sync.Shared.new_mutex(FakeBtAudioState {})
@@ -695,7 +695,7 @@ test "cancel_hotkey 3-state parse, format, shortcuts sheet, DB round-trip, and l
         let (_, ls_cus, _) = load_live_startup_settings(mut db, "", tmp.path(), db_path, .None, .None, "", flags)
         assert ls_cus.cancel_binding == .Some(custom) && !ls_cus.cancel_uses_escape && !ls_cus.matcher.escape_cancels
 
-        let rec_m = DictationMachine.new(DictationConfig.default())
+        let rec_m = DictationMachine.new(DictationConfig {})
         let _ = rec_m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.example.app", t_ns: 10 * NS_PER_MS })
         let auto_sub = AutoSubmitGate.new()
         let pg = PasteLastGesture {}

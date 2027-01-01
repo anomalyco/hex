@@ -102,7 +102,7 @@ priv fn rec_send_format_prompt_body(
 
 /// Formats ranked OpenCode sessions using Annotate's TSV serializer (`id\ttitle\tdirectory\t0\t\n`).
 priv fn rec_send_format_sessions_tsv(sessions: [OpenCodeSession]) -> str {
-    annot_format_capsule_sessions_tsv(sessions, "", RouterMatchReason.None, "")
+    annot_format_capsule_sessions_tsv(sessions, "", RouterMatchReason.Unmatched, "")
 }
 
 priv fn rec_send_find_session_title(sessions: [OpenCodeSession], session_id: str) -> str {

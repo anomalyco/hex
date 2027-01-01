@@ -615,7 +615,7 @@ test "ImportFromHex surfaces compute_device swap warning when staging fails" {
         let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
         let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
         let app = LiveRuntime {
-            machine: DictationMachine.new(DictationConfig.default()),
+            machine: DictationMachine.new(DictationConfig {}),
             settings: move ls,
             models: WarmModelPool.new(0, "", .Auto, "auto"),
             cleanup: .None,

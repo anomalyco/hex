@@ -204,7 +204,7 @@ priv fn apply_aux_action(
             hk_clear_all_locks(mut ls)
             events.push(Event.StopRequested { t_ns })
         }
-        AuxTriggerAction.None => ()
+        AuxTriggerAction.Noop => ()
     }
 }
 
@@ -349,7 +349,7 @@ priv fn drain_hotkeys_with(
 ) -> RecorderResult needs { hex.host.HotkeyHost, hex.host.PasteHost } {
     let annot_active = modes.annotate
     let rec_active = modes.recording
-    let rec_out = RecorderResult.None
+    let rec_out = RecorderResult.Unchanged
     // Commands run after the poll. Reflect transitions now so a drag queued with key-down
     // cannot dirty the chord without also cancelling the just-started recording.
     let active = machine.is_active()
@@ -382,7 +382,7 @@ priv fn drain_hotkeys_with(
                 let ax_m = (if ls.ax_continuation_enabled { 1u32 } else { 0u32 }) | (if ls.screen_vocab_enabled { 2u32 } else { 0u32 })
                 if ax_m != 0 { host_ax_caret_prefetch(ax_m) }
             } else if !is_text {
-                let _ = hk_step_bank(mut ls, .PointerClick { t_ns: p.click_ns, preserve_dictation: false }, true, true)
+                let _ = hk_step_bank(mut ls, .PointerClick { t_ns: p.click_ns, preserve_dictation: false }, HotkeyStepState { step_active: true, session_active: true })
                 events.push(Event.CancelRequested { t_ns: now_ns })
                 active = false
                 capturing = false
@@ -481,7 +481,7 @@ priv fn drain_hotkeys_with(
         if raw_rk is RawKeyEvent.KeyUp { code, .. } && watched == .Some(code) { ls.shortcut_key_down = false }
         if raw_rk is RawKeyEvent.KeyDown { code, .. } && watched == .Some(code) { ls.shortcut_key_down = true }
         if raw_rk is RawKeyEvent.KeyDown { code: 53u16, mask: 0u32, is_repeat: false, .. } {
-            auto_submit.note_escape()
+            auto_submit.note_activity()
         } else if raw_rk is RawKeyEvent.KeyDown || raw_rk is RawKeyEvent.PointerDown {
             auto_submit.note_activity()
         }
@@ -491,7 +491,7 @@ priv fn drain_hotkeys_with(
         if recording_keys {
             let r = ls.recorder.step(raw_rk)
             if r is RecorderResult.Committed { binding } { ls.shortcut_key_down = binding.key_code is .Some }
-            if !(r is .None) { rec_out = r }
+            if !(r is .Unchanged) { rec_out = r }
             continue
         }
         if modes.capture_countdown && !triggers.capture_cancel && raw_rk is RawKeyEvent.KeyDown { code, mask: 0u32, is_repeat: false, .. } && code == KEY_ESCAPE {
@@ -556,7 +556,7 @@ priv fn drain_hotkeys_with(
                     PasteGestureAction.PasteLatest => {
                         events.push(Event.PasteLastRequested { app_bundle: host_frontmost_bundle(), t_ns: now_ns })
                     }
-                    PasteGestureAction.None => ()
+                    PasteGestureAction.Noop => ()
                 }
                 if is_own_key { continue }
             } else {
@@ -665,7 +665,7 @@ priv fn drain_hotkeys_with(
             _ => raw_rk
         }
         let step_active = if rk is RawKeyEvent.KeyDown { code, .. } && code == KEY_ESCAPE { if !ls.cancel_uses_escape || ls.labs.cancel_any_mode { active } else { esc_recording } } else { active }
-        let (hk_act, hk_b) = hk_step_bank(mut ls, rk, step_active, active)
+        let (hk_act, hk_b) = hk_step_bank(mut ls, rk, HotkeyStepState { step_active, session_active: active })
         match hk_act {
             HotkeyAction.Start { emit_chord_breaker, .. } => {
                 if hk_suppress_option_only_start(modes, hk_b) {
@@ -691,7 +691,7 @@ priv fn drain_hotkeys_with(
                 ls.pending_click = .None
                 events.push(Event.CancelRequested { t_ns: now_ns })
             }
-            HotkeyAction.None => {
+            HotkeyAction.Noop => {
                 if rk is RawKeyEvent.KeyDown || rk is RawKeyEvent.PointerDown {
                     events.push(Event.UserInputActivity { t_ns: now_ns })
                 }

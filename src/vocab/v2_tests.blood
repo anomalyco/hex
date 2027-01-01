@@ -126,7 +126,7 @@ test "interleaved user rule edit, save, cancel, and delete map to exact raw inde
             let st = HistoryUiState.new()
             st.tab = .Vocabulary
             st.vocab_mode = .Replacements
-            let machine = DictationMachine.new(DictationConfig.default())
+            let machine = DictationMachine.new(DictationConfig {})
             st.vocab_terms.push(VocabTerm { term: "Anomaly Co", sounds_like: ["a nomaly"] })
             let managed = vocab_to_replacements(st.vocab_terms.view_of())
             // Raw indices: 0=managed, 1=user0, 2=managed, 3=user1

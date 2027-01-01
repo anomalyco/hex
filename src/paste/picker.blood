@@ -6,7 +6,7 @@ priv const PASTE_PICKER_HOLD_NS: u64 = 200_000_000
 
 @derive(Copy, Eq, Show)
 priv enum PasteGestureAction {
-    None
+    Noop
     PasteLatest
     OpenPicker
 }
@@ -19,11 +19,11 @@ pub struct PasteLastGesture {
 }
 
 pub fn PasteLastGesture.on_down(mut g: PasteLastGesture, t_ns: u64) -> PasteGestureAction {
-    if g.held { return .None }
+    if g.held { return .Noop }
     g.held = true
     g.press_ns = t_ns
     g.fired_picker = false
-    .None
+    .Noop
 }
 
 pub fn PasteLastGesture.on_tick(mut g: PasteLastGesture, t_ns: u64) -> PasteGestureAction {
@@ -31,11 +31,11 @@ pub fn PasteLastGesture.on_tick(mut g: PasteLastGesture, t_ns: u64) -> PasteGest
         g.fired_picker = true
         return .OpenPicker
     }
-    .None
+    .Noop
 }
 
 pub fn PasteLastGesture.on_up(mut g: PasteLastGesture) -> PasteGestureAction {
-    let action: PasteGestureAction = if g.held && !g.fired_picker { .PasteLatest } else { .None }
+    let action: PasteGestureAction = if g.held && !g.fired_picker { .PasteLatest } else { .Noop }
     g.held = false
     g.fired_picker = false
     g.press_ns = 0
@@ -57,18 +57,18 @@ pub fn PasteLastGesture.next_deadline_ns(g: PasteLastGesture) -> Option<u64> {
 /// Rust Hex's `src/paste/gesture.rs`: cancels on an unrelated key-down, mouse-down,
 /// or extra modifier; releases before 200 ms paste latest; at/after 200 ms open the picker.
 pub fn PasteLastGesture.on_edge(mut g: PasteLastGesture, binding: HotkeyBinding, ev: RawKeyEvent) -> PasteGestureAction {
-    if !g.held { return .None }
+    if !g.held { return .Noop }
     let .Some(tk) = binding.key_code else {
         g.cancel()
-        return .None
+        return .Noop
     }
     let at_ns = raw_event_ts(ev)
-    if at_ns < g.press_ns { return .None }
+    if at_ns < g.press_ns { return .Noop }
     let released = match ev {
         RawKeyEvent.KeyDown { code, .. } => {
-            if code == tk { return .None }
+            if code == tk { return .Noop }
             g.cancel()
-            return .None
+            return .Noop
         }
         RawKeyEvent.KeyUp { code, .. } => code == tk
         RawKeyEvent.ModifiersChanged { mask, .. } => {
@@ -76,18 +76,18 @@ pub fn PasteLastGesture.on_edge(mut g: PasteLastGesture, binding: HotkeyBinding,
                 false
             } else if req_mods_still_down(binding, mask) {
                 g.cancel()
-                return .None
+                return .Noop
             } else {
                 true
             }
         }
         RawKeyEvent.PointerDown => {
             g.cancel()
-            return .None
+            return .Noop
         }
         _ => false
     }
-    if !released { return .None }
+    if !released { return .Noop }
     if !g.fired_picker && at_ns - g.press_ns >= PASTE_PICKER_HOLD_NS {
         g.cancel()
         return .OpenPicker
@@ -517,16 +517,26 @@ pub fn PastePickerScope.label(s: PastePickerScope) -> str {
 /// 1 paste, 2 copy, 3 open/reveal, 4 dismiss, 5 paste raw, 6 copy raw.
 @derive(Copy, Eq, Show)
 pub enum PastePickerAction {
-    None
+    Noop
     Paste { orig_idx: u64, raw: bool }
     Copy { orig_idx: u64, raw: bool }
     Open { orig_idx: u64 }
     Dismiss
 }
 
+@derive(Copy, Eq)
+priv struct PastePickerBtnStyle {
+    rad: f32
+    kind: PastePickerBtnKind
+    fs: f32
+    hov: bool = false
+    dn: bool = false
+    ok_fg: bool = false
+}
+
 pub fn PastePickerAction.to_code(a: PastePickerAction) -> (u64, u64) {
     match a {
-        .None => (0u64, 0u64)
+        .Noop => (0u64, 0u64)
         .Paste { orig_idx, raw } => (if raw { 5u64 } else { 1u64 }, orig_idx)
         .Copy { orig_idx, raw } => (if raw { 6u64 } else { 2u64 }, orig_idx)
         .Open { orig_idx } => (3u64, orig_idx)
@@ -670,8 +680,9 @@ priv fn ppv_wrap_body(text: str, max_w: f32, font_pt: f32) -> Vec<str> {
 
 /// Wraps `text` to at most `max_lines` lines, appending `…` when text overflows.
 priv fn ppv_wrap_clamped(text: str, max_w: f32, font_pt: f32, max_lines: u64) -> Vec<str> {
+    if max_lines == 0 { return [] }
     let lines = hist_wrap_lines(text, max_w, font_pt)
-    if lines.len() <= max_lines || max_lines == 0 { return lines }
+    if lines.len() <= max_lines { return lines }
     let out: Vec<str> = Vec.with_capacity(max_lines)
     for i in 0..(max_lines - 1) { out.push(lines[i].clone()) }
     let fitted = ppv_fit_line("${lines[max_lines - 1]} ${lines[max_lines]}", max_w, font_pt)

@@ -375,9 +375,15 @@ priv fn rec_run_hud_heights(
     true
 }
 
+@derive(Copy, Eq)
+priv struct RecHudWordsStyle {
+    light: bool
+    shader_ready: bool
+}
+
 priv fn rec_run_hud_words(
     mut sh: ui.Window, dir: str, scene: str, frames: u64, dt: f32,
-    w: f32, h: f32, light: bool, shader_ready: bool,
+    w: f32, h: f32, style: RecHudWordsStyle,
 ) -> bool needs { ui.WindowHost, std.sys.Stdio } {
     let pal = Palette.dark()
     let full = ui.Rect.new(0.0, 0.0, w, h)
@@ -499,10 +505,10 @@ priv fn rec_run_hud_words(
         sh.core.fb.clear()
         tb.clear()
         let (gc, ga) = if mode is .Processing { (pal.agent_glow, 0.09f32) } else { (pal.pill_rim, 0.10f32) }
-        rec_hud_backdrop(mut sh.core.fb, w, h, light, gc, ga)
+        rec_hud_backdrop(mut sh.core.fb, w, h, style.light, gc, ga)
         if pill_a > 0.004 {
             sh.core.fb.quads.push(ui.engine.quad(uni, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, uni.h * 0.5, 0.0, color_with_alpha(pal.pill_fill, 0.88), ui.Color.clear(), 12.0, 4.0, 0.42, pill_a))
-            if shader_ready {
+            if style.shader_ready {
                 let (raw_body, onset, ang) = orb.glass_terms(base, optic_v, optic_p)
                 let body = if mode is .Processing {
                     let ramp = smoothstep_f32(0.0, 0.14, sc.elapsed_s)
@@ -533,7 +539,7 @@ priv fn rec_run_hud_words(
                 }
             }
             if controls.reveal.x > 0.005 {
-                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, true, shader_ready)
+                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, true, style.shader_ready)
             }
         }
         if is_ctrl { rec_draw_cursor(mut sh.core.fb, full, px, py, pdown, palpha) }
@@ -592,7 +598,7 @@ priv fn cmd_headless_record(
         } else if scene == "hud-heights" {
             rec_run_hud_heights(mut sh, out_dir, frames, dt, w.to_f32(), h.to_f32(), style, demo.light)
         } else if scene.starts_with("hud-words-") {
-            rec_run_hud_words(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), demo.light, shader_ready)
+            rec_run_hud_words(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), RecHudWordsStyle { light: demo.light, shader_ready })
         } else {
             rec_run_hud_pill(mut sh, out_dir, scene, frames, dt, w.to_f32(), h.to_f32(), style, demo.light)
         }
