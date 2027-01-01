@@ -94,7 +94,7 @@ impl HistoryStore {
             .iter()
             .position(|entry| entry.id == id && entry.has_recording())
         {
-            self.entries_mut()[index].recording_bytes = 0;
+            self.entry_mut(index).recording_bytes = 0;
             self.touch();
             self.unsaved = true;
         }
@@ -159,7 +159,7 @@ pub(super) fn drain(store: &Mutex<HistoryStore>) {
                     if let Some(index) = store.entries.iter().position(|entry| {
                         entry.id == id && entry.has_recording() && entry.recording_bytes != bytes
                     }) {
-                        store.entries_mut()[index].recording_bytes = bytes;
+                        store.entry_mut(index).recording_bytes = bytes;
                         store.touch();
                         store.unsaved = true;
                     }

@@ -6,7 +6,7 @@ use std::sync::Mutex;
 pub(super) struct Snapshot {
     path: PathBuf,
     recordings: PathBuf,
-    entries: std::sync::Arc<Vec<HistoryEntry>>,
+    entries: std::sync::Arc<Vec<SharedEntry>>,
     next_id: u64,
     revision: u64,
     #[cfg(test)]
@@ -161,24 +161,20 @@ fn refresh_inner(store: &Mutex<HistoryStore>, merge_local: bool) {
         }),
         Err(_) => None,
     };
-    let Some(mut loaded) = loaded else {
+    let Some(loaded) = loaded else {
         tracing::warn!("could not reread the changed history");
         return;
     };
-    loaded.entries.sort_by_key(|entry| entry.id);
+    let loaded_next_id = loaded.next_id;
+    let shared = loaded.into_shared();
     let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
     if !merge_local && (store.unsaved || store.prune_pending || store.revision != revision) {
         return;
     }
-    store.next_id = store.next_id.max(loaded.next_id).max(
-        loaded
-            .entries
-            .iter()
-            .map(|entry| entry.id.saturating_add(1))
-            .max()
-            .unwrap_or(1),
-    );
-    let shared = std::sync::Arc::new(loaded.entries);
+    store.next_id = store
+        .next_id
+        .max(loaded_next_id)
+        .max(shared.last().map_or(1, |entry| entry.id.saturating_add(1)));
     if store.unsaved || store.prune_pending {
         let entries = merge_entries(&store.disk_entries, &store.entries, &shared);
         if entries != *store.entries {
@@ -198,10 +194,10 @@ fn refresh_inner(store: &Mutex<HistoryStore>, merge_local: bool) {
 /// freshly queued dictation must not resurrect an externally deleted entry.
 /// Conflicting edits keep the local edit, as the previous read-then-write did.
 fn merge_entries(
-    base: &[HistoryEntry],
-    local: &[HistoryEntry],
-    external: &[HistoryEntry],
-) -> Vec<HistoryEntry> {
+    base: &[SharedEntry],
+    local: &[SharedEntry],
+    external: &[SharedEntry],
+) -> Vec<SharedEntry> {
     use std::collections::BTreeMap;
     let base: BTreeMap<_, _> = base.iter().map(|entry| (entry.id, entry)).collect();
     let local: BTreeMap<_, _> = local.iter().map(|entry| (entry.id, entry)).collect();
