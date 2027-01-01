@@ -71,7 +71,12 @@ priv fn raw_tcp_exchange(port: u16, req: [u8], close_write: bool, timeout_ms: u6
         let _ = send_all_until(mut p, mut evs, fd, IO_TOKEN_RAW, req, dl, 500_000_000, false, no_stop)
     }
     if close_write {
-        let _ = try std.sys.Net.shutdown_write(fd)
+        let _closed = try {
+            std.sys.Net.shutdown_write(fd)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
     }
     let out = std.bytes.Bytes.new()
     loop {

@@ -141,7 +141,7 @@ priv fn cleanup_prepare(
     text: str,
     asr: hex.core.CleanupAsr,
     casual: bool,
-) -> Result<Option<CleanupPrepared>, str> needs { hex.host.AsrHost } {
+) -> Result<Option<CleanupPrepared>, hex.core.CleanupError> needs { hex.host.AsrHost } {
     if text.len() == 0 { return .Ok(.None) }
     let started_ns = host_now_ns()
     let atoms = hex.core.CleanupAtoms.split(text)
@@ -155,17 +155,17 @@ priv fn cleanup_prepare(
         let sty_tok = if casual { "<style:casual>" } else { "<style:prose>" }
         match rt.bpe.prefix_id(asr_tok) {
             .Some(id) => prefix.push(id)
-            .None => return .Err("missing cleanup asr prefix token")
+            .None => return .Err(hex.core.CleanupError { kind: .MissingPrefixToken, message: "missing cleanup asr prefix token" })
         }
         match rt.bpe.prefix_id(sty_tok) {
             .Some(id) => prefix.push(id)
-            .None => return .Err("missing cleanup style prefix token")
+            .None => return .Err(hex.core.CleanupError { kind: .MissingPrefixToken, message: "missing cleanup style prefix token" })
         }
     }
     let max_seq = if rt.cfg.max_seq_len <= 512 { rt.cfg.max_seq_len } else { 512 }
     let windows = rt.bpe.overlapping(words.view_of(), max_seq, prefix.view_of(), 16)
     let deadline_ns = started_ns + cleanup_budget_ns(windows.len())
-    if host_now_ns() >= deadline_ns { return .Err("cleanup v3 deadline exceeded") }
+    if host_now_ns() >= deadline_ns { return .Err(hex.core.CleanupError { kind: .DeadlineExceeded, message: "cleanup v3 deadline exceeded" }) }
     .Ok(.Some(CleanupPrepared { atoms, windows, n_words, started_ns, deadline_ns }))
 }
 
@@ -241,18 +241,15 @@ priv fn pending_cleanup_submit_next(mut pc: PendingCleanup, model_h: u64) -> Res
     .Ok(true)
 }
 
-priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: hex.core.CleanupConfig) -> Result<(str, i64), str> needs { hex.host.AsrHost } {
+priv fn pending_cleanup_decode(mut pc: PendingCleanup, cfg: hex.core.CleanupConfig) -> Result<(str, i64), hex.core.CleanupError> needs { hex.host.AsrHost } {
     for i in 0..pc.n_words {
-        if pc.margins[i] == 0 { return .Err("cleanup v3 missing atom scores") }
+        if pc.margins[i] == 0 { return .Err(hex.core.CleanupError { kind: .InferenceFailed, message: "cleanup v3 missing atom scores" }) }
     }
-    if host_now_ns() >= pc.deadline_ns { return .Err("cleanup v3 deadline exceeded") }
+    if host_now_ns() >= pc.deadline_ns { return .Err(hex.core.CleanupError { kind: .DeadlineExceeded, message: "cleanup v3 deadline exceeded" }) }
     let logits = std.mem.replace(mut pc.logits, hex.core.CleanupLogits.zeros(0))
-    let cleaned = match hex.core.cleanup_v3_decode(pc.atoms, logits, cfg, pc.asr) {
-        .Ok(s) => s
-        .Err(e) => return .Err(e.message)
-    }
+    let cleaned = hex.core.cleanup_v3_decode(pc.atoms, logits, cfg, pc.asr)?
     let t1 = host_now_ns()
-    if t1 >= pc.deadline_ns { return .Err("cleanup v3 deadline exceeded") }
+    if t1 >= pc.deadline_ns { return .Err(hex.core.CleanupError { kind: .DeadlineExceeded, message: "cleanup v3 deadline exceeded" }) }
     let ms = if t1 > pc.started_ns { ((t1 - pc.started_ns) / NS_PER_MS).to_i64() } else { 0 }
     .Ok((cleaned, ms))
 }
@@ -270,7 +267,7 @@ priv fn cleanup_start_async(
         .Ok(.Some(p)) => p
         .Ok(.None) => return .Done { text: raw.clone() }
         .Err(e) => {
-            std.sys.Stdio.eprintln("warning: cleanup v3 skipped: ${e}")
+            std.sys.Stdio.eprintln("warning: cleanup v3 skipped: ${e.message}")
             return .Done { text: raw.clone() }
         }
     }
@@ -281,7 +278,7 @@ priv fn cleanup_start_async(
             match pending_cleanup_decode(mut pc, rt.cfg) {
                 .Ok((cleaned, _)) => .Done { text: cleaned }
                 .Err(e) => {
-                    std.sys.Stdio.eprintln("warning: cleanup v3 skipped: ${e}")
+                    std.sys.Stdio.eprintln("warning: cleanup v3 skipped: ${e.message}")
                     .Done { text: raw.clone() }
                 }
             }
@@ -334,7 +331,7 @@ pub fn PendingCleanup.poll(
             match pending_cleanup_decode(mut pc, rt.cfg) {
                 .Ok((cleaned, ms)) => .Done { text: cleaned, ms }
                 .Err(e) => {
-                    std.sys.Stdio.eprintln("warning: cleanup v3 skipped: ${e}")
+                    std.sys.Stdio.eprintln("warning: cleanup v3 skipped: ${e.message}")
                     .Done { text: pc.raw.clone(), ms: 0 }
                 }
             }
@@ -355,12 +352,12 @@ pub fn CleanupRuntime.clean(
     let prep = match cleanup_prepare(rt, text, asr, casual) {
         .Ok(.Some(p)) => p
         .Ok(.None) => return .Ok(text.clone())
-        .Err(e) => return .Err(hex.core.CleanupError { message: e })
+        .Err(e) => return .Err(e)
     }
     let pc = pending_cleanup_from_prepared(0, false, "", asr, move prep)
     for wi in 0..pc.windows.len() {
         if host_now_ns() >= pc.deadline_ns {
-            return .Err(hex.core.CleanupError { message: "cleanup v3 deadline exceeded" })
+            return .Err(hex.core.CleanupError { kind: .DeadlineExceeded, message: "cleanup v3 deadline exceeded" })
         }
         let t_len = pc.windows[wi].input_ids.len()
         if t_len == 0 { continue }
@@ -377,6 +374,7 @@ pub fn CleanupRuntime.clean(
             )
             if !ok {
                 return .Err(hex.core.CleanupError {
+                    kind: .InferenceFailed,
                     message: std.text.concat("cleanup v3 inference failed: ", host_cleanup_last_error()),
                 })
             }
@@ -388,7 +386,7 @@ pub fn CleanupRuntime.clean(
     }
     match pending_cleanup_decode(mut pc, rt.cfg) {
         .Ok((cleaned, _)) => .Ok(cleaned)
-        .Err(e) => .Err(hex.core.CleanupError { message: e })
+        .Err(e) => .Err(e)
     }
 }
 

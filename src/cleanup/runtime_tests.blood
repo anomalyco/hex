@@ -226,7 +226,7 @@ test "cleanup_prepare handles empty input, missing prefix tokens, and valid wind
             }
             _ => assert false
         }
-        assert cleanup_prepare(rt, "hello world", .Qwen3, false) is .Err(e) && e == "missing cleanup asr prefix token"
+        assert cleanup_prepare(rt, "hello world", .Qwen3, false) is .Err(e) && e.kind == .MissingPrefixToken && e.message == "missing cleanup asr prefix token"
         rt.bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(["<asr:parakeet>"])) {
             .Ok(v) => v
             .Err(e) => {
@@ -234,7 +234,7 @@ test "cleanup_prepare handles empty input, missing prefix tokens, and valid wind
                 return
             }
         }
-        assert cleanup_prepare(rt, "hello world", .Parakeet, true) is .Err(e) && e == "missing cleanup style prefix token"
+        assert cleanup_prepare(rt, "hello world", .Parakeet, true) is .Err(e) && e.kind == .MissingPrefixToken && e.message == "missing cleanup style prefix token"
         rt.cfg.prefix_tokens = false
         assert cleanup_prepare(rt, "hello world", .Qwen3, true) is .Ok(.Some(p)) && p.n_words == 2
     }
@@ -252,7 +252,7 @@ test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job ==
         let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
         assert rt.clean("", .Parakeet, false) is .Ok(s) && s == ""
         assert rt.clean("   ", .Parakeet, false) is .Ok(s) && s == "   "
-        assert rt.clean("hello", .Qwen3, false) is .Err(e) && e.message == "missing cleanup asr prefix token"
+        assert rt.clean("hello", .Qwen3, false) is .Err(e) && e.kind == .MissingPrefixToken && e.message == "missing cleanup asr prefix token"
         assert rt.clean("hello world", .Parakeet, false) is .Err
 
         let pc = PendingCleanup {
@@ -270,17 +270,17 @@ test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job ==
             margins: Vec.filled(2, 0),
             job: 0,
         }
-        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 missing atom scores"
+        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e.kind == .InferenceFailed && e.message == "cleanup v3 missing atom scores"
         assert pc.logits.action.len() == 30
         pc.margins[0] = 1
         pc.margins[1] = 1
-        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e == "cleanup v3 deadline exceeded"
+        assert pending_cleanup_decode(mut pc, rt.cfg) is .Err(e) && e.kind == .DeadlineExceeded && e.message == "cleanup v3 deadline exceeded"
         assert pc.logits.action.len() == 30
         pc.started_ns = host_now_ns()
         pc.deadline_ns = pc.started_ns + 10_000_000_000
         match pending_cleanup_decode(mut pc, rt.cfg) {
             .Ok((cleaned, ms)) => assert cleaned == "hello world" && ms >= 0
-            .Err(e) => assert e == ""
+            .Err(e) => assert e.message == ""
         }
         assert pc.logits.action.len() == 0 && pc.logits.left.len() == 0 && pc.logits.right.len() == 0
         assert pc.logits.casing.len() == 0 && pc.logits.span.len() == 0

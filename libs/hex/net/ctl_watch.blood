@@ -227,23 +227,15 @@ priv fn ctl_watch_start() -> CtlWatchHandle needs { std.sys.Poll, std.sys.Thread
         std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
         return CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
     }
-    let p_res = try std.sys.Poll.open()
-    let p = match move p_res {
-        .Ok(poller) => poller
-        .Err(_) => {
+    let pw_opt = open_poll_with_waker()
+    let pw = match move pw_opt {
+        .Some(pair) => pair
+        .None => {
             std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
             return CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
         }
     }
-    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
-    let waker = match move w_res {
-        .Ok(w) => w
-        .Err(_) => {
-            close_poller_quiet(mut p)
-            std.sync.Shared.with_mutex(state, { mut st => st.dead = true })
-            return CtlWatchHandle { state: move state, wakes: move wakes, waker: .None, thread: .None }
-        }
-    }
+    let (p, waker) = move pw
     let arg = CtlWatchArg { poller: move p, state: state.share(), wakes: wakes.share() }
     let opts = std.sys.Thread.Options { name: .Some("hex-ctl-wake") }
     match std.sys.Thread.spawn(move arg, opts, { move a => ctl_watch_main(move a) }) {

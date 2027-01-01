@@ -105,7 +105,7 @@ test "cleanup CRF posterior span gate matches exact path mass" {
 }
 
 test "cleanup v3 runtime JSON controls number formatting while removing a filler and fixing punctuation" {
-    assert CleanupConfig.from_json("{") is .Err
+    assert CleanupConfig.from_json("{") is .Err(e) && e.kind == .InvalidConfigJson
     let atoms = CleanupAtoms.split("um Send forty two copies?")
     let n = atoms.items.len()
     assert n == 5
@@ -142,6 +142,8 @@ test "cleanup v3 runtime JSON controls number formatting while removing a filler
         }
         let expected = if use_itn { "Send 42 copies." } else { "Send forty two copies." }
         assert cleanup_v3_decode(atoms, logits, cfg, .Apple) == .Ok(expected)
+        assert cleanup_v3_decode(atoms, CleanupLogits.zeros(n - 1), cfg, .Apple)
+            == .Err(CleanupError { kind: .AtomCountMismatch, message: "cleanup v3 atom count mismatch" })
     }
 }
 
@@ -266,14 +268,24 @@ test "cleanup BPE flat merge table and .btok binary roundtrip are bit-for-bit to
     assert btok[0] == 'B' && btok[1] == 'H' && btok[2] == 'E' && btok[3] == 'X'
     assert btok[4] == 'B' && btok[5] == 'T' && btok[6] == 'O' && btok[7] == 'K'
 
-    assert CleanupBpe.from_btok_bytes(btok.view_of(), synth.len() + 1, sig) is .Err
-    assert CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig ^ 1u64) is .Err
+    assert CleanupBpe.from_json("[]") is .Err(e) && e.kind == .InvalidTokenizer
+        && e.message == "cleanup tokenizer.json must be a JSON object"
+    assert CleanupBpe.from_btok_bytes(btok.view_of(), synth.len() + 1, sig) is .Err(e)
+        && e.kind == .StaleTokenizerCache && e.message == "btok source length mismatch"
+    assert CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig ^ 1u64) is .Err(e)
+        && e.kind == .StaleTokenizerCache && e.message == "btok source signature mismatch"
+    let bad_ver = btok.clone()
+    bad_ver[8] = bad_ver[8] ^ 0x01u8
+    assert CleanupBpe.from_btok_bytes(bad_ver.view_of(), synth.len(), sig) is .Err(e)
+        && e.kind == .StaleTokenizerCache && e.message == "btok unsupported version"
     let bad_sum = btok.clone()
     bad_sum[56] = bad_sum[56] ^ 0xffu8
-    assert CleanupBpe.from_btok_bytes(bad_sum.view_of(), synth.len(), sig) is .Err
+    assert CleanupBpe.from_btok_bytes(bad_sum.view_of(), synth.len(), sig) is .Err(e)
+        && e.kind == .InvalidTokenizerCache && e.message == "btok checksum mismatch"
     let bad_magic = btok.clone()
     bad_magic[0] = 'X'
-    assert CleanupBpe.from_btok_bytes(bad_magic.view_of(), synth.len(), sig) is .Err
+    assert CleanupBpe.from_btok_bytes(bad_magic.view_of(), synth.len(), sig) is .Err(e)
+        && e.kind == .InvalidTokenizerCache && e.message == "btok bad magic"
 
     let bpe_btok = match CleanupBpe.from_btok_bytes(btok.view_of(), synth.len(), sig) {
         .Ok(v) => v

@@ -7,7 +7,7 @@ namespace hex.net
 /// finishes.
 ///
 /// Providers must be **stateless** `shareable` layers (for example forwarding to a
-/// `shareable extern service` wrapping the OS run-loop wake), because Blood `0.0.23` forbids
+/// `shareable extern service` wrapping the OS run-loop wake), because Blood forbids
 /// `std.sys.Thread.spawn` workers from reaching stateful layers on the caller's `provide` frame.
 pub shareable service Wake {
     fn wake()
@@ -220,6 +220,24 @@ priv fn is_would_block(e: std.sys.IoError) -> bool {
 
 priv fn is_interrupted(e: std.sys.IoError) -> bool {
     e.is_interrupted()
+}
+
+/// Opens a `Poller` paired with a `Waker` bound to `WAKE_TOKEN_RAW`, closing the poller if
+/// waker creation fails.
+priv fn open_poll_with_waker() -> Option<(std.sys.Poller, std.sys.Waker)> needs { std.sys.Poll } {
+    let p_res = try std.sys.Poll.open()
+    let p = match move p_res {
+        .Ok(poller) => poller
+        .Err(_) => return .None
+    }
+    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
+    match move w_res {
+        .Ok(w) => .Some((move p, move w))
+        .Err(_) => {
+            close_poller_quiet(mut p)
+            .None
+        }
+    }
 }
 
 priv fn close_poller_quiet(mut p: std.sys.Poller) needs { std.sys.Poll } {
