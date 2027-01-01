@@ -183,6 +183,11 @@ priv fn publish_and_wake(
 ) needs { Engine, std.sys.Clock } {
     std.sync.Shared.with_mutex(state) { mut st =>
         let now_ns = std.sys.Clock.now()
+        // Preserve the root-cause load error when draining queued jobs after a failed load.
+        let load_failed = sig.with { s => s.ready_state.load(.Acquire) == ReadyState.Failed.to_u64() }
+        if kind.is_error() && (kind is .ModelError || !load_failed || st.last_error.is_empty()) {
+            st.last_error = text.clone()
+        }
         let _ = st.queue.publish(job_id, kind, elapsed_us, move text, now_ns, move timings)
         sig.with { s => s.has_result.store(true, .Release) }
     }
@@ -336,7 +341,7 @@ priv fn begin_stream_with_policy(
         match move first {
             .Ok(()) => { return .Ok(()) }
             .Err(err) => {
-                if is_backend_error(err.message) {
+                if err.kind is .Backend {
                     return .Err(move err)
                 }
             }
@@ -411,7 +416,7 @@ priv fn run_load_job(
                 publish_and_wake(state, sig, 0, .ModelReady, ready_us, tag, .None)
             }
         }
-        .Err(Error { message: err }) => {
+        .Err(Error { message: err, .. }) => {
             let msg = if err.is_empty() { "model load failed" } else { move err }
             set_last_error(state, msg)
             sig.with { s => s.ready_state.store(ReadyState.Failed.to_u64(), .Release) }
@@ -450,7 +455,7 @@ priv fn run_active_job(
                 // Poison before checking cancellation so a cancelled in-flight
                 // GPU failure still triggers a reload on the next dictation.
                 if res is .Err(err) {
-                    let _ = note_backend_error(mut slot, err.message)
+                    let _ = note_backend_error(mut slot, err)
                 }
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
@@ -462,7 +467,7 @@ priv fn run_active_job(
                                 }
                             }
                         }
-                        .Err(Error { message: err }) => {
+                        .Err(Error { message: err, .. }) => {
                             Engine.stream_reset(handle)
                             let msg = if err.is_empty() { "stream feed failed" } else { move err }
                             publish_and_wake(state, sig, job.job_id, .StreamError, us, move msg, .None)
@@ -481,13 +486,13 @@ priv fn run_active_job(
             } else {
                 let res = Engine.stream_finish(handle)
                 if res is .Err(err) {
-                    let _ = note_backend_error(mut slot, err.message)
+                    let _ = note_backend_error(mut slot, err)
                 }
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
                     match move res {
                         .Ok(txt) => publish_and_wake(state, sig, job.job_id, .StreamFinal, us, move txt, .None)
-                        .Err(Error { message: err }) => {
+                        .Err(Error { message: err, .. }) => {
                             let msg = if err.is_empty() { "stream finalize failed" } else { move err }
                             publish_and_wake(state, sig, job.job_id, .StreamError, us, move msg, .None)
                         }
@@ -571,7 +576,7 @@ pub fn Worker.open_with_spawner(
     spawn: (move WorkerLoop, std.sys.Thread.Options) -> Result<std.sys.Thread<()>, std.sys.IoError>,
 ) -> Result<Worker, Error> needs { Engine, std.sys.Clock } {
     if !validate_model_path(config.path) {
-        return .Err(Error.new("invalid model path"))
+        return .Err(Error.with_kind(.InvalidInput, "invalid model path"))
     }
     let eff_threads = normalize_threads(config.n_threads)
     let init_handle: u64 = 0
@@ -588,7 +593,7 @@ pub fn Worker.open_with_spawner(
                 init_state = .Ready
             }
             .Err(err) => {
-                return .Err(if err.message.is_empty() { Error.new("model load failed") } else { move err })
+                return .Err(if err.message.is_empty() { Error.with_kind(err.kind, "model load failed") } else { move err })
             }
         }
     }

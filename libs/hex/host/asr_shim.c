@@ -167,6 +167,7 @@ static uint64_t fmt_err(uint8_t *out, size_t cap, const char *where, int st, con
 static int64_t fail_meta(uint64_t *meta, size_t mcap, uint8_t *out, size_t ocap, int st, const char *lit) {
     uint64_t n = fmt_err(out, ocap, NULL, st, lit, false);
     if (meta && mcap >= 1u) meta[0] = n;
+    if (meta && mcap >= 2u) meta[1] = (st > 0) ? (uint64_t)st : 0u;
     return -1;
 }
 
@@ -379,6 +380,7 @@ uint64_t hex_asr_shim_load(const uint8_t *path, size_t path_len, uint64_t use_gp
     const char *where = NULL, *lit = NULL;
     int st = 0;
     if (!path || path_len == 0 || path_len > 4095u || memchr(path, '\0', path_len) != NULL) {
+        st = TRANSCRIBE_ERR_INVALID_ARG;
         lit = "invalid model path";
         goto fail;
     }
@@ -471,6 +473,7 @@ uint64_t hex_asr_shim_load(const uint8_t *path, size_t path_len, uint64_t use_gp
 fail: {
     uint64_t n = fmt_err(out_err, err_cap, where, st, lit, true);
     if (out_caps && caps_cap >= 1u) out_caps[0] = n;
+    if (out_caps && caps_cap >= 2u) out_caps[1] = (st > 0) ? (uint64_t)st : 0u;
     return 0;
 }
 }
@@ -555,7 +558,7 @@ uint64_t hex_asr_shim_copy_text(uint64_t handle, uint8_t *out, size_t out_cap) {
     return n;
 }
 
-// Returns text_len (>= 0), -2 if aborted (checked before status), or -1 on error (out_meta[0] = err_len).
+// Returns text_len (>= 0), -2 if aborted (checked before status), or -1 on error (out_meta = [err_len, status]).
 int64_t hex_asr_shim_transcribe(
     uint64_t handle, const float *pcm, size_t n_samples,
     const uint8_t *lang, size_t lang_len, uint32_t timed, uint32_t vocab_mode,
@@ -566,7 +569,7 @@ int64_t hex_asr_shim_transcribe(
 ) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
     if (!s || (!s->session && !s->tiny) || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
-        return fail_meta(out_meta, meta_cap, out, out_cap, 0, "invalid transcribe arguments");
+        return fail_meta(out_meta, meta_cap, out, out_cap, TRANSCRIBE_ERR_INVALID_ARG, "invalid transcribe arguments");
     s->last_text = NULL;
     s->last_text_len = 0;
     struct transcribe_run_params rp;
@@ -640,17 +643,17 @@ int64_t hex_asr_shim_timing_row(uint64_t handle, uint32_t is_word, int32_t idx,
     return (int64_t)len;
 }
 
-// Returns 0 on OK, or -(err_len + 1) on error.
+// Returns 0 on OK, or -1 on error (out_meta = [err_len, status]).
 int64_t hex_asr_shim_stream_begin(
     uint64_t handle, const uint8_t *lang, size_t lang_len, uint32_t vocab_mode,
     const uint8_t *vb, size_t n_vb, const int32_t *to, size_t n_to,
     const int32_t *so, size_t n_so, const int32_t *st_idx, size_t n_st,
     const int32_t *ctx, size_t n_ctx,
     uint32_t policy, int32_t p0, int32_t p1, int32_t p2,
-    uint8_t *out_err, size_t err_cap
+    uint64_t *out_meta, size_t meta_cap, uint8_t *out_err, size_t err_cap
 ) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
-    if (!s || (!s->session && !s->tiny)) return -(int64_t)(fmt_err(out_err, err_cap, NULL, 0, "model not ready", false) + 1u);
+    if (!s || (!s->session && !s->tiny)) return fail_meta(out_meta, meta_cap, out_err, err_cap, 0, "model not ready");
     s->last_text = NULL;
     s->last_text_len = 0;
     struct transcribe_run_params rp;
@@ -662,7 +665,7 @@ int64_t hex_asr_shim_stream_begin(
     if (s->tiny) {
         hex_tiny_set_terms(s->tiny, rp.vocabulary, (size_t)rp.n_vocabulary);
         if (hex_tiny_stream_begin(s->tiny, rp.language) == 0) return 0;
-        return -(int64_t)(fmt_err(out_err, err_cap, NULL, 0, hex_tiny_error(s->tiny), false) + 1u);
+        return tiny_fail(s, out_meta, meta_cap, out_err, err_cap);
     }
 #endif
     struct transcribe_stream_params sp;
@@ -679,15 +682,15 @@ int64_t hex_asr_shim_stream_begin(
         sp.family = &cache.ext;
     }
     int st = transcribe_stream_begin(s->session, &rp, &sp);
-    return st == TRANSCRIBE_OK ? 0 : -(int64_t)(fmt_err(out_err, err_cap, NULL, st, NULL, false) + 1u);
+    return st == TRANSCRIBE_OK ? 0 : fail_meta(out_meta, meta_cap, out_err, err_cap, st, NULL);
 }
 
-// out_meta: [result_changed, has_text] on OK; [err_len, 0] on error (-1).
+// out_meta: [result_changed, has_text] on OK; [err_len, status] on error (-1).
 int64_t hex_asr_shim_stream_feed(uint64_t handle, const float *pcm, size_t n_samples,
                                  uint64_t *out_meta, size_t meta_cap, uint8_t *out, size_t out_cap) {
     HexAsrShim *s = (HexAsrShim *)(uintptr_t)handle;
     if (!s || (!s->session && !s->tiny) || !pcm || n_samples == 0 || n_samples > (size_t)INT32_MAX)
-        return fail_meta(out_meta, meta_cap, out, out_cap, 0, "invalid stream feed arguments");
+        return fail_meta(out_meta, meta_cap, out, out_cap, TRANSCRIBE_ERR_INVALID_ARG, "invalid stream feed arguments");
     s->last_text = NULL;
     s->last_text_len = 0;
 #ifdef __APPLE__

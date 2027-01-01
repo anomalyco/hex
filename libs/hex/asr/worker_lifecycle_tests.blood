@@ -177,8 +177,8 @@ test "worker: sync CLI bridge and u64.MAX cancel isolation" {
             assert false
             return
         }
-        assert w.run_offline([]) == .Err(Error.new("invalid pcm"))
-        assert w.stream_feed([]) == .Err(Error.new("invalid pcm"))
+        assert w.run_offline([]) == .Err(Error.with_kind(.InvalidInput, "invalid pcm"))
+        assert w.stream_feed([]) == .Err(Error.with_kind(.InvalidInput, "invalid pcm"))
 
         // Prior async cancel must not abort sync calls (they use u64.MAX).
         w.cancel(100)
@@ -199,9 +199,9 @@ test "worker: sync CLI bridge and u64.MAX cancel isolation" {
 
         // cancel(u64.MAX) aborts sync calls.
         w.cancel(std.u64.MAX)
-        assert w.run_offline([0.1f32]) == .Err(Error.new("transcribe_run: aborted"))
-        assert w.stream_feed([0.1f32]) == .Err(Error.new("transcribe_stream_feed: aborted"))
-        assert w.stream_finalize() == .Err(Error.new("transcribe_stream_finalize: aborted"))
+        assert w.run_offline([0.1f32]) == .Err(Error.with_kind(.Cancelled, "transcribe_run: aborted"))
+        assert w.stream_feed([0.1f32]) == .Err(Error.with_kind(.Cancelled, "transcribe_stream_feed: aborted"))
+        assert w.stream_finalize() == .Err(Error.with_kind(.Cancelled, "transcribe_stream_finalize: aborted"))
         Worker.close(move w)
     }
     let (off_pcm, feed_pcm) = std.sync.Shared.with_mutex(st) { mut f =>
@@ -570,14 +570,14 @@ test "worker: SyncHandle allows concurrent poll/cancel(u64.MAX) and fails closed
         assert w.poll() is .None
         w.cancel(std.u64.MAX)
         let out = std.sys.Thread.join(move th)
-        assert out == .Err(Error.new("transcribe_run: aborted"))
+        assert out == .Err(Error.with_kind(.Cancelled, "transcribe_run: aborted"))
 
         // A handle acquired before close sees slot.handle == 0 after close.
         Worker.close(move w)
-        assert late.run_offline([0.1f32]) == .Err(Error.new("model not ready"))
-        assert late.stream_begin() == .Err(Error.new("model not ready"))
-        assert late.stream_feed([0.1f32]) == .Err(Error.new("model not ready"))
-        assert late.stream_finalize() == .Err(Error.new("model not ready"))
+        assert late.run_offline([0.1f32]) == .Err(Error.with_kind(.NotLoaded, "model not ready"))
+        assert late.stream_begin() == .Err(Error.with_kind(.NotLoaded, "model not ready"))
+        assert late.stream_feed([0.1f32]) == .Err(Error.with_kind(.NotLoaded, "model not ready"))
+        assert late.stream_finalize() == .Err(Error.with_kind(.NotLoaded, "model not ready"))
         late.stream_reset()
         SyncHandle.release(move late)
     }
