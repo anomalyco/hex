@@ -12,14 +12,14 @@ priv fn ma_eq_ascii_ci(a: str, b: str) -> bool {
     true
 }
 
-priv fn ma_has_cmd_trigger(cmds: [PersonalTextCommand], trig: str) -> bool {
+priv fn ma_has_cmd_trigger(cmds: [hex.core.PersonalTextCommand], trig: str) -> bool {
     for i in 0..cmds.len() {
         if ma_eq_ascii_ci(cmds[i].trigger.trim(), trig) { return true }
     }
     false
 }
 
-priv fn ma_has_other_term(terms: [VocabTerm], skip: u64, term: str) -> bool {
+priv fn ma_has_other_term(terms: [hex.core.VocabTerm], skip: u64, term: str) -> bool {
     for i in 0..terms.len() {
         if i == skip { continue }
         let cur = terms[i].term
@@ -50,7 +50,7 @@ priv fn sync_modes_and_vocab_ui(mut app: LiveRuntime, mut db: bsqlite.Database) 
     }
 }
 
-priv fn ma_persist_vocab_terms(mut app: LiveRuntime, terms: [VocabTerm], mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+priv fn ma_persist_vocab_terms(mut app: LiveRuntime, terms: [hex.core.VocabTerm], mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     if !ppa_save_vocab_terms(mut db, terms) {
         app.history.status_note = "Could not save vocabulary terms."
         app.history.dirty = true
@@ -62,7 +62,7 @@ priv fn ma_persist_vocab_terms(mut app: LiveRuntime, terms: [VocabTerm], mut db:
     app.history.vocab_terms = match ppa_load_vocab_terms(mut db) {
         .Ok(v) => v
         .Err(_) => {
-            let copy_v: Vec<VocabTerm> = []
+            let copy_v: Vec<hex.core.VocabTerm> = []
             for i in 0..terms.len() { copy_v.push(terms[i].clone()) }
             copy_v
         }
@@ -78,7 +78,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
     match act {
         VocabV2Action.AddTerm => {
             if !(app.history.vocab_mode is .Terms) { return }
-            let term = vocab_normalize_term(app.history.vocab_spoken.value)
+            let term = hex.core.vocab_normalize_term(app.history.vocab_spoken.value)
             if term.len() == 0 {
                 app.history.focus_vocab(.Spoken)
                 app.history.vocab_warning("Enter a term to add.")
@@ -106,14 +106,14 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
                 app.history.vocab_warning("That term already exists.")
                 return
             }
-            let entry = VocabTerm { term: term.clone(), sounds_like: sounds }
+            let entry = hex.core.VocabTerm { term: term.clone(), sounds_like: sounds }
             let merged = if skip is .Some(idx) && idx < cur.len() {
                 let updated = cur
                 updated[idx] = move entry
                 updated
             } else {
-                let inc: Vec<VocabTerm> = [entry]
-                vocab_merge_terms(cur.view_of(), inc.view_of())
+                let inc: Vec<hex.core.VocabTerm> = [entry]
+                hex.core.vocab_merge_terms(cur.view_of(), inc.view_of())
             }
             if ma_persist_vocab_terms(mut app, merged.view_of(), mut db) {
                 app.history.finish_vocab_edit()
@@ -133,7 +133,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
                     return
                 }
             }
-            let next: Vec<VocabTerm> = []
+            let next: Vec<hex.core.VocabTerm> = []
             let removed = false
             for i in 0..cur.len() {
                 if !removed && cur[i].term == target_term && vocab_join_sounds_like(cur[i].sounds_like.view_of()) == target_sounds {
@@ -173,8 +173,8 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
             let low = std.text.lower(path)
             let trimmed_raw = raw.trim()
             let looks_json = low.ends_with(".hexwords") || low.ends_with(".json") || (trimmed_raw.len() > 0 && trimmed_raw.byte(0) == '{')
-            let incoming: Vec<VocabTerm> = if looks_json {
-                match hexwords_v1_parse(raw) {
+            let incoming: Vec<hex.core.VocabTerm> = if looks_json {
+                match hex.core.hexwords_v1_parse(raw) {
                     .Ok(v) => v
                     .Err(e) => {
                         app.history.status_note = e
@@ -183,7 +183,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
                     }
                 }
             } else {
-                vocab_import_csv(raw)
+                hex.core.vocab_import_csv(raw)
             }
             if incoming.len() == 0 {
                 app.history.status_note = "No vocabulary terms found in file."
@@ -198,7 +198,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
                 }
             }
             let cur_n = cur.len()
-            let merged = vocab_merge_terms(cur.view_of(), incoming.view_of())
+            let merged = hex.core.vocab_merge_terms(cur.view_of(), incoming.view_of())
             let added = if merged.len() > cur_n { merged.len() - cur_n } else { 0u64 }
             if ma_persist_vocab_terms(mut app, merged.view_of(), mut db) {
                 app.history.status_note = "Added ${plural(added.to_i64(), "term", "terms")}"
@@ -208,7 +208,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
         VocabV2Action.ExportCsv => {
             let picked = host_pick_save_file("Export Vocabulary CSV", "vocabulary.csv", "csv")
             let .Some(path) = picked else { return }
-            let csv = vocab_export_csv(app.history.vocab_terms.view_of())
+            let csv = hex.core.vocab_export_csv(app.history.vocab_terms.view_of())
             if csv.len() > ma_max_import_bytes {
                 app.history.status_note = "Vocabulary export exceeds 4 MiB limit."
                 app.history.dirty = true
@@ -225,7 +225,7 @@ priv fn apply_vocab_v2_action(mut app: LiveRuntime, act: VocabV2Action, mut db: 
         VocabV2Action.ExportHexwords => {
             let picked = host_pick_save_file("Export Vocabulary (.hexwords)", "vocabulary.hexwords", "hexwords")
             let .Some(path) = picked else { return }
-            let data = hexwords_v1_serialize(app.history.vocab_terms.view_of())
+            let data = hex.core.hexwords_v1_serialize(app.history.vocab_terms.view_of())
             if data.len() > ma_max_import_bytes {
                 app.history.status_note = "Vocabulary export exceeds 4 MiB limit."
                 app.history.dirty = true
@@ -259,7 +259,7 @@ priv fn ma_persist_modes(mut app: LiveRuntime, next: Vec<DictationMode>, mut db:
     true
 }
 
-priv fn ma_persist_commands(mut app: LiveRuntime, next: Vec<PersonalTextCommand>, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+priv fn ma_persist_commands(mut app: LiveRuntime, next: Vec<hex.core.PersonalTextCommand>, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     if !ppa_save_commands(mut db, next.view_of()) {
         app.history.status_note = "Could not save personal commands."
         app.history.dirty = true
@@ -281,8 +281,8 @@ priv fn ma_clone_modes(src: [DictationMode]) -> Vec<DictationMode> {
     out
 }
 
-priv fn ma_clone_cmds(src: [PersonalTextCommand]) -> Vec<PersonalTextCommand> {
-    let out: Vec<PersonalTextCommand> = []
+priv fn ma_clone_cmds(src: [hex.core.PersonalTextCommand]) -> Vec<hex.core.PersonalTextCommand> {
+    let out: Vec<hex.core.PersonalTextCommand> = []
     for i in 0..src.len() { out.push(src[i].clone()) }
     out
 }
@@ -307,7 +307,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
         }
         ModesUiAction.AddEntry => {
             if app.history.modes.subtab is .Modes {
-                let name = format_single_line(app.history.modes.left.value.trim(), 48)
+                let name = hex.core.format_single_line(app.history.modes.left.value.trim(), 48)
                 if name.len() == 0 {
                     app.history.modes.focus_right = false
                     app.history.status_note = "Enter a mode name."
@@ -342,7 +342,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
                     ok_haptic = true
                 }
             } else {
-                let trig = format_single_line(app.history.modes.left.value.trim(), 64)
+                let trig = hex.core.format_single_line(app.history.modes.left.value.trim(), 64)
                 let repl = app.history.modes.right.value.trim().clone()
                 if trig.len() == 0 || repl.len() == 0 {
                     app.history.modes.focus_right = trig.len() > 0
@@ -361,7 +361,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
                     app.history.dirty = true
                     return
                 }
-                next.push(PersonalTextCommand { id: "cmd-${now_ms}-${next.len()}", trigger: trig.clone(), replacement: repl, enabled: true })
+                next.push(hex.core.PersonalTextCommand { id: "cmd-${now_ms}-${next.len()}", trigger: trig.clone(), replacement: repl, enabled: true })
                 if ma_persist_commands(mut app, next, mut db) {
                     app.history.modes.left.set("")
                     app.history.modes.right.set("")
@@ -421,7 +421,7 @@ priv fn apply_modes_ui_action(mut app: LiveRuntime, act: ModesUiAction, now_ms: 
         }
         ModesUiAction.DeleteCommand { index } => {
             if index >= app.modes.commands.len() { return }
-            let next: Vec<PersonalTextCommand> = []
+            let next: Vec<hex.core.PersonalTextCommand> = []
             for i in 0..app.modes.commands.len() {
                 if i != index { next.push(app.modes.commands[i].clone()) }
             }

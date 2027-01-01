@@ -1,5 +1,5 @@
 /// Pure-Blood tests for Labs › Stop phrase detection, stripping, and normalization.
-namespace hex
+namespace hex.core
 
 test "stop phrase matches the last words in any case" {
     assert DEFAULT_STOP_PHRASE == "stop dictation"
@@ -27,7 +27,7 @@ test "words that only contain the stop phrase never match" {
 
 test "hyphens join a word while apostrophes are ignored in keys" {
     assert !stop_phrase_ends_with("stop-dictation", DEFAULT_STOP_PHRASE)
-    assert stop_phrase_ends_with("stop—dictation", DEFAULT_STOP_PHRASE)
+    assert stop_phrase_ends_with("stop\u{2014}dictation", DEFAULT_STOP_PHRASE)
     assert stop_phrase_ends_with("dont Stop Dictation", "don't stop dictation")
     assert stop_phrase_ends_with("don’t stop dictation", "don't stop dictation")
     assert stop_phrase_ends_with("we ship friday DON'T STOP DICTATION.", "don't stop dictation")
@@ -38,8 +38,8 @@ test "stripping keeps sentence final punctuation and drops joins" {
     assert stop_phrase_strip_trailing("we ship friday, stop dictation.", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
     assert stop_phrase_strip_trailing("we ship friday; stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
     assert stop_phrase_strip_trailing("we ship friday: stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
-    assert stop_phrase_strip_trailing("we ship friday — stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
-    assert stop_phrase_strip_trailing("we ship friday – stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday \u{2014} stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday \u{2013} stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
     assert stop_phrase_strip_trailing("we ship friday stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
     assert stop_phrase_strip_trailing("we ship friday? stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday?")
     assert stop_phrase_strip_trailing("we ship friday! stop dictation.", DEFAULT_STOP_PHRASE) == .Some("we ship friday!")
@@ -47,9 +47,9 @@ test "stripping keeps sentence final punctuation and drops joins" {
 }
 
 test "stripping tracks exact UTF-8 byte offsets with accents and dashes" {
-    assert stop_phrase_strip_trailing("Café déjà vu — stop dictation", DEFAULT_STOP_PHRASE) == .Some("Café déjà vu")
-    assert stop_phrase_strip_trailing("résumé – stop dictation", DEFAULT_STOP_PHRASE) == .Some("résumé")
-    assert stop_phrase_strip_trailing("ship 🚀 — stop dictation", DEFAULT_STOP_PHRASE) == .Some("ship 🚀")
+    assert stop_phrase_strip_trailing("Café déjà vu \u{2014} stop dictation", DEFAULT_STOP_PHRASE) == .Some("Café déjà vu")
+    assert stop_phrase_strip_trailing("résumé \u{2013} stop dictation", DEFAULT_STOP_PHRASE) == .Some("résumé")
+    assert stop_phrase_strip_trailing("ship 🚀 \u{2014} stop dictation", DEFAULT_STOP_PHRASE) == .Some("ship 🚀")
     assert stop_phrase_strip_trailing("Café déjà Café STOP.", "café stop") == .Some("Café déjà")
 }
 
@@ -172,13 +172,6 @@ test "stop phrase validation enforces two words and six letters" {
     assert stop_phrase_validate("over and out") == .Ok("over and out")
     assert stop_phrase_accepted("nope") == DEFAULT_STOP_PHRASE
     assert stop_phrase_accepted("parar ahora") == "parar ahora"
-}
-
-test "settings registry accepts spoken_symbols_enabled and stop_phrase settings" {
-    assert validate_setting_kv("spoken_symbols_enabled", "true") == .Ok("1")
-    assert validate_setting_kv("stop_phrase_enabled", "false") == .Ok("0")
-    assert validate_setting_kv("stop_phrase_text", "nope") is .Err
-    assert validate_setting_kv("stop_phrase_text", "stop now please") == .Ok("stop now please")
 }
 
 test "stop phrase rejects non-ASCII digits and respects Indic scripts" {

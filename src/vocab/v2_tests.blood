@@ -14,7 +14,7 @@ test "vocab v2 sounds-like parsing trims, dedupes, skips self, and caps at 16" {
 
     let many = "a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20"
     let capped = vocab_parse_sounds_like("term", many)
-    assert capped.len() == VOCAB_MAX_SOUNDS_LIKE
+    assert capped.len() == hex.core.VOCAB_MAX_SOUNDS_LIKE
     assert capped.len() == 16
     assert capped[0] == "a1" && capped[15] == "a16"
 }
@@ -69,7 +69,7 @@ test "edit_vocab_row in Terms succeeds when legacy rules list is empty and heade
     st.tab = WindowTab.Vocabulary
     st.vocab_mode = VocabMode.Terms
     let sl: Vec<str> = ["bloodex"]
-    st.vocab_terms.push(VocabTerm { term: "Blood Hex", sounds_like: sl })
+    st.vocab_terms.push(hex.core.VocabTerm { term: "Blood Hex", sounds_like: sl })
     st.edit_vocab_row(0, VocabField.Spoken)
     assert st.vocab_spoken.value == "Blood Hex"
     assert st.vocab_replace.value == "bloodex"
@@ -92,18 +92,18 @@ test "replacements tab hides managed vocab v2 rules and links back to Terms" {
     let st = HistoryUiState.new()
     st.tab = .Vocabulary
     st.vocab_mode = .Replacements
-    st.vocab_terms.push(VocabTerm { term: "Anomaly Co", sounds_like: ["anomaly company", "a nomaly"] })
-    let managed = vocab_to_replacements(st.vocab_terms.view_of())
+    st.vocab_terms.push(hex.core.VocabTerm { term: "Anomaly Co", sounds_like: ["anomaly company", "a nomaly"] })
+    let managed = hex.core.vocab_to_replacements(st.vocab_terms.view_of())
     assert managed.len() == 3
     st.rules.push(managed[0].clone())
-    st.rules.push(Replacement { find: "web kit", replace: "WebKit" })
+    st.rules.push(hex.core.Replacement { find: "web kit", replace: "WebKit" })
     st.rules.push(managed[1].clone())
     st.rules.push(managed[2].clone())
 
-    let vis = vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+    let vis = hex.core.vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
     assert vis.len() == 1 && vis[0] == 1
     assert vocab_count(st) == 1
-    assert vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 3
+    assert hex.core.vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 3
 
     let drawn = vv2_render_vocab_text(st)
     assert drawn.contains("web kit") && drawn.contains("WebKit")
@@ -127,13 +127,13 @@ test "interleaved user rule edit, save, cancel, and delete map to exact raw inde
             st.tab = .Vocabulary
             st.vocab_mode = .Replacements
             let machine = DictationMachine.new(DictationConfig {})
-            st.vocab_terms.push(VocabTerm { term: "Anomaly Co", sounds_like: ["a nomaly"] })
-            let managed = vocab_to_replacements(st.vocab_terms.view_of())
+            st.vocab_terms.push(hex.core.VocabTerm { term: "Anomaly Co", sounds_like: ["a nomaly"] })
+            let managed = hex.core.vocab_to_replacements(st.vocab_terms.view_of())
             // Raw indices: 0=managed, 1=user0, 2=managed, 3=user1
             st.rules.push(managed[0].clone())
-            st.rules.push(Replacement { find: "alpha one", replace: "AlphaOne" })
+            st.rules.push(hex.core.Replacement { find: "alpha one", replace: "AlphaOne" })
             st.rules.push(managed[1].clone())
-            st.rules.push(Replacement { find: "beta two", replace: "BetaTwo", whole_word: false })
+            st.rules.push(hex.core.Replacement { find: "beta two", replace: "BetaTwo", whole_word: false })
 
             let lay = vocab_layout(st)
             let row1 = group_row_rect(lay.list, 1, DS_ROW_H)
@@ -191,24 +191,24 @@ test "interleaved user rule edit, save, cancel, and delete map to exact raw inde
 }
 
 test "custom user override with same find and different replace stays visible" {
-    let terms: Vec<VocabTerm> = [VocabTerm { term: "OpenCode", sounds_like: ["open code"] }]
-    let rules: Vec<Replacement> = [
-        Replacement { find: "OPEN CODE", replace: "OpenCode" },
-        Replacement { find: "open code", replace: "opencode-cli" },
-        Replacement { find: "opencode", replace: "OpenCode" },
+    let terms: Vec<hex.core.VocabTerm> = [hex.core.VocabTerm { term: "OpenCode", sounds_like: ["open code"] }]
+    let rules: Vec<hex.core.Replacement> = [
+        hex.core.Replacement { find: "OPEN CODE", replace: "OpenCode" },
+        hex.core.Replacement { find: "open code", replace: "opencode-cli" },
+        hex.core.Replacement { find: "opencode", replace: "OpenCode" },
     ]
-    let vis = vocab_visible_rule_indices(rules.view_of(), terms.view_of())
+    let vis = hex.core.vocab_visible_rule_indices(rules.view_of(), terms.view_of())
     assert vis.len() == 1 && vis[0] == 1
-    assert vocab_managed_rule_count(rules.view_of(), terms.view_of()) == 2
+    assert hex.core.vocab_managed_rule_count(rules.view_of(), terms.view_of()) == 2
 }
 
 test "empty vocab_terms shows all rules with no managed note" {
     let st = HistoryUiState.new()
     st.tab = .Vocabulary
     st.vocab_mode = .Replacements
-    st.rules = parse_replacements_setting("open code=>OpenCode\nweb kit=>WebKit")
+    st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\nweb kit=>WebKit")
     assert vocab_count(st) == 2
-    assert vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 0
+    assert hex.core.vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 0
     let lay = vocab_layout(st)
     assert std.f32.abs(vocab_content_bottom(st) - (lay.list.y + lay.list.h)) < 0.001
     let drawn = vv2_render_vocab_text(st)
@@ -224,12 +224,12 @@ test "zero user rules with 88 managed rules renders empty state and note" {
     st.vocab_mode = .Replacements
     for i in 0..22u64 {
         let sl: Vec<str> = ["alias ${i} a", "alias ${i} b", "alias ${i} c"]
-        st.vocab_terms.push(VocabTerm { term: "TermWord${i}", sounds_like: sl })
+        st.vocab_terms.push(hex.core.VocabTerm { term: "TermWord${i}", sounds_like: sl })
     }
-    st.rules = vocab_to_replacements(st.vocab_terms.view_of())
+    st.rules = hex.core.vocab_to_replacements(st.vocab_terms.view_of())
     assert st.rules.len() == 88
     assert vocab_count(st) == 0
-    assert vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 88
+    assert hex.core.vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of()) == 88
     let lay = vocab_layout(st)
     assert std.f32.abs(lay.list.h - VOCAB_EMPTY_H) < 0.001
     let drawn = vv2_render_vocab_text(st)
@@ -240,104 +240,4 @@ test "zero user rules with 88 managed rules renders empty state and note" {
     let note_r = vocab_managed_note_rect(lay.list)
     assert vocab_click(mut st, note_r.x + 12.0, note_r.y + note_r.h * 0.5) == .SetVocabMode { mode: .Terms }
     assert vocab_managed_note_text(0, 1) == "1 rule from Terms"
-}
-
-test "vocab v2 dedup keeps first rule and matches std.text.eq_fold on Unicode" {
-    // Terms run before sounds-like; first rule for a folded `find` wins, preserving order.
-    let terms: Vec<VocabTerm> = [
-        VocabTerm { term: "Café", sounds_like: ["shared", "Kelvin", "ſong", "λόγος", "µs", "İstanbul"] },
-        VocabTerm { term: "CAFÉ", sounds_like: ["SHARED", "kelvin", "song", "λόγοσ", "μs", "istanbul"] },
-        VocabTerm { term: "Straße", sounds_like: ["STRAẞE", "STRASSE"] },
-        VocabTerm { term: "Shared", sounds_like: ["café"] },
-    ]
-    let reps = vocab_to_replacements(terms.view_of())
-    // Expected order:
-    //   terms: "café"->Café, "straße"->Straße, "shared"->Shared ("CAFÉ" folds to "café")
-    //   sounds: "Kelvin"->Café, "ſong"->Café, "λόγος"->Café, "µs"->Café,
-    //           "İstanbul"->Café, "istanbul"->CAFÉ (eq_fold("İ","i") is false in C+S),
-    //           "STRASSE"->Straße (eq_fold("ß","SS") is false; "STRAẞE" folds to "straße")
-    assert reps.len() == 10
-    assert reps[0].find == "café" && reps[0].replace == "Café"
-    assert reps[1].find == "straße" && reps[1].replace == "Straße"
-    assert reps[2].find == "shared" && reps[2].replace == "Shared"
-    assert reps[3].find == "Kelvin" && reps[3].replace == "Café"
-    assert reps[4].find == "ſong" && reps[4].replace == "Café"
-    assert reps[5].find == "λόγος" && reps[5].replace == "Café"
-    assert reps[6].find == "µs" && reps[6].replace == "Café"
-    assert reps[7].find == "İstanbul" && reps[7].replace == "Café"
-    assert reps[8].find == "istanbul" && reps[8].replace == "CAFÉ"
-    assert reps[9].find == "STRASSE" && reps[9].replace == "Straße"
-
-    // Verify map lookup agrees with direct std.text.eq_fold scan across every case.
-    let rules: Vec<Replacement> = [
-        Replacement { find: "CAFÉ", replace: "Café" },
-        Replacement { find: "Kelvin", replace: "Café" },
-        Replacement { find: "SONG", replace: "Café" },
-        Replacement { find: "ΛΌΓΟΣ", replace: "Café" },
-        Replacement { find: "μs", replace: "Café" },
-        Replacement { find: "STRAẞE", replace: "Straße" },
-        Replacement { find: "STRASSE", replace: "Straße" },
-        Replacement { find: "İstanbul", replace: "Café" },
-        Replacement { find: "istanbul", replace: "Café" },
-        Replacement { find: "istanbul", replace: "CAFÉ" },
-        Replacement { find: "shared", replace: "Café" },
-        Replacement { find: "SHARED", replace: "Shared" },
-        Replacement { find: "kelvin", replace: "CustomKelvin" },
-        Replacement { find: "plain", replace: "Plain" },
-    ]
-    let vis = vocab_visible_rule_indices(rules.view_of(), terms.view_of())
-    let managed_count = vocab_managed_rule_count(rules.view_of(), terms.view_of())
-    assert vis.len() + managed_count == rules.len()
-    let expected_vis: Vec<u64> = []
-    for i in 0..rules.len() {
-        if !vocab_is_managed_replacement(rules[i], reps.view_of()) {
-            expected_vis.push(i)
-        }
-    }
-    assert vis == expected_vis
-    assert vis == [8u64, 10u64, 12u64, 13u64]
-
-    // Empty rules with non-empty terms returns empty visible and zero managed.
-    let no_rules: Vec<Replacement> = []
-    assert vocab_visible_rule_indices(no_rules.view_of(), terms.view_of()).is_empty()
-    assert vocab_managed_rule_count(no_rules.view_of(), terms.view_of()) == 0
-}
-
-test "vocab v2 handles 450 terms with 6 aliases and 3200 rules consistently" {
-    let terms: Vec<VocabTerm> = Vec.with_capacity(450)
-    for i in 0..450u64 {
-        let sl: Vec<str> = [
-            "alias ${i} one",
-            "alias ${i} two",
-            "alias ${i} three",
-            "alias ${i} four",
-            "alias ${i} five",
-            "alias ${i} six",
-        ]
-        terms.push(VocabTerm { term: "TermWord${i}", sounds_like: sl })
-    }
-    let generated = vocab_to_replacements(terms.view_of())
-    assert generated.len() == 3150
-    let rules: Vec<Replacement> = Vec.with_capacity(3200)
-    let want_vis: Vec<u64> = Vec.with_capacity(50)
-    for i in 0..generated.len() {
-        rules.push(generated[i].clone())
-        if i % 63 == 0 {
-            let k = i / 63
-            want_vis.push(rules.len())
-            if k % 2 == 0 {
-                rules.push(Replacement { find: "custom ${k}", replace: "Custom${k}" })
-            } else {
-                // Same find as a generated rule with a user override stays visible.
-                rules.push(Replacement { find: "ALIAS ${k} ONE", replace: "Override${k}" })
-            }
-        }
-    }
-    assert rules.len() == 3200
-    assert want_vis.len() == 50
-    let vis = vocab_visible_rule_indices(rules.view_of(), terms.view_of())
-    let managed = vocab_managed_rule_count(rules.view_of(), terms.view_of())
-    assert vis == want_vis
-    assert managed == 3150
-    assert vis.len() + managed == rules.len()
 }

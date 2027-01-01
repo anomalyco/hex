@@ -181,7 +181,8 @@ test "offline watchdog counts from the latest window and still cancels a stalled
 
 test "a spoken snippet commits its expansion once; scratch leaves paste-last and continuation intact" {
     let m = DictationMachine.new(DictationConfig { streaming_enabled: false, release_tail_ms: 0 })
-    let snippets: Vec<VoiceSnippet> = [VoiceSnippet { trigger: "signature", expansion: "Best regards" }]
+    let snippets: Vec<hex.core.VoiceSnippet> = [hex.core.VoiceSnippet { trigger: "signature", expansion: "Best regards" }]
+    let expected = hex.core.ContinuationState.new()
     for phrase in ["Signature.", "Scratch that."] {
         let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "editor", t_ns: NS_PER_MS })
         m.heard_signal = true
@@ -193,10 +194,11 @@ test "a spoken snippet commits its expansion once; scratch leaves paste-last and
             assert false
             return
         }
-        let action = apply_voice_commands_and_snippets(p.text, snippets.view_of(), true)
+        let action = hex.core.apply_voice_commands_and_snippets(p.text, snippets.view_of(), true)
         m.commit_transcript(p, action, mut cmds)
         assert m.phase is .Idle && m.last_pasted == "Best regards"
-        assert m.continuation.last_text == "Best regards"
+        if phrase == "Signature." { expected.record("Best regards", m.activity_rev, "editor") }
+        assert m.continuation == expected
         let pasted = false
         let saved = false
         for cmd in cmds {

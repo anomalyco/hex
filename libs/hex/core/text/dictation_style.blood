@@ -1,5 +1,5 @@
 /// Pure-Blood dictation style and CJK spacing processor.
-namespace hex
+namespace hex.core
 
 @derive(Copy, Eq, Show)
 pub enum DictationStyle {
@@ -178,7 +178,7 @@ priv fn apply_style_trimmed(text: str, style: DictationStyle, space: bool) -> st
     }
 }
 
-priv fn apply_dictation_style(text: str, style: DictationStyle, cjk_spacing: bool) -> str {
+pub fn apply_dictation_style(text: str, style: DictationStyle, cjk_spacing: bool) -> str {
     let trimmed = text.trim_view()
     let tlen = trimmed.len()
     if tlen == 0 { return "" }

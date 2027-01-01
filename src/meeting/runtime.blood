@@ -450,7 +450,7 @@ priv fn on_meeting_asr_result(
     job_id: u64,
     raw_text: str,
     ok: bool,
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
     now_ms: u64,
 ) needs { std.sys.Fs, std.os.Libc } {
     if rt.in_flight != .Some(job_id) { return }

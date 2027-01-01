@@ -2,7 +2,7 @@
 /// into Vocabulary v2 (`vocab_v2_hexwords`) and syncing managed replacement rules.
 namespace hex
 
-priv fn himp_parse_vocab_term_entry(val: std.json.Cursor, mut out: Vec<VocabTerm>) fails { std.json.Bad } {
+priv fn himp_parse_vocab_term_entry(val: std.json.Cursor, mut out: Vec<hex.core.VocabTerm>) fails { std.json.Bad } {
     let cur = val
     let saw_term = false
     let term: Option<str> = .None
@@ -24,31 +24,31 @@ priv fn himp_parse_vocab_term_entry(val: std.json.Cursor, mut out: Vec<VocabTerm
         }
     }
     let .Some(raw_term) = term else { return }
-    let norm = vocab_normalize_term(raw_term)
+    let norm = hex.core.vocab_normalize_term(raw_term)
     if norm.len() == 0 { return }
     let sounds: Vec<str> = []
     if saw_snake {
-        for sl in snake_sounds { vv2_push_sound(mut sounds, norm, sl) }
+        for sl in snake_sounds { hex.core.vv2_push_sound(mut sounds, norm, sl) }
     } else if saw_camel {
-        for sl in camel_sounds { vv2_push_sound(mut sounds, norm, sl) }
+        for sl in camel_sounds { hex.core.vv2_push_sound(mut sounds, norm, sl) }
     }
-    let one: Vec<VocabTerm> = [VocabTerm { term: norm, sounds_like: sounds }]
-    vv2_merge_terms_into(mut out, one.view_of())
+    let one: Vec<hex.core.VocabTerm> = [hex.core.VocabTerm { term: norm, sounds_like: sounds }]
+    hex.core.vv2_merge_terms_into(mut out, one.view_of())
 }
 
 /// Parses Hex 3 `vocabulary` (`["OpenCode", {"term": "...", "sounds_like": [...]}]`)
 /// into normalized, deduplicated, bounded Vocabulary v2 terms.
-priv fn himp_parse_vocab_terms(val: std.json.Cursor, mut out: Vec<VocabTerm>) fails { std.json.Bad } {
+priv fn himp_parse_vocab_terms(val: std.json.Cursor, mut out: Vec<hex.core.VocabTerm>) fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return }
     let cur = val
     loop {
         let .Some(elem) = cur.next_elem()? else { break }
         match elem.kind()? {
             .Str => {
-                let norm = vocab_normalize_term(elem.as_str()?)
+                let norm = hex.core.vocab_normalize_term(elem.as_str()?)
                 if norm.len() > 0 {
-                    let one: Vec<VocabTerm> = [VocabTerm { term: norm, sounds_like: [] }]
-                    vv2_merge_terms_into(mut out, one.view_of())
+                    let one: Vec<hex.core.VocabTerm> = [hex.core.VocabTerm { term: norm, sounds_like: [] }]
+                    hex.core.vv2_merge_terms_into(mut out, one.view_of())
                 }
             }
             .Object => himp_parse_vocab_term_entry(elem, mut out)?
@@ -67,12 +67,12 @@ priv fn himp_apply_vocab_terms(preview: HexImportPreview, mut db: bsqlite.Databa
     let base = match ppa_load_vocab_terms(mut db) {
         .Ok(v) => v
         .Err(e) => {
-            himp_push_skipped(mut res.skipped, "vocabulary (${format_single_line(e, 48)})")
+            himp_push_skipped(mut res.skipped, "vocabulary (${hex.core.format_single_line(e, 48)})")
             return
         }
     }
-    let merged = vocab_merge_terms(base.view_of(), preview.vocab_terms.view_of())
-    if hexwords_v1_serialize(merged.view_of()) == hexwords_v1_serialize(base.view_of()) {
+    let merged = hex.core.vocab_merge_terms(base.view_of(), preview.vocab_terms.view_of())
+    if hex.core.hexwords_v1_serialize(merged.view_of()) == hex.core.hexwords_v1_serialize(base.view_of()) {
         return
     }
     match ppa_save_vocab_terms_in_tx(mut db, merged.view_of())? {
@@ -83,7 +83,7 @@ priv fn himp_apply_vocab_terms(preview: HexImportPreview, mut db: bsqlite.Databa
             res.merged_replacements = move updated_reps
         }
         .Err(e) => {
-            himp_push_skipped(mut res.skipped, "vocabulary (${format_single_line(e, 48)})")
+            himp_push_skipped(mut res.skipped, "vocabulary (${hex.core.format_single_line(e, 48)})")
         }
     }
 }

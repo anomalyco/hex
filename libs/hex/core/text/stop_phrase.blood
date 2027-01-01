@@ -7,10 +7,10 @@
 /// while "stops dictation" and "stop dictations" don't. Apostrophes and hyphens
 /// join a word, so "stop-dictation" is one word and doesn't match the two-word
 /// phrase.
-namespace hex
+namespace hex.core
 
 /// The phrase Labs › Stop phrase ends a hands-free dictation with.
-priv const DEFAULT_STOP_PHRASE: str = "stop dictation"
+pub const DEFAULT_STOP_PHRASE: str = "stop dictation"
 
 /// Longest UTF-8 byte length a normalized stop phrase may have.
 priv const STOP_PHRASE_MAX_LEN: u64 = 120
@@ -186,7 +186,7 @@ priv fn stop_phrase_strip_trailing(text: str, phrase: str) -> Option<str> {
 /// A finished transcript from a capture the phrase ended: the phrase itself
 /// never reaches the text. Other transcripts and captures without a phrase stay
 /// as they are; a capture that is only the phrase leaves an empty string.
-priv fn stop_phrase_strip_finished(text: str, phrase: Option<str>) -> str {
+pub fn stop_phrase_strip_finished(text: str, phrase: Option<str>) -> str {
     if phrase is .Some(p) {
         if stop_phrase_strip_trailing(text, p) is .Some(s) {
             return s
@@ -207,6 +207,14 @@ pub struct StopPhraseDetector {
 
 pub fn StopPhraseDetector.new() -> StopPhraseDetector {
     StopPhraseDetector {}
+}
+
+pub fn StopPhraseDetector.has_fired(d: StopPhraseDetector) -> bool {
+    d.fired
+}
+
+pub fn StopPhraseDetector.ends_with_phrase(d: StopPhraseDetector) -> bool {
+    d.ended
 }
 
 pub fn StopPhraseDetector.reset(mut d: StopPhraseDetector) {
@@ -238,7 +246,7 @@ pub fn StopPhraseDetector.observe(
 }
 
 /// Validates a stop phrase using Hex's rules: at least 2 words and 6 letters.
-priv fn stop_phrase_validate(raw: str) -> Result<str, str> {
+pub fn stop_phrase_validate(raw: str) -> Result<str, str> {
     let norm = stop_phrase_normalize(raw)
     let ws = stp_words(norm)
     if ws.len() < 2 { return .Err("stop phrase must have at least 2 words") }
@@ -251,7 +259,7 @@ priv fn stop_phrase_validate(raw: str) -> Result<str, str> {
 }
 
 /// Returns the validated phrase or `DEFAULT_STOP_PHRASE` when an older/invalid value is loaded.
-priv fn stop_phrase_accepted(raw: str) -> str {
+pub fn stop_phrase_accepted(raw: str) -> str {
     match stop_phrase_validate(raw) {
         .Ok(p) => p
         .Err(_) => DEFAULT_STOP_PHRASE.clone()

@@ -1,7 +1,7 @@
 /// Pure-Blood live Accessibility caret-aware continuation joiner.
 /// Inspects up to 64 chars before the real macOS AX caret (when available) so dictated text
 /// flows seamlessly mid-sentence, inside quotes/brackets, after trailing spaces, or in CJK text.
-namespace hex
+namespace hex.core
 
 priv fn is_open_delim(b: u8) -> bool {
     byte_in(b, "([{\"'/-#@")
@@ -80,7 +80,7 @@ priv fn join_with_case(join: JoinCase, text: str) -> str {
 /// Joins `next` cleanly onto a live AX `caret_prefix` (chars immediately preceding the cursor).
 /// Handles trailing spaces, open quotes/brackets, sentence boundaries, mid-sentence lowercasing,
 /// and CJK no-space attachment.
-priv fn caret_continuation_join(caret_prefix: str, next: str) -> str {
+pub fn caret_continuation_join(caret_prefix: str, next: str) -> str {
     if next.len() == 0 { return "" }
     if caret_prefix.len() == 0 { return next.clone() }
 

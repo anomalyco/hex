@@ -1,6 +1,6 @@
 /// Pure-Blood port of Hex's spoken formatting (spoken_formatting.rs) and
 /// spoken symbols (spoken_symbols.rs). All offsets are UTF-8 byte offsets.
-namespace hex
+namespace hex.core
 
 @derive(Copy, Eq)
 priv enum SpfCommand {
@@ -53,7 +53,7 @@ priv fn apply_spoken_formatting(transcript: str) -> str {
 }
 
 /// Only an explicit, nonempty quote/end-quote pair; other commands stay literal.
-priv fn apply_spoken_paired_quotes(transcript: str) -> str {
+pub fn apply_spoken_paired_quotes(transcript: str) -> str {
     spf_apply_commands(transcript, false)
 }
 
@@ -341,7 +341,7 @@ priv fn spf_symbol_at(s: str, at: u64) -> Option<(u8, SpfJoin, u64)> {
     .None
 }
 
-priv fn apply_spoken_symbols(s: str) -> str {
+pub fn apply_spoken_symbols(s: str) -> str {
     let out = std.text.Builder.new()
     let floor: u64 = 0
     let copied: u64 = 0

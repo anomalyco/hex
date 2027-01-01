@@ -27,13 +27,13 @@ priv fn ppa_unescape(s: str) -> str {
     out
 }
 
-priv fn ppa_parse_commands(raw: str) -> Vec<PersonalTextCommand> {
-    let out: Vec<PersonalTextCommand> = []
+priv fn ppa_parse_commands(raw: str) -> Vec<hex.core.PersonalTextCommand> {
+    let out: Vec<hex.core.PersonalTextCommand> = []
     for line in raw.lines() {
         if line.len() == 0 { continue }
         let cols = line.split("\t")
         if cols.len() != 4 { continue }
-        out.push(PersonalTextCommand {
+        out.push(hex.core.PersonalTextCommand {
             id: ppa_unescape(cols[0]),
             trigger: ppa_unescape(cols[1]),
             replacement: ppa_unescape(cols[2]),
@@ -43,7 +43,7 @@ priv fn ppa_parse_commands(raw: str) -> Vec<PersonalTextCommand> {
     out
 }
 
-priv fn ppa_serialize_commands(cmds: [PersonalTextCommand]) -> str {
+priv fn ppa_serialize_commands(cmds: [hex.core.PersonalTextCommand]) -> str {
     let out = ""
     for i in 0..cmds.len() {
         let c = cmds[i]
@@ -67,7 +67,7 @@ priv fn ppa_save_modes(mut db: bsqlite.Database, modes: [DictationMode]) -> bool
     try_set_setting(mut db, "dictation_modes", serialize_dictation_modes(modes))
 }
 
-priv fn ppa_save_commands(mut db: bsqlite.Database, cmds: [PersonalTextCommand]) -> bool needs { std.sys.Fs } {
+priv fn ppa_save_commands(mut db: bsqlite.Database, cmds: [hex.core.PersonalTextCommand]) -> bool needs { std.sys.Fs } {
     try_set_setting(mut db, "personal_commands", ppa_serialize_commands(cmds))
 }
 
@@ -75,7 +75,7 @@ priv fn ppa_save_commands(mut db: bsqlite.Database, cmds: [PersonalTextCommand])
 priv struct LiveModesRuntime {
     modes: Vec<DictationMode> = []
     custom_modes: bool = false
-    commands: Vec<PersonalTextCommand> = []
+    commands: Vec<hex.core.PersonalTextCommand> = []
 }
 
 priv fn init_live_modes(mut db: bsqlite.Database) -> LiveModesRuntime needs { std.sys.Fs } {
@@ -92,7 +92,7 @@ priv struct LiveModeEntry {
     matched: bool = false
     cleanup_enabled: bool = true
     auto_submit: bool = false
-    style: DictationStyle = DictationStyle.Polished
+    style: hex.core.DictationStyle = hex.core.DictationStyle.Polished
 }
 
 /// Reads the frontmost app's display name for mode matching when it still matches `target_bundle`.
@@ -152,14 +152,14 @@ priv fn apply_live_dictation_mode_gated(rt: LiveModesRuntime, text: str, target:
         if match_dictation_mode_with_name(rt.modes.view_of(), target.bundle, target.name, target.url) is .Some(idx) && idx < rt.modes.len() {
             let m = rt.modes[idx]
             if m.replacements.len() > 0 {
-                let replaced = apply_replacements(styled, m.replacements.view_of())
-                if replaced != styled { styled = normalize_whitespace(replaced) }
+                let replaced = hex.core.apply_replacements(styled, m.replacements.view_of())
+                if replaced != styled { styled = hex.core.normalize_whitespace(replaced) }
             }
-            styled = apply_dictation_style(styled, m.style, m.cjk_spacing)
+            styled = hex.core.apply_dictation_style(styled, m.style, m.cjk_spacing)
         }
     }
     if use_cmds {
-        styled = personal_commands_apply(styled, rt.commands.view_of())
+        styled = hex.core.personal_commands_apply(styled, rt.commands.view_of())
     }
     if has_lead_space && styled.len() > 0 { " ${styled}" } else { styled }
 }
@@ -184,7 +184,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
                     return 1u8
                 }
             }
-            if sub == "export-csv" { println(vocab_export_csv(terms.view_of())) } else { println(hexwords_v1_serialize(terms.view_of())) }
+            if sub == "export-csv" { println(hex.core.vocab_export_csv(terms.view_of())) } else { println(hex.core.hexwords_v1_serialize(terms.view_of())) }
             return 0u8
         }
         if sub == "import-csv" || sub == "import-hexwords" {
@@ -193,10 +193,10 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
                 return 2u8
             }
             let raw = try { std.sys.Fs.read_text(args[1])? } catch { std.sys.IoError { .. } => return 1u8, std.Malformed { .. } => return 1u8 }
-            let incoming: Vec<VocabTerm> = if sub == "import-csv" {
-                vocab_import_csv(raw)
+            let incoming: Vec<hex.core.VocabTerm> = if sub == "import-csv" {
+                hex.core.vocab_import_csv(raw)
             } else {
-                match hexwords_v1_parse(raw) {
+                match hex.core.hexwords_v1_parse(raw) {
                     .Ok(v) => v
                     .Err(e) => {
                         std.sys.Stdio.eprintln("error: ${e}")
@@ -211,7 +211,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
                     return 1u8
                 }
             }
-            let merged = vocab_merge_terms(base.view_of(), incoming.view_of())
+            let merged = hex.core.vocab_merge_terms(base.view_of(), incoming.view_of())
             if !ppa_save_vocab_terms(mut db, merged.view_of()) {
                 std.sys.Stdio.eprintln("error: failed to save vocabulary")
                 return 1u8
@@ -224,7 +224,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
                 std.sys.Stdio.eprintln("error: expected <term> [sounds_like...]")
                 return 2u8
             }
-            let term = vocab_normalize_term(args[1])
+            let term = hex.core.vocab_normalize_term(args[1])
             if term.len() == 0 { return 2u8 }
             let sl: Vec<str> = []
             let k: u64 = 2
@@ -232,7 +232,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
                 sl.push(args[k].clone())
                 k += 1
             }
-            let incoming: Vec<VocabTerm> = [VocabTerm { term, sounds_like: sl }]
+            let incoming: Vec<hex.core.VocabTerm> = [hex.core.VocabTerm { term, sounds_like: sl }]
             let base = match ppa_load_vocab_terms(mut db) {
                 .Ok(v) => v
                 .Err(e) => {
@@ -240,7 +240,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
                     return 1u8
                 }
             }
-            let merged = vocab_merge_terms(base.view_of(), incoming.view_of())
+            let merged = hex.core.vocab_merge_terms(base.view_of(), incoming.view_of())
             if !ppa_save_vocab_terms(mut db, merged.view_of()) {
                 std.sys.Stdio.eprintln("error: failed to save vocabulary")
                 return 1u8
@@ -255,7 +255,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
             }
             let raw = load_text_setting(mut db, "personal_commands") ?? ""
             let cmds = ppa_parse_commands(raw)
-            cmds.push(PersonalTextCommand { id: args[1].clone(), trigger: args[2].clone(), replacement: args[3].clone(), enabled: true })
+            cmds.push(hex.core.PersonalTextCommand { id: args[1].clone(), trigger: args[2].clone(), replacement: args[3].clone(), enabled: true })
             let saved: bool = ppa_save_commands(mut db, cmds.view_of())
             if !saved {
                 std.sys.Stdio.eprintln("error: failed to save personal commands")
@@ -288,7 +288,7 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
             modes[0].style = modes[0].style.next()
         } else {
             if args.len() < 2 { return 2u8 }
-            match DictationStyle.from_slug(args[1]) {
+            match hex.core.DictationStyle.from_slug(args[1]) {
                 .Some(st) => modes[0].style = st
                 .None => {
                     std.sys.Stdio.eprintln("error: invalid style (verbatim|polished|casual|notes)")
@@ -309,8 +309,8 @@ priv fn cmd_vocab_modes_cli(args: [str], db_path: str, is_modes: bool) -> u8
             std.sys.Stdio.eprintln("error: expected <style> <text>")
             return 2u8
         }
-        let .Some(st) = DictationStyle.from_slug(args[1]) else { return 2u8 }
-        println(apply_dictation_style(args[2], st, true))
+        let .Some(st) = hex.core.DictationStyle.from_slug(args[1]) else { return 2u8 }
+        println(hex.core.apply_dictation_style(args[2], st, true))
         return 0u8
     }
     std.sys.Stdio.eprintln("usage: blood-hex modes <list|match|set-style|cycle-style|preview>")

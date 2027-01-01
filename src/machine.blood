@@ -142,9 +142,9 @@ pub struct DictationMachine {
     priv live_text: str = ""
     priv target_app: str = ""
     priv activity_rev: u64 = 1
-    priv continuation: ContinuationState = ContinuationState {}
+    priv continuation: hex.core.ContinuationState = hex.core.ContinuationState.new()
     priv last_pasted: str = ""
-    priv replacements: Vec<Replacement> = []
+    priv replacements: Vec<hex.core.Replacement> = []
 }
 
 pub fn DictationMachine.new(config: DictationConfig) -> DictationMachine {
@@ -218,7 +218,7 @@ priv fn pending_paste_deadline_ns(due_ns: u64, gate_wait_ns: u64, now_ns: u64) -
     if due_ns > gate_due { due_ns } else { gate_due }
 }
 
-pub fn DictationMachine.set_replacements(mut m: DictationMachine, move rules: Vec<Replacement>) {
+pub fn DictationMachine.set_replacements(mut m: DictationMachine, move rules: Vec<hex.core.Replacement>) {
     m.replacements = move rules
 }
 
@@ -306,14 +306,14 @@ priv struct PendingTranscript {
 priv fn prepare_transcript(m: DictationMachine, raw: str, now_ns: u64, emit_stop_cue: bool) -> PendingTranscript {
     let end_ns = if m.released_ns > m.started_ns { m.released_ns } else { now_ns }
     let dur_ms = if end_ns > m.started_ns { ((end_ns - m.started_ns) / NS_PER_MS).to_u32() } else { 0 }
-    let text = process_transcript(raw, m.replacements.view_of(), m.continuation, m.activity_rev, m.target_app)
+    let text = hex.core.process_transcript(raw, m.replacements.view_of(), m.continuation, m.activity_rev, m.target_app)
     PendingTranscript { raw: raw.clone(), text, duration_ms: dur_ms, emit_stop_cue }
 }
 
 /// History, paste-last and continuation all consume the same fully formatted text.
-pub fn DictationMachine.commit_transcript(mut m: DictationMachine, pending: PendingTranscript, action: VoiceAction, mut cmds: Vec<Command>) {
+pub fn DictationMachine.commit_transcript(mut m: DictationMachine, pending: PendingTranscript, action: hex.core.VoiceAction, mut cmds: Vec<Command>) {
     let gen = m.gen
-    let VoiceAction.Dictate { text } = action else {
+    let hex.core.VoiceAction.Dictate { text } = action else {
         // Discard captured audio and shadow mics without saving an undo command as speech.
         cmds.push(.CancelAsr { gen })
         reset_to_idle(mut m, mut cmds, .Some(.Done))

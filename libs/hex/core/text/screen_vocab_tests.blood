@@ -1,0 +1,108 @@
+namespace hex.core
+
+test "screen vocabulary extracts identifiers and snaps multi-word and 1-edit ASR misses" {
+    let ctx = "blood-hex \u{2014} dot_scope.blood\nfn DotScope.motion_pose(sc: DotScope) -> HudMotionPose\nWarmModelManager hex_dsp Parakeet hex-v4"
+    let terms = extract_screen_terms(ctx)
+    assert terms.len() >= 5
+    let snapped = apply_screen_vocab(" check dot scope and warm model manager in hex dsp on parakit.", terms.view_of())
+    assert snapped == " check DotScope and WarmModelManager in hex_dsp on Parakeet."
+    // Common English words are never falsely rewritten.
+    let safe = apply_screen_vocab("this is just a normal sentence.", terms.view_of())
+    assert safe == "this is just a normal sentence."
+}
+
+test "correction watch detects clean 1-2 word user edits and ignores unrelated rewrites" {
+    let existing: Vec<Replacement> = [Replacement { find: "known", replace: "Known", whole_word: true }]
+    // User edited "blood hacks" -> "Blood Hex" in place.
+    let hit = detect_single_correction(
+        "I am testing blood hacks right now",
+        "Some earlier line. I am testing Blood Hex right now",
+        existing.view_of(),
+    )
+    assert hit is .Some(("blood hacks", "Blood Hex"))
+    // Single-word edit: "dotscope" -> "DotScope".
+    let hit2 = detect_single_correction(
+        "open dotscope please",
+        "open DotScope please",
+        existing.view_of(),
+    )
+    assert hit2 is .Some(("dotscope", "DotScope"))
+    // Unrelated completely different word rewrite is ignored.
+    let miss = detect_single_correction(
+        "the weather is sunny today",
+        "the weather is catastrophic today",
+        existing.view_of(),
+    )
+    assert miss is .None
+}
+
+test "correction watch ignores plain sentence-case edits and keeps distinctive casing" {
+    let existing: Vec<Replacement> = []
+    let ex = existing.view_of()
+    // Plain sentence-case, title-case, and lowercasing edits are ignored.
+    assert detect_single_correction("Even better now", "even better now", ex) is .None
+    assert detect_single_correction("even better now", "Even better now", ex) is .None
+    assert detect_single_correction("The build passed", "the build passed", ex) is .None
+    assert detect_single_correction("call the API now", "call the api now", ex) is .None
+    assert detect_single_correction("say hello world now", "say Hello World now", ex) is .None
+    // Distinctive non-initial casing (CamelCase / acronyms) and spelling fixes are kept.
+    assert detect_single_correction("open dotscope please", "open DotScope please", ex) is .Some(("dotscope", "DotScope"))
+    assert detect_single_correction("open opencode please", "open OpenCode please", ex) is .Some(("opencode", "OpenCode"))
+    assert detect_single_correction("call the api now", "call the API now", ex) is .Some(("api", "API"))
+    assert detect_single_correction("runs on macos today", "runs on macOS today", ex) is .Some(("macos", "macOS"))
+    assert detect_single_correction("testing blood hacks today", "testing Blood Hex today", ex) is .Some(("blood hacks", "Blood Hex"))
+}
+
+test "per-app modes adapt Casual chat punctuation while preserving Code and Prose" {
+    assert detect_app_mode("anomaly.opencode-rune") is .Code
+    assert detect_app_mode("com.apple.MobileSMS") is .Casual
+    assert detect_app_mode("com.tinyspeck.slackmacgap") is .Casual
+    assert detect_app_mode("com.apple.mail") is .Prose
+    // Windows .exe names match case-insensitively across terminals, editors/IDEs, chat, and Prose.
+    for exe in ["code.exe", "Code.EXE", "Cursor.exe", "zed.exe", "devenv.exe", "WindowsTerminal.exe", "pwsh.exe", "powershell.exe", "cmd.exe", "mintty.exe", "wezterm-gui.exe", "alacritty.exe", "opencode.exe", "opencode-desktop.exe", "rustrover64.exe"] {
+        assert detect_app_mode(exe) is .Code
+    }
+    for exe in ["slack.exe", "SLACK.EXE", "Discord.exe", "Telegram.exe", "WhatsApp.exe", "WhatsApp.Root.exe", "Signal.exe", "ms-teams.exe", "Teams.exe"] {
+        assert detect_app_mode(exe) is .Casual
+    }
+    for exe in ["outlook.exe", "olk.exe", "chrome.exe", "msedge.exe", "firefox.exe", "Notepad.exe", "Obsidian.exe", "Notion.exe", "WINWORD.EXE"] {
+        assert detect_app_mode(exe) is .Prose
+    }
+    // Casual trims lone trailing period on short chat replies, preserves questions/ellipses/multi-sentence.
+    assert apply_app_mode_formatting("Sounds good to me.", .Casual) == "Sounds good to me"
+    assert apply_app_mode_formatting("Sounds good?", .Casual) == "Sounds good?"
+    assert apply_app_mode_formatting("Wait...", .Casual) == "Wait..."
+    assert apply_app_mode_formatting("First sentence. Second sentence.", .Casual) == "First sentence. Second sentence."
+    assert apply_app_mode_formatting("Sounds good to me.", .Prose) == "Sounds good to me."
+}
+
+test "utf8: sanitize_tsv_cell preserves multi-byte scalars and replaces TSV delimiters" {
+    assert sanitize_tsv_cell("") == ""
+    assert sanitize_tsv_cell("  \t\r\n|  ") == ""
+    assert sanitize_tsv_cell("привет") == "привет"
+    assert sanitize_tsv_cell("café\tnaïve") == "café naïve"
+    assert sanitize_tsv_cell("it’s\n\u{2014}\r\nready|now") == "it’s \u{2014}  ready now"
+    assert sanitize_tsv_cell("\t日本語|한국어\n") == "日本語 한국어"
+    assert sanitize_tsv_cell("🎙️\t🔥|ok") == "🎙️ 🔥 ok"
+    // Combining acute accent (U+0301) and diaeresis (U+0308) stay attached to their base letters.
+    assert sanitize_tsv_cell("cafe\u{0301}\tnai\u{0308}ve|приве\u{0301}т\n") == "cafe\u{0301} nai\u{0308}ve приве\u{0301}т"
+    assert sanitize_tsv_cell("  \tпривет|café\n日本語\r한국어\t🎙️🔥  ") == "привет café 日本語 한국어 🎙️🔥"
+}
+
+test "screen vocabulary preserves whitespace and separators byte-for-byte" {
+    let terms: Vec<str> = ["DotScope", "hex_dsp", "Parakeet"]
+    // Non-matching inputs with non-empty terms return unchanged byte-for-byte.
+    for raw in [
+        "  two  spaces  here  ",
+        "\tleading tab and\nnewline\r\n  ",
+        "   \t\n  ",
+        "  already  Parakeet  and  DotScope\t\n",
+    ] {
+        assert apply_screen_vocab(raw, terms.view_of()) == raw
+    }
+    // Matching inputs preserve leading/trailing spaces, double spaces, tabs, newlines, and punctuation.
+    let matched = apply_screen_vocab("   check  (dot scope),\tparakit\n\tin  hex dsp!  ", terms.view_of())
+    assert matched == "   check  (DotScope),\tParakeet\n\tin  hex_dsp!  "
+    // Multi-word terms do not collapse across tabs or line breaks.
+    assert apply_screen_vocab("dot\nscope\tdot\tscope\r\nparakit", terms.view_of()) == "dot\nscope\tdot\tscope\r\nParakeet"
+}

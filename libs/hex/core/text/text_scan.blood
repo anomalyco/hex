@@ -1,5 +1,5 @@
 /// Shared byte-level scanning, trimming, and lookup helpers for the deterministic text engine.
-namespace hex
+namespace hex.core
 
 /// Half-open byte range `[start, end)` inside one `str`.
 @derive(Copy, Eq)

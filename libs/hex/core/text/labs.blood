@@ -1,8 +1,7 @@
 /// Deterministic pure-Blood text passes (filler removal, tech-word casing, clipboard phrase
 /// expansion, trailing-period strip, and signature appending). UTF-8-safe; skips
-/// URLs/paths/identifiers for tech casing. `labs_apply_text_pipeline` in `state.blood`
-/// gates them on `LabsSettings`. Zero hex.host imports.
-namespace hex
+/// URLs/paths/identifiers for tech casing.
+namespace hex.core
 
 priv const LABS_CLIP_MAX_BYTES: u64 = 16_384
 priv const LABS_CLIP_MAX_REPLACES: u64 = 4
@@ -210,13 +209,13 @@ priv fn lt_has_two_words(s: str) -> bool {
 }
 
 /// True if `text` contains `phrase` (case-insensitive) as a quick guard before reading clipboard.
-priv fn labs_text_mentions_phrase(text: str, phrase: str) -> bool {
+pub fn labs_text_mentions_phrase(text: str, phrase: str) -> bool {
     let p = std.text.lower(phrase.trim_view())
     lt_has_two_words(p) && std.text.lower(text).contains(p)
 }
 
 /// Replaces case-insensitive whole-phrase occurrences of `phrase` with `"${clip}"` (up to 4).
-priv fn labs_expand_clipboard_phrase(text: str, phrase: str, clip: str) -> str {
+pub fn labs_expand_clipboard_phrase(text: str, phrase: str, clip: str) -> str {
     let p = phrase.trim_view()
     let c = clip.trim_view()
     if !lt_has_two_words(p) || c.len() == 0 || c.len() > LABS_CLIP_MAX_BYTES { return text.clone() }
@@ -255,4 +254,79 @@ priv fn labs_append_signature(text: str, sig: str, same_line: bool) -> str {
     out.push_byte(if same_line { ' ' } else { '\n' })
     out.push(s)
     out
+}
+
+priv const LABS_SIG_MAX_BYTES: u64 = 200
+
+/// Strips CR/LF/control characters, trims outer whitespace, and caps length on a UTF-8 boundary.
+pub fn labs_sanitize_single_line(raw: str, max_bytes: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    let prev_sp = false
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 0x20 || b == 0x7F {
+            if (b == '\r' || b == '\n' || b == '\t') && !prev_sp && out.len() > 0 {
+                if out.len() + 1 <= max_bytes { out.push(" ") }
+                prev_sp = true
+            }
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(raw, i)
+        let step = if d.len > 0 { d.len } else { 1 }
+        if out.len() + step > max_bytes { break }
+        out.push(raw[i..(i + step)])
+        prev_sp = (step == 1 && b == ' ')
+        i += step
+    }
+    out.trim().clone()
+}
+
+pub fn labs_validate_signature(raw: str) -> str {
+    labs_sanitize_single_line(raw, LABS_SIG_MAX_BYTES)
+}
+
+/// Text-only options. The caller supplies clipboard contents and signature separately.
+@derive(Copy)
+pub struct LabsTextOptions {
+    spoken_formatting_enabled: bool
+    filler_words_enabled: bool
+    tech_words_enabled: bool
+    clipboard_phrase_enabled: bool
+    strip_trailing_period: bool
+    signature_enabled: bool
+    signature_same_line: bool
+}
+
+/// Runs all enabled pure-Blood Labs text transformations in canonical order.
+pub fn labs_apply_text_pipeline(
+    text: str,
+    labs: LabsTextOptions,
+    clipboard_phrase_text: str,
+    signature_text: str,
+    clip_text: str,
+    commands_enabled: bool,
+) -> str {
+    let cur = text.clone()
+    if cur.len() == 0 { return cur }
+    if labs.spoken_formatting_enabled && !commands_enabled {
+        cur = apply_spoken_formatting(cur)
+    }
+    if labs.filler_words_enabled && cur.len() > 0 {
+        cur = labs_remove_filler_words(cur)
+    }
+    if labs.tech_words_enabled && cur.len() > 0 {
+        cur = labs_normalize_tech_words(cur)
+    }
+    if labs.clipboard_phrase_enabled && cur.len() > 0 && clip_text.len() > 0 {
+        cur = labs_expand_clipboard_phrase(cur, clipboard_phrase_text, clip_text)
+    }
+    if labs.strip_trailing_period && cur.len() > 0 {
+        cur = labs_strip_trailing_period(cur)
+    }
+    if labs.signature_enabled && cur.len() > 0 {
+        cur = labs_append_signature(cur, signature_text, labs.signature_same_line)
+    }
+    cur
 }

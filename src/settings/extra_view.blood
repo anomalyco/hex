@@ -58,7 +58,7 @@ priv enum ExtraSettingsAction {
 }
 
 priv const sex_stop_phrases: [str; 4] = [
-    DEFAULT_STOP_PHRASE,
+    hex.core.DEFAULT_STOP_PHRASE,
     "end dictation",
     "over and out",
     "done dictating",
@@ -72,7 +72,7 @@ priv fn extra_settings_next_stop_phrase(current: str) -> str {
             return sex_stop_phrases[next]
         }
     }
-    DEFAULT_STOP_PHRASE
+    hex.core.DEFAULT_STOP_PHRASE
 }
 
 @budget(max_heap_allocs: 0)

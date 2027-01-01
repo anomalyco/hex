@@ -2,7 +2,7 @@
 /// Consumes the off-thread AX snapshot (focused window title + nearby text) captured at recording
 /// start and snaps near-miss ASR words (`"dot scope"` -> `DotScope`, `"hex dsp"` -> `hex_dsp`,
 /// `"parakit"` -> `Parakeet`) in pure Blood (< 1 ms, zero cloud, zero OS imports).
-namespace hex
+namespace hex.core
 
 @inline
 priv fn sv_is_sep(b: u8) -> bool {
@@ -52,7 +52,7 @@ priv fn is_distinctive_term(tok: str) -> bool {
 }
 
 /// Extracts up to 48 unique distinctive identifiers and proper nouns from an AX screen context.
-priv fn extract_screen_terms(context: str) -> Vec<str> {
+pub fn extract_screen_terms(context: str) -> Vec<str> {
     let out: Vec<str> = []
     let b: [u8] = context
     let i: u64 = 0
@@ -70,7 +70,7 @@ priv fn extract_screen_terms(context: str) -> Vec<str> {
 
 /// Splits a distinctive identifier into lowercase spoken sub-words:
 /// `"DotScope"` -> `["dot", "scope"]`, `"hex_dsp"` -> `["hex", "dsp"]`, `"hex-v4"` -> `["hex", "v4"]`.
-priv fn split_identifier_parts(term: str) -> Vec<str> {
+pub fn split_identifier_parts(term: str) -> Vec<str> {
     let parts: Vec<str> = []
     let start: u64 = 0
     for i in 0..term.len() {
@@ -184,7 +184,7 @@ priv fn sv_single_match(core: str, terms: [str], prepared: [SvTerm]) -> Option<u
 /// Snaps spoken multi-word identifiers and near-phonetic ASR misses in `text` against `terms`
 /// extracted from the focused window and caret context. Preserves all surrounding whitespace,
 /// separators, and punctuation byte-for-byte, returning `text` unchanged when nothing rewrites.
-priv fn apply_screen_vocab(text: str, terms: [str]) -> str {
+pub fn apply_screen_vocab(text: str, terms: [str]) -> str {
     if text.len() == 0 || terms.len() == 0 { return text.clone() }
     let words: Vec<SvWord> = Vec.with_capacity(text.len() / 5 + 1)
     let at: u64 = 0
@@ -280,7 +280,7 @@ priv struct SvTsvRow {
 /// Parakeet's in-decoder vocabulary tree rescorer (`hex_asr_set_vocabulary`).
 /// Combines user vocabulary rules (grouping aliases under canonical target terms) with live
 /// screen-vocabulary corroboration (`contextual = 1` when visible on screen).
-priv fn build_asr_vocab_tsv(rules: [Replacement], screen_terms: [str]) -> str {
+pub fn build_asr_vocab_tsv(rules: [Replacement], screen_terms: [str]) -> str {
     let rows: Vec<SvTsvRow> = []
     let index: Map<str, u64> = Map.new()
 

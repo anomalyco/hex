@@ -1,0 +1,42 @@
+namespace hex.core
+
+test "labs text pipeline: fillers, tech casing, trailing period, clipboard phrase, signature" {
+    assert labs_remove_filler_words("Um, let us uh ship it.") == "Let us ship it."
+    assert labs_remove_filler_words(" um hi") == " hi"
+    assert labs_remove_filler_words("Keep this, um.") == "Keep this."
+    assert labs_remove_filler_words("umbrella is fine") == "umbrella is fine"
+
+    assert labs_normalize_tech_words("push typescript to github on macos with sqlite json.") == "push TypeScript to GitHub on macOS with SQLite JSON."
+    // Never mangle URLs, paths, or snake_case identifiers.
+    assert labs_normalize_tech_words("https://github.com/org/api_v2 and my_json_file") == "https://github.com/org/api_v2 and my_json_file"
+
+    assert labs_strip_trailing_period("Sounds good.") == "Sounds good"
+    assert labs_strip_trailing_period("Wait...") == "Wait..."
+    assert labs_strip_trailing_period("Meet Dr.") == "Meet Dr."
+    assert labs_strip_trailing_period("First sentence. Second.") == "First sentence. Second."
+    assert labs_strip_trailing_period("Line one\nLine two.") == "Line one\nLine two."
+    assert labs_strip_trailing_period(" ok.") == " ok"
+
+    assert labs_text_mentions_phrase("Check Paste Clipboard please", "paste clipboard")
+    assert !labs_text_mentions_phrase("Check paste please", "paste")
+    assert labs_expand_clipboard_phrase("See paste clipboard now", "paste clipboard", "hello world") == "See \"hello world\" now"
+
+    assert labs_append_signature("Hello", "Thanks!", false) == "Hello\nThanks!"
+    assert labs_append_signature("Hello", "Thanks!", true) == "Hello Thanks!"
+    assert labs_append_signature("Hello Thanks!", "Thanks!", true) == "Hello Thanks!"
+    assert labs_append_signature("   ", "Thanks!", false) == "   "
+    assert labs_append_signature("é", "x", false) == "é\nx"
+    assert labs_expand_clipboard_phrase("éé paste clipboard", "paste clipboard", "ok") == "éé \"ok\""
+    assert labs_expand_clipboard_phrase("café", "fe", "ok") == "café"
+    assert labs_remove_filler_words("Line one.\nUm, line two.") == "Line one.\nLine two."
+}
+
+test "labs_sanitize_single_line strips control chars and truncates on UTF-8 boundaries" {
+    assert labs_sanitize_single_line("  a\r\n\tb  ", 64) == "a b"
+    assert labs_sanitize_single_line("hi\0\u{07}ok\u{7f}!", 64) == "hiok!"
+    assert labs_sanitize_single_line("abcdef", 4) == "abcd"
+    assert labs_sanitize_single_line("aé", 2) == "a"
+    assert labs_sanitize_single_line("aé", 3) == "aé"
+    assert labs_sanitize_single_line("abc", 0) == ""
+    assert labs_sanitize_single_line("   \r\n\t  ", 16) == ""
+}

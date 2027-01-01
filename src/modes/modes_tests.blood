@@ -46,20 +46,20 @@ test "modes parse scopes splits apps and hosts, canonicalizes hosts, dedupes cas
 }
 
 test "modes scope summary reports global, unscoped, apps and hosts, language and replacement counts" {
-    let greps: Vec<Replacement> = []
-    greps.push(Replacement { find: "a", replace: "b", whole_word: false })
+    let greps: Vec<hex.core.Replacement> = []
+    greps.push(hex.core.Replacement { find: "a", replace: "b", whole_word: false })
     let g = DictationMode { id: "global", name: "Global", is_global: true, apps: ["Slack"], hosts: ["docs.example.com"], lang_override: "ja-JP", replacements: greps }
     assert modes_scope_summary(g) == "Default for all apps"
     assert modes_scope_summary(DictationMode { id: "m", name: "M" }) == "No apps or sites yet"
     assert modes_scope_summary(DictationMode { id: "m", name: "M", hosts: [".example.org"] }) == ".example.org"
     assert modes_scope_summary(DictationMode { id: "m", name: "M", apps: ["Slack"], lang_override: "ja-JP" }) == "Slack · ja-JP"
-    let reps: Vec<Replacement> = []
-    reps.push(Replacement { find: "open code", replace: "OpenCode", whole_word: true })
-    reps.push(Replacement { find: "hex", replace: "Hex", whole_word: false })
+    let reps: Vec<hex.core.Replacement> = []
+    reps.push(hex.core.Replacement { find: "open code", replace: "OpenCode", whole_word: true })
+    reps.push(hex.core.Replacement { find: "hex", replace: "Hex", whole_word: false })
     let rich = DictationMode { id: "m", name: "M", apps: ["Slack", "Notes"], hosts: ["docs.example.com"], lang_override: "en-US", replacements: reps }
     assert modes_scope_summary(rich) == "Slack, Notes, docs.example.com · en-US · 2 rules"
-    let one_rep: Vec<Replacement> = []
-    one_rep.push(Replacement { find: "x", replace: "y", whole_word: true })
+    let one_rep: Vec<hex.core.Replacement> = []
+    one_rep.push(hex.core.Replacement { find: "x", replace: "y", whole_word: true })
     assert modes_scope_summary(DictationMode { id: "m", name: "M", replacements: one_rep }) == "No apps or sites yet · 1 rule"
 }
 
@@ -96,9 +96,9 @@ test "modes content bottom tracks card heights, spacing, and subtab content" {
     assert modes_content_bottom(ms) == top + MDV_SECTION_HDR_H + 3.0 * ch + 2.0 * DS_SECTION_GAP
     ms.subtab = ModesSubTab.Commands
     assert modes_content_bottom(ms) == top + 84.0
-    ms.commands.push(PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best", enabled: true })
+    ms.commands.push(hex.core.PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best", enabled: true })
     assert modes_content_bottom(ms) == top + DS_ROW_H
-    ms.commands.push(PersonalTextCommand { id: "date", trigger: "Date", replacement: "Today", enabled: false })
+    ms.commands.push(hex.core.PersonalTextCommand { id: "date", trigger: "Date", replacement: "Today", enabled: false })
     assert modes_content_bottom(ms) == top + 2.0 * DS_ROW_H
 }
 
@@ -127,7 +127,7 @@ test "modes pane clicks switch subtabs, add entries, and clip list clicks to the
     assert cy < DS_PAGE_CLIP_Y
     assert modes_pane_click(w, h, 160.0, ms, cx, cy) == .None
     let (nx, ny) = mdv_test_style_click(mdv_test_mode_card(w, 0.0, 0), 0)
-    assert modes_pane_click(w, h, 0.0, ms, nx, ny) == .Some(ModesUiAction.SetModeStyle { index: 0, style: DictationStyle.Verbatim })
+    assert modes_pane_click(w, h, 0.0, ms, nx, ny) == .Some(ModesUiAction.SetModeStyle { index: 0, style: hex.core.DictationStyle.Verbatim })
 }
 
 test "modes card clicks set style, toggle options, delete custom modes, and guard global delete" {
@@ -135,7 +135,7 @@ test "modes card clicks set style, toggle options, delete custom modes, and guar
     let h = DS_WINDOW_H
     let ms = ModesUiState {}
     ms.modes.push(DictationMode { id: "global", name: "Global", is_global: true })
-    ms.modes.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"], style: DictationStyle.Casual, cjk_spacing: true, cleanup_enabled: false, auto_submit: false })
+    ms.modes.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"], style: hex.core.DictationStyle.Casual, cjk_spacing: true, cleanup_enabled: false, auto_submit: false })
     let card0 = mdv_test_mode_card(w, 0.0, 0)
     let card1 = mdv_test_mode_card(w, 0.0, 1)
     let (gtx, gty) = mdv_test_center(mdv_test_mode_trash(card0))
@@ -143,19 +143,19 @@ test "modes card clicks set style, toggle options, delete custom modes, and guar
     let (tx, ty) = mdv_test_center(mdv_test_mode_trash(card1))
     assert modes_pane_click(w, h, 0.0, ms, tx, ty) == .Some(ModesUiAction.DeleteMode { index: 1 })
     let (s0x, s0y) = mdv_test_style_click(card1, 0)
-    assert modes_pane_click(w, h, 0.0, ms, s0x, s0y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Verbatim })
+    assert modes_pane_click(w, h, 0.0, ms, s0x, s0y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: hex.core.DictationStyle.Verbatim })
     let (s1x, s1y) = mdv_test_style_click(card1, 1)
-    assert modes_pane_click(w, h, 0.0, ms, s1x, s1y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Polished })
+    assert modes_pane_click(w, h, 0.0, ms, s1x, s1y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: hex.core.DictationStyle.Polished })
     let (s2x, s2y) = mdv_test_style_click(card1, 2)
-    assert modes_pane_click(w, h, 0.0, ms, s2x, s2y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Casual })
+    assert modes_pane_click(w, h, 0.0, ms, s2x, s2y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: hex.core.DictationStyle.Casual })
     let (s3x, s3y) = mdv_test_style_click(card1, 3)
-    assert modes_pane_click(w, h, 0.0, ms, s3x, s3y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: DictationStyle.Notes })
+    assert modes_pane_click(w, h, 0.0, ms, s3x, s3y) == .Some(ModesUiAction.SetModeStyle { index: 1, style: hex.core.DictationStyle.Notes })
     let (cjk_x, cjk_y) = mdv_test_toggle_click(card1, 0)
     assert modes_pane_click(w, h, 0.0, ms, cjk_x, cjk_y) == .Some(ModesUiAction.ToggleModeCjk { index: 1 })
     let (send_x, send_y) = mdv_test_toggle_click(card1, 1)
     assert modes_pane_click(w, h, 0.0, ms, send_x, send_y) == .Some(ModesUiAction.ToggleModeAutoSubmit { index: 1 })
     let (g_sx, g_sy) = mdv_test_style_click(card0, 1)
-    assert modes_pane_click(w, h, 0.0, ms, g_sx, g_sy) == .Some(ModesUiAction.SetModeStyle { index: 0, style: DictationStyle.Polished })
+    assert modes_pane_click(w, h, 0.0, ms, g_sx, g_sy) == .Some(ModesUiAction.SetModeStyle { index: 0, style: hex.core.DictationStyle.Polished })
     if cleanup_model_download_supported() {
         let (clean_x, clean_y) = mdv_test_toggle_click(card1, 2)
         assert modes_pane_click(w, h, 0.0, ms, clean_x, clean_y) == .Some(ModesUiAction.ToggleModeCleanup { index: 1 })
@@ -184,8 +184,8 @@ test "command clicks toggle enabled, delete rows, and ignore empty rows" {
     let empty_card = ui.Rect.new(pane_content_x(w), lay.list_top, pane_content_w(w), 84.0)
     let (ecx, ecy) = mdv_test_center(empty_card)
     assert modes_pane_click(w, h, 0.0, ms, ecx, ecy) == .None
-    ms.commands.push(PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best,\nMe", enabled: true })
-    ms.commands.push(PersonalTextCommand { id: "date", trigger: "Date", replacement: "Today", enabled: false })
+    ms.commands.push(hex.core.PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best,\nMe", enabled: true })
+    ms.commands.push(hex.core.PersonalTextCommand { id: "date", trigger: "Date", replacement: "Today", enabled: false })
     let card = ui.Rect.new(pane_content_x(w), lay.list_top, pane_content_w(w), 2.0 * DS_ROW_H)
     let row0 = group_row_rect(card, 0, DS_ROW_H)
     let row1 = group_row_rect(card, 1, DS_ROW_H)
@@ -223,10 +223,10 @@ test "init_live_modes loads defaults then persisted modes and personal commands"
         assert initial.commands.is_empty()
 
         let custom: Vec<DictationMode> = [
-            DictationMode { id: "chat", name: "Chat", is_global: false, style: DictationStyle.Casual },
+            DictationMode { id: "chat", name: "Chat", is_global: false, style: hex.core.DictationStyle.Casual },
         ]
-        let cmds: Vec<PersonalTextCommand> = [
-            PersonalTextCommand { id: "sig", trigger: "sign off", replacement: "Best", enabled: true },
+        let cmds: Vec<hex.core.PersonalTextCommand> = [
+            hex.core.PersonalTextCommand { id: "sig", trigger: "sign off", replacement: "Best", enabled: true },
         ]
         assert ppa_save_modes(mut db, custom.view_of())
         assert ppa_save_commands(mut db, cmds.view_of())
@@ -385,9 +385,9 @@ test "apply_vocab_v2_action adds, edits, guards duplicates and stale rows, and d
 
         // Stale inline edit is rejected and refreshes UI state from SQLite.
         app.history.vocab_edit = .Some(VocabEdit { index: 0, spoken: "OpenCode CLI", output: "open code cli", whole_word: true, draft: VocabDraft {} })
-        let ext: Vec<VocabTerm> = [
-            VocabTerm { term: "OpenCode App", sounds_like: ["open code app"] },
-            VocabTerm { term: "SQLite", sounds_like: ["sequel lite"] },
+        let ext: Vec<hex.core.VocabTerm> = [
+            hex.core.VocabTerm { term: "OpenCode App", sounds_like: ["open code app"] },
+            hex.core.VocabTerm { term: "SQLite", sounds_like: ["sequel lite"] },
         ]
         assert ppa_save_vocab_terms(mut db, ext.view_of())
         app.history.vocab_spoken.set("Renamed")
@@ -397,7 +397,7 @@ test "apply_vocab_v2_action adds, edits, guards duplicates and stale rows, and d
         app.history.finish_vocab_edit()
 
         // Stale delete is rejected and refreshes; matching delete removes and persists.
-        let ext2: Vec<VocabTerm> = [VocabTerm { term: "SQLite", sounds_like: ["sequel lite"] }]
+        let ext2: Vec<hex.core.VocabTerm> = [hex.core.VocabTerm { term: "SQLite", sounds_like: ["sequel lite"] }]
         assert ppa_save_vocab_terms(mut db, ext2.view_of())
         apply_vocab_v2_action(mut app, .DeleteTerm { index: 0 }, mut db)
         assert app.history.status_note == "That term was already modified elsewhere."

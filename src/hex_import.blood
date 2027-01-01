@@ -14,8 +14,8 @@ priv struct HexImportPreview {
     backup_mic_present: bool = false
     backup_mic_enabled: bool = false
     backup_mic_device: HexImportedMic = HexImportedMic.Absent
-    replacements: Vec<Replacement> = []
-    vocab_terms: Vec<VocabTerm> = []
+    replacements: Vec<hex.core.Replacement> = []
+    vocab_terms: Vec<hex.core.VocabTerm> = []
     media_policy: Option<MediaPolicy> = Option<MediaPolicy>.None
     sfx_preset: Option<SfxPreset> = Option<SfxPreset>.None
     cleanup_enabled: Option<bool> = Option<bool>.None
@@ -75,7 +75,7 @@ priv struct HexImportScan {
     labs_capture: Option<bool> = Option<bool>.None
     labs_screenshots: Option<bool> = Option<bool>.None
     labs_screen_recording: Option<bool> = Option<bool>.None
-    vocab_terms: Vec<VocabTerm> = []
+    vocab_terms: Vec<hex.core.VocabTerm> = []
     saw_microphone: bool = false
     saw_backup_microphone: bool = false
     saw_backup_mic_device: bool = false
@@ -132,20 +132,20 @@ priv fn himp_parse_mic_choice(val: std.json.Cursor) -> HexImportedMic fails { st
     }
 }
 
-priv fn push_unique_replacement(mut out: Vec<Replacement>, find: str, repl: str) {
+priv fn push_unique_replacement(mut out: Vec<hex.core.Replacement>, find: str, repl: str) {
     if repl.trim().len() == 0 { return }
     himp_push_replacement_rule(mut out, find, repl)
 }
 
 /// Adds canonical casing rule (`"opencode" => "OpenCode"`) plus split spoken form (`"open code" => "OpenCode"`).
-priv fn push_hex_vocab_term(mut out: Vec<Replacement>, term: str) {
+priv fn push_hex_vocab_term(mut out: Vec<hex.core.Replacement>, term: str) {
     let t = term.trim()
     if t.len() == 0 { return }
     let low = std.text.lower(t)
     if low != t {
         push_unique_replacement(mut out, low, t)
     }
-    let parts = split_identifier_parts(t)
+    let parts = hex.core.split_identifier_parts(t)
     if parts.len() >= 2 {
         let spoken = ""
         for i in 0..parts.len() {

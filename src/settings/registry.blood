@@ -155,7 +155,7 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         return .Ok(serialize_meeting_providers(parsed.view_of()))
     }
     if k == "stop_phrase_text" {
-        return stop_phrase_validate(v)
+        return hex.core.stop_phrase_validate(v)
     }
     if k == "dictation_transform" {
         return validate_dictation_transform_setting(v)
@@ -178,12 +178,12 @@ priv fn validate_setting_kv(key: str, val: str) -> Result<str, str> {
         }
     }
     if k == "snippets" {
-        let parsed = parse_snippets_setting(v)
-        return .Ok(serialize_snippets_setting(parsed.view_of()))
+        let parsed = hex.core.parse_snippets_setting(v)
+        return .Ok(hex.core.serialize_snippets_setting(parsed.view_of()))
     }
     if k == "replacements" {
-        let parsed = parse_replacements_setting(v)
-        return .Ok(serialize_replacements_setting(parsed.view_of()))
+        let parsed = hex.core.parse_replacements_setting(v)
+        return .Ok(hex.core.serialize_replacements_setting(parsed.view_of()))
     }
     .Err("unknown setting key")
 }
@@ -286,7 +286,7 @@ priv struct RuntimeStateJsonInput {
     commands_enabled: bool
     spoken_symbols_enabled: bool = false
     stop_phrase_enabled: bool = false
-    stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    stop_phrase_text: str = hex.core.DEFAULT_STOP_PHRASE
     pause_state: str = "running"
     ax_continuation_enabled: bool
     retention: str

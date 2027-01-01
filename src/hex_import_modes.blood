@@ -41,7 +41,7 @@ priv fn himp_collect_str_array(val: std.json.Cursor, mut out: Vec<str>) fails { 
     }
 }
 
-priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<hex.core.Replacement>) fails { std.json.Bad } {
     let cur = val
     let saw_term = false
     let term: Option<str> = .None
@@ -72,7 +72,7 @@ priv fn himp_parse_vocab_entry(val: std.json.Cursor, mut out: Vec<Replacement>) 
 }
 
 /// Parses modern Hex `"vocabulary": [ "OpenCode", "Dax", { "term": "...", "sounds_like": [...] } ]`.
-priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+priv fn himp_parse_vocab_array(val: std.json.Cursor, mut out: Vec<hex.core.Replacement>) fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return }
     let cur = val
     loop {
@@ -103,17 +103,17 @@ priv fn himp_mode_id(name: str) -> str {
 }
 
 /// Appends a unique replacement rule while preserving empty-output deletion rules (e.g. `"um" -> ""`).
-priv fn himp_push_replacement_rule(mut out: Vec<Replacement>, find: str, repl: str) {
+priv fn himp_push_replacement_rule(mut out: Vec<hex.core.Replacement>, find: str, repl: str) {
     let f = find.trim()
     let r = repl.trim()
     if f.len() == 0 { return }
     for ex in out {
         if std.text.eq_fold(ex.find, f) { return }
     }
-    out.push(Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
+    out.push(hex.core.Replacement { find: f.clone(), replace: r.clone(), whole_word: true })
 }
 
-priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<Replacement>) fails { std.json.Bad } {
+priv fn himp_parse_replacements_array(val: std.json.Cursor, mut out: Vec<hex.core.Replacement>) fails { std.json.Bad } {
     if !(val.kind()? is .Array) { return }
     let cur = val
     loop {
@@ -169,7 +169,7 @@ priv fn himp_parse_hosts_array(val: std.json.Cursor, mut out: Vec<str>, mut reas
         let cand = if t.starts_with("*.") { t.strip_prefix("*") ?? "" } else { t }
         let host = canonicalize_url_host(cand)
         if host.len() == 0 || host == "." {
-            himp_push_skipped(mut reasons, "site '${format_single_line(t, 48)}'")
+            himp_push_skipped(mut reasons, "site '${hex.core.format_single_line(t, 48)}'")
             continue
         }
         if !out.contains(host) { out.push(host) }
@@ -201,7 +201,7 @@ priv fn himp_parse_transformations(val: std.json.Cursor, mut reasons: Vec<str>) 
         if himp_is_valid_transform_id(id) {
             if !kept.contains(id) && kept.len() < SCRIPT_MAX_CHAIN { kept.push(id.clone()) }
         } else {
-            himp_push_skipped(mut reasons, "transformation '${format_single_line(id, 48)}'")
+            himp_push_skipped(mut reasons, "transformation '${hex.core.format_single_line(id, 48)}'")
         }
     }
     if kept.len() == 0 { return "" }
@@ -259,15 +259,15 @@ priv fn himp_parse_mode_obj(val: std.json.Cursor, mut p: HexImportPreview) fails
     let name = ""
     let apps: Vec<str> = []
     let hosts: Vec<str> = []
-    let reps: Vec<Replacement> = []
-    let vocab_reps: Vec<Replacement> = []
+    let reps: Vec<hex.core.Replacement> = []
+    let vocab_reps: Vec<hex.core.Replacement> = []
     let transform = ""
     let reasons: Vec<str> = []
     let cur = val
     loop {
         let .Some(f) = cur.next_field()? else { break }
         if f.key_eq("name") {
-            if himp_as_str(f.value) is .Some(s) { name = format_single_line(s.trim(), HIMP_MAX_MODE_NAME_BYTES) }
+            if himp_as_str(f.value) is .Some(s) { name = hex.core.format_single_line(s.trim(), HIMP_MAX_MODE_NAME_BYTES) }
         } else if f.key_eq("applications") {
             himp_parse_apps_array(f.value, mut apps)?
         } else if f.key_eq("browser_hosts") {

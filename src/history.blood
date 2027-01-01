@@ -715,14 +715,14 @@ priv fn history_clear_audio_metadata(mut db: bsqlite.Database, paths: [str]) nee
 }
 
 /// Persists replacement rules in the `settings` table.
-priv fn history_save_replacements(mut db: bsqlite.Database, rules: [Replacement]) needs { std.sys.Fs } fails { bsqlite.Error } {
-    history_set_setting(mut db, "replacements", serialize_replacements_setting(rules))?
+priv fn history_save_replacements(mut db: bsqlite.Database, rules: [hex.core.Replacement]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    history_set_setting(mut db, "replacements", hex.core.serialize_replacements_setting(rules))?
 }
 
 /// Loads user word replacement rules from the `settings` table (`key = "replacements"`).
-priv fn history_load_replacements(mut db: bsqlite.Database) -> Vec<Replacement> needs { std.sys.Fs } {
+priv fn history_load_replacements(mut db: bsqlite.Database) -> Vec<hex.core.Replacement> needs { std.sys.Fs } {
     match load_text_setting(mut db, "replacements") {
-        .Some(raw) => parse_replacements_setting(raw)
+        .Some(raw) => hex.core.parse_replacements_setting(raw)
         .None => []
     }
 }
