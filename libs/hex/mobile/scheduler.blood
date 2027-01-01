@@ -1,0 +1,238 @@
+namespace hex.mobile
+
+priv const WINDOW: u64 = 186 * FRAME
+priv const MIN_SAMPLES: u64 = 320
+priv const FRAME: u64 = 1_280
+priv const MAX_AUDIO: u64 = 16_000 * 60 * 60
+
+// One instance per utterance. Immutable 16 kHz PCM lives on the host. A completed
+// window stays valid when more samples arrive; an unsealed tail does not.
+@derive(Copy, Eq, Show)
+priv struct Tag {
+    utterance_generation: u64
+    job_sequence: u64
+    audio_start_sample: u64
+    audio_end_sample: u64
+    speech_revision: u64
+    window_revision: u64
+    model_revision: u64
+    settings_revision: u64
+}
+
+@derive(Copy, Eq, Show)
+priv enum Phase {
+    Recording
+    Preparing
+    Draining
+    Sealed { final_seq: u64, total_samples: u64 }
+    Ended
+}
+@derive(Copy, Eq, Show)
+priv enum Work {
+    Idle
+    Full(Tag)
+    Tail(Tag)
+    Ready(Tag)
+}
+@derive(Copy, Eq, Show)
+priv enum Event {
+    Pcm { seq: u64, samples: u64 }
+    TouchDownStop
+    TouchCancelStop
+    Stop
+    PcmFlushed { final_seq: u64, total_samples: u64 }
+    Pause { through: u64, silent_samples: u64 }
+    Reconfigure { model: u64, settings: u64 }
+    Completed { tag: Tag, stride: u64 }
+    Failed(Tag)
+    Cancel
+    Timeout
+    Pump
+}
+@derive(Copy, Eq, Show)
+priv enum Effect {
+    None
+    Prepare
+    Flush
+    Run(Tag)
+    Merge(Tag)
+    Commit
+    CommitTail(Tag)
+    Cancelled
+    Error
+    Reset
+    Gap(u64)
+}
+
+priv struct Session {
+    generation: u64
+    threshold: u64
+    model: u64
+    settings: u64
+    phase: Phase = .Recording
+    work: Work = .Idle
+    seq: u64 = 0
+    samples: u64 = 0
+    job: u64 = 0
+    window: u64 = 0
+    start: u64 = 0
+    covered: u64 = 0
+    full: u64 = 0
+    failures: u64 = 0
+    speculated: bool = false
+}
+
+priv fn Session.end(mut s: Session, e: Effect) -> Effect {
+    s.phase = .Ended
+    s.work = .Idle
+    e
+}
+
+priv fn Session.launch(mut s: Session, full: bool) -> Effect {
+    s.job += 1
+    let tag = Tag {
+        utterance_generation: s.generation, job_sequence: s.job,
+        audio_start_sample: s.start, audio_end_sample: if full { s.start + WINDOW } else { s.samples },
+        speech_revision: s.seq, window_revision: s.window,
+        model_revision: s.model, settings_revision: s.settings,
+    }
+    s.work = if full { Work.Full(tag) } else { Work.Tail(tag) }
+    .Run(tag)
+}
+
+priv fn Session.sealed(s: Session) -> bool {
+    let .Sealed { final_seq, total_samples } = s.phase else { return false }
+    s.seq == final_seq && s.samples == total_samples
+}
+
+priv fn Session.pump(mut s: Session) -> Effect {
+    if s.work is .Ready(t) {
+        if s.sealed() { return s.end(.CommitTail(t)) }
+        return .None
+    }
+    if s.work != .Idle { return .None }
+    if s.samples >= s.start + WINDOW { return s.launch(true) }
+    if !s.sealed() { return .None }
+    if s.samples < MIN_SAMPLES || s.samples == s.covered { return s.end(.Commit) }
+    s.launch(false)
+}
+
+priv fn Session.finish(mut s: Session, tag: Tag, stride: u64, ok: bool) -> Effect {
+    let full = match s.work {
+        .Full(t) => {
+            if t != tag { return .None }
+            true
+        }
+        .Tail(t) => {
+            if t != tag { return .None }
+            false
+        }
+        _ => return .None
+    }
+    s.work = .Idle
+    if !full && tag.speech_revision != s.seq { return s.pump() }
+    if !ok {
+        s.failures += 1
+        if s.failures > 1 { return s.end(.Error) }
+        return s.pump()
+    }
+    if !full {
+        s.work = .Ready(tag)
+        return s.pump()
+    }
+    if stride < 160 * FRAME || stride > 172 * FRAME || stride % FRAME != 0 {
+        return s.end(.Error)
+    }
+    s.covered = tag.audio_end_sample
+    s.start += stride
+    s.window += 1
+    s.full += 1
+    .Merge(tag)
+}
+
+pub fn Session.step(mut s: Session, ev: Event) -> Effect {
+    if s.phase == .Ended { return .None }
+    match ev {
+        .Pcm { seq, samples } => {
+            if seq <= s.seq { return .None }
+            if seq != s.seq + 1 { return .Gap(s.seq + 1) }
+            if samples == 0 || samples > MAX_AUDIO - s.samples { return s.end(.Error) }
+            s.seq = seq
+            s.samples += samples
+            if s.phase is .Sealed { final_seq, total_samples } {
+                if seq > final_seq || s.samples > total_samples ||
+                    ((seq == final_seq) != (s.samples == total_samples)) { return s.end(.Error) }
+            }
+            if s.work is .Ready(_) { s.work = .Idle }
+            s.pump()
+        }
+        .TouchDownStop => {
+            if s.phase != .Recording { return .None }
+            s.phase = .Preparing
+            .Prepare
+        }
+        .TouchCancelStop => {
+            if s.phase == .Preparing { s.phase = .Recording }
+            .None
+        }
+        .Stop => {
+            if s.phase != .Recording && s.phase != .Preparing { return .None }
+            s.phase = .Draining
+            .Flush
+        }
+        .PcmFlushed { final_seq, total_samples } => {
+            if s.phase != .Draining { return .None }
+            if final_seq < s.seq || total_samples < s.samples || total_samples > MAX_AUDIO ||
+                final_seq - s.seq > total_samples - s.samples ||
+                ((s.seq == final_seq) != (s.samples == total_samples)) { return s.end(.Error) }
+            s.phase = .Sealed { final_seq, total_samples }
+            s.pump()
+        }
+        .Pause { through, silent_samples } => {
+            // Even a miss costs <= 1.25x: three immutable windows plus one
+            // necessary tail. No credit for hypothetical future audio.
+            if s.phase != .Recording || s.threshold == 0 || s.speculated || s.full < 3 ||
+                s.samples <= s.covered || s.samples >= s.start + WINDOW || s.work != .Idle ||
+                through != s.samples || silent_samples > through || silent_samples < s.threshold {
+                return .None
+            }
+            s.speculated = true
+            s.launch(false)
+        }
+        .Reconfigure { model, settings } => {
+            if model < s.model || settings < s.settings ||
+                (model == s.model && settings == s.settings) { return .None }
+            s.model = model
+            s.settings = settings
+            s.window += 1
+            s.work = .Idle
+            s.start = 0
+            s.covered = 0
+            s.full = 0
+            .Reset
+        }
+        .Completed { tag, stride } => s.finish(tag, stride, true)
+        .Failed(tag) => s.finish(tag, 0, false)
+        .Cancel => s.end(.Cancelled)
+        .Timeout => s.end(.Error)
+        .Pump => s.pump()
+    }
+}
+
+// Pick the lowest energy 80 ms cell near the seam. Center the overlap
+// around that cell. Always align to the encoder grid, even on fallback.
+@export("hex_core_stride")
+pub fn stride(pcm: [f32]) -> u64 {
+    if pcm.len() != WINDOW { return 0 }
+    let best: f32 = 1.0e20
+    let hop: u64 = 160
+    for k in 173u64..180u64 {
+        let energy = 0.0f32
+        for i in k * FRAME..(k + 1) * FRAME { energy += pcm[i] * pcm[i] }
+        if energy < best {
+            best = energy
+            hop = 2 * k - WINDOW / FRAME
+        }
+    }
+    hop * FRAME
+}

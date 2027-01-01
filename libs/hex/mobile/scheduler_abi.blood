@@ -1,0 +1,73 @@
+namespace hex.mobile
+
+@export("hex_core_abi_version")
+pub fn abi_version() -> u32 { 1 }
+
+@export("hex_core_start")
+pub fn start(generation: u64, model: u64, settings: u64, pause_ms: u64) -> u64 {
+    if generation == 0 || pause_ms > 60_000 || (pause_ms != 0 && pause_ms < 300) { return 0 }
+    std.hot.box_new_shared<Session>(Session { generation, model, settings, threshold: pause_ms * 16 })
+}
+
+@export("hex_core_drop")
+pub fn drop_session(h: u64) { let _ = std.hot.try_box_drop<Session>(h) }
+
+priv fn parse_tag(a: [u64]) -> Tag {
+    Tag {
+        utterance_generation: a[0], job_sequence: a[1], audio_start_sample: a[2], audio_end_sample: a[3],
+        speech_revision: a[4], window_revision: a[5], model_revision: a[6], settings_revision: a[7],
+    }
+}
+
+priv fn write_tag(mut a: [u64], t: Tag, code: i32) -> i32 {
+    a[0] = t.utterance_generation
+    a[1] = t.job_sequence
+    a[2] = t.audio_start_sample
+    a[3] = t.audio_end_sample
+    a[4] = t.speech_revision
+    a[5] = t.window_revision
+    a[6] = t.model_revision
+    a[7] = t.settings_revision
+    code
+}
+
+// Host must keep job output private until a matching Merge/CommitTail effect.
+// After Merge or Reset, the host applies the effect then sends Pump.
+@export("hex_core_step")
+pub fn step(h: u64, generation: u64, kind: u32, a: u64, b: u64, tag: [u64], mut out: [u64]) -> i32 {
+    if out.len() != 8 || ((kind == 8 || kind == 9) && tag.len() != 8) { return -3 }
+    let event: Event = match kind {
+        0 => .Pump
+        1 => .Pcm { seq: a, samples: b }
+        2 => .TouchDownStop
+        3 => .TouchCancelStop
+        4 => .Stop
+        5 => .PcmFlushed { final_seq: a, total_samples: b }
+        6 => .Pause { through: a, silent_samples: b }
+        7 => .Reconfigure { model: a, settings: b }
+        8 => .Completed { tag: parse_tag(tag), stride: a }
+        9 => .Failed(parse_tag(tag))
+        10 => .Cancel
+        11 => .Timeout
+        _ => return -3
+    }
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return -1 }
+    let e = if s.generation == generation { s.step(event) } else { Effect.None }
+    std.hot.box_put<Session>(h, move s)
+    match e {
+        .None => 0
+        .Prepare => 1
+        .Flush => 2
+        .Run(t) => write_tag(mut out, t, 3)
+        .Merge(t) => write_tag(mut out, t, 4)
+        .Commit => 5
+        .CommitTail(t) => write_tag(mut out, t, 6)
+        .Cancelled => 7
+        .Error => 8
+        .Reset => 9
+        .Gap(n) => {
+            out[0] = n
+            10
+        }
+    }
+}
