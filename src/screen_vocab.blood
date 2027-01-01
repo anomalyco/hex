@@ -141,11 +141,17 @@ priv struct SvTerm {
     first: u32
 }
 
-/// Whether the words from `wi` spell every part of `term` with no punctuation inside.
+/// Whether the words from `wi` spell every part of `term` across plain spaces with no punctuation inside.
 priv fn sv_parts_match(text: str, words: [SvWord], wi: u64, parts: [str]) -> bool {
     for k in 0..parts.len() {
         let w = words[wi + k]
-        if k > 0 && w.core.start > w.tok.start { return false }
+        if k > 0 {
+            if w.core.start > w.tok.start { return false }
+            let prev_end = words[wi + k - 1].tok.end
+            for bi in prev_end..w.tok.start {
+                if text.byte(bi) != ' ' { return false }
+            }
+        }
         if k + 1 < parts.len() && w.core.end < w.tok.end { return false }
         if !std.text.eq_fold(text[w.core.start..w.core.end], parts[k]) { return false }
     }
@@ -176,13 +182,14 @@ priv fn sv_single_match(core: str, terms: [str], prepared: [SvTerm]) -> Option<u
 }
 
 /// Snaps spoken multi-word identifiers and near-phonetic ASR misses in `text` against `terms`
-/// extracted from the focused window and caret context. Preserves leading whitespace and punctuation.
+/// extracted from the focused window and caret context. Preserves all surrounding whitespace,
+/// separators, and punctuation byte-for-byte, returning `text` unchanged when nothing rewrites.
 priv fn apply_screen_vocab(text: str, terms: [str]) -> str {
     if text.len() == 0 || terms.len() == 0 { return text.clone() }
     let words: Vec<SvWord> = Vec.with_capacity(text.len() / 5 + 1)
     let at: u64 = 0
     while at < text.len() {
-        let tok = next_ascii_space_word(text, at)
+        let tok = next_space_word(text, at)
         if tok.start == tok.end { break }
         at = tok.end
         words.push(SvWord { tok, core: peel_span(text, tok.start, tok.end, SV_EDGE_PUNCT, SV_EDGE_PUNCT) })
@@ -201,12 +208,11 @@ priv fn apply_screen_vocab(text: str, terms: [str]) -> str {
         prepared.push(SvTerm { low: std.text.lower(t), parts, first })
     }
 
-    let out = std.text.with_capacity(text.len() + 8)
-    // Preserve any single leading space (e.g. from continuation join).
-    if text.byte(0) == ' ' { out.push_byte(' ') }
+    let out = ""
+    let copied: u64 = 0
+    let changed = false
     let wi: u64 = 0
     while wi < words.len() {
-        if wi > 0 { out.push_byte(' ') }
         let w = words[wi]
         let core = text[w.core.start..w.core.end]
         // Pass 1: multi-word spoken identifier collapse (`"dot scope"` -> `"DotScope"`).
@@ -232,14 +238,21 @@ priv fn apply_screen_vocab(text: str, terms: [str]) -> str {
         if hit.is_none() { hit = sv_single_match(core, terms, prepared.view_of()) }
         if hit is .Some(ti) {
             let last = words[wi + used - 1]
-            out.push(text[w.tok.start..w.core.start])
-            out.push(terms[ti])
-            out.push(text[last.core.end..last.tok.end])
-        } else {
-            out.push(text[w.tok.start..w.tok.end])
+            let repl = terms[ti]
+            if text[w.core.start..last.core.end] != repl {
+                if !changed {
+                    out = std.text.with_capacity(text.len() + 8)
+                    changed = true
+                }
+                out.push(text[copied..w.core.start])
+                out.push(repl)
+                copied = last.core.end
+            }
         }
         wi += used
     }
+    if !changed { return text.clone() }
+    out.push(text[copied..text.len()])
     out
 }
 

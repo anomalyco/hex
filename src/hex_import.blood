@@ -525,7 +525,8 @@ priv fn himp_parse_capture_obj(val: std.json.Cursor, mut routing: HexImportedRou
                     himp_parse_routing_obj(f.value, mut routing)?
                 } else if !saw_show_overlays && f.key_eq("show_overlays_in_recordings") {
                     saw_show_overlays = true
-                    cap.show_overlays_in_recordings = himp_as_bool(f.value)
+                    let ignored: Vec<str> = []
+                    himp_parse_cap_scalar(.ShowOverlaysInRecordings, f.value, mut cap, mut ignored)?
                 }
             }
             .None => break

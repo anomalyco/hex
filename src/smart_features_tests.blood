@@ -78,6 +78,24 @@ test "screen vocabulary extracts identifiers and snaps multi-word and 1-edit ASR
     assert safe == "this is just a normal sentence."
 }
 
+test "screen vocabulary preserves whitespace and separators byte-for-byte" {
+    let terms: Vec<str> = ["DotScope", "hex_dsp", "Parakeet"]
+    // Non-matching inputs with non-empty terms return unchanged byte-for-byte.
+    for raw in [
+        "  two  spaces  here  ",
+        "\tleading tab and\nnewline\r\n  ",
+        "   \t\n  ",
+        "  already  Parakeet  and  DotScope\t\n",
+    ] {
+        assert apply_screen_vocab(raw, terms.view_of()) == raw
+    }
+    // Matching inputs preserve leading/trailing spaces, double spaces, tabs, newlines, and punctuation.
+    let matched = apply_screen_vocab("   check  (dot scope),\tparakit\n\tin  hex dsp!  ", terms.view_of())
+    assert matched == "   check  (DotScope),\tParakeet\n\tin  hex_dsp!  "
+    // Multi-word terms do not collapse across tabs or line breaks.
+    assert apply_screen_vocab("dot\nscope\tdot\tscope\r\nparakit", terms.view_of()) == "dot\nscope\tdot\tscope\r\nParakeet"
+}
+
 test "Bluetooth HFP guard skips AirPods default in favor of Studio or Built-in mic" {
     let raw = "bt_airpods\tAirPods Pro\t1\t1\t0\nusb_mic\tStudio Display Microphone\t0\t0\t0\nbi_mic\tMacBook Pro Microphone\t0\t0\t1\n"
     let devs = parse_audio_devices(raw)
