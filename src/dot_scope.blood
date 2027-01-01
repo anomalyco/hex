@@ -27,68 +27,6 @@ priv const ROOM_RISE: f32 = 6.0
 priv const AUTO_NOISE_FLOOR: f32 = -60.0
 priv const AUTO_RELEASE: f32 = 3.0
 
-/// Selectable HUD oscilloscope rendering styles (all fade cleanly to zero at left/right edges).
-@derive(Copy, Eq, Show)
-pub enum ScopeStyle {
-    /// 1. Faithful Hex dot scope: 43x9 capsule-masked lattice, warm pearl phosphor, cool blue flow.
-    HexPearl
-    /// 2. Warm tungsten amber 43x9 dot scope with extra-feathered horizontal dissolve.
-    HexEmber
-    /// 3. Floating 43x9 phosphor braid with zero unlit rectangular dot bed (faint horizon guide).
-    GhostMatrix
-    /// 4. Continuous dual quadratic-Bezier GPU filaments (`ui.STROKE_BEZIER`) with soft glow.
-    SilkBraid
-    /// 5. Single minimalist precision CRT hairline (`ui.STROKE_BEZIER`) dissolving at both tips.
-    HorizonLine
-}
-
-pub fn ScopeStyle.from_str(name: str) -> Option<ScopeStyle> {
-    let t = name.trim()
-    if t == "hex-pearl" || t == "pearl" || t == "hex" || t == "1" {
-        .Some(ScopeStyle.HexPearl)
-    } else if t == "hex-ember" || t == "ember" || t == "amber" || t == "2" {
-        .Some(ScopeStyle.HexEmber)
-    } else if t == "ghost-matrix" || t == "ghost" || t == "floating" || t == "3" {
-        .Some(ScopeStyle.GhostMatrix)
-    } else if t == "silk-braid" || t == "silk" || t == "ribbon" || t == "4" {
-        .Some(ScopeStyle.SilkBraid)
-    } else if t == "horizon-line" || t == "horizon" || t == "line" || t == "5" {
-        .Some(ScopeStyle.HorizonLine)
-    } else {
-        .None
-    }
-}
-
-pub fn ScopeStyle.slug(s: ScopeStyle) -> str {
-    match s {
-        ScopeStyle.HexPearl => "hex-pearl"
-        ScopeStyle.HexEmber => "hex-ember"
-        ScopeStyle.GhostMatrix => "ghost-matrix"
-        ScopeStyle.SilkBraid => "silk-braid"
-        ScopeStyle.HorizonLine => "horizon-line"
-    }
-}
-
-pub fn ScopeStyle.title(s: ScopeStyle) -> str {
-    match s {
-        ScopeStyle.HexPearl => "01 · HEX PEARL (ORIGINAL)"
-        ScopeStyle.HexEmber => "02 · HEX EMBER"
-        ScopeStyle.GhostMatrix => "03 · GHOST MATRIX"
-        ScopeStyle.SilkBraid => "04 · SILK BRAID"
-        ScopeStyle.HorizonLine => "05 · HORIZON LINE"
-    }
-}
-
-pub fn ScopeStyle.subtitle(s: ScopeStyle) -> str {
-    match s {
-        ScopeStyle.HexPearl => "43×9 capsule-masked lattice · warm pearl phosphor · exact Hex physics"
-        ScopeStyle.HexEmber => "43×9 capsule-masked lattice · tungsten amber · wide end dissolve"
-        ScopeStyle.GhostMatrix => "43×9 floating phosphor braid · no unlit dot box · faint horizon ticks"
-        ScopeStyle.SilkBraid => "Dual continuous Bezier GPU filaments · soft halo · pure edge fade"
-        ScopeStyle.HorizonLine => "Single precision CRT hairline · reactive center pulse · zero box"
-    }
-}
-
 @repr(C, nopad)
 @derive(Copy, abi.C)
 priv struct ScopeTuning {
