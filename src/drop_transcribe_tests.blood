@@ -24,6 +24,24 @@ test "drop audio path extension support and dotfile edge cases" {
     assert !drop_is_supported_audio_path("clip.") && !drop_is_supported_audio_path("clip.wav/")
     assert !drop_is_supported_audio_path("/tmp/clip.wav/  ") && !drop_is_supported_audio_path("C:\\work\\clip.wav\\") && !drop_is_supported_audio_path("noext")
 }
+
+test "drop audio path validation matches every entry in DROP_AUDIO_EXTS_CSV" {
+    let exts = DROP_AUDIO_EXTS_CSV.split(",")
+    assert exts.len() == 10
+    for ext in exts {
+        assert ext.len() > 0
+        assert drop_is_supported_audio_path("sample.${ext}")
+        assert drop_is_supported_audio_path("/tmp/dir/sample.${ascii_upper_all(ext)}")
+        assert !drop_is_supported_audio_path(".${ext}")
+        assert !drop_is_supported_audio_path("sample.${ext}.")
+        assert !drop_is_supported_audio_path("sample.${ext}x")
+    }
+    assert !drop_is_supported_audio_path("sample.ogg")
+    assert !drop_is_supported_audio_path("sample.webm")
+    assert !drop_is_supported_audio_path("sample")
+    assert !drop_is_supported_audio_path("sample.")
+    assert !drop_is_supported_audio_path("/tmp/dir.wav/sample")
+}
 test "drop file stem extraction handles suffixes and empty stems" {
     assert drop_file_stem("/Users/example/Audio/My Recording.wav") == "My Recording" && drop_file_stem("  clip.final.mp3  ") == "clip.final"
     assert drop_file_stem("simple") == "simple" && drop_file_stem("/tmp/ spaced name .m4a") == "spaced name"
@@ -266,13 +284,13 @@ test "drop clear resets waiting queue and active plus prefetch scratch files" {
     st.batch_err = 1
     st.last_error = "prev"
     st.queue.push("/x/b.wav")
-    st.prefetch = DropPrefetch { path: "/x/b.wav", temp_wav: "/tmp/prefetch.wav", job_id: 7, state: 2 }
+    st.prefetch = DropPrefetch { path: "/x/b.wav", temp_wav: "/tmp/prefetch.wav", job_id: 7, state: .Ready }
     let r2 = drop_clear_state(mut st)
     assert r2.had_work && !r2.waiting_only
     assert r2.active_wav == "/tmp/active.wav"
     assert r2.prefetch_wav == "/tmp/prefetch.wav"
     assert r2.asr_job_id == 99
-    assert !drop_has_work(st) && st.prefetch.state == 0
+    assert !drop_has_work(st) && st.prefetch.state == .Idle
     assert st.batch_ok == 0 && st.batch_err == 0 && st.last_error == ""
     assert st.asr_elapsed_ns == 0 && st.chunk_started_ns == 0
 }
@@ -297,16 +315,19 @@ test "drop back-to-back prefetch is bounded to one file and survives active rese
     assert drop_next_deadline_ns(st) == .Some(5_000_000_000)
 
     // Start prefetch for file 2; slot is now occupied so file 3 is not prefetched.
-    st.prefetch = DropPrefetch { path: "/x/two.wav", temp_wav: "/tmp/pf2.wav", job_id: 2, state: 1 }
+    st.prefetch = DropPrefetch { path: "/x/two.wav", temp_wav: "/tmp/pf2.wav", job_id: 2, state: .Decoding }
     assert !drop_should_prefetch(st, .Ready, false)
     assert drop_needs_bg_poll(st)
     assert drop_should_poll_decode(st)
 
-    // Unrelated decode job ignored; prefetch job 2 completes without disturbing active file 1.
+    // Non-terminal and unrelated decode polls are ignored; job 2 completes without disturbing file 1.
+    assert drop_record_decode_poll(mut st, 0, 2) is .None
+    assert drop_record_decode_poll(mut st, 1, 2) is .None
+    assert drop_record_decode_poll(mut st, 99, 2) is .None
     assert drop_record_decode_poll(mut st, 2, 999) is .None
-    assert st.prefetch.state == 1
+    assert st.prefetch.state == .Decoding
     assert drop_record_decode_poll(mut st, 2, 2) is .None
-    assert st.prefetch.state == 2 && st.prefetch.job_id == 0
+    assert st.prefetch.state == .Ready && st.prefetch.job_id == 0
     assert st.phase is .Transcribing && st.active_path == "/x/one.wav"
     // Both ASR in flight and prefetch ready: no 64 ms poll spin needed; deadline stays clamped.
     assert !drop_needs_bg_poll(st)
@@ -317,7 +338,7 @@ test "drop back-to-back prefetch is bounded to one file and survives active rese
     assert out1 == .Done { src_path: "/x/one.wav", name: "one.wav", text: "hello world" }
     assert drop_reset_active_state(mut st) == "/tmp/one.wav"
     assert st.temp_wav == "" && st.wav_hdr is .None && st.total_frames == 0
-    assert st.phase is .Idle && st.prefetch.state == 2
+    assert st.phase is .Idle && st.prefetch.state == .Ready
     assert drop_finish_batch_msg(mut st, true, "Saved transcript one.txt") == "Saved transcript one.txt"
     assert st.batch_ok == 1 && st.batch_err == 0
 
@@ -327,8 +348,14 @@ test "drop back-to-back prefetch is bounded to one file and survives active rese
         assert false
         return
     }
-    assert pf.state == 2 && pf.temp_wav == "/tmp/pf2.wav"
-    assert st.prefetch.state == 0
+    assert pf.state == .Ready && pf.temp_wav == "/tmp/pf2.wav"
+    assert st.prefetch.state == .Idle
+
+    // Active decode maps terminal status codes 3 and 4 to typed states.
+    st.phase = DropPhase.Decoding
+    st.decode_job_id = 5
+    assert drop_record_decode_poll(mut st, 3, 5) == .Some(.Failed)
+    assert drop_record_decode_poll(mut st, 4, 5) == .Some(.TooLarge)
 }
 
 test "drop error on file 1 preserves queue and reports summary after file 2 finishes" {
@@ -396,8 +423,8 @@ test "drop multi-chunk progress accumulates ASR-only ETA and formats cleanly" {
     assert drop_format_eta(120) == "~2m left"
     assert drop_format_eta(135) == "~2m 15s left"
     assert drop_format_eta(635) == "~11m left"
-    assert drop_decode_error_msg("big.wav", 4) == "big.wav is too long for file transcription (max 4 hours)"
-    assert drop_decode_error_msg("bad.wav", 3) == "Could not decode audio file bad.wav"
+    assert drop_decode_error_msg("big.wav", .TooLarge) == "big.wav is too long for file transcription (max 4 hours)"
+    assert drop_decode_error_msg("bad.wav", .Failed) == "Could not decode audio file bad.wav"
 }
 
 test "drop keeps temp_wav while streaming and returns it for unlink on done, error and cancel" {
@@ -439,7 +466,7 @@ test "drop keeps temp_wav while streaming and returns it for unlink on done, err
     st.temp_wav = "/tmp/cur-dec.wav"
     drop_begin_transcribing(mut st, dtt_pcm16_hdr(32_000), 1000)
     st.asr_job_id = 5
-    st.prefetch = DropPrefetch { path: "/x/nxt.m4a", temp_wav: "/tmp/nxt-dec.wav", job_id: 0, state: 2 }
+    st.prefetch = DropPrefetch { path: "/x/nxt.m4a", temp_wav: "/tmp/nxt-dec.wav", job_id: 0, state: .Ready }
     let rec = drop_clear_state(mut st)
     assert rec.active_wav == "/tmp/cur-dec.wav" && rec.prefetch_wav == "/tmp/nxt-dec.wav"
     assert rec.asr_job_id == 5 && rec.had_work

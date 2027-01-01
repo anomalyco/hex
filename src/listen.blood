@@ -2,7 +2,7 @@
 /// required: no action from the "up" prefix of "up to you".
 namespace hex
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 priv enum ListenSource {
     Fixed(ListenMode)
     Focus
