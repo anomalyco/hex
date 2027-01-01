@@ -62,14 +62,14 @@ test "mmcpt: calendar auth, capsule corner roundtrip & meeting capsule action ta
     for i in 0..corner_tags.len() {
         assert decode_meeting_capsule_tag(100u64 + i) == corner_tags[i]
     }
-    assert decode_meeting_capsule_tag(0) == .None
-    assert decode_meeting_capsule_tag(12) == .None
+    assert decode_meeting_capsule_tag(0) == .Noop
+    assert decode_meeting_capsule_tag(12) == .Noop
     assert decode_meeting_capsule_tag(13) == .CopyAgentPrompt
     assert decode_meeting_capsule_tag(14) == .OfferMoreOpen
     assert decode_meeting_capsule_tag(15) == .OfferMoreClose
-    assert decode_meeting_capsule_tag(16) == .None
-    assert decode_meeting_capsule_tag(99) == .None
-    assert decode_meeting_capsule_tag(104) == .None
+    assert decode_meeting_capsule_tag(16) == .Noop
+    assert decode_meeting_capsule_tag(99) == .Noop
+    assert decode_meeting_capsule_tag(104) == .Noop
 }
 
 test "mmcpt: calendar TSV parsing, attendee cap and safe URL extraction" {
@@ -556,7 +556,7 @@ test "mmcpt: meeting copy feedback scopes by id and kind and expires at 1500ms" 
     assert st.meetings.is_copied("m1", .Markdown)
     assert !st.meetings.is_copied("m1", .AgentPrompt)
     assert !st.meetings.is_copied("m1", .Transcript)
-    assert !st.meetings.is_copied("m1", .None)
+    assert !st.meetings.is_copied("m1", .Idle)
     assert !st.meetings.is_copied("m2", .Markdown)
 
     let t1 = t0 + 500_000_000
@@ -570,14 +570,14 @@ test "mmcpt: meeting copy feedback scopes by id and kind and expires at 1500ms" 
 
     meeting_expire_copied_note(mut st, t1 + 1_500_000_000)
     assert st.meetings.copied_meeting_id == ""
-    assert st.meetings.copied_meeting_kind == MeetingCopyKind.None
+    assert st.meetings.copied_meeting_kind == MeetingCopyKind.Idle
     assert st.meetings.copied_meeting_until_ns == 0
     assert st.status_note == ""
     assert st.dirty
     assert !st.meetings.is_copied("m1", .AgentPrompt)
     assert !st.meetings.expire_copied(t1 + 1_500_000_000)
 
-    st.meetings.mark_copied("m1", .None, t0)
+    st.meetings.mark_copied("m1", .Idle, t0)
     assert st.meetings.copied_meeting_until_ns == 0
 }
 

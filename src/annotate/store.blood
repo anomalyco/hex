@@ -49,40 +49,55 @@ priv fn ast_strip_trailing(dir: str) -> str {
     path_strip_trailing_dots(dir)
 }
 
+@derive(Copy, Eq)
+priv enum AnnotWriteError {
+    Write
+    Rename
+}
+
+/// Writes `data` to a unique hidden sibling temp file and atomically renames it onto `path`,
+/// removing the temp file on a best-effort basis if either step fails.
+priv fn annot_write_bytes_atomic(path: str, data: Vec<u8>) -> Result<(), AnnotWriteError> needs { std.sys.Fs } {
+    if path.len() == 0 { return .Err(.Write) }
+    let leaf = apip_path_leaf(path)
+    let seed = if leaf.len() > 0 { leaf.clone() } else { "annot" }
+    let (pid, nonce) = std.sys.Fs.temp_seed(seed)
+    let tmp_leaf = ".${seed}-${pid}-${nonce}.tmp"
+    let tmp = if leaf.len() > 0 && path.len() > leaf.len() {
+        "${path[0..(path.len() - leaf.len())]}${tmp_leaf}"
+    } else {
+        tmp_leaf
+    }
+    if !(try std.sys.Fs.write(tmp, data)).is_ok() {
+        std.sys.Fs.remove(tmp) ?? ()
+        return .Err(.Write)
+    }
+    if !(try std.sys.Fs.rename(tmp, path)).is_ok() {
+        std.sys.Fs.remove(tmp) ?? ()
+        return .Err(.Rename)
+    }
+    .Ok(())
+}
+
+priv fn annot_write_text_atomic(path: str, content: str) -> bool needs { std.sys.Fs } {
+    annot_write_bytes_atomic(path, std.bytes.of_str(content)) is .Ok
+}
+
 /// Publishes a package manifest last, through a same-directory atomic rename.
 priv fn annot_publish_manifest(dir: str, pkg: AnnotationPackage) -> Result<str, str> needs { std.sys.Fs } {
     if dir.len() == 0 { return .Err("annotation directory is empty") }
     let ndir: str = ast_strip_trailing(dir)
     if (try std.sys.Fs.read_link(ndir)).is_ok() { return .Err("annotation directory cannot be a symlink") }
     let text: str = annot_serialize_package_json(pkg)
-    let (tpid, tnonce) = std.sys.Fs.temp_seed("annotation.json")
-    let tmp: str = path_join(ndir, ".annotation-${tpid}-${tnonce}.tmp")
     let dest: str = path_join(ndir, "annotation.json")
-    let made: bool = try {
-        std.sys.Fs.make_dir_all(ndir)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
+    if !(try std.sys.Fs.make_dir_all(ndir)).is_ok() {
+        return .Err("could not create annotation directory")
     }
-    if !made { return .Err("could not create annotation directory") }
-    let wrote: bool = try {
-        std.sys.write_text(tmp, text)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
+    match annot_write_bytes_atomic(dest, std.bytes.of_str(text)) {
+        .Ok(_) => .Ok(dest)
+        .Err(AnnotWriteError.Write) => .Err("could not write annotation manifest")
+        .Err(AnnotWriteError.Rename) => .Err("could not publish annotation manifest")
     }
-    if !wrote { return .Err("could not write annotation manifest") }
-    let renamed: bool = try {
-        std.sys.Fs.rename(tmp, dest)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if !renamed {
-        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
-        return .Err("could not publish annotation manifest")
-    }
-    .Ok(dest)
 }
 
 priv fn ast_rels_safe(paths: [str]) -> bool {

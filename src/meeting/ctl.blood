@@ -236,7 +236,7 @@ priv fn step_meeting_calendar_and_capsule(
         let raw_tag = if use_blood { meeting_capsule_poll_tag(mut app.meetings, now_ns) } else { host_meeting_capsule_poll() }
         let act = decode_meeting_capsule_tag(raw_tag)
         match act {
-            MeetingCapsuleAction.None => break
+            MeetingCapsuleAction.Noop => break
             MeetingCapsuleAction.Record => {
                 if app.meetings.active_offer is .Some {
                     apply_meeting_ui_action(mut app, .AcceptOffer, now_ns, mut db)
@@ -405,7 +405,10 @@ priv fn step_meeting_calendar_and_capsule(
     let changed = kind != app.meetings.capsule_kind_shown || cflags != app.meetings.capsule_flags_shown || shown_sec != app.meetings.capsule_last_sec || title != app.meetings.capsule_last_title || subtitle != app.meetings.capsule_last_subtitle || url != app.meetings.capsule_last_url
     if changed || meter_due {
         let pushed = if use_blood {
-            meeting_capsule_push_update(mut app.meetings, kind, app.meetings.capsule_corner, cflags, elapsed_sec, countdown_sec, level, title, subtitle, url, !companion_is_light(app.history), now_ns)
+            meeting_capsule_push_update(mut app.meetings, MeetingCapsuleUpdate {
+                kind, corner: app.meetings.capsule_corner, flags: cflags, elapsed_sec, countdown_sec, level,
+                title: title.clone(), subtitle: subtitle.clone(), url: url.clone(), prefer_dark: !companion_is_light(app.history),
+            }, now_ns)
         } else {
             host_meeting_capsule_update(kind, app.meetings.capsule_corner.code(), cflags, elapsed_sec, countdown_sec, level, title, subtitle, url)
         }

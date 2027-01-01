@@ -174,20 +174,6 @@ priv fn aact_remove_dir_safe(dir: str) needs { std.sys.Fs } {
     let _ = (try std.sys.Fs.remove_tree(dir)).is_ok()
 }
 
-priv fn aact_write_text_atomic(path: str, content: str) -> bool needs { std.sys.Fs } {
-    let (pid, nonce) = std.sys.Fs.temp_seed("summary.md")
-    let tmp = "${path}.${pid}.${nonce}.tmp"
-    if !(try std.sys.write_text(tmp, content)).is_ok() {
-        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
-        return false
-    }
-    if !(try std.sys.Fs.rename(tmp, path)).is_ok() {
-        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
-        return false
-    }
-    true
-}
-
 priv fn aact_drain_strokes(mut rt: LiveAnnotRuntime) needs { hex.host.StatusHost } {
     let iters: u64 = 0
     while iters < 64 {
@@ -355,7 +341,7 @@ priv fn aact_publish_bundle(
     if !has_sheet { plan.bundle.annotation.contact_sheet = "" }
     let label_dir = host_realpath(bdir) ?? bdir.clone()
     let summary_md = annot_render_summary_md(plan.bundle.annotation, label_dir)
-    if !aact_write_text_atomic("${bdir}/summary.md", summary_md) {
+    if !annot_write_text_atomic("${bdir}/summary.md", summary_md) {
         aact_report_error(mut app, "Could not write summary.md; recording kept at ${bdir}", true)
         return
     }
