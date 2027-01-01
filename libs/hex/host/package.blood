@@ -223,6 +223,7 @@ Package {
                 "linux/runtime_linux.c",
                 "linux/updater_linux.c",
                 "linux/audio_linux.c",
+                "linux/audio_playback_linux.c",
                 "linux/hotkey_linux.c",
                 "linux/hotkey_x11_linux.c",
                 "linux/wayland_linux.c",
