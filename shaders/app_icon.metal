@@ -26,11 +26,12 @@ static inline float hex_falloff(float2 q, float2 width) {
 }
 
 static inline float4 hex_mark_glass(texture2d<float> art, float2 pt, float4 rect, float4 pose) {
-    float2 p = (pt - rect.xy - .5f*rect.zw) / pose.z;
+    float side_pt = max(pose.z, 1e-4f);
+    float2 p = (pt - rect.xy - .5f*rect.zw) / side_pt;
     float2 tilt = pose.xy;
     // Perspective projection of a plane through its centre. Pull the nearer
     // edge toward the eye, foreshorten across the hinge and expose the edge.
-    float2 local = p / (1.f + dot(p, tilt)*.42f);
+    float2 local = p / max(1.f + dot(p, tilt)*.42f, 1e-3f);
     local += tilt * dot(local, tilt) * .5f;
     float2 uv = local + .5f;
     float4 face = hex_mark_sample(art, uv);
@@ -40,7 +41,7 @@ static inline float4 hex_mark_glass(texture2d<float> art, float2 pt, float4 rect
     // A dim wash of the stone's own light, bounded within the stage.
     float3 stone = hex_mark_sample(art, float2(.5f)).rgb;
     float3 tint = stone / max(.14f, max(stone.r, max(stone.g, stone.b)));
-    float fade = 1.f - smoothstep(.69f, .98f, length(p*pose.z / (rect.zw*.5f)));
+    float fade = 1.f - smoothstep(.69f, .98f, length(p*side_pt / max(rect.zw*.5f, float2(1e-4f))));
     float wash = hex_falloff(p - float2(.0f,.21f),float2(.398f,.32f));
     float4 room = float4(tint*.023f*wash, 0.f);
     // Shadow and a soft, foreshortened reflection meet at the same ground plane.
