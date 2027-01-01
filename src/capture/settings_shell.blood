@@ -25,7 +25,7 @@ priv fn capture_settings_popup_shown(st: HistoryUiState) -> bool {
 /// Drops the open popup and any in-flight slider drag (tab switch, window blur, modal sheets).
 priv fn capture_settings_cancel_interaction(mut st: HistoryUiState) {
     CsvPopupState.close(mut st.captures.settings_data.ui.popup)
-    st.captures.settings_data.ui.dragging_slider = CsvSliderKind.None
+    st.captures.settings_data.ui.dragging_slider = CsvSliderKind.Idle
     st.captures.settings_data.ui.drag_jpeg_quality = .None
     st.captures.settings_data.ui.drag_window_padding = .None
 }
@@ -39,7 +39,7 @@ priv fn capture_settings_shell_down(mut st: HistoryUiState, x: f32, y: f32) -> H
     let armed = false
     if st.captures.settings_open && rect_contains(page_clip(width, st.height), x, y) {
         let sk = capture_settings_slider_hit(width, top, st.captures.settings_data, x, y)
-        if !(sk is CsvSliderKind.None) {
+        if !(sk is CsvSliderKind.Idle) {
             st.captures.settings_data.ui.dragging_slider = sk
             armed = true
         }
@@ -58,7 +58,7 @@ priv fn capture_settings_shell_down(mut st: HistoryUiState, x: f32, y: f32) -> H
 /// Pointer move with the button held: follows an armed Settings slider.
 priv fn capture_settings_shell_drag(mut st: HistoryUiState) -> Option<HistoryUiAction> {
     if !(st.tab is .Captures) || !st.captures.settings_open { return .None }
-    if st.captures.settings_data.ui.dragging_slider is CsvSliderKind.None { return .None }
+    if st.captures.settings_data.ui.dragging_slider is CsvSliderKind.Idle { return .None }
     let width = st.width
     let top = capv_settings_top(st.page_scroll)
     let x = st.pointer.hover_x
@@ -68,7 +68,7 @@ priv fn capture_settings_shell_drag(mut st: HistoryUiState) -> Option<HistoryUiA
 
 /// Pointer release: commits an armed Settings slider drag.
 priv fn capture_settings_shell_drag_end(mut st: HistoryUiState) -> Option<HistoryUiAction> {
-    if st.captures.settings_data.ui.dragging_slider is CsvSliderKind.None { return .None }
+    if st.captures.settings_data.ui.dragging_slider is CsvSliderKind.Idle { return .None }
     let .Some(act) = capture_settings_panel_drag_end(mut st.captures.settings_data) else { return .None }
     .Some(HistoryUiAction.Captures { act: .Setting { act } })
 }

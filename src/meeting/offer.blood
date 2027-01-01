@@ -592,14 +592,14 @@ test "meeting_offer: recorded browser call stays pinned across other call-site t
     let slack: Vec<ActiveMicApp> = [ActiveMicApp { pid: 10, bundle_id: "com.google.Chrome.helper", canonical_key: "com.tinyspeck.slackmacgap", display_name: "Slack huddles", is_browser: false }]
     let empty: Vec<ActiveMicApp> = []
     det.begin_recording_watch("com.tinyspeck.slackmacgap", "Slack huddles")
-    assert det.observe(slack.view_of(), settings, true, 1_000) is .None
-    assert det.observe(empty.view_of(), settings, true, 2_000) is .None
+    assert det.observe(slack.view_of(), settings, true, 1_000) is .Unchanged
+    assert det.observe(empty.view_of(), settings, true, 2_000) is .Unchanged
     assert det.observe(empty.view_of(), settings, true, 5_100) is MeetingDetectEvent.CallEnded
     settings.stop_when_call_ends = false
-    assert det.observe(empty.view_of(), settings, true, 10_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 10_000) is .Unchanged
     settings.stop_when_call_ends = true
     for step in 3..9u64 {
-        assert det.observe(empty.view_of(), settings, true, step * 5_000) is .None
+        assert det.observe(empty.view_of(), settings, true, step * 5_000) is .Unchanged
     }
 }
 
@@ -621,23 +621,23 @@ test "meeting_detect: output-only rows keep seen calls alive on mute without off
     let det = MeetingDetector.new()
 
     // Output-only never offers a call.
-    assert det.observe(zoom_out.view_of(), settings, false, 1_000) is .None
-    assert det.observe(zoom_out.view_of(), settings, false, 5_000) is .None
+    assert det.observe(zoom_out.view_of(), settings, false, 1_000) is .Unchanged
+    assert det.observe(zoom_out.view_of(), settings, false, 5_000) is .Unchanged
 
     // Output-only never marks a late-joining recording as seen on mic.
     det.begin_recording_watch("us.zoom.xos", "Zoom")
-    assert det.observe(zoom_out.view_of(), settings, true, 10_000) is .None
-    assert det.observe(empty.view_of(), settings, true, 11_000) is .None
-    assert det.observe(empty.view_of(), settings, true, 16_000) is .None
+    assert det.observe(zoom_out.view_of(), settings, true, 10_000) is .Unchanged
+    assert det.observe(empty.view_of(), settings, true, 11_000) is .Unchanged
+    assert det.observe(empty.view_of(), settings, true, 16_000) is .Unchanged
 
     // Once seen on mic, output-only keeps the call alive past 3 s + 30 s.
-    assert det.observe(zoom_in.view_of(), settings, true, 20_000) is .None
+    assert det.observe(zoom_in.view_of(), settings, true, 20_000) is .Unchanged
     for s in 1..9u64 {
-        assert det.observe(zoom_out.view_of(), settings, true, 20_000 + s * 5_000) is .None
+        assert det.observe(zoom_out.view_of(), settings, true, 20_000 + s * 5_000) is .Unchanged
     }
 
     // Both mic and output gone -> CallEnded; output returning withdraws it.
-    assert det.observe(empty.view_of(), settings, true, 61_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 61_000) is .Unchanged
     assert det.observe(empty.view_of(), settings, true, 64_500) is MeetingDetectEvent.CallEnded
     assert det.observe(zoom_out.view_of(), settings, true, 66_000) is MeetingDetectEvent.CallReturned
 }

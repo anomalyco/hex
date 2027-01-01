@@ -18,7 +18,7 @@ priv const MEETING_DETAIL_ICON_SZ: f32 = 22.0
 
 @derive(Copy, Eq)
 priv enum MeetingPillKind {
-    None
+    Hidden
     Recording
     Transcribing
     Interrupted
@@ -404,21 +404,21 @@ priv fn meeting_pill_kind(st: HistoryUiState, m: LoadedMeeting) -> MeetingPillKi
         MeetingStatus.Recording => if stopping { .Transcribing } else { .Recording }
         MeetingStatus.Starting => .Recording
         MeetingStatus.Transcribing => .Transcribing
-        MeetingStatus.Complete => if m.in_progress { .Recording } else { .None }
+        MeetingStatus.Complete => if m.in_progress { .Recording } else { .Hidden }
         MeetingStatus.Interrupted => .Interrupted
         MeetingStatus.Failed => .Failed
     }
 }
 
 priv fn meeting_draw_status_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, x: f32, cy: f32, clip: ui.Rect, kind: MeetingPillKind, pal: Palette) -> f32 {
-    if kind is .None { return 0.0 }
+    if kind is .Hidden { return 0.0 }
     let light = pal_is_light(pal)
     let (lbl, fill, dot_col) = match kind {
         MeetingPillKind.Recording => ("Recording", color_with_alpha(pal.danger_fill, if light { 0.12 } else { 0.26 }), pal.danger)
         MeetingPillKind.Transcribing => ("Transcribing", color_with_alpha(pal.accent, if light { 0.12 } else { 0.20 }), pal.accent_ink)
         MeetingPillKind.Failed => ("Failed", color_with_alpha(pal.danger_fill, if light { 0.12 } else { 0.22 }), pal.danger)
         MeetingPillKind.Interrupted => ("Interrupted", pal.control_well, pal.label_secondary)
-        MeetingPillKind.None => ("", ui.Color.clear(), pal.label_secondary)
+        MeetingPillKind.Hidden => ("", ui.Color.clear(), pal.label_secondary)
     }
     let txt_col = if (kind is .Recording) && !light { pal.label_primary } else { dot_col }
     let tw = approx_text_w(lbl, DS_FONT_CAPTION) * 1.07

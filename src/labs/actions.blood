@@ -81,10 +81,17 @@ priv fn la_toggle_bool(mut l: LabsSettings, mut t: LabsTexts, mut db: bsqlite.Da
     next
 }
 
+/// The three `LiveSettings` keys rendered in the Labs tab alongside `labs_key_specs()`.
+priv struct LabsLiveExtras {
+    spoken_symbols: bool = false
+    stop_phrase_enabled: bool = false
+    stop_phrase_text: str = ""
+}
+
 /// Persists all 26 `labs_key_specs()` entries plus the 3 `LiveSettings` keys rendered in the
 /// Labs tab (`spoken_symbols_enabled`, `stop_phrase_enabled`, `stop_phrase_text`) atomically so
 /// clicking Reset in the Labs UI restores every control shown on that page.
-priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, spoken_sym: bool, stop_en: bool, stop_txt: str) -> bool needs { std.sys.Fs } {
+priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsTexts, extras: LabsLiveExtras) -> bool needs { std.sys.Fs } {
     if !history_try_exec(mut db, "BEGIN IMMEDIATE") {
         return false
     }
@@ -93,9 +100,9 @@ priv fn la_persist_all_tx(mut db: bsqlite.Database, l: LabsSettings, t: LabsText
             let val = labs_get_setting(l, t, spec.key) ?? spec.default_val.clone()
             history_set_setting(mut db, spec.key, val)?
         }
-        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(spoken_sym))?
-        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(stop_en))?
-        history_set_setting(mut db, "stop_phrase_text", stop_txt)?
+        history_set_setting(mut db, "spoken_symbols_enabled", bool_setting_val(extras.spoken_symbols))?
+        history_set_setting(mut db, "stop_phrase_enabled", bool_setting_val(extras.stop_phrase_enabled))?
+        history_set_setting(mut db, "stop_phrase_text", extras.stop_phrase_text)?
         let _ = db.exec("COMMIT")?
     }) {
         .Ok(_) => true
@@ -210,7 +217,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         LabsAction.ResetDefaults => {
             let (def_l, def_t) = labs_default_state()
             def_l.confirm_quick_access_delete = app.settings.labs.confirm_quick_access_delete
-            if la_persist_all_tx(mut db, def_l, def_t, false, false, DEFAULT_STOP_PHRASE) {
+            if la_persist_all_tx(mut db, def_l, def_t, LabsLiveExtras { stop_phrase_text: DEFAULT_STOP_PHRASE }) {
                 app.settings.labs = def_l
                 app.settings.labs_texts = def_t
                 app.settings.spoken_symbols_enabled = false

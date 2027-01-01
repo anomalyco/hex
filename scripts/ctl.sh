@@ -48,23 +48,15 @@ esac
 # Checks HUD and optional ` | companion: ` shader-status segments so a companion error
 # exits nonzero without false-matching `status=error` inside a trailing `msg=` string.
 ctl_shader_status_ok() {
-  local line="$1" hud comp=""
-  case "$line" in
-    *" | companion:"*)
-      hud="${line%%" | companion:"*}"
-      comp="${line#*" | companion:"}"
-      comp="${comp#"${comp%%[![:space:]]*}"}"
-      ;;
-    *) hud="$line" ;;
-  esac
-  hud="${hud#"${hud%%[![:space:]]*}"}"
-  case "$hud" in
+  local HEX_SHADER_HUD="" HEX_SHADER_COMP=""
+  hex_split_shader_status "$1"
+  case "$HEX_SHADER_HUD" in
     status=error|"status=error "*) return 1 ;;
     status=*) ;;
     *) return 1 ;;
   esac
-  if [ -n "$comp" ] && [ "$comp" != "closed" ]; then
-    case "$comp" in
+  if [ -n "$HEX_SHADER_COMP" ] && [ "$HEX_SHADER_COMP" != "closed" ]; then
+    case "$HEX_SHADER_COMP" in
       status=error|"status=error "*) return 1 ;;
       status=*) ;;
       *) return 1 ;;

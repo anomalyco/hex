@@ -389,32 +389,41 @@ pub fn MeetingCapsuleState.hide(mut st: MeetingCapsuleState, visible: bool, now_
     st.arm_wake(now_ns)
 }
 
-pub fn MeetingCapsuleState.apply_update(
-    mut st: MeetingCapsuleState, raw_kind: u64, corner: CapsuleCorner, raw_flags: u64,
-    elapsed: u64, countdown: u64, level: f32, title: str, subtitle: str, url: str,
-    prefer_dark: bool, now_ns: u64,
-) {
-    let kind = if raw_kind > MCAP_KIND_AUTO_REC { MCAP_KIND_HIDDEN } else { raw_kind }
+pub struct MeetingCapsuleUpdate {
+    pub kind: u64
+    pub corner: CapsuleCorner = .TopRight
+    pub flags: u64 = 0
+    pub elapsed_sec: u64 = 0
+    pub countdown_sec: u64 = 0
+    pub level: f32 = 0.0
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub url: str = ""
+    pub prefer_dark: bool = true
+}
+
+pub fn MeetingCapsuleState.apply_update(mut st: MeetingCapsuleState, upd: MeetingCapsuleUpdate, now_ns: u64) {
+    let kind = if upd.kind > MCAP_KIND_AUTO_REC { MCAP_KIND_HIDDEN } else { upd.kind }
     if kind == MCAP_KIND_HIDDEN {
         st.hide(st.stage.initialized, now_ns)
         return
     }
-    let nf = if kind == MCAP_KIND_RECORDING || kind == MCAP_KIND_SAVED { raw_flags & CAPSULE_FLAG_MASK }
-        else if kind == MCAP_KIND_OFFER { raw_flags & CAPSULE_FLAG_OFFER_MASK } else { 0 }
-    if prefer_dark != st.prefer_dark {
-        st.prefer_dark = prefer_dark
+    let nf = if kind == MCAP_KIND_RECORDING || kind == MCAP_KIND_SAVED { upd.flags & CAPSULE_FLAG_MASK }
+        else if kind == MCAP_KIND_OFFER { upd.flags & CAPSULE_FLAG_OFFER_MASK } else { 0 }
+    if upd.prefer_dark != st.prefer_dark {
+        st.prefer_dark = upd.prefer_dark
         st.dirty = true
     }
     if !st.exiting && st.kind == MCAP_KIND_RECORDING && kind == MCAP_KIND_RECORDING && st.stage.initialized
-        && st.corner == corner && st.flags == nf && st.elapsed_valid
-        && title == st.title && subtitle == st.subtitle && url == st.url {
-        st.level = mcap_clamp_level(level)
-        if elapsed != st.elapsed_base_sec {
+        && st.corner == upd.corner && st.flags == nf && st.elapsed_valid
+        && upd.title == st.title && upd.subtitle == st.subtitle && upd.url == st.url {
+        st.level = mcap_clamp_level(upd.level)
+        if upd.elapsed_sec != st.elapsed_base_sec {
             let old_tw = mcap_timer_width(st.elapsed_base_sec, 0.0)
-            let new_tw = mcap_timer_width(elapsed, 0.0)
-            st.elapsed_base_sec = elapsed
+            let new_tw = mcap_timer_width(upd.elapsed_sec, 0.0)
+            st.elapsed_base_sec = upd.elapsed_sec
             st.elapsed_base_ns = now_ns
-            st.elapsed_sec = elapsed
+            st.elapsed_sec = upd.elapsed_sec
             if old_tw != new_tw {
                 st.metrics_dirty = true
                 st.recompute_target()
@@ -429,7 +438,7 @@ pub fn MeetingCapsuleState.apply_update(
     let kind_changed = st.kind != kind || st.exiting
     st.exiting = false
     st.hover_exit_deadline_ns = 0
-    if kind_changed || (kind == MCAP_KIND_OFFER && title != st.title) {
+    if kind_changed || (kind == MCAP_KIND_OFFER && upd.title != st.title) {
         if !kind_changed && kind == MCAP_KIND_OFFER && st.expanded { st.push_action(MCAP_TAG_OFFER_CANCEL) }
         st.expanded = false
         st.pinned_expanded = false
@@ -447,27 +456,27 @@ pub fn MeetingCapsuleState.apply_update(
             st.stay_running = true
         }
     }
-    if kind_changed || title != st.title || subtitle != st.subtitle {
+    if kind_changed || upd.title != st.title || upd.subtitle != st.subtitle {
         st.metrics_dirty = true
         st.fit_title = ""
     }
     st.kind = kind
-    st.corner = corner
+    st.corner = upd.corner
     st.flags = nf
-    st.level = mcap_clamp_level(level)
-    if kind_changed || !st.elapsed_valid || elapsed != st.elapsed_base_sec {
-        st.elapsed_base_sec = elapsed
+    st.level = mcap_clamp_level(upd.level)
+    if kind_changed || !st.elapsed_valid || upd.elapsed_sec != st.elapsed_base_sec {
+        st.elapsed_base_sec = upd.elapsed_sec
         st.elapsed_base_ns = now_ns
         st.elapsed_valid = true
     }
-    if kind_changed || !st.countdown_valid || countdown != st.countdown_base_sec {
-        st.countdown_base_sec = countdown
+    if kind_changed || !st.countdown_valid || upd.countdown_sec != st.countdown_base_sec {
+        st.countdown_base_sec = upd.countdown_sec
         st.countdown_base_ns = now_ns
         st.countdown_valid = true
     }
-    st.title = title.clone()
-    st.subtitle = subtitle.clone()
-    st.url = url.clone()
+    st.title = upd.title.clone()
+    st.subtitle = upd.subtitle.clone()
+    st.url = upd.url.clone()
     st.elapsed_sec = st.cur_elapsed(now_ns)
     st.countdown_rem = st.cur_countdown(now_ns)
     st.stay_past = if kind == MCAP_KIND_SAVED { st.cur_stay_past(now_ns) } else { 0.0 }
@@ -602,7 +611,7 @@ pub fn MeetingCapsuleState.step(mut st: MeetingCapsuleState, now_ns: u64) -> boo
     let tfw = if st.exiting { st.stage.field_w.to } else { mcap_field_width_for(st.kind, st.target_w, st.elapsed_sec, st.metrics.timer_w) }
     let vr = if st.exiting { st.stage.prev_rows } else if st.kind == MCAP_KIND_RECORDING && st.expanded { mcap_recording_row_count(st.flags) } else { 0 }
     let offer_rules = if st.exiting { st.stage.offer_t.to > 0.5 } else { st.kind == MCAP_KIND_OFFER && st.expanded }
-    st.stage_moving = mcap_stage_step(mut st.stage, dt, tw, th, MCAP_RADIUS, tfw, if st.exiting { 0.0 } else { 1.0 }, vr, offer_rules, st.reduced_motion)
+    st.stage_moving = mcap_stage_step(mut st.stage, dt, CapStageTarget { w: tw, h: th, radius: MCAP_RADIUS, field_w: tfw, presence: if st.exiting { 0.0 } else { 1.0 }, rows: vr, offer_rules, reduced: st.reduced_motion })
     if st.exiting && !st.stage_moving && st.stage.presence.x <= 0.005 {
         st.finish_exit()
         return true

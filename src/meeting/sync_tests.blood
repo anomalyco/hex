@@ -106,7 +106,7 @@ test "msync: NameSource.Voice slug round-trip and rank ordering" {
     }
 
     let spk = MeetingSpeakers {}
-    assert spk.insert_saved_voice(s1, n_voice, .Voice, .Some(1u32))
+    assert spk.insert_saved(s1, n_voice, .Voice, .Some(1u32))
     assert spk.name_of(s1) == .Some("Speaker 1")
 
     // Higher-ranked sources replace Voice; Voice never overwrites them.

@@ -387,25 +387,25 @@ test "meetings: call detector stability/snooze/auto-stop, control planner, preem
 
     // Slack desktop holds the mic for short audio clips, so it waits 20 s (Hex #4168).
     for sec in 1..21u64 {
-        assert det.observe(slack_only.view_of(), settings, false, sec * 1_000) is .None
+        assert det.observe(slack_only.view_of(), settings, false, sec * 1_000) is .Unchanged
     }
     assert det.observe(slack_only.view_of(), settings, false, 21_000) is MeetingDetectEvent.Offer
     // Dismissing snoozes Slack until 60 s absent.
     det.dismiss_offer(21_100)
-    assert det.observe(slack_only.view_of(), settings, false, 24_000) is .None
+    assert det.observe(slack_only.view_of(), settings, false, 24_000) is .Unchanged
     for sec in 28..90u64 {
         if sec % 5 == 0 || sec == 28 || sec == 89 {
-            assert det.observe(empty_apps.view_of(), settings, false, sec * 1_000) is .None
+            assert det.observe(empty_apps.view_of(), settings, false, sec * 1_000) is .Unchanged
         }
     }
     // Native non-Slack call (Zoom) still offers after 2,000 ms stability.
-    assert det.observe(zoom_only.view_of(), settings, false, 90_000) is .None
+    assert det.observe(zoom_only.view_of(), settings, false, 90_000) is .Unchanged
     assert det.observe(zoom_only.view_of(), settings, false, 92_100) is MeetingDetectEvent.Offer
 
     // Call-end + 30 s auto-stop countdown while recording at 1 Hz ticks.
     det.begin_recording_watch("com.tinyspeck.slackmacgap", "Slack huddles")
-    assert det.observe(slack_only.view_of(), settings, true, 100_000) is .None
-    assert det.observe(empty_apps.view_of(), settings, true, 101_000) is .None
+    assert det.observe(slack_only.view_of(), settings, true, 100_000) is .Unchanged
+    assert det.observe(empty_apps.view_of(), settings, true, 101_000) is .Unchanged
     assert det.observe(empty_apps.view_of(), settings, true, 104_100) is MeetingDetectEvent.CallEnded
     let fired_stop = false
     for sec in 105..136u64 {

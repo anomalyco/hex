@@ -333,27 +333,29 @@ priv fn sex_draw_toggle_row(
     draw_switch(mut fb, sw, clip, sw_anim.x, sw_anim.v, ptr.on(slop(sw, 6.0)), pal)
 }
 
+priv struct ShortcutRowItem {
+    slot: ShortcutSlot
+    icon: str
+    title: str
+    detail: str
+}
+
 priv fn sex_draw_shortcut_row(
     mut fb: ui.engine.FrameBuffers,
     mut tb: Vec<u8>,
-    sc: ui.Rect,
-    i: u64,
-    slot: ShortcutSlot,
-    icon: str,
-    title: str,
-    detail: str,
+    row: ui.Rect,
+    item: ShortcutRowItem,
     snap: SettingsSnap,
     ptr: Pointer,
     clip: ui.Rect,
     pal: Palette,
 ) {
-    let row = group_row_rect(sc, i, DS_DESC_ROW_H)
-    let sym = sex_shortcut_icon_symbol(snap, slot)
-    let label = sex_record_label(snap, slot)
+    let sym = sex_shortcut_icon_symbol(snap, item.slot)
+    let label = sex_record_label(snap, item.slot)
     let btn = sex_record_button_rect(row, label, sym.len() > 0)
     let text_w = hex.dsp.f32_max(btn.x - DS_SPACE_2 - row.x - DS_ROW_PX, 40.0)
-    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, icon, title, detail, pal)
-    let recording = snap.recording_hotkey && snap.recording_slot == slot
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, item.icon, item.title, item.detail, pal)
+    let recording = snap.recording_hotkey && snap.recording_slot == item.slot
     let tone = if recording { ButtonTone.OnCard } else { ButtonTone.Plain }
     draw_push_button(mut fb, mut tb, btn, clip, "", label, tone, ptr.on(btn), pal)
     if sym.len() > 0 {
@@ -396,8 +398,8 @@ priv fn draw_extra_settings(
     draw_section_label(mut fb, mut tb, sc, clip, "More shortcuts", pal)
     draw_group(mut fb, sc, clip, pal)
     draw_group_separators(mut fb, sc, 4u64, DS_DESC_ROW_H, clip, pal)
-    sex_draw_shortcut_row(mut fb, mut tb, sc, 0, ShortcutSlot.PasteLast, "doc.on.clipboard", "Paste last", "Paste your most recent transcript again", snap, ptr, clip, pal)
-    sex_draw_shortcut_row(mut fb, mut tb, sc, 1, ShortcutSlot.Cancel, "xmark.circle", "Cancel dictation", "Stop recording and discard what was said", snap, ptr, clip, pal)
+    sex_draw_shortcut_row(mut fb, mut tb, group_row_rect(sc, 0, DS_DESC_ROW_H), ShortcutRowItem { slot: ShortcutSlot.PasteLast, icon: "doc.on.clipboard", title: "Paste last", detail: "Paste your most recent transcript again" }, snap, ptr, clip, pal)
+    sex_draw_shortcut_row(mut fb, mut tb, group_row_rect(sc, 1, DS_DESC_ROW_H), ShortcutRowItem { slot: ShortcutSlot.Cancel, icon: "xmark.circle", title: "Cancel dictation", detail: "Stop recording and discard what was said" }, snap, ptr, clip, pal)
     sex_draw_toggle_row(mut fb, mut tb, group_row_rect(sc, 2, DS_DESC_ROW_H), clip, "capslock", "Caps Lock dictation", "Use Caps Lock as a shortcut to dictate", anim.caps_lock, ptr, pal)
     sex_draw_toggle_row(mut fb, mut tb, group_row_rect(sc, 3, DS_DESC_ROW_H), clip, "computermouse", "Middle-click dictation", "Hold the middle mouse button to dictate", anim.middle_mouse, ptr, pal)
 

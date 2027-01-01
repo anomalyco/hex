@@ -124,15 +124,24 @@ priv fn draw_said_rows(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPa
     at
 }
 
+/// Animated count-up state for the score card's headline tally.
+@derive(Copy)
+priv struct OnbScoreAnim {
+    count: u64
+    kick: f32
+    warm: f32
+    folding: bool
+}
+
 /// What is on the card, everything but its surface.
-priv fn draw_content(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbPaint, g: OnbGame, s: OnbScore, lay: OnbScoreCard, said: [OnbSaid], brand: str, ptr: Pointer, count: u64, kick: f32, warm: f32, folding: bool) {
+priv fn draw_content(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbPaint, g: OnbGame, s: OnbScore, lay: OnbScoreCard, said: [OnbSaid], brand: str, ptr: Pointer, anim: OnbScoreAnim) {
     let c = v.c
     let right = CARD_W - PAD
     onb_text(mut fb, mut tb, v, PAD, 24.0, brand, ONB_UI_MEDIUM, c.text)
     let when = "Onboarding complete"
     onb_text(mut fb, mut tb, v, right - onb_text_w(when, ONB_SMALL), 28.0, when, ONB_SMALL, c.muted)
-    if !folding { draw_count(mut fb, mut tb, v, PAD, 60.0, count, 0.85 + 0.15 * kick, kick, warm) }
-    let what = PAD + onb_text_w("${count}", ONB_SCORE) + 16.0
+    if !anim.folding { draw_count(mut fb, mut tb, v, PAD, 60.0, anim.count, 0.85 + 0.15 * anim.kick, anim.kick, anim.warm) }
+    let what = PAD + onb_text_w("${anim.count}", ONB_SCORE) + 16.0
     onb_text(mut fb, mut tb, v, what, 83.0, "messages destroyed", ONB_LEAD, c.text)
     let high = s.burnt > s.best
     onb_text(mut fb, mut tb, v, what, 107.0, s.verdict(), if high { ONB_SMALL_MEDIUM } else { ONB_SMALL }, if high { c.ember_tone(0.7) } else { c.muted })
@@ -211,7 +220,7 @@ priv fn draw_onb_score(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPa
     let shown = onb_smooth((age - 0.11) / 0.12) * rest
     if shown > 0.003 {
         let content = onb_mark(fb)
-        draw_content(mut fb, mut tb, p.up(1), g, s, lay, said, brand, ptr, count, kick, warm, folding)
+        draw_content(mut fb, mut tb, p.up(1), g, s, lay, said, brand, ptr, OnbScoreAnim { count, kick, warm, folding })
         onb_settle(mut fb, content, OnbPose { alpha: shown })
     }
     if folding {

@@ -359,7 +359,7 @@ pub fn MeetingCandidate.offer_headline(c: MeetingCandidate) -> str {
 
 @derive(Eq, Show)
 priv enum MeetingDetectEvent {
-    None
+    Unchanged
     Offer { offer_id: u64, candidate: MeetingCandidate }
     AutoRecord { candidate: MeetingCandidate }
     OfferWithdrawn { offer_id: u64 }
@@ -441,13 +441,13 @@ pub fn MeetingDetector.observe(
     is_recording: bool,
     now_ms: u64,
 ) -> MeetingDetectEvent {
-    if !settings.enabled { return .None }
+    if !settings.enabled { return .Unchanged }
     let sleep_gap = d.last_obs_ms > 0 && now_ms > d.last_obs_ms + DETECT_MAX_OBS_GAP_MS
     d.last_obs_ms = now_ms
 
     // 1. While recording a tracked call app, watch for call end / return.
     if is_recording {
-        if d.rec_watch_key.len() == 0 { return .None }
+        if d.rec_watch_key.len() == 0 { return .Unchanged }
         let on_mic = false
         let on_out = false
         for a in apps {
@@ -464,12 +464,12 @@ pub fn MeetingDetector.observe(
             d.rec_call_ended_emitted = false
             d.rec_auto_stop_due_ms = 0
             d.rec_keep_recording = false
-            return if was_ended { .CallReturned } else { .None }
+            return if was_ended { .CallReturned } else { .Unchanged }
         }
-        if !d.rec_seen_on_mic { return .None }
+        if !d.rec_seen_on_mic { return .Unchanged }
         if d.rec_absent_since_ms == 0 || sleep_gap {
             d.rec_absent_since_ms = now_ms
-            return .None
+            return .Unchanged
         }
         if !settings.stop_when_call_ends {
             d.rec_auto_stop_due_ms = 0
@@ -488,7 +488,7 @@ pub fn MeetingDetector.observe(
             }
             return .CallEnded { app_label: d.rec_watch_label.clone(), auto_stop_at_ms: stop_at }
         }
-        return .None
+        return .Unchanged
     }
 
     // 2. Clear snooze once the snoozed app has stayed off the microphone for 60 s.
@@ -517,7 +517,7 @@ pub fn MeetingDetector.observe(
         }
         if still_here {
             d.candidate_last_seen_ms = now_ms
-            return .None
+            return .Unchanged
         }
         if now_ms > d.candidate_last_seen_ms + DETECT_DROPOUT_GRACE_MS {
             let old_id = d.active_offer_id
@@ -526,7 +526,7 @@ pub fn MeetingDetector.observe(
             d.candidate_key = ""
             return .OfferWithdrawn { offer_id: old_id }
         }
-        return .None
+        return .Unchanged
     }
 
     // 4. Pick highest-priority eligible active mic app.
@@ -544,20 +544,20 @@ pub fn MeetingDetector.observe(
         if d.candidate_key.len() > 0 && now_ms > d.candidate_last_seen_ms + DETECT_DROPOUT_GRACE_MS {
             d.candidate_key = ""
         }
-        return .None
+        return .Unchanged
     }
 
     if sleep_gap || d.candidate_key != app.canonical_key {
         d.candidate_key = app.canonical_key.clone()
         d.candidate_since_ms = now_ms
         d.candidate_last_seen_ms = now_ms
-        return .None
+        return .Unchanged
     }
     d.candidate_last_seen_ms = now_ms
     // Slack desktop holds the mic for short audio clips too, so require browser-length stability (Hex #4168).
     let needed = if app.is_browser || app.canonical_key == "com.tinyspeck.slackmacgap" { DETECT_STABLE_BROWSER_MS } else { DETECT_STABLE_CALL_MS }
     if now_ms < d.candidate_since_ms + needed {
-        return .None
+        return .Unchanged
     }
 
     let cand = MeetingCandidate {
@@ -578,7 +578,7 @@ pub fn MeetingDetector.observe(
             d.active_offer_key = cand.provider_key.clone()
             .Offer { offer_id: oid, candidate: cand }
         }
-        MeetingPolicy.NeverOffer => .None
+        MeetingPolicy.NeverOffer => .Unchanged
     }
 }
 

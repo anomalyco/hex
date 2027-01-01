@@ -86,7 +86,7 @@ test "shot editor: env gating, tool shortcuts, and per-tool style memory" {
     assert se_contrast_ink(0x171717) == 0xffffff
     assert se_contrast_ink(0x2477ed) == 0xffffff
 
-    let st = se_state_new(set_make_checker(200, 120, 0x222222, 0xeeeeee, 8), "demo.png", false, false)
+    let st = se_state_new(set_make_checker(200, 120, 0x222222, 0xeeeeee, 8), "demo.png", ShotTheme {})
     assert st.tool is .Arrow
     assert se_active_style(st).color == SE_SWATCH_PALETTE[1]
     let as_blue = se_active_style(st)
@@ -102,7 +102,7 @@ test "shot editor: env gating, tool shortcuts, and per-tool style memory" {
 }
 
 test "shot editor: undo/redo stack cap, selection, delete, clear, and step numbering" {
-    let st = se_state_new(set_make_checker(200, 120, 0x111111, 0xffffff, 10), "u.png", false, false)
+    let st = se_state_new(set_make_checker(200, 120, 0x111111, 0xffffff, 10), "u.png", ShotTheme {})
     assert !se_undo(mut st)
     assert !se_redo(mut st)
     for i in 0..70u64 {
@@ -141,7 +141,7 @@ test "shot editor: undo/redo stack cap, selection, delete, clear, and step numbe
 }
 
 test "shot editor: hit-testing, 8 handles, resize, nudge, crop aspect, and cancel vs commit" {
-    let st = se_state_new(set_make_checker(400, 300, 0x333333, 0xcccccc, 16), "g.png", false, false)
+    let st = se_state_new(set_make_checker(400, 300, 0x333333, 0xcccccc, 16), "g.png", ShotTheme {})
     st.marks.push(ShotMark { tool: .Rect, style: ShotStyle {}, pts: [ShotPt { x: 40.0, y: 50.0 }, ShotPt { x: 140.0, y: 150.0 }] })
     st.marks.push(ShotMark { tool: .Arrow, style: ShotStyle {}, pts: [ShotPt { x: 200.0, y: 60.0 }, ShotPt { x: 300.0, y: 160.0 }] })
     st.marks.push(ShotMark { tool: .Step, style: ShotStyle {}, pts: [ShotPt { x: 320.0, y: 220.0 }], step_num: 1 })
@@ -185,18 +185,18 @@ test "shot editor: hit-testing, 8 handles, resize, nudge, crop aspect, and cance
     se_pick_tool(mut st, .Crop)
     st.has_crop = true
     st.crop = ShotRect { x: 20.0, y: 20.0, w: 100.0, h: 100.0 }
-    assert se_handle_key(mut st, ui.engine.HOST_KEY_ESCAPE, 0) is .None
+    assert se_handle_key(mut st, ui.engine.HOST_KEY_ESCAPE, 0) is .Noop
     assert st.tool is .Select && !st.has_crop
     se_pick_tool(mut st, .Crop)
     st.has_crop = true
     st.crop = ShotRect { x: 20.0, y: 20.0, w: 120.0, h: 90.0 }
-    assert se_handle_key(mut st, ui.engine.HOST_KEY_ENTER, 0) is .None
+    assert se_handle_key(mut st, ui.engine.HOST_KEY_ENTER, 0) is .Noop
     assert st.tool is .Select && st.has_crop
     assert se_active_viewport(st).w == 120.0
 }
 
 test "shot editor: responsive toolbar layout never overlaps and zoom/pan clamps" {
-    let st = se_state_new(set_make_checker(1600, 1000, 0x202020, 0xd0d0d0, 20), "r.png", false, false)
+    let st = se_state_new(set_make_checker(1600, 1000, 0x202020, 0xd0d0d0, 20), "r.png", ShotTheme {})
     for w in [620.0f32, 760.0f32, 920.0f32, 1040.0f32, 1280.0f32] {
         st.win_w = w
         for t in SE_ALL_TOOLS {
@@ -243,7 +243,7 @@ test "shot editor: PNG round-trip, destructive 4-mode redaction, cumulative z-or
     }
     assert decoded.w == 160 && decoded.h == 120 && !decoded.has_alpha
 
-    let st = se_state_new(move decoded, "rt.png", false, false)
+    let st = se_state_new(move decoded, "rt.png", ShotTheme {})
     // 1. Pixelate box [16..48, 16..48] with strength=50 -> block = round(2 + 12) = 14 px.
     let ps = ShotStyle { redaction: .Pixelate, strength: 50 }
     st.marks.push(ShotMark { tool: .Redact, style: ps, pts: [ShotPt { x: 16.0, y: 16.0 }, ShotPt { x: 48.0, y: 48.0 }] })
@@ -303,8 +303,8 @@ test "shot editor: PNG round-trip, destructive 4-mode redaction, cumulative z-or
     assert dr > -20 && dr < 20
 
     // Secure blur is mathematically independent of source pixels (byte-identical on two distinct images).
-    let sa = se_state_new(set_make_checker(80, 40, 0x000000, 0xffffff, 1), "a.png", false, false)
-    let sb = se_state_new(set_make_checker(80, 40, 0xff0000, 0x00ff00, 7), "b.png", false, false)
+    let sa = se_state_new(set_make_checker(80, 40, 0x000000, 0xffffff, 1), "a.png", ShotTheme {})
+    let sb = se_state_new(set_make_checker(80, 40, 0xff0000, 0x00ff00, 7), "b.png", ShotTheme {})
     let sec = ShotMark { tool: .Redact, style: ShotStyle { redaction: .Secure, strength: 40 }, pts: [ShotPt { x: 10.0, y: 8.0 }, ShotPt { x: 70.0, y: 32.0 }] }
     sa.marks.push(se_mark_clone(sec))
     sb.marks.push(move sec)
@@ -334,7 +334,7 @@ test "shot editor: PNG round-trip, destructive 4-mode redaction, cumulative z-or
     assert framed.w == 144 + pad * 2 && framed.h == 104 + pad * 2
 
     // Spotlight dims pixels outside hole and preserves interior.
-    let sp_st = se_state_new(set_make_checker(60, 60, 0xffffff, 0xffffff, 8), "s.png", false, false)
+    let sp_st = se_state_new(set_make_checker(60, 60, 0xffffff, 0xffffff, 8), "s.png", ShotTheme {})
     sp_st.dim = 50
     sp_st.marks.push(ShotMark { tool: .Spotlight, style: ShotStyle {}, pts: [ShotPt { x: 20.0, y: 20.0 }, ShotPt { x: 40.0, y: 40.0 }] })
     let .Ok(sp_img) = se_render_flattened(sp_st) else {
@@ -383,7 +383,7 @@ test "shot editor: JPEG round-trip and atomic file save/load guards" {
 test "shot editor: headless window dispatch, inline text, popups, and dark/light frame build" {
     provide { ui.WindowHost, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
         let win = se_open_headless_win(set_make_checker(640, 400, 0x2b303a, 0x3b4252, 16), "shot.png", false)
-        let pal_d = se_palette_for(false, false)
+        let pal_d = se_palette_for(ShotTheme {})
         se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_d, false, 1000)
         assert win.sh.core.fb.quads.len() > 10 && win.st.hits.len() > 15
 
@@ -391,19 +391,19 @@ test "shot editor: headless window dispatch, inline text, popups, and dark/light
         let lay = se_compute_layout(win.st)
         let p0 = se_shot_to_view(lay, ShotPt { x: 100.0, y: 100.0 })
         let p1 = se_shot_to_view(lay, ShotPt { x: 260.0, y: 200.0 })
-        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_DOWN, p0.x, p0.y, 0), 1000) is .None
-        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_MOVE, p1.x, p1.y, 0), 1010) is .None
-        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_UP, p1.x, p1.y, 0), 1020) is .None
+        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_DOWN, p0.x, p0.y, 0), 1000) is .Noop
+        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_MOVE, p1.x, p1.y, 0), 1010) is .Noop
+        assert se_handle_event(mut win.st, 0, set_ev_pt(ui.engine.EV_UP, p1.x, p1.y, 0), 1020) is .Noop
         assert win.st.marks.len() == 1 && win.st.marks[0].tool is .Arrow
 
         // Open color picker and pick swatch 4 (green).
-        assert se_dispatch_hit(mut win.st, .Picker { kind: .Color }, 0.0) is .None
+        assert se_dispatch_hit(mut win.st, .Picker { kind: .Color }, 0.0) is .Noop
         assert win.st.popup is .Picker && win.st.open_picker is .Color
-        let pal_l = se_palette_for(true, false)
+        let pal_l = se_palette_for(ShotTheme { light: true })
         win.st.light = true
         se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, ui.ImageId.none(), pal_l, true, 1050)
-        assert se_dispatch_hit(mut win.st, .Choice { idx: 4 }, 0.0) is .None
-        assert win.st.popup is .None && se_active_style(win.st).color == SE_SWATCH_PALETTE[4]
+        assert se_dispatch_hit(mut win.st, .Choice { idx: 4 }, 0.0) is .Noop
+        assert win.st.popup is .Closed && se_active_style(win.st).color == SE_SWATCH_PALETTE[4]
 
         // Inline text: empty commit ignored, non-empty commit adds mark, Esc cancels.
         se_pick_tool(mut win.st, .Text)
@@ -422,9 +422,9 @@ test "shot editor: headless window dispatch, inline text, popups, and dark/light
         assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('s'), 1), 1200) is .Save
         assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('s'), 3), 1200) is .SaveAs
         assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('c'), 1), 1200) is .Copy
-        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('z'), 1), 1200) is .None
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('z'), 1), 1200) is .Noop
         assert win.st.marks.len() == 1
-        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('z'), 3), 1200) is .None
+        assert se_handle_event(mut win.st, 0, set_ev_key(set_ch('z'), 3), 1200) is .Noop
         assert win.st.marks.len() == 2
         assert se_handle_event(mut win.st, 0, ui.engine.HostEvent { kind: ui.engine.EV_QUIT, mods: 0, a: 0, b: 0, t_ns: 0 }, 1200) is .Close
 
@@ -511,7 +511,7 @@ test "shot editor: >8192 px preview downscale preserves aspect/source and save c
 }
 
 test "shot editor: editing text under a redaction bumps raster_rev on begin, cancel, and commit" {
-    let st = se_state_new(set_make_checker(120, 80, 0x223344, 0x556677, 8), "r.png", false, false)
+    let st = se_state_new(set_make_checker(120, 80, 0x223344, 0x556677, 8), "r.png", ShotTheme {})
     // New text with no redaction must not bump raster_rev (even though edit_idx == -1 == last_redact).
     let r0 = st.raster_rev
     se_begin_text(mut st, ShotPt { x: 10.0, y: 10.0 }, -1, 100)

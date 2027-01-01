@@ -310,9 +310,13 @@ priv fn draw_spoken(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint
     }
 }
 
-/// The whole act at `now`: its heading centered on `cx` from `y` down and the stage under it.
+/// The whole act at `v.now`: its heading centered on `v.w * 0.5` from `y` down and the stage under it.
 /// `sky` is what the fireworks may light up.
-priv fn draw_onb_demo(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, s: OnbPlay, pill: OnbPill, cx: f32, y: f32, labels: [str], shortcut: [u8], verb: str, brand: str, now: f32, still: bool) {
+priv fn draw_onb_demo(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, s: OnbPlay, pill: OnbPill, y: f32, facts: OnbFacts, shortcut: [u8]) {
+    let p = v.p
+    let cx = v.w * 0.5
+    let now = v.now
+    let still = v.still
     let voice = now >= s.voice
     let since = now - s.voice
     let held = voice && now >= s.take && now < s.take + RELEASE + 0.1
@@ -320,11 +324,11 @@ priv fn draw_onb_demo(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPai
     let opened = if still { onb_spring(now, 0.2, 0.0) } else { onb_spring(now - 0.09, 0.28, 0.0) }
     if !voice || since < 0.4 {
         let off = onb_spring(since, 0.14, 0.0)
-        draw_act_heading(mut fb, mut tb, p, cx, y, false, labels, verb, brand, 0.0, OnbPose { scale: if still { 1.0 } else { 0.98 + 0.02 * opened + 0.02 * off }, alpha: opened * (1.0 - off) })
+        draw_act_heading(mut fb, mut tb, p, cx, y, false, facts.labels, facts.verb, facts.brand, 0.0, OnbPose { scale: if still { 1.0 } else { 0.98 + 0.02 * opened + 0.02 * off }, alpha: opened * (1.0 - off) })
     }
     if voice {
         let on = onb_spring(since - 0.09, 0.28, 0.0)
-        draw_act_heading(mut fb, mut tb, p, cx, y, true, labels, verb, brand, if held { onb_ramp(now, s.take, s.take + 0.06) } else { 0.0 }, OnbPose { scale: if still { 1.0 } else { 0.98 + 0.02 * on }, alpha: on })
+        draw_act_heading(mut fb, mut tb, p, cx, y, true, facts.labels, facts.verb, facts.brand, if held { onb_ramp(now, s.take, s.take + 0.06) } else { 0.0 }, OnbPose { scale: if still { 1.0 } else { 0.98 + 0.02 * on }, alpha: on })
     }
     let x = cx - ONB_STAGE_W * 0.5
     let top = y + 80.0

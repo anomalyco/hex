@@ -712,7 +712,7 @@ priv fn ch_handle_event(mut app: LiveRuntime, mut db: bsqlite.Database, evt: u64
     } else if evt == CH_EVT_OPEN_COMP_SETTINGS {
         app.history.captures.intro.reopened = false
         app.history.captures.settings_open = true
-        app.capture.sym_hotkeys_confirm = SymHotkeysConfirm.None
+        app.capture.sym_hotkeys_confirm = SymHotkeysConfirm.Hidden
         app.capture.clear_private_confirm = false
         app.history.focus_captures_search(false)
         app.history.page_scroll = 0.0

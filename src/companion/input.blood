@@ -433,7 +433,7 @@ priv fn companion_dispatch(mut st: HistoryUiState, host: u64, snap: SettingsSnap
     if ev.kind == ui.engine.EV_MOVE {
         track_pointer(mut st, ev.a, ev.b, st.pointer.mouse_down)
         if st.pointer.mouse_down {
-            if !(st.scroll_drag.target is .None) {
+            if !(st.scroll_drag.target is .Idle) {
                 let drag_y = if ev.b < 0i32 { 0.0 } else { ev.b.to_f32() / 16.0 }
                 companion_scrollbar_drag(mut st, drag_y)
                 return .None

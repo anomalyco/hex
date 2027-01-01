@@ -148,7 +148,7 @@ priv struct SettingsSnap {
     live_preview: bool = false
     hud_visible: bool = true
     live_words_available: bool = true
-    live_words_note: LiveWordsNote = LiveWordsNote.None
+    live_words_note: LiveWordsNote = LiveWordsNote.Hidden
     hex_import_available: bool = false
     app_name: str = "Blood Hex"
     labs: LabsSettings = LabsSettings {}

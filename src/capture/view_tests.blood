@@ -501,13 +501,13 @@ test "captures settings popup: open, hover, select, and outside-click dismiss" {
     st.captures.settings_open = false
     assert !capture_settings_popup_shown(st) && capvt_overlay(st) == ""
     assert capture_settings_popup_dispatch(mut st, capvt_key(27i32)) is .None
-    assert capvt_pop(st).kind == CsvPopupKind.None
+    assert capvt_pop(st).kind == CsvPopupKind.Closed
     st.captures.settings_open = true
     capvt_open(mut st, CsvPopupKind.Fps)
     st.tab = .General
     assert !capture_settings_popup_shown(st)
     assert capture_settings_popup_dispatch(mut st, capvt_key(27i32)) is .None
-    assert capvt_pop(st).kind == CsvPopupKind.None
+    assert capvt_pop(st).kind == CsvPopupKind.Closed
 }
 
 test "captures settings popup: scrolling inside a tall menu and outside it" {
@@ -610,13 +610,13 @@ test "captures settings shell routes slider drags, popups, and Esc through compa
         let end_x = track.x + track.w + 10.0
         assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_MOVE, end_x, y)) == capvt_act(CaptureSettingAction.SetJpegQuality { quality: 100, commit: false })
         assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_UP, end_x, y)) == capvt_act(CaptureSettingAction.SetJpegQuality { quality: 100, commit: true })
-        assert st.captures.settings_data.ui.dragging_slider == CsvSliderKind.None
+        assert st.captures.settings_data.ui.dragging_slider == CsvSliderKind.Idle
         assert companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_UP, end_x, y)) == HistoryUiAction.None
 
         // Blur drops an in-flight drag without committing.
         let _ = companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_DOWN, track.x + 2.0, y))
         let _ = companion_dispatch(mut st, 0, snap, capvt_ev(ui.engine.EV_BLUR, 0.0, 0.0))
-        assert st.captures.settings_data.ui.dragging_slider == CsvSliderKind.None
+        assert st.captures.settings_data.ui.dragging_slider == CsvSliderKind.Idle
         assert st.captures.settings_data.ui.drag_jpeg_quality is .None
         st.window_active = true
 
@@ -631,7 +631,7 @@ test "captures settings shell routes slider drags, popups, and Esc through compa
 
         capvt_open(mut st, CsvPopupKind.Fps)
         let _ = set_tab(mut st, .General)
-        assert capvt_pop(st).kind == CsvPopupKind.None
+        assert capvt_pop(st).kind == CsvPopupKind.Closed
     }
 }
 
@@ -727,5 +727,5 @@ test "capture settings popup menus list every choice and mark the current one" {
     data.cfg.toolbar_position = CaptureToolbarPos.Custom { x: 100, y: 200 }
     let custom = csp_build(CsvPopupKind.Toolbar, data)
     assert custom.items.len() == 5 && custom.items[3].is_divider && custom.items[4].label == "Custom"
-    assert csp_build(CsvPopupKind.None, data).items.len() == 0
+    assert csp_build(CsvPopupKind.Closed, data).items.len() == 0
 }

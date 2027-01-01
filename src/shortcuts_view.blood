@@ -366,17 +366,25 @@ priv fn sc_clear_search_rect(card: ui.Rect, list_clip: ui.Rect) -> ui.Rect {
     ui.Rect.new(card.x + (card.w - w) * 0.5, list_clip.y + list_clip.h * 0.42 + 28.0, w, DS_SEG_H)
 }
 
-priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x: f32, cy: f32, e: ShortcutEntry, is_rec: bool, is_hov: bool, clip: ui.Rect, pal: Palette) -> f32 {
+@derive(Copy, Eq, Show)
+priv enum KeycapState {
+    Idle
+    Hovered
+    Recording
+}
+
+priv fn sc_draw_keycap(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, right_x: f32, cy: f32, e: ShortcutEntry, state: KeycapState, clip: ui.Rect, pal: Palette) -> f32 {
     let pad_x: f32 = 8.0
     let h: f32 = 22.0
     let scale: f32 = if KeycapPlatform.current() is .Mac { 1.08 } else { 1.15 }
-    if is_rec {
+    if state is .Recording {
         let w = hex.dsp.f32_max(approx_text_w(sc_record_label, DS_FONT_MICRO) * scale + pad_x * 2.0, 26.0)
         let r = ui.Rect.new(right_x - w, cy - h * 0.5, w, h)
         fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, 5.0, 1.0, color_with_alpha(pal.accent, 0.18), pal.accent, 0.0, 0.0, 0.0, 1.0))
         push_text(mut fb, mut tb, text_line(r.x, cy, r.w, DS_FONT_MICRO), clip, sc_record_label, DS_FONT_MICRO, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.accent_ink)
         return w
     }
+    let is_hov = state is .Hovered
     if !e.is_set {
         if e.slot is .Some {
             let w = hex.dsp.f32_max(approx_text_w(sc_unset_label, DS_FONT_MICRO) + pad_x * 2.0, 52.0)
@@ -436,7 +444,8 @@ priv fn draw_shortcuts_sheet(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
                         fill_rect(mut fb, ui.Rect.new(rr.x, rr.y + 1.0, rr.w, rr.h - 2.0), list_clip, 6.0, pal.row_hover)
                     }
                     let cy = y + rh * 0.5
-                    let kw = sc_draw_keycap(mut fb, mut tb, card.x + card.w - pad, cy, e, is_rec, is_hov, list_clip, pal)
+                    let kc_state = if is_rec { KeycapState.Recording } else if is_hov { KeycapState.Hovered } else { KeycapState.Idle }
+                    let kw = sc_draw_keycap(mut fb, mut tb, card.x + card.w - pad, cy, e, kc_state, list_clip, pal)
                     let tw = hex.dsp.f32_max(card.w - pad * 2.0 - kw - 12.0, 60.0)
                     push_text(mut fb, mut tb, text_line(card.x + pad, cy, tw, DS_FONT_BODY), list_clip, e.title, DS_FONT_BODY, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_primary)
                     let next_is_row = i + 1 < entries.len() && !entries[i + 1].is_header

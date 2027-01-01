@@ -4,7 +4,7 @@
 namespace hex
 
 @derive(Eq, Show)
-priv enum ShotEditorCmd { None, Close, Save, SaveAs, Copy, Done, Pin, Reveal, CopyText { text: str }, PasteText }
+priv enum ShotEditorCmd { Noop, Close, Save, SaveAs, Copy, Done, Pin, Reveal, CopyText { text: str }, PasteText }
 
 priv struct ShotEditorWin {
     sh: ui.Window, st: ShotEditorState, tex: ui.ImageId = ui.ImageId.none(), tex_rev: u64 = 0,
@@ -91,7 +91,7 @@ priv fn se_sync_text_field(mut win: ShotEditorWin) needs { ui.WindowHost } {
 
 priv fn se_open_headless_win(move img: ShotImage, path: str, light: bool) -> ShotEditorWin {
     let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
-    ShotEditorWin { sh: ui.Window.headless(theme), st: se_state_new(move img, path, light, false), theme, headless: true }
+    ShotEditorWin { sh: ui.Window.headless(theme), st: se_state_new(move img, path, ShotTheme { light }), theme, headless: true }
 }
 
 /// Opens `path` in the pure-Blood Shot Editor, reusing an already-open editor window so
@@ -103,7 +103,7 @@ priv fn open_blood_shot_editor(mut app: LiveRuntime, path: str) -> bool needs { 
     let light = companion_is_light(app.history)
     let theme = if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
     let title = se_win_title(path)
-    let st = se_state_new(move img, path, light, app.history.blood_theme)
+    let st = se_state_new(move img, path, ShotTheme { light, blood_theme: app.history.blood_theme })
     let prev = std.mem.replace<Option<ShotEditorWin>>(mut app.capture.shot_editor, .None)
     if move prev is .Some(win) {
         if win.sh.is_open() {
@@ -136,17 +136,17 @@ priv fn open_blood_shot_editor(mut app: LiveRuntime, path: str) -> bool needs { 
 priv fn se_dispatch_hit(mut st: ShotEditorState, hit: ShotHit, vx: f32) -> ShotEditorCmd {
     let cmd: ShotEditorCmd = match hit {
         .Save => .Save, .SaveAs => .SaveAs, .Copy => .Copy, .Done => .Done,
-        .Pin => .Pin, .MoreReveal => .Reveal, .MoreClose => .Close, _ => .None,
+        .Pin => .Pin, .MoreReveal => .Reveal, .MoreClose => .Close, _ => .Noop,
     }
-    if !(cmd is .None) {
-        st.popup = .None
+    if !(cmd is .Noop) {
+        st.popup = .Closed
         st.ui_dirty = true
         return cmd
     }
     match hit {
         .Tool { tool } => se_pick_tool(mut st, tool)
         .Picker { kind } => {
-            if st.popup is .Picker && st.open_picker == kind { st.popup = .None }
+            if st.popup is .Picker && st.open_picker == kind { st.popup = .Closed }
             else {
                 st.popup = .Picker
                 st.open_picker = kind
@@ -180,11 +180,11 @@ priv fn se_dispatch_hit(mut st: ShotEditorState, hit: ShotHit, vx: f32) -> ShotE
         .Undo => { let _ = se_undo(mut st) }
         .Redo => { let _ = se_redo(mut st) }
         .Frame => {
-            st.popup = if st.popup is .Frame { .None } else { .Frame }
+            st.popup = if st.popup is .Frame { .Closed } else { .Frame }
             st.ui_dirty = true
         }
         .More => {
-            st.popup = if st.popup is .More || st.popup is .Marks { .None } else { .More }
+            st.popup = if st.popup is .More || st.popup is .Marks { .Closed } else { .More }
             st.ui_dirty = true
         }
         .ZoomOut => se_zoom_by(mut st, 0.8)
@@ -196,7 +196,7 @@ priv fn se_dispatch_hit(mut st: ShotEditorState, hit: ShotHit, vx: f32) -> ShotE
             se_push_undo(mut st)
             st.frame_on = idx > 0
             if idx > 0 { st.frame_preset = (idx - 1) % SE_FRAME_COUNT }
-            st.popup = .None
+            st.popup = .Closed
             st.ui_dirty = true
         }
         .MoreMarks => {
@@ -206,48 +206,48 @@ priv fn se_dispatch_hit(mut st: ShotEditorState, hit: ShotHit, vx: f32) -> ShotE
         }
         .MoreDelete => {
             let _ = se_delete_selected(mut st)
-            st.popup = .None
+            st.popup = .Closed
             st.ui_dirty = true
         }
         .MoreClear => se_clear_all(mut st)
         .MarkPick { idx } => if idx < st.marks.len() {
             st.tool = .Select
             st.sel = idx.to_i64()
-            st.popup = .None
+            st.popup = .Closed
             st.ui_dirty = true
         }
         .MarkDel { idx } => { let _ = se_remove_mark_at(mut st, idx) }
         _ => ()
     }
-    .None
+    .Noop
 }
 
 priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now_ms: u64) -> ShotEditorCmd {
-    st.drag_kind = .None
+    st.drag_kind = .Idle
     st.drag_pushed_undo = false
     let btn = (mods & ui.engine.BUTTON_MASK) >> ui.engine.BUTTON_SHIFT
     if btn == 2 || (btn == 0 && st.space_down) {
         st.drag_kind = .Pan
         st.drag_start_vp = ShotPt { x: vx, y: vy }
         st.pan_start = ShotPt { x: st.pan_x, y: st.pan_y }
-        return .None
+        return .Noop
     }
-    if btn != 0 { return .None }
+    if btn != 0 { return .Noop }
     let (hit, _) = se_hit_test(st.hits.view_of(), vx, vy)
-    if !(hit is .None) {
-        if hit is .PopupShell { return .None }
+    if !(hit is .Miss) {
+        if hit is .PopupShell { return .Noop }
         return se_dispatch_hit(mut st, hit, vx)
     }
-    if !(st.popup is .None) {
-        st.popup = .None
+    if !(st.popup is .Closed) {
+        st.popup = .Closed
         st.ui_dirty = true
-        return .None
+        return .Noop
     }
     let lay = se_compute_layout(st)
     if st.is_typing {
-        if rect_contains(se_inline_field_rect(st, lay), vx, vy) { return .None }
+        if rect_contains(se_inline_field_rect(st, lay), vx, vy) { return .Noop }
         se_commit_text(mut st, true)
-        return .None
+        return .Noop
     }
     let pad = if st.tool is .Crop { 16.0 } else { 8.0 }
     if !rect_contains(slop(lay.image, pad), vx, vy) {
@@ -255,7 +255,7 @@ priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now
             st.sel = -1
             st.ui_dirty = true
         }
-        return .None
+        return .Noop
     }
     let iw = st.img.w.to_f32()
     let ih = st.img.h.to_f32()
@@ -281,11 +281,11 @@ priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now
             st.has_crop = true
             st.ui_dirty = true
         }
-        return .None
+        return .Noop
     }
     if st.tool is .Text {
         se_begin_text(mut st, sp, -1, now_ms)
-        return .None
+        return .Noop
     }
     if st.tool is .Step {
         if st.marks.len() < SE_MAX_MARKS {
@@ -295,7 +295,7 @@ priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now
             st.marks.push(ShotMark { tool: .Step, style: sty, pts: [sp], text: "", step_num: num })
             st.ui_dirty = true
         }
-        return .None
+        return .Noop
     }
     if st.tool is .Select {
         if st.sel >= 0 && st.sel.to_u64() < st.marks.len() {
@@ -307,7 +307,7 @@ priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now
                 st.drag_start_shot = sp
                 st.drag_start_rect = se_mark_bounds(m, st.shot_scale)
                 st.drag_pts = m.pts.clone()
-                return .None
+                return .Noop
             }
         }
         let idx = se_hit_test_marks(st.marks.view_of(), sp, st.shot_scale)
@@ -323,7 +323,7 @@ priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now
                 st.drag_pts = m.pts.clone()
             }
         }
-        return .None
+        return .Noop
     }
     if st.marks.len() < SE_MAX_MARKS {
         let sty = se_tool_style(st, st.tool)
@@ -334,14 +334,14 @@ priv fn se_handle_down(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32, now
         if st.tool is .Redact { st.raster_rev += 1 }
         st.ui_dirty = true
     }
-    .None
+    .Noop
 }
 
 priv fn se_handle_move(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32) {
     if vx < 0.0 || vy < 0.0 {
         st.pointer.pointer_inside = false
-        if !(st.hover_hit is .None) {
-            st.hover_hit = .None
+        if !(st.hover_hit is .Miss) {
+            st.hover_hit = .Miss
             st.ui_dirty = true
         }
         return
@@ -349,7 +349,7 @@ priv fn se_handle_move(mut st: ShotEditorState, vx: f32, vy: f32, mods: u32) {
     st.pointer.hover_x = vx
     st.pointer.hover_y = vy
     st.pointer.pointer_inside = true
-    if st.drag_kind is .None {
+    if st.drag_kind is .Idle {
         let (h, _) = se_hit_test(st.hits.view_of(), vx, vy)
         if h != st.hover_hit {
             st.hover_hit = h
@@ -460,7 +460,7 @@ priv fn se_handle_up(mut st: ShotEditorState) {
             st.ui_dirty = true
         }
     }
-    st.drag_kind = .None
+    st.drag_kind = .Idle
     st.drag_handle = -1
     st.drag_pushed_undo = false
     st.drag_pts.clear()
@@ -473,7 +473,7 @@ priv fn se_handle_key(mut st: ShotEditorState, code: i32, mods: u32) -> ShotEdit
     let alt = (m & 4u32) != 0u32
     let lc = if code >= 65 && code <= 90 { code + 32 } else { code }
     if cmd && !alt {
-        if lc < 0 || lc > 127 { return .None }
+        if lc < 0 || lc > 127 { return .Noop }
         let b = lc.to_u8()
         if b == 's' { return if shift { .SaveAs } else { .Save } }
         if b == 'c' && !shift { return .Copy }
@@ -484,16 +484,16 @@ priv fn se_handle_key(mut st: ShotEditorState, code: i32, mods: u32) -> ShotEdit
         else if b == '-' { se_zoom_by(mut st, 0.8) }
         else if b == '0' { se_zoom_fit(mut st) }
         else if b == '1' { se_zoom_100(mut st) }
-        return .None
+        return .Noop
     }
-    if alt || (m & 8u32) != 0u32 { return .None }
+    if alt || (m & 8u32) != 0u32 { return .Noop }
     if code == ui.engine.HOST_KEY_ESCAPE {
-        if !(st.popup is .None) { st.popup = .None }
+        if !(st.popup is .Closed) { st.popup = .Closed }
         else if st.sel >= 0 { st.sel = -1 }
         else if st.tool is .Crop { se_cancel_crop(mut st) }
         else { return .Close }
         st.ui_dirty = true
-        return .None
+        return .Noop
     }
     let step: f32 = if shift { 10.0 } else { 1.0 }
     if code == ui.engine.HOST_KEY_ENTER { if st.tool is .Crop { se_pick_tool(mut st, .Select) } }
@@ -504,7 +504,7 @@ priv fn se_handle_key(mut st: ShotEditorState, code: i32, mods: u32) -> ShotEdit
     else if code == ui.engine.HOST_KEY_UP { let _ = se_nudge_selected(mut st, 0.0, -step) }
     else if code == ui.engine.HOST_KEY_DOWN { let _ = se_nudge_selected(mut st, 0.0, step) }
     else if se_tool_from_key(code) is .Some(t) { se_pick_tool(mut st, t) }
-    .None
+    .Noop
 }
 
 priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEvent, now_ms: u64) -> ShotEditorCmd needs { ui.WindowHost } {
@@ -519,25 +519,25 @@ priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEv
             st.fields_dirty = true
             st.ui_dirty = true
         }
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_KEY_UP && ev.a == ui.engine.HOST_KEY_SPACE {
         st.space_down = false
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_BLUR {
         st.space_down = false
         if st.is_typing { st.text_field.blur() }
-        return .None
+        return .Noop
     }
     if st.is_typing && (ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT) {
         if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE {
             se_commit_text(mut st, false)
-            return .None
+            return .Noop
         }
         if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ENTER {
             se_commit_text(mut st, true)
-            return .None
+            return .Noop
         }
         let fa = st.text_field.handle(host, ev)
         if !(fa is .Pass) {
@@ -554,12 +554,12 @@ priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEv
                 .CopyText { text: sel }
             }
             .Paste => .PasteText
-            _ => .None
+            _ => .Noop
         }
     }
     if ev.kind == ui.engine.EV_MOVE {
         se_handle_move(mut st, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ev.mods)
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_DOWN {
         st.pointer.mouse_down = true
@@ -568,15 +568,15 @@ priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEv
     if ev.kind == ui.engine.EV_UP {
         st.pointer.mouse_down = false
         se_handle_up(mut st)
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_SCROLL {
         let dx = ev.a.to_f32() / 16.0
         let dy = ev.b.to_f32() / 16.0
-        if !(st.popup is .None) && st.popup_max_scroll > 0.0 && rect_contains(st.popup_scroll_r, st.pointer.hover_x, st.pointer.hover_y) {
+        if !(st.popup is .Closed) && st.popup_max_scroll > 0.0 && rect_contains(st.popup_scroll_r, st.pointer.hover_x, st.pointer.hover_y) {
             st.popup_scroll = hex.dsp.f32_clamp(st.popup_scroll - dy, 0.0, st.popup_max_scroll)
             st.ui_dirty = true
-            return .None
+            return .Noop
         }
         let cmd = (ev.mods & 1u32) != 0u32 || (!std.os.macos() && (ev.mods & 8u32) != 0u32)
         if cmd {
@@ -588,17 +588,17 @@ priv fn se_handle_event(mut st: ShotEditorState, host: u64, ev: ui.engine.HostEv
             se_clamp_pan(mut st)
             st.ui_dirty = true
         }
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_KEY { return se_handle_key(mut st, ev.a, ev.mods) }
-    .None
+    .Noop
 }
 
 priv fn se_cursor_for(st: ShotEditorState) -> ui.PointerCursor {
     if !st.pointer.pointer_inside { return .Default }
     let (_, is_ptr) = se_hit_test(st.hits.view_of(), st.pointer.hover_x, st.pointer.hover_y)
     if is_ptr { return .Pointer }
-    if st.popup is .None && st.tool is .Text {
+    if st.popup is .Closed && st.tool is .Text {
         let lay = se_compute_layout(st)
         if rect_contains(lay.image, st.pointer.hover_x, st.pointer.hover_y) { return .Text }
     }
@@ -673,13 +673,13 @@ priv fn step_blood_shot_editor(mut app: LiveRuntime, now_ms: u64) needs { ui.Win
             let host = win.sh.host_handle()
             for i in 0..n {
                 let c = se_handle_event(mut win.st, host, evs[i], now_ms)
-                if !(c is .None) { cmds.push(move c) }
+                if !(c is .Noop) { cmds.push(move c) }
             }
         }
     }
     for cmd in cmds {
         match cmd {
-            .None => ()
+            .Noop => ()
             .Close => { should_close = true }
             .Save => if se_do_save(mut win, now_ms) { saved_any = true }
             .SaveAs => if se_do_save_as(mut win, now_ms) { saved_any = true }
@@ -760,7 +760,7 @@ priv fn step_blood_shot_editor(mut app: LiveRuntime, now_ms: u64) needs { ui.Win
     if win.st.ui_dirty {
         se_sync_text_field(mut win)
         se_sync_texture(mut win)
-        let pal = se_palette_for(win.st.light, win.st.blood_theme)
+        let pal = se_palette_for(ShotTheme { light: win.st.light, blood_theme: win.st.blood_theme })
         se_build_frame(mut win.sh.core.fb, mut win.tb, mut win.st, win.tex, pal, host_overlays_supported(), now_ms)
         if !win.headless { let _ = win.sh.flush(win.tb.view_of(), ui.engine.FrameKind.Paint, false) }
         win.st.ui_dirty = false

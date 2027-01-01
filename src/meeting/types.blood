@@ -394,11 +394,7 @@ pub fn NameSource.rank(ns: NameSource) -> u8 {
     }
 }
 
-pub fn MeetingSpeakers.insert_saved(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource) -> bool {
-    sp.insert_saved_voice(id, name, from, .None)
-}
-
-pub fn MeetingSpeakers.insert_saved_voice(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource, voice: Option<u32>) -> bool {
+pub fn MeetingSpeakers.insert_saved(mut sp: MeetingSpeakers, id: SpeakerId, name: SpeakerName, from: NameSource, voice: Option<u32> = .None) -> bool {
     if sp.name_of(id) is .Some { return false }
     sp.items.push(MeetingSpeaker { id, name: SpeakerName { text: name.text.clone() }, from, voice })
     true

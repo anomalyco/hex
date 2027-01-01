@@ -26,6 +26,22 @@ priv enum CapBtnVariant {
 }
 
 @derive(Copy)
+priv struct CapBtnStyle {
+    rad: f32
+    variant: CapBtnVariant
+    dark: bool
+    hovered: bool = false
+    pressed: bool = false
+    opacity: f32 = 1.0
+}
+
+@derive(Copy)
+priv struct CapDismissStyle {
+    dark: bool
+    fill_rest: bool = false
+}
+
+@derive(Copy)
 priv struct CapHit {
     rect: ui.Rect
     tag: u64
@@ -431,8 +447,9 @@ priv fn mcap_shell_body(pal: Palette, dark: bool) -> ui.Color {
     if dark { color_lerp(color_with_alpha(pal.pill_fill, 1.0), pal.group_bg, 0.58) } else { pal.page_bg }
 }
 
-priv fn mcap_draw_btn_bg(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, rad: f32, v: CapBtnVariant, dark: bool, hov: bool, prs: bool, pal: Palette, op: f32) {
-    match v {
+priv fn mcap_draw_btn_bg(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, style: CapBtnStyle, pal: Palette) {
+    let (rad, dark, hov, prs, op) = (style.rad, style.dark, style.hovered, style.pressed, style.opacity)
+    match style.variant {
         .Submit => {
             let (top, bot, rim) = if dark {
                 let t0 = if prs { color_lerp(pal.knob_off, pal.label_secondary, 0.25) } else if hov { pal.knob_off } else { pal.knob }
@@ -471,22 +488,23 @@ priv fn mcap_draw_btn_bg(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Re
     }
 }
 
-priv fn mcap_draw_btn(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, rad: f32, v: CapBtnVariant, dark: bool, tag: u64, st: MeetingCapsuleState, pal: Palette, op: f32) {
-    mcap_draw_btn_bg(mut fb, r, clip, rad, v, dark, st.hovered_tag == tag, st.pressed_tag == tag, pal, op)
-    let base_ink = match v {
-        .Submit => if dark { pal.page_bg } else { pal.knob }
+priv fn mcap_draw_btn(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, style: CapBtnStyle, tag: u64, st: MeetingCapsuleState, pal: Palette) {
+    let bg = CapBtnStyle { rad: style.rad, variant: style.variant, dark: style.dark, hovered: st.hovered_tag == tag, pressed: st.pressed_tag == tag, opacity: style.opacity }
+    mcap_draw_btn_bg(mut fb, r, clip, bg, pal)
+    let base_ink = match style.variant {
+        .Submit => if style.dark { pal.page_bg } else { pal.knob }
         .Contrast => pal.knob
         .Neutral => pal.label_primary
     }
-    let ink = color_with_alpha(base_ink, base_ink.a * op)
+    let ink = color_with_alpha(base_ink, base_ink.a * style.opacity)
     push_text(mut fb, mut tb, text_line(r.x + 3.0, r.y + r.h * 0.5, hex.dsp.f32_max(r.w - 6.0, 0.0), DS_FONT_CONTROL), clip, label, DS_FONT_CONTROL, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, ink)
 }
 
-priv fn mcap_draw_dismiss(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, dark: bool, fill_rest: bool, st: MeetingCapsuleState, pal: Palette, op: f32) {
+priv fn mcap_draw_dismiss(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, style: CapDismissStyle, st: MeetingCapsuleState, pal: Palette, op: f32) {
     let hov = st.hovered_tag == MCAP_TAG_DISMISS
     let prs = st.pressed_tag == MCAP_TAG_DISMISS
-    if prs || hov || fill_rest {
-        let fill = if dark {
+    if prs || hov || style.fill_rest {
+        let fill = if style.dark {
             if prs || hov { pal.control_thumb } else { pal.row_hover }
         } else {
             if prs { pal.button_press } else { pal.row_hover }
@@ -638,7 +656,7 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
         mcap_draw_icon(mut fb, .ArrowUR, ui.Rect.new(tx + meas_tw + 5.0, hdr_y + 7.0, 13.0, 13.0), clip, pal.label_secondary, arr_a, false)
         push_text(mut fb, mut tb, text_line(tx, hdr_y + 30.5, link_r.w - 2.0 * MCAP_ROW_PX, DS_FONT_MICRO), clip, mcap_elapsed_string(st.elapsed_sec), DS_FONT_MICRO, ui.FACE_TABULAR_MONO, TEXT_ALIGN_LEFT, c_muted)
         let close_r = ui.Rect.new(cx0 + st.target_w - MCAP_PAD - MCAP_CLOSE_BOX, hdr_y, MCAP_CLOSE_BOX, MCAP_CLOSE_BOX)
-        mcap_draw_dismiss(mut fb, close_r, clip, true, true, st, pal, op)
+        mcap_draw_dismiss(mut fb, close_r, clip, CapDismissStyle { dark: true, fill_rest: true }, st, pal, op)
         mcap_draw_countdown_ring(mut fb, close_r, clip, 1.5, MCAP_ROW_RADIUS - 0.75, st.stay_past, pal.group_border, pal.label_secondary, op)
         let c_pr = (st.flags & CAPSULE_FLAG_COPIED_PROMPT) != 0
         let c_md = (st.flags & CAPSULE_FLAG_COPIED_MD) != 0
@@ -666,12 +684,12 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
             let by = pr.y + (MCAP_BANNER_H - MCAP_OFFER_BTN_H) * 0.5
             if !rules {
                 let rr = mcap_take_right(mut rx, by, mcap_btn_w("Record", m.btn_record_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                mcap_draw_btn(mut fb, mut tb, rr, pclip, "Record", 6.0, .Submit, dark, MCAP_TAG_RECORD, st, pal, oa)
+                mcap_draw_btn(mut fb, mut tb, rr, pclip, "Record", CapBtnStyle { rad: 6.0, variant: .Submit, dark, opacity: oa }, MCAP_TAG_RECORD, st, pal)
                 let nr = mcap_take_right(mut rx, by, mcap_btn_w("Not now", m.btn_not_now_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                mcap_draw_btn(mut fb, mut tb, nr, pclip, "Not now", 6.0, .Neutral, dark, MCAP_TAG_DISMISS, st, pal, oa)
+                mcap_draw_btn(mut fb, mut tb, nr, pclip, "Not now", CapBtnStyle { rad: 6.0, variant: .Neutral, dark, opacity: oa }, MCAP_TAG_DISMISS, st, pal)
                 if !st.subtitle.is_empty() {
                     let mr = mcap_take_right(mut rx, by, MCAP_OFFER_MORE_W, MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                    mcap_draw_btn_bg(mut fb, mr, pclip, 6.0, .Neutral, dark, st.hovered_tag == MCAP_TAG_OFFER_MORE, st.pressed_tag == MCAP_TAG_OFFER_MORE, pal, oa)
+                    mcap_draw_btn_bg(mut fb, mr, pclip, CapBtnStyle { rad: 6.0, variant: .Neutral, dark, hovered: st.hovered_tag == MCAP_TAG_OFFER_MORE, pressed: st.pressed_tag == MCAP_TAG_OFFER_MORE, opacity: oa }, pal)
                     let dcx = mr.x + mr.w * 0.5
                     let dcy = mr.y + mr.h * 0.5
                     for k in 0..3u64 {
@@ -685,12 +703,12 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
             } else {
                 if can_always {
                     let ar = mcap_take_right(mut rx, by, mcap_btn_w("Always record", m.btn_always_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                    mcap_draw_btn(mut fb, mut tb, ar, pclip, "Always record", 6.0, .Contrast, dark, MCAP_TAG_ALWAYS, st, pal, oa)
+                    mcap_draw_btn(mut fb, mut tb, ar, pclip, "Always record", CapBtnStyle { rad: 6.0, variant: .Contrast, dark, opacity: oa }, MCAP_TAG_ALWAYS, st, pal)
                 }
                 let dr = mcap_take_right(mut rx, by, mcap_btn_w("Don’t offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                mcap_draw_btn(mut fb, mut tb, dr, pclip, "Don’t offer", 6.0, .Neutral, dark, MCAP_TAG_NEVER, st, pal, oa)
+                mcap_draw_btn(mut fb, mut tb, dr, pclip, "Don’t offer", CapBtnStyle { rad: 6.0, variant: .Neutral, dark, opacity: oa }, MCAP_TAG_NEVER, st, pal)
                 let cr = mcap_take_right(mut rx, by, mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
-                mcap_draw_btn(mut fb, mut tb, cr, pclip, "Cancel", 6.0, .Neutral, dark, MCAP_TAG_OFFER_CANCEL, st, pal, oa)
+                mcap_draw_btn(mut fb, mut tb, cr, pclip, "Cancel", CapBtnStyle { rad: 6.0, variant: .Neutral, dark, opacity: oa }, MCAP_TAG_OFFER_CANCEL, st, pal)
                 let lw = hex.dsp.f32_max(20.0, rx + MCAP_OFFER_GAP - MCAP_OFFER_GROUP_GAP - lx)
                 let prov = if !st.subtitle.is_empty() { st.subtitle.clone() } else { st.title.clone() }
                 push_text(mut fb, mut tb, text_line(lx, pr.y + 15.0, lw, DS_FONT_BODY), pclip, meeting_truncate_w(prov, lw, DS_FONT_BODY, sc), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, color_with_alpha(pal.label_primary, oa))
@@ -713,9 +731,9 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
         let s_lbl = if has_cd { "Stop now" } else { "Stop & transcribe" }
         let s_w = if has_cd { mcap_btn_w(s_lbl, m.btn_stop_now_w, 24.0, sc) } else { mcap_btn_w(s_lbl, m.btn_stop_tx_w, 24.0, sc) }
         let sr = mcap_take_right(mut rx, pr.y + MCAP_PAD, s_w, MCAP_ROW_H, MCAP_PAD)
-        mcap_draw_btn(mut fb, mut tb, sr, clip, s_lbl, MCAP_ROW_RADIUS, .Contrast, dark, MCAP_TAG_STOP, st, pal, op)
+        mcap_draw_btn(mut fb, mut tb, sr, clip, s_lbl, CapBtnStyle { rad: MCAP_ROW_RADIUS, variant: .Contrast, dark, opacity: op }, MCAP_TAG_STOP, st, pal)
         let kr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Keep recording", m.btn_keep_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
-        mcap_draw_btn(mut fb, mut tb, kr, clip, "Keep recording", MCAP_ROW_RADIUS, .Neutral, dark, MCAP_TAG_KEEP, st, pal, op)
+        mcap_draw_btn(mut fb, mut tb, kr, clip, "Keep recording", CapBtnStyle { rad: MCAP_ROW_RADIUS, variant: .Neutral, dark, opacity: op }, MCAP_TAG_KEEP, st, pal)
         let lw = hex.dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - lx)
         push_text(mut fb, mut tb, text_line(lx, pr.y + 15.0, lw, DS_FONT_BODY), clip, meeting_truncate_w(mcap_call_ended_title(st.title), lw, DS_FONT_BODY, sc), DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, c_text)
         let secs = hex.dsp.f32_max(1.0, std.f32.ceil(st.countdown_rem)).to_u64()
@@ -728,12 +746,12 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
         let lx = cx0 + 16.0 + 6.0 + MCAP_BODY_GAP
         let rx = cx0 + st.target_w - MCAP_PAD
         let dr = mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD)
-        mcap_draw_dismiss(mut fb, dr, clip, dark, false, st, pal, op)
+        mcap_draw_dismiss(mut fb, dr, clip, CapDismissStyle { dark }, st, pal, op)
         let rr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Record", m.btn_rec_banner_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
-        mcap_draw_btn(mut fb, mut tb, rr, clip, "Record", MCAP_ROW_RADIUS, .Contrast, dark, MCAP_TAG_RECORD, st, pal, op)
+        mcap_draw_btn(mut fb, mut tb, rr, clip, "Record", CapBtnStyle { rad: MCAP_ROW_RADIUS, variant: .Contrast, dark, opacity: op }, MCAP_TAG_RECORD, st, pal)
         if !st.url.is_empty() {
             let jr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Join", m.btn_join_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
-            mcap_draw_btn(mut fb, mut tb, jr, clip, "Join", MCAP_ROW_RADIUS, .Neutral, dark, MCAP_TAG_JOIN, st, pal, op)
+            mcap_draw_btn(mut fb, mut tb, jr, clip, "Join", CapBtnStyle { rad: MCAP_ROW_RADIUS, variant: .Neutral, dark, opacity: op }, MCAP_TAG_JOIN, st, pal)
         }
         let lw = hex.dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - lx)
         let has_sub = !st.subtitle.is_empty()
@@ -746,9 +764,9 @@ priv fn mcap_paint_body(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Mee
         mcap_draw_app_tile(mut fb, ui.Rect.new(cx0 + MCAP_ICON_INSET, pr.y + MCAP_ICON_INSET, MCAP_ICON_TILE, MCAP_ICON_TILE), clip, 6.0, "${st.title} ${st.subtitle}", dark, pal, op)
         let rx = cx0 + st.target_w - MCAP_PAD
         let dr = mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD)
-        mcap_draw_dismiss(mut fb, dr, clip, dark, false, st, pal, op)
+        mcap_draw_dismiss(mut fb, dr, clip, CapDismissStyle { dark }, st, pal, op)
         let sr = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Stop", m.btn_stop_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
-        mcap_draw_btn(mut fb, mut tb, sr, clip, "Stop", MCAP_ROW_RADIUS, .Neutral, dark, MCAP_TAG_STOP, st, pal, op)
+        mcap_draw_btn(mut fb, mut tb, sr, clip, "Stop", CapBtnStyle { rad: MCAP_ROW_RADIUS, variant: .Neutral, dark, opacity: op }, MCAP_TAG_STOP, st, pal)
         let lx = cx0 + MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP
         let lw = hex.dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - lx)
         let sub = mcap_auto_subtitle(if !st.subtitle.is_empty() { st.subtitle } else { st.title })

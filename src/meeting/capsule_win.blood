@@ -64,43 +64,43 @@ priv fn mcap_seed_demo(shot: MeetingCapsuleShot, prefer_dark: bool) -> MeetingCa
     let t0: u64 = 1_000_000_000
     match shot {
         .Offer => {
-            st.apply_update(MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record Design sync?", "Google Meet", "meet.google.com", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_OFFER, flags: CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, title: "Record Design sync?", subtitle: "Google Meet", url: "meet.google.com", prefer_dark }, t0)
         }
         .OfferRules => {
-            st.apply_update(MCAP_KIND_OFFER, .TopRight, CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, 0, 0, 0.0, "Record Design sync?", "Google Meet", "meet.google.com", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_OFFER, flags: CAP_FLAG_OFFER_ON_WEB | CAP_FLAG_OFFER_CAN_ALWAYS, title: "Record Design sync?", subtitle: "Google Meet", url: "meet.google.com", prefer_dark }, t0)
             st.expanded = true
         }
         .Rec => {
-            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES, 267, 0, 0.42, "Design sync", "", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_RECORDING, flags: CAPSULE_FLAG_SHOW_SWITCHES, elapsed_sec: 267, level: 0.42, title: "Design sync", prefer_dark }, t0)
             st.snap_to_target()
             mcap_seed_demo_wave(mut st, mcap_field_width_for(MCAP_KIND_RECORDING, st.target_w, 267, 0.0))
         }
         .RecExpanded => {
-            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES, 267, 0, 0.42, "Design sync", "", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_RECORDING, flags: CAPSULE_FLAG_SHOW_SWITCHES, elapsed_sec: 267, level: 0.42, title: "Design sync", prefer_dark }, t0)
             st.expanded = true
             st.snap_to_target()
             mcap_seed_demo_wave(mut st, mcap_field_width_for(MCAP_KIND_RECORDING, st.target_w, 267, 0.0))
         }
         .Paused => {
-            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, 754, 0, 0.0, "Design sync", "", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_RECORDING, flags: CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, elapsed_sec: 754, title: "Design sync", prefer_dark }, t0)
             st.expanded = true
         }
         .PausedCompact => {
-            st.apply_update(MCAP_KIND_RECORDING, .TopRight, CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, 754, 0, 0.0, "Design sync", "", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_RECORDING, flags: CAPSULE_FLAG_SHOW_SWITCHES | CAPSULE_FLAG_PAUSED, elapsed_sec: 754, title: "Design sync", prefer_dark }, t0)
         }
         .Ended => {
-            st.apply_update(MCAP_KIND_CALL_ENDED, .TopRight, 0, 1420, 30, 0.0, "Slack Huddle call ended", "", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_CALL_ENDED, elapsed_sec: 1420, countdown_sec: 30, title: "Slack Huddle call ended", prefer_dark }, t0)
             st.countdown_rem = 21.0
         }
         .Reminder => {
-            st.apply_update(MCAP_KIND_REMINDER, .TopRight, 0, 0, 0, 0.0, "Weekly architecture review", "Starts in 3m", "https://meet.google.com/abc-defg-hij", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_REMINDER, title: "Weekly architecture review", subtitle: "Starts in 3m", url: "https://meet.google.com/abc-defg-hij", prefer_dark }, t0)
         }
         .Saved => {
-            st.apply_update(MCAP_KIND_SAVED, .TopRight, 0, 1842, 0, 0.0, "Design sync", "", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_SAVED, elapsed_sec: 1842, title: "Design sync", prefer_dark }, t0)
             st.stay_past = 0.28
         }
         .AutoRec => {
-            st.apply_update(MCAP_KIND_AUTO_REC, .TopRight, 0, 0, 0, 0.0, "Zoom", "Zoom call — Always record", "", prefer_dark, t0)
+            st.apply_update(MeetingCapsuleUpdate { kind: MCAP_KIND_AUTO_REC, title: "Zoom", subtitle: "Zoom call — Always record", prefer_dark }, t0)
         }
     }
     st.snap_to_target()
@@ -533,22 +533,18 @@ priv fn meeting_capsule_poll_tag(mut rt: LiveMeetingRuntime, now_ns: u64) -> u64
     tag
 }
 
-priv fn meeting_capsule_push_update(
-    mut rt: LiveMeetingRuntime, kind: u64, corner: CapsuleCorner, flags: u64,
-    elapsed_sec: u64, countdown_sec: u64, level: f32, title: str, subtitle: str, url: str,
-    prefer_dark: bool, now_ns: u64,
-) -> bool needs { ui.WindowHost } {
-    if kind == MCAP_KIND_HIDDEN && rt.capsule is .None { return true }
+priv fn meeting_capsule_push_update(mut rt: LiveMeetingRuntime, upd: MeetingCapsuleUpdate, now_ns: u64) -> bool needs { ui.WindowHost } {
+    if upd.kind == MCAP_KIND_HIDDEN && rt.capsule is .None { return true }
     let opt = std.mem.replace(mut rt.capsule, .None)
     let cw = match move opt {
         .Some(existing) => existing
         .None => MeetingCapsuleWin { in_memory: !rt.capsule_allow_window }
     }
     cw.in_memory = !rt.capsule_allow_window
-    cw.st.apply_update(kind, corner, flags, elapsed_sec, countdown_sec, level, title, subtitle, url, prefer_dark, now_ns)
-    if kind == MCAP_KIND_HIDDEN { cw.open_failed = false }
+    cw.st.apply_update(upd, now_ns)
+    if upd.kind == MCAP_KIND_HIDDEN { cw.open_failed = false }
     if cw.open && cw.st.metrics_dirty { sync_capsule_text_metrics(mut cw.st, cw.win.host_handle()) }
-    let ok = cw.in_memory || kind == MCAP_KIND_HIDDEN || !cw.open_failed
+    let ok = cw.in_memory || upd.kind == MCAP_KIND_HIDDEN || !cw.open_failed
     rt.capsule = .Some(move cw)
     ok
 }

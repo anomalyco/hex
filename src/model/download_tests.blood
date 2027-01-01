@@ -444,7 +444,7 @@ test "can_delete_installed_model allows owned and shared catalog models with str
             std.sys.write_text(f, "data")?
         }
 
-        let base = ModelDeleteCtx {
+        let base = ModelDeleteContext {
             blood_hex_home: bh_home.clone(),
             hex_models_dir: hex_models.clone(),
         }
@@ -452,25 +452,25 @@ test "can_delete_installed_model allows owned and shared catalog models with str
         for p in [ok_gguf.clone(), ok_upper.clone(), ok_bin.clone(), shared_gguf.clone(), shared_bin.clone()] {
             assert can_delete_installed_model(mdt_model(p, 700, false, false), base)
         }
-        let c_same = ModelDeleteCtx { blood_hex_home: hex_home.clone(), hex_models_dir: hex_models.clone() }
+        let c_same = ModelDeleteContext { blood_hex_home: hex_home.clone(), hex_models_dir: hex_models.clone() }
         assert can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_same)
-        let c_shared_only = ModelDeleteCtx { blood_hex_home: "", hex_models_dir: hex_models.clone() }
+        let c_shared_only = ModelDeleteContext { blood_hex_home: "", hex_models_dir: hex_models.clone() }
         assert can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_shared_only)
         assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_shared_only)
-        let c_owned_only = ModelDeleteCtx { blood_hex_home: bh_home.clone(), hex_models_dir: "" }
+        let c_owned_only = ModelDeleteContext { blood_hex_home: bh_home.clone(), hex_models_dir: "" }
         assert can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), c_owned_only)
         assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), c_owned_only)
 
         // Active, staging, draft, and downloading models are refused in both dirs.
         for p in [ok_gguf.clone(), shared_gguf.clone()] {
             assert !can_delete_installed_model(mdt_model(p, 700, true, false), base)
-            let c_act = ModelDeleteCtx { active_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            let c_act = ModelDeleteContext { active_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
             assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_act)
-            let c_stg = ModelDeleteCtx { staging_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            let c_stg = ModelDeleteContext { staging_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
             assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_stg)
-            let c_drf = ModelDeleteCtx { draft_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            let c_drf = ModelDeleteContext { draft_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
             assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_drf)
-            let c_dl = ModelDeleteCtx { downloading_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
+            let c_dl = ModelDeleteContext { downloading_path: p.clone(), blood_hex_home: bh_home.clone(), hex_models_dir: hex_models.clone() }
             assert !can_delete_installed_model(mdt_model(p, 700, false, false), c_dl)
         }
 
@@ -496,11 +496,11 @@ test "can_delete_installed_model allows owned and shared catalog models with str
         // Empty, root, non-`models`, and dot-segment directory configs are refused.
         let fs_root = if std.os.windows() { "C:\\" } else { "/" }
         let root_models = if std.os.windows() { "C:\\models" } else { "/models" }
-        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), ModelDeleteCtx { blood_hex_home: fs_root.clone() })
-        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: fs_root })
-        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: root_models })
-        assert !can_delete_installed_model(mdt_model(hex_root_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: hex_home.clone() })
-        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteCtx { hex_models_dir: "${hex_home}/history/../models" })
+        assert !can_delete_installed_model(mdt_model(ok_gguf, 700, false, false), ModelDeleteContext { blood_hex_home: fs_root.clone() })
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteContext { hex_models_dir: fs_root })
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteContext { hex_models_dir: root_models })
+        assert !can_delete_installed_model(mdt_model(hex_root_gguf, 700, false, false), ModelDeleteContext { hex_models_dir: hex_home.clone() })
+        assert !can_delete_installed_model(mdt_model(shared_gguf, 700, false, false), ModelDeleteContext { hex_models_dir: "${hex_home}/history/../models" })
 
         if !std.os.windows() {
             let sym_owned = path_join(bh_models, fn_e)
@@ -518,8 +518,8 @@ test "can_delete_installed_model allows owned and shared catalog models with str
             let sym_models = path_join(sym_home, "models")
             std.sys.Fs.symlink(outside_models, sym_models)?
             let sym_target = path_join(sym_models, fn_a)
-            assert !can_delete_installed_model(mdt_model(sym_target, 700, false, false), ModelDeleteCtx { blood_hex_home: sym_home })
-            assert !can_delete_installed_model(mdt_model(sym_target, 700, false, false), ModelDeleteCtx { hex_models_dir: sym_models })
+            assert !can_delete_installed_model(mdt_model(sym_target, 700, false, false), ModelDeleteContext { blood_hex_home: sym_home })
+            assert !can_delete_installed_model(mdt_model(sym_target, 700, false, false), ModelDeleteContext { hex_models_dir: sym_models })
         }
 
         // live_model_delete_ctx gates draft_path and active downloads, and sync clears stale confirms.

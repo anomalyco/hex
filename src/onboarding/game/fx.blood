@@ -189,9 +189,11 @@ priv fn draw_jag(mut fb: ui.engine.FrameBuffers, p: OnbPaint, j: OnbJag, tones: 
     draw_jag_core(mut fb, p.up(1), j, upto, half, tones.core.scaled(core).plus(tones.corona.scaled(glow)).glare(1.0, p.c.dark))
 }
 
-/// One stroke from (`x0`, `y0`) down to (`x1`, `y1`), and the branches off it.
-priv fn draw_bolt(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x0: f32, y0: f32, x1: f32, y1: f32, seed: u32, strike: u32, tones: OnbTones, core: f32, glow: f32, upto: f32) {
+/// One stroke from `from` down to `to`, and the branches off it.
+priv fn draw_bolt(mut fb: ui.engine.FrameBuffers, p: OnbPaint, from: (f32, f32), to: (f32, f32), seed: u32, strike: u32, tones: OnbTones, core: f32, glow: f32, upto: f32) {
     if core + glow < 0.01 { return }
+    let (x0, y0) = from
+    let (x1, y1) = to
     let main = OnbJag.between(x0, y0, x1, y1, 6, seed, strike, 0.3)
     draw_jag(mut fb, p, main, tones, 1.3, core, glow, upto)
     let ux = (x1 - x0) / main.span
@@ -220,12 +222,12 @@ priv fn onb_lightning(mut fb: ui.engine.FrameBuffers, p: OnbPaint, n: u64, x: f3
     let seed = onb_strike_seed(n)
     let from_y = ONB_GAME_PILL_Y - 15.0
     if leader(te) is .Some(along) {
-        draw_bolt(mut fb, p, ONB_GAME_PILL_X, from_y, x, y, seed, onb_scramble(seed, 400), tones, 0.0, (0.3 + 0.25 * along) * clear, along)
+        draw_bolt(mut fb, p, (ONB_GAME_PILL_X, from_y), (x, y), seed, onb_scramble(seed, 400), tones, 0.0, (0.3 + 0.25 * along) * clear, along)
         return
     }
     for k in 0..STROKES {
         let (core, glow) = stroke_light(seed, k, te - ONB_HITSTOP - stroke_at(seed, k))
-        draw_bolt(mut fb, p, ONB_GAME_PILL_X, from_y, x, y, seed, onb_scramble(seed, 401 + k), tones, core * clear, glow * clear, 1.0)
+        draw_bolt(mut fb, p, (ONB_GAME_PILL_X, from_y), (x, y), seed, onb_scramble(seed, 401 + k), tones, core * clear, glow * clear, 1.0)
     }
 }
 

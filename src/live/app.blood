@@ -67,7 +67,7 @@ pub struct LiveHudState {
     priv last_raw_asr: str = ""
     priv positioned_for_show: bool = false
     priv screen_follow: HudScreenFollow = HudScreenFollow {}
-    priv pending_move: HudMove = HudMove.None
+    priv pending_move: HudMove = HudMove.Unchanged
     priv trigger_ns: u64 = 0
     priv release_ns: u64 = 0
     priv tail_ms: u64 = 0
@@ -412,7 +412,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
 
         let events: Vec<Event> = []
-        let hud_action = HudPillAction.None
+        let hud_action = HudPillAction.Idle
         let hist_action = HistoryUiAction.None
         let reopen_requested = false
         let hud_vsync = false
@@ -423,9 +423,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let hud_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
             let comp_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(if comp_open { 32 } else { 0 }, zero_host_event())
             let preview_hud = pre_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
-            let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
+            let pre_eff_mode = effective_hud_mode(app.hud.mode, HudModeOptions { hud_visible: app.settings.hud_visible, preview_now: preview_hud, preview_state: app.history.appearance.state, live_preview: app.settings.live_preview })
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
-            let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
+            let settings_live = app.history_open && (appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live || app.settings.recorder.active)
             let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
@@ -495,7 +495,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                     hud_handle: app.panel.host_handle(),
                     wait_ms,
                     now_ms: host_epoch_ms(),
-                    live_anim: appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live,
+                    live_anim: appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live,
                 }
                 poll_hud_and_companion_live(poll_opts, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label)
             } else {
@@ -519,7 +519,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                     hud_vsync = true
                     hud_tick_ns = hud_evs[i].t_ns
                 }
-                if hud_action is .None && app.machine.phase is .Recording {
+                if hud_action is .Idle && app.machine.phase is .Recording {
                     hud_action = loop_st.pill_ctrls.pointer(hud_evs[i], app.machine.gen)
                 }
             }
@@ -687,7 +687,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         live_step_post_paste(mut app, mut loop_st.corr_watch, now_ns, mut db)
         if std.os.linux() && app.hud.layer_shell {
             let wl_preview = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
-            let wl_eff = effective_hud_mode(app.hud.mode, app.settings.hud_visible, wl_preview, app.history.appearance.state, app.settings.live_preview)
+            let wl_eff = effective_hud_mode(app.hud.mode, HudModeOptions { hud_visible: app.settings.hud_visible, preview_now: wl_preview, preview_state: app.history.appearance.state, live_preview: app.settings.live_preview })
             let wl_reveal = !(wl_eff is .Hidden) && !app.hud.visible
             let wl_anchor_flip = !(wl_eff is .Hidden) && app.hud.visible && app.hud.layer_top != hud_wayland_is_top(app.hud.anchor_pref)
             if wl_reveal || wl_anchor_flip {

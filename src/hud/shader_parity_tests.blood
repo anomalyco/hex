@@ -224,7 +224,7 @@ priv fn sp_run_xcrun(move args: Vec<str>, timeout_ns: u64) -> Result<std.sys.Out
     }
 }
 
-priv fn sp_compile_metal_source(dir: str, stem: str, source: str) -> str
+priv fn sp_compile_metal_source(dir: str, stem: str, source: str, extra_flag: str) -> str
     needs { std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError }
 {
@@ -234,8 +234,13 @@ priv fn sp_compile_metal_source(dir: str, stem: str, source: str) -> str
     let args: Vec<str> = [
         "-sdk", "macosx", "metal", "-c",
         "-Wall", "-Wextra", "-Werror",
-        msl_path, "-o", air_path.clone(),
     ]
+    if !extra_flag.is_empty() {
+        args.push(extra_flag.clone())
+    }
+    args.push(msl_path)
+    args.push("-o")
+    args.push(air_path.clone())
     let res = sp_run_xcrun(move args, 60_000_000_000)
     if res is .Err(diag) {
         return "${stem}.metal failed to compile:\n${diag}"
@@ -480,6 +485,31 @@ test "shader parity: shader line budgets, CRLF-safe splicing, and real spliced l
     }
 }
 
+test "shader parity: keycap, app_icon, and icon_fs guards match across backends" {
+    provide { std.sys.Host } {
+        for ext in ["metal", "wgsl", "hlsl"] {
+            let kc = std.sys.Fs.read_text("shaders/keycap.${ext}")?
+            assert kc.contains("max(params.y, 1e-4")
+            assert kc.contains("size = max(size, ")
+            assert kc.contains("max(result.rgb + ")
+            assert !kc.contains("= params.y;")
+            assert !kc.contains("result.rgb += ign_dither")
+
+            let ic = std.sys.Fs.read_text("shaders/app_icon.${ext}")?
+            assert ic.contains("side_pt = max(pose.z, 1e-4")
+            assert ic.contains("/ side_pt;")
+            assert ic.contains("1e-3")
+            assert ic.contains("max(rect.zw")
+            assert !ic.contains("/ pose.z")
+        }
+        let hud_msl = std.sys.Fs.read_text("shaders/hex_hud.metal")?
+        let sample = "icon_atlas.sample(s, in.uv)"
+        let first = hud_msl.find(sample)?
+        let rest = hud_msl[(first + sample.len())..hud_msl.len()]
+        assert !rest.contains(sample)
+    }
+}
+
 test "shader parity: spliced HUD and companion Metal libraries compile cleanly with xcrun metal" {
     if std.os.target_os() != 1u8 {
         return
@@ -506,15 +536,31 @@ test "shader parity: spliced HUD and companion Metal libraries compile cleanly w
         let tmp = std.r#test.TempDir.with_prefix("bh-metal-gate-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
-        let hud_err = sp_compile_metal_source(dir, "hud", hud_msl)?
+        let hud_err = sp_compile_metal_source(dir, "hud", hud_msl, "")?
         if !hud_err.is_empty() {
             std.sys.Stdio.eprintln(hud_err)
         }
         assert hud_err == ""
-        let comp_err = sp_compile_metal_source(dir, "companion", comp_msl)?
+        let comp_err = sp_compile_metal_source(dir, "companion", comp_msl, "")?
         if !comp_err.is_empty() {
             std.sys.Stdio.eprintln(comp_err)
         }
         assert comp_err == ""
+        // Also compile the legacy float4-clip ABI (#else of HEX_UI_CLIP_RECT) when clip_reject exists;
+        // modern pkg/ui still supplies txb_text_coverage, which that branch intentionally skips.
+        let types = std.sys.Fs.read_text("pkg/ui/mac/ui_types.metal.inc")?
+        let base = std.sys.Fs.read_text("pkg/ui/mac/shaders.metal.inc")?
+        let raw_hud = std.sys.Fs.read_text("shaders/hex_hud.metal")?
+        if base.contains("clip_reject(") {
+            let .Some(legacy_body) = splice_hud_msl(base, raw_hud, false) else {
+                assert false
+                return
+            }
+            let legacy_err = sp_compile_metal_source(dir, "hud_legacy_clip", "${types}\n${legacy_body}", "-Wno-unused-function")?
+            if !legacy_err.is_empty() {
+                std.sys.Stdio.eprintln(legacy_err)
+            }
+            assert legacy_err == ""
+        }
     }
 }

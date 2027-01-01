@@ -62,12 +62,21 @@ priv fn appearance_preview_hud_mode(state: u64, live_preview: bool) -> HudMode {
     if !live_preview && state == 1 { HudMode.Processing } else { HudMode.Listening }
 }
 
+/// Visibility and Appearance-preview inputs for `effective_hud_mode`.
+@derive(Copy, Eq, Show)
+priv struct HudModeOptions {
+    hud_visible: bool = true
+    preview_now: bool = false
+    preview_state: u64 = 0
+    live_preview: bool = false
+}
+
 /// Effective HUD mode: hides non-error states when `hud_visible` is false unless the user
 /// explicitly triggered the Appearance Preview button. Errors always stay visible.
 @budget(max_heap_allocs: 0)
-priv fn effective_hud_mode(mode: HudMode, hud_visible: bool, preview_now: bool, preview_state: u64, live_preview: bool) -> HudMode {
-    if preview_now { return appearance_preview_hud_mode(preview_state, live_preview) }
-    if !hud_visible && !(mode is .Error) { return HudMode.Hidden }
+priv fn effective_hud_mode(mode: HudMode, options: HudModeOptions) -> HudMode {
+    if options.preview_now { return appearance_preview_hud_mode(options.preview_state, options.live_preview) }
+    if !options.hud_visible && !(mode is .Error) { return HudMode.Hidden }
     mode
 }
 
@@ -247,7 +256,7 @@ priv fn draw_appearance_stage(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, s
     let q0 = fb.quads.len()
     let s0 = fb.strokes.len()
     let t0 = fb.tris.len()
-    draw_hud_pill_ex(mut fb, scope, snap.scope, dark, stage.x + stage.w * 0.5, cy + pose.dy, 1.0, pose, 2.0, stage_clip, false, 0.0)
+    draw_hud_pill_live(mut fb, scope, snap.scope, dark, stage.x + stage.w * 0.5, cy + pose.dy, 1.0, pose, 2.0, stage_clip)
     scope_clip_emitted(mut fb, q0, s0, t0, stage_clip)
     let labels = preview_state_labels()
     let sw = preview_switch_rect(stage)

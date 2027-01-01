@@ -156,15 +156,15 @@ test "onboarding: a first run fetches the model behind the demo and stops for wh
     assert s.step == .TryIt && s.page() == .Game && s.captures_practice()
 
     // Done without an answer just moves on; with one the score comes up first.
-    assert s.apply(.FinishPractice, env, none) == .None
+    assert s.apply(.FinishPractice, env, none) == .Idle
     assert s.step == .Ready && s.page() == .Ready
     assert s.apply(.ToggleLogin, env, none) == .ToggleLogin
-    assert s.apply(.TryAgain, env, none) == .None
+    assert s.apply(.TryAgain, env, none) == .Idle
     assert s.step == .TryIt
     assert s.observe_practice(.Started) && s.observe_practice(.Heard { text: "On my way." })
-    assert s.apply(.FinishPractice, env, none) == .None
+    assert s.apply(.FinishPractice, env, none) == .Idle
     assert s.step == .TryIt && s.stage.game.score is .Some
-    assert s.apply(.Continue, env, none) == .None
+    assert s.apply(.Continue, env, none) == .Idle
     assert s.step == .Ready
     assert s.apply(.Continue, env, none) == .Finish { open_settings: false }
     assert !s.active && !s.poll(env, now) && !s.captures_practice()
@@ -179,10 +179,10 @@ test "onboarding: a model that is already here skips setting up, and resuming sk
     assert s.selected_slot == MODEL_SLOT_PARAKEET && s.selected_path == ""
 
     // Nothing is missing, so the demo leads straight to the practice, and Skip past both.
-    assert s.apply(.Continue, env, models) == .None
+    assert s.apply(.Continue, env, models) == .Idle
     assert s.step == .TryIt
     s.begin(.Demo, env, models, models[0].path, false)
-    assert s.apply(.Skip, env, models) == .None
+    assert s.apply(.Skip, env, models) == .Idle
     assert s.step == .Ready
 
     let steps: [OnboardingStep; 3] = [.Microphone, .Accessibility, .ModelWait]
@@ -198,7 +198,7 @@ test "onboarding: a model that is already here skips setting up, and resuming sk
     env.perms.ax_ok = true
     s.begin(.TryIt, env, models, models[0].path, false)
     env.perms.ax_ok = false
-    assert s.apply(.Continue, env, models) == .None
+    assert s.apply(.Continue, env, models) == .Idle
     assert s.step == .Accessibility
     env.perms.ax_ok = true
     let now: u64 = 1
@@ -227,7 +227,7 @@ test "onboarding: other models found on this Mac are offered first" {
     // The list holds the guide until Continue, and a pick starts at once.
     s.wait(env, 5.0, mut now)
     assert s.page() == .Models
-    assert s.apply(.PickSlot { slot: MODEL_SLOT_PARAKEET }, env, models) == .None
+    assert s.apply(.PickSlot { slot: MODEL_SLOT_PARAKEET }, env, models) == .Idle
     assert s.fetches(env)
     env.download = onb_test_fetching(9_000_000)
     assert s.apply(.PickInstalled { path: qwen.path.clone() }, env, models) == .CancelDownload
@@ -235,17 +235,17 @@ test "onboarding: other models found on this Mac are offered first" {
     env.download = ModelDownloadSnap {}
     env.model_installed = true
     assert !s.fetches(env)
-    assert s.apply(.Continue, env, models) == .None
+    assert s.apply(.Continue, env, models) == .Idle
     assert s.step == .Demo && s.had_model && s.listed
 
     // Back leads to the list from there on.
-    assert s.apply(.Back, env, models) == .None
+    assert s.apply(.Back, env, models) == .Idle
     assert s.page() == .Models
 
     // Running it again, or resuming, keeps the model in use instead of asking.
     s.begin(.Welcome, OnboardingEnv { model_installed: true, ..env }, models, qwen.path, true)
     assert s.step == .Demo && !s.choosing && s.selected_path == qwen.path
-    assert s.apply(.Back, env, models) == .None
+    assert s.apply(.Back, env, models) == .Idle
     assert s.step == .Demo
 
     // With nothing in use it settles on one that is here.
@@ -295,7 +295,7 @@ test "onboarding: a download that fails or stalls says so and can be had again" 
     s.wait(env, 0.1, mut now)
     assert s.step == .ModelWait && s.failed(env)
     s.staged_path = own.path.clone()
-    assert s.apply(.RetryDownload, env, files) == .None
+    assert s.apply(.RetryDownload, env, files) == .Idle
     assert s.staged_path == ""
 
     assert s.apply(.Finish { open_settings: true }, env, files) == .Finish { open_settings: true }
@@ -321,7 +321,7 @@ test "onboarding: Accessibility that stays off is suspected and cleared" {
     assert s.ax_stale
 
     // Fixing it clears the old entry and asks anew. System Settings beside the guide gets longer.
-    assert s.apply(.FixGrant, env, models) == .None
+    assert s.apply(.FixGrant, env, models) == .Idle
     assert s.ax_reset && s.ax_asked && !s.ax_stale
     s.wait(env, 5.0, mut now)
     assert !s.ax_stale
@@ -340,7 +340,7 @@ test "onboarding: skipping Accessibility is Linux-only and does not bounce back"
     let s = OnboardingState {}
     s.begin(.Accessibility, env, none, "", false)
     assert s.step == .Accessibility && !s.ax_skipped
-    assert s.apply(.Skip, env, none) == .None
+    assert s.apply(.Skip, env, none) == .Idle
 
     if std.os.linux() {
         assert s.ax_skipped && s.ax_satisfied(env) && s.perms_satisfied(env)
@@ -353,24 +353,24 @@ test "onboarding: skipping Accessibility is Linux-only and does not bounce back"
         env.model_state = .Ready
         s.wait(env, 2.0, mut now)
         assert s.step == .TryIt
-        assert s.apply(.Continue, env, none) == .None
+        assert s.apply(.Continue, env, none) == .Idle
         assert s.step == .Ready
 
         // With a model already installed, skipping goes straight to TryIt, then Skip reaches Ready.
         let ready_env = OnboardingEnv { model_installed: true, model_state: .Ready, ..env }
         s.begin(.Accessibility, ready_env, models, models[0].path, false)
         assert s.step == .Accessibility && !s.ax_skipped
-        assert s.apply(.Skip, ready_env, models) == .None
+        assert s.apply(.Skip, ready_env, models) == .Idle
         assert s.ax_skipped && s.step == .TryIt
-        assert s.apply(.Skip, ready_env, models) == .None
+        assert s.apply(.Skip, ready_env, models) == .Idle
         assert s.step == .Ready
 
         // After practising, skipping Accessibility goes straight to Ready.
         let ok_env = OnboardingEnv { perms: PermissionsSnap { mic_ok: true, ax_ok: true, input_ok: true }, ..ready_env }
         s.begin(.TryIt, ok_env, models, models[0].path, false)
-        assert s.apply(.Continue, ready_env, models) == .None
+        assert s.apply(.Continue, ready_env, models) == .Idle
         assert s.step == .Accessibility && s.practised
-        assert s.apply(.Skip, ready_env, models) == .None
+        assert s.apply(.Skip, ready_env, models) == .Idle
         assert s.step == .Ready
 
         // Linux never treats Accessibility as a stale TCC entry, and poll honors ax_skipped.
@@ -401,13 +401,13 @@ test "onboarding: a scene plays while the model finishes and stops at its next p
     let s = OnboardingState {}
     s.begin(.ModelWait, env, none, "", false)
     for played in 1..=3u64 {
-        assert s.apply(.WatchAnother, env, none) == .None
+        assert s.apply(.WatchAnother, env, none) == .Idle
         assert s.page() == .Sketch && s.stage.sketches_played == played
         s.wait(env, 60.0, mut now)
         assert s.page() == .Waiting && s.step == .ModelWait
     }
     // There are only three.
-    assert !s.stage.sketches_left() && s.apply(.WatchAnother, env, none) == .None
+    assert !s.stage.sketches_left() && s.apply(.WatchAnother, env, none) == .Idle
     assert s.page() == .Waiting
 
     s.begin(.ModelWait, env, none, "", false)
@@ -436,7 +436,7 @@ test "onboarding: ctl and --demo parsing" {
     assert parse_ctl_command("onboarding bogus") is .Invalid
 
     let shot = OnbShot.parse("onboarding") ?? OnbShot { page: .Ready }
-    assert shot.page == .Setup && shot.twist == .None && shot.at < 0.0
+    assert shot.page == .Setup && shot.twist == .Plain && shot.at < 0.0
     shot = OnbShot.parse("onboarding-ax-stale@1.5") ?? OnbShot {}
     assert shot.page == .Accessibility && shot.twist == .Stale && shot.at == 1.5
     shot = OnbShot.parse("onboarding-demo@26.4") ?? OnbShot {}

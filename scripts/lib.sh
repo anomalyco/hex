@@ -62,6 +62,25 @@ verify_entitlements() {
   fi
 }
 
+# Prints PIDs on macOS whose exact executable path (ps `comm`) equals $1.
+# Unlike `pgrep -f`, this ignores regex metacharacters, sibling worktrees, and argv mentions.
+hex_mac_exe_pids() {
+  local target="$1"
+  [ -n "$target" ] || return 0
+  ps -axww -o pid=,comm= 2>/dev/null | HEX_TARGET_EXE="$target" awk '
+    BEGIN { target = ENVIRON["HEX_TARGET_EXE"] }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sp = index(line, " ")
+      if (sp == 0) next
+      pid = substr(line, 1, sp - 1)
+      comm = substr(line, sp + 1)
+      if (comm == target) print pid
+    }
+  '
+}
+
 # Canonical Metal shader watch list in reload-precedence order (shared by dev.sh and tools/hot_dev).
 # `hex_hud.metal` is spliced in-memory by `reload_hud_shader` and also reloads the companion,
 # so it supersedes companion-only fragments when multiple shaders change together.
@@ -100,6 +119,25 @@ hex_route_shader_edits() {
   done
 }
 
+# Splits a shader-status line on " | companion:" into trimmed HEX_SHADER_HUD and HEX_SHADER_COMP.
+hex_split_shader_status() {
+  local line="$1"
+  case "$line" in
+    *" | companion:"*)
+      HEX_SHADER_HUD="${line%%" | companion:"*}"
+      HEX_SHADER_COMP="${line#*" | companion:"}"
+      ;;
+    *)
+      HEX_SHADER_HUD="$line"
+      HEX_SHADER_COMP=""
+      ;;
+  esac
+  HEX_SHADER_HUD="${HEX_SHADER_HUD#"${HEX_SHADER_HUD%%[![:space:]]*}"}"
+  HEX_SHADER_HUD="${HEX_SHADER_HUD%"${HEX_SHADER_HUD##*[![:space:]]}"}"
+  HEX_SHADER_COMP="${HEX_SHADER_COMP#"${HEX_SHADER_COMP%%[![:space:]]*}"}"
+  HEX_SHADER_COMP="${HEX_SHADER_COMP%"${HEX_SHADER_COMP##*[![:space:]]}"}"
+}
+
 # Parses one shader-status segment into "<status> <gen>", or empty when absent/closed.
 _hex_parse_shader_part() {
   local part="$1"
@@ -134,17 +172,11 @@ hex_reload_shader_and_wait() {
       return 0
       ;;
   esac
-  local kind b_hud_s b_comp_s="" b_hud b_comp b_hud_gen="" b_comp_gen=""
+  local kind b_hud b_comp b_hud_gen="" b_comp_gen="" HEX_SHADER_HUD="" HEX_SHADER_COMP=""
   kind="$(hex_shader_reload_kind "$target")"
-  case "$before" in
-    *" | companion:"*)
-      b_hud_s="${before%%" | companion:"*}"
-      b_comp_s="${before#*" | companion:"}"
-      ;;
-    *) b_hud_s="$before" ;;
-  esac
-  b_hud="$(_hex_parse_shader_part "$b_hud_s")"
-  b_comp="$(_hex_parse_shader_part "$b_comp_s")"
+  hex_split_shader_status "$before"
+  b_hud="$(_hex_parse_shader_part "$HEX_SHADER_HUD")"
+  b_comp="$(_hex_parse_shader_part "$HEX_SHADER_COMP")"
   [ -n "$b_hud" ] && b_hud_gen="${b_hud#* }"
   [ -n "$b_comp" ] && b_comp_gen="${b_comp#* }"
 
@@ -178,16 +210,10 @@ hex_reload_shader_and_wait() {
     fi
     last="$raw"
 
-    local c_hud_s c_comp_s="" c_hud c_comp c_hud_st="" c_hud_gen="" c_comp_st="" c_comp_gen=""
-    case "$raw" in
-      *" | companion:"*)
-        c_hud_s="${raw%%" | companion:"*}"
-        c_comp_s="${raw#*" | companion:"}"
-        ;;
-      *) c_hud_s="$raw" ;;
-    esac
-    c_hud="$(_hex_parse_shader_part "$c_hud_s")"
-    c_comp="$(_hex_parse_shader_part "$c_comp_s")"
+    local c_hud c_comp c_hud_st="" c_hud_gen="" c_comp_st="" c_comp_gen=""
+    hex_split_shader_status "$raw"
+    c_hud="$(_hex_parse_shader_part "$HEX_SHADER_HUD")"
+    c_comp="$(_hex_parse_shader_part "$HEX_SHADER_COMP")"
     if [ -n "$c_hud" ]; then c_hud_st="${c_hud%% *}"; c_hud_gen="${c_hud#* }"; fi
     if [ -n "$c_comp" ]; then c_comp_st="${c_comp%% *}"; c_comp_gen="${c_comp#* }"; fi
 

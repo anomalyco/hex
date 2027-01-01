@@ -91,7 +91,7 @@ priv enum OnboardingAction {
 
 @derive(Copy, Eq, Show)
 priv enum OnboardingEffect {
-    None
+    Idle
     StartDownload { slot: u64 }
     CancelDownload
     PickModelFile

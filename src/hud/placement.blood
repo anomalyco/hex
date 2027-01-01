@@ -139,7 +139,7 @@ priv struct HudPlacement {
 /// Outcome of syncing the HUD panel to the pointer's display for the next paint.
 @derive(Copy, Eq, Show)
 priv enum HudMove {
-    None
+    Unchanged
     /// Moved on the same display with unchanged scale and caption side (sync flush, no alpha mask).
     SameLayout
     /// Display, backing scale, or caption side changed (mask alpha for one sync frame).

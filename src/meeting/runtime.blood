@@ -257,9 +257,7 @@ priv fn finish_staged_dual_tracks(
     meeting_publish_offline_lines(
         staged.meeting_dir,
         staged.export_dir,
-        staged.imported,
-        staged.descriptive_filenames,
-        staged.tz_offset_secs,
+        MeetingPublishOptions { imported: staged.imported, descriptive_filenames: staged.descriptive_filenames, tz_offset_secs: staged.tz_offset_secs },
         mut staged.manifest,
         mut raw_lines,
         staged.env,
@@ -344,8 +342,14 @@ priv fn transcribe_meeting_wav_files(
     asr: u64,
     rules: [Replacement],
 ) -> Result<LoadedMeeting, str> needs { std.sys.Fs, hex.host.AsrHost } {
-    let sys_stream = MeetingWavTrackStream.open(.System, "system.wav", system_wav)?
-    let mic_stream = MeetingWavTrackStream.open(.Microphone, "microphone.wav", mic_wav)?
+    let sys_stream = match MeetingWavTrackStream.open(.System, "system.wav", system_wav) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e.message)
+    }
+    let mic_stream = match MeetingWavTrackStream.open(.Microphone, "microphone.wav", mic_wav) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e.message)
+    }
     let meeting_dir = "${spec.meetings_root}/${spec.id}"
     let writer = match reserve_meeting_dir(meeting_dir) {
         .Ok(fd) => fd
@@ -364,9 +368,15 @@ priv fn transcribe_meeting_wav_files(
     let skipped: u64 = 0
     let last_err = ""
     while !sys_stream.done || !mic_stream.done {
-        let sys_chunks = sys_stream.next_chunks(meeting_dir, mut env, 0)?
+        let sys_chunks = match sys_stream.next_chunks(meeting_dir, mut env, 0) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e.message)
+        }
         decode_streamed_chunks(asr, sys_chunks.view_of(), rules, mut prev_sys, mut prev_mic, mut raw_lines, mut skipped, mut last_err)
-        let mic_chunks = mic_stream.next_chunks(meeting_dir, mut env, 0)?
+        let mic_chunks = match mic_stream.next_chunks(meeting_dir, mut env, 0) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e.message)
+        }
         decode_streamed_chunks(asr, mic_chunks.view_of(), rules, mut prev_sys, mut prev_mic, mut raw_lines, mut skipped, mut last_err)
     }
 
@@ -393,9 +403,7 @@ priv fn transcribe_meeting_wav_files(
     meeting_publish_offline_lines(
         meeting_dir,
         spec.export_dir,
-        spec.imported,
-        spec.descriptive_filenames,
-        spec.tz_offset_secs,
+        MeetingPublishOptions { imported: spec.imported, descriptive_filenames: spec.descriptive_filenames, tz_offset_secs: spec.tz_offset_secs },
         mut manifest,
         mut raw_lines,
         env,
@@ -685,7 +693,7 @@ priv fn step_live_meeting(
                     let _ = stop_live_meeting(mut rt, now_ms)
                 }
             }
-            MeetingDetectEvent.None => ()
+            MeetingDetectEvent.Unchanged => ()
         }
     }
     if meeting_call_ended_due(mut rt, now_ns) {

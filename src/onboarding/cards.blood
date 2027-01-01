@@ -191,15 +191,19 @@ priv fn draw_tap_glyph(mut fb: ui.engine.FrameBuffers, p: OnbPaint, glyph: OnbTa
             }
         }
         .Question => {
-            onb_bend(mut fb, p, x, y, k, 4.6, 5.4, 4.6, 1.6, 11.6, 1.4, 11.4, 5.2, ink)
-            onb_bend(mut fb, p, x, y, k, 11.4, 5.2, 11.3, 7.5, 8.2, 7.6, 8.1, 10.0, ink)
+            onb_bend(mut fb, p, x, y, k, [(4.6, 5.4), (4.6, 1.6), (11.6, 1.4), (11.4, 5.2)], ink)
+            onb_bend(mut fb, p, x, y, k, [(11.4, 5.2), (11.3, 7.5), (8.2, 7.6), (8.1, 10.0)], ink)
             onb_dot(mut fb, p, x + 8.1 * k, y + 13.4 * k, 1.6 * k, ink)
         }
     }
 }
 
 /// One bend of the question mark: a cubic drawn as short strokes.
-priv fn onb_bend(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, k: f32, x0: f32, y0: f32, ax: f32, ay: f32, bx: f32, by: f32, x1: f32, y1: f32, ink: ui.Color) {
+priv fn onb_bend(mut fb: ui.engine.FrameBuffers, p: OnbPaint, x: f32, y: f32, k: f32, pts: [(f32, f32); 4], ink: ui.Color) {
+    let (x0, y0) = pts[0]
+    let (ax, ay) = pts[1]
+    let (bx, by) = pts[2]
+    let (x1, y1) = pts[3]
     let px = x0
     let py = y0
     for i in 1..=10u64 {
@@ -271,19 +275,31 @@ priv fn moved(since: f32, still: bool) -> f32 {
     if still { 1.0 } else { onb_spring(since, 0.34, 0.0) }
 }
 
+/// Shared thread-level layout and clock state for measuring and drawing one `OnbEntry`.
+@derive(Copy)
+priv struct OnbThreadContext {
+    grouped: bool
+    now: f32
+    still: bool
+}
+
 /// The room line `e` takes while it is in the thread, `rows` lines of words tall.
 @budget(max_heap_allocs: 0)
-priv fn OnbEntry.height(e: OnbEntry, rows: u64, grouped: bool, now: f32, still: bool) -> f32 {
+priv fn OnbEntry.height(e: OnbEntry, rows: u64, ctx: OnbThreadContext) -> f32 {
     if e.dots { return 27.0 }
     if e.who is .System || e.who is .Status { return 22.0 }
-    let h = 10.0 + BUBBLE_LINE * rows.to_f32() + NAME_H * moved(now - e.read, still)
-    if e.first && grouped { h += NAME_H }
-    if e.taps.len() > 0 { h += TAP_ROOM * moved(now - e.taps[0].at, still) }
+    let h = 10.0 + BUBBLE_LINE * rows.to_f32() + NAME_H * moved(ctx.now - e.read, ctx.still)
+    if e.first && ctx.grouped { h += NAME_H }
+    if e.taps.len() > 0 { h += TAP_ROOM * moved(ctx.now - e.taps[0].at, ctx.still) }
     h
 }
 
 /// `free` draws over the whole card: your own line leaves the message field for its place here.
-priv fn draw_entry(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cut: OnbPaint, free: OnbPaint, r: ui.Rect, people: [OnbPerson], grouped: bool, e: OnbEntry, rows: [(u64, u64)], bottom: f32, alpha: f32, now: f32, still: bool) {
+priv fn draw_entry(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cut: OnbPaint, free: OnbPaint, r: ui.Rect, people: [OnbPerson], ctx: OnbThreadContext, e: OnbEntry, rows: [(u64, u64)], bottom: f32) {
+    let grouped = ctx.grouped
+    let now = ctx.now
+    let still = ctx.still
+    let alpha = e.alpha
     let away = if e.who is .You && !still { 1.0 - onb_spring(now - e.at, 0.4, 0.0) } else { 0.0 }
     let p = if away > 0.002 { free } else { cut }
     let c = p.c
@@ -346,21 +362,21 @@ priv fn draw_entry(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, cut: OnbPain
 /// line pushes the others up; one that leaves lets them down.
 priv fn draw_onb_thread(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: ui.Rect, script: OnbScript, entries: [OnbEntry], now: f32, still: bool) {
     let cut = onb_clipped(mut fb, p, r, 0.0)
-    let grouped = script.group.len() > 0
+    let ctx = OnbThreadContext { grouped: script.group.len() > 0, now, still }
     let bottom = r.y + r.h
     for back in 0..entries.len() {
         let i = entries.len() - 1 - back
         let e = entries[i]
         if e.at > now || bottom < r.y - 40.0 { continue }
         let rows: Vec<(u64, u64)> = if e.dots { [] } else { onb_wrap(e.text, ONB_FIELD, ONB_FIELD.size, BUBBLE_WORDS_W) }
-        let h = e.height(rows.len(), grouped, now, still)
+        let h = e.height(rows.len(), ctx)
         let left = now - e.gone
         let come = if e.who is .You { 1.0 } else if still { onb_spring(now - e.at, 0.2, 0.0) } else { moved(now - e.at, still) }
         let off = if left < 0.0 { 0.0 } else { onb_spring(left, 0.09, 0.0) }
         let seen = come * (1.0 - off)
         if seen * e.alpha > 0.004 {
             let m = onb_mark(fb)
-            draw_entry(mut fb, mut tb, cut.up(i.to_u32()), p.up(entries.len().to_u32() + 6), r, script.people, grouped, e, rows, bottom, e.alpha, now, still)
+            draw_entry(mut fb, mut tb, cut.up(i.to_u32()), p.up(entries.len().to_u32() + 6), r, script.people, ctx, e, rows, bottom)
             // Lines pass over each other while they come and go, so that fade has to be see-through.
             onb_settle(mut fb, m, OnbPose { ox: r.x + r.w * 0.5, oy: bottom - h * 0.5, scale: if still { 1.0 } else { 1.0 - 0.05 * off }, dy: if still { 0.0 } else { 10.0 * (1.0 - come) - 8.0 * off }, alpha: if seen > 0.999 { 1.0 } else { seen } })
         }
