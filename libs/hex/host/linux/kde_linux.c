@@ -3,20 +3,13 @@
 // for get_window_by_uuid).
 // Zero hard link dependency and zero compile-time wayland-client.h requirement.
 #include "linux_util.h"
+#include "wayland_linux.h"
 #include <dlfcn.h>
-#include <errno.h>
-#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-
-#define HX_WL_DISPLAY_SYNC         0u
-#define HX_WL_DISPLAY_GET_REGISTRY 1u
-#define HX_WL_REGISTRY_BIND        0u
-#define HX_WL_MARSHAL_FLAG_DESTROY (1u << 0)
 
 #define HX_KDE_MGR_MIN_VERSION     12u
 #define HX_KDE_MGR_MAX_VERSION     13u
@@ -128,156 +121,12 @@ static const struct hx_wl_interface hx_plasma_window_iface = {
     hx_plasma_window_events,
 };
 
-// ---- libwayland-client dlopen API ----
-typedef struct {
-    void *(*connect)(const char *name);
-    void (*disconnect)(void *display);
-    int (*get_fd)(void *display);
-    int (*flush)(void *display);
-    int (*prepare_read)(void *display);
-    void (*cancel_read)(void *display);
-    int (*read_events)(void *display);
-    int (*dispatch_pending)(void *display);
-    void *(*marshal_flags)(void *proxy, uint32_t opcode,
-                           const void *interface, uint32_t version,
-                           uint32_t flags, ...);
-    uint32_t (*get_version)(void *proxy);
-    int (*add_listener)(void *proxy, void (**impl)(void), void *data);
-    void (*proxy_destroy)(void *proxy);
-    const void *registry_iface;
-    const void *callback_iface;
-} HxKdeWlApi;
-
-static bool hx_kde_wl_load(void *lib, HxKdeWlApi *api) {
-    memset(api, 0, sizeof(*api));
-    api->connect          = dlsym(lib, "wl_display_connect");
-    api->disconnect       = dlsym(lib, "wl_display_disconnect");
-    api->get_fd           = dlsym(lib, "wl_display_get_fd");
-    api->flush            = dlsym(lib, "wl_display_flush");
-    api->prepare_read     = dlsym(lib, "wl_display_prepare_read");
-    api->cancel_read      = dlsym(lib, "wl_display_cancel_read");
-    api->read_events      = dlsym(lib, "wl_display_read_events");
-    api->dispatch_pending = dlsym(lib, "wl_display_dispatch_pending");
-    api->marshal_flags    = dlsym(lib, "wl_proxy_marshal_flags");
-    api->get_version      = dlsym(lib, "wl_proxy_get_version");
-    api->add_listener     = dlsym(lib, "wl_proxy_add_listener");
-    api->proxy_destroy    = dlsym(lib, "wl_proxy_destroy");
-    api->registry_iface   = dlsym(lib, "wl_registry_interface");
-    api->callback_iface   = dlsym(lib, "wl_callback_interface");
-    return api->connect && api->disconnect && api->get_fd && api->flush
-        && api->prepare_read && api->cancel_read && api->read_events
-        && api->dispatch_pending && api->marshal_flags && api->get_version
-        && api->add_listener && api->proxy_destroy
-        && api->registry_iface && api->callback_iface;
-}
-
-static uint64_t hx_kde_mono_ns(void) {
-    struct timespec ts = { 0, 0 };
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * 1000000000uLL + (uint64_t)ts.tv_nsec;
-}
-
-static int hx_kde_rem_ms(uint64_t deadline_ns) {
-    uint64_t now = hx_kde_mono_ns();
-    if (now >= deadline_ns) return 0;
-    uint64_t diff_ns = deadline_ns - now;
-    uint64_t ms = (diff_ns + 999999uLL) / 1000000uLL;
-    return ms > 1000uLL ? 1000 : (int)ms;
-}
-
 static void hx_kde_copy_utf8(char *dst, size_t cap, const char *src) {
     if (!dst || cap == 0) return;
     if (!src) { dst[0] = '\0'; return; }
     uint64_t n = hex_utf8_safe_prefix(src, (uint64_t)strlen(src), (uint64_t)(cap - 1u));
     if (n > 0) memcpy(dst, src, (size_t)n);
     dst[n] = '\0';
-}
-
-// ---- Bounded poll()-based wl_display_sync roundtrip ----
-typedef struct {
-    void (*done)(void *data, void *callback, uint32_t callback_data);
-} HxKdeCbListener;
-
-static void hx_kde_cb_done(void *data, void *cb, uint32_t serial) {
-    (void)cb; (void)serial;
-    if (data) *(bool *)data = true;
-}
-
-static const HxKdeCbListener k_hx_kde_cb_listener = {
-    .done = hx_kde_cb_done,
-};
-
-static bool hx_kde_roundtrip_until(const HxKdeWlApi *api, void *dpy, uint64_t deadline_ns) {
-    int fd = api->get_fd(dpy);
-    if (fd < 0) return false;
-    void *cb = api->marshal_flags(dpy, HX_WL_DISPLAY_SYNC, api->callback_iface, 1u, 0u, NULL);
-    if (!cb) return false;
-    bool done = false;
-    if (api->add_listener(cb, (void (**)(void))(uintptr_t)&k_hx_kde_cb_listener, &done) != 0) {
-        api->proxy_destroy(cb);
-        return false;
-    }
-
-    while (!done) {
-        while (api->prepare_read(dpy) != 0) {
-            if (api->dispatch_pending(dpy) < 0) {
-                api->proxy_destroy(cb);
-                return false;
-            }
-            if (done) {
-                api->proxy_destroy(cb);
-                return true;
-            }
-        }
-
-        while (api->flush(dpy) < 0) {
-            if (errno != EAGAIN) {
-                api->cancel_read(dpy);
-                api->proxy_destroy(cb);
-                return false;
-            }
-            int rem_ms = hx_kde_rem_ms(deadline_ns);
-            if (rem_ms <= 0) {
-                api->cancel_read(dpy);
-                api->proxy_destroy(cb);
-                return false;
-            }
-            struct pollfd wpfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
-            int pr = poll(&wpfd, 1, rem_ms);
-            if (pr < 0 && errno == EINTR) continue;
-            if (pr <= 0 || (wpfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
-                api->cancel_read(dpy);
-                api->proxy_destroy(cb);
-                return false;
-            }
-        }
-
-        for (;;) {
-            int rem_ms = hx_kde_rem_ms(deadline_ns);
-            if (rem_ms <= 0) {
-                api->cancel_read(dpy);
-                api->proxy_destroy(cb);
-                return false;
-            }
-            struct pollfd rpfd = { .fd = fd, .events = POLLIN, .revents = 0 };
-            int pr = poll(&rpfd, 1, rem_ms);
-            if (pr < 0 && errno == EINTR) continue;
-            if (pr <= 0 || (rpfd.revents & (POLLERR | POLLNVAL))) {
-                api->cancel_read(dpy);
-                api->proxy_destroy(cb);
-                return false;
-            }
-            break;
-        }
-
-        if (api->read_events(dpy) < 0 || api->dispatch_pending(dpy) < 0) {
-            api->proxy_destroy(cb);
-            return false;
-        }
-    }
-
-    api->proxy_destroy(cb);
-    return true;
 }
 
 // ---- Heap-allocated per-query scan state ----
@@ -296,7 +145,7 @@ typedef struct {
 } HxKdeWin;
 
 struct HxKdeScan {
-    const HxKdeWlApi *api;
+    const HxWlApi *api;
     void             *mgr;
     size_t            n;
     HxKdeWin          wins[HX_KDE_MAX_WINDOWS];
@@ -465,12 +314,7 @@ static void hx_kde_reg_remove(void *d, void *reg, uint32_t name) {
     (void)d; (void)reg; (void)name;
 }
 
-typedef struct {
-    void (*global)(void *, void *, uint32_t, const char *, uint32_t);
-    void (*global_remove)(void *, void *, uint32_t);
-} HxKdeRegListener;
-
-static const HxKdeRegListener k_hx_kde_reg_listener = {
+static const HxWlRegistryListener k_hx_kde_reg_listener = {
     .global        = hx_kde_reg_global,
     .global_remove = hx_kde_reg_remove,
 };
@@ -531,15 +375,9 @@ static void hx_kde_probe_locked(uint64_t now_ns) {
     g_kde_cache.title[0] = '\0';
     g_kde_cache.pid = 0;
 
-    void *lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL);
+    HxWlApi api;
+    void *lib = hx_wl_open(&api);
     if (!lib) {
-        atomic_store_explicit(&g_kde_unavail_until_ns, now_ns + HX_KDE_UNAVAIL_TTL_NS,
-                              memory_order_relaxed);
-        return;
-    }
-    HxKdeWlApi api;
-    if (!hx_kde_wl_load(lib, &api)) {
-        dlclose(lib);
         atomic_store_explicit(&g_kde_unavail_until_ns, now_ns + HX_KDE_UNAVAIL_TTL_NS,
                               memory_order_relaxed);
         return;
@@ -562,14 +400,14 @@ static void hx_kde_probe_locked(uint64_t now_ns) {
                                   api.get_version(dpy), 0u, NULL);
     bool healthy = false;
     if (reg && api.add_listener(reg, (void (**)(void))(uintptr_t)&k_hx_kde_reg_listener, scan) == 0) {
-        if (hx_kde_roundtrip_until(&api, dpy, deadline_ns)) {
+        if (hx_wl_roundtrip_until(&api, dpy, deadline_ns)) {
             if (!scan->mgr) {
                 healthy = true;
                 atomic_store_explicit(&g_kde_unavail_until_ns,
-                                      hx_kde_mono_ns() + HX_KDE_UNAVAIL_TTL_NS,
+                                      hx_wl_mono_ns() + HX_KDE_UNAVAIL_TTL_NS,
                                       memory_order_relaxed);
-            } else if (hx_kde_roundtrip_until(&api, dpy, deadline_ns)) {
-                healthy = scan->n == 0 || hx_kde_roundtrip_until(&api, dpy, deadline_ns);
+            } else if (hx_wl_roundtrip_until(&api, dpy, deadline_ns)) {
+                healthy = scan->n == 0 || hx_wl_roundtrip_until(&api, dpy, deadline_ns);
                 if (healthy && scan->n > 0) {
                     bool all_init = true;
                     for (size_t i = 0; i < scan->n; i++) {
@@ -579,7 +417,7 @@ static void hx_kde_probe_locked(uint64_t now_ns) {
                         }
                     }
                     if (!all_init) {
-                        healthy = hx_kde_roundtrip_until(&api, dpy, deadline_ns);
+                        healthy = hx_wl_roundtrip_until(&api, dpy, deadline_ns);
                     }
                 }
             }
@@ -598,7 +436,7 @@ static void hx_kde_probe_locked(uint64_t now_ns) {
             }
         }
     }
-    g_kde_cache.expires_ns = hx_kde_mono_ns() + HX_KDE_CACHE_TTL_NS;
+    g_kde_cache.expires_ns = hx_wl_mono_ns() + HX_KDE_CACHE_TTL_NS;
 
     for (size_t i = 0; i < scan->n; i++) {
         void *win = scan->wins[i].obj;
@@ -633,12 +471,12 @@ uint64_t hex_mac_linux_kde_active_window(uint8_t *app_out, uint64_t app_cap,
         return 0;
     }
 
-    uint64_t now_ns = hx_kde_mono_ns();
+    uint64_t now_ns = hx_wl_mono_ns();
     uint64_t unavail_until = atomic_load_explicit(&g_kde_unavail_until_ns, memory_order_relaxed);
     if (unavail_until != 0 && now_ns < unavail_until) return 0;
 
     pthread_mutex_lock(&g_kde_mu);
-    now_ns = hx_kde_mono_ns();
+    now_ns = hx_wl_mono_ns();
     unavail_until = atomic_load_explicit(&g_kde_unavail_until_ns, memory_order_relaxed);
     uint64_t ok = 0;
     if (unavail_until == 0 || now_ns >= unavail_until) {

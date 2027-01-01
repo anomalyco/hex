@@ -43,8 +43,8 @@ typedef struct {
 } MockPortal;
 
 typedef struct {
-    HxPortalDbus db;
-    int         (*req_name)(void *, const char *, unsigned, HxPortalDbusErr *);
+    HxDbusApi db;
+    int         (*req_name)(void *, const char *, unsigned, HxDbusErr *);
     uint32_t    (*msg_is_call)(void *, const char *, const char *);
     const char *(*msg_get_sender)(void *);
     void       *(*msg_new_ret)(void *);
@@ -58,7 +58,7 @@ static void mock_sleep_ms(int ms) {
     while (nanosleep(&ts, &ts) != 0) {}
 }
 
-static void mock_read_opts(const HxPortalDbus *db, HxPortalDbusIter *arr_it,
+static void mock_read_opts(const HxDbusApi *db, HxDbusIter *arr_it,
                            char *htok, size_t hcap, bool *saw_persist, uint32_t *persist,
                            bool *saw_restore, char *restore, size_t rcap, uint32_t *types) {
     htok[0] = '\0';
@@ -66,10 +66,10 @@ static void mock_read_opts(const HxPortalDbus *db, HxPortalDbusIter *arr_it,
     if (saw_restore) *saw_restore = false;
     if (restore && rcap > 0) restore[0] = '\0';
     if (types) *types = 0;
-    HxPortalDbusIter arr;
+    HxDbusIter arr;
     db->iter_recurse(arr_it, &arr);
     while (db->iter_arg_type(&arr) == HX_DBUS_TYPE_DICT) {
-        HxPortalDbusIter e, v;
+        HxDbusIter e, v;
         db->iter_recurse(&arr, &e);
         const char *k = NULL;
         db->iter_get_basic(&e, &k);
@@ -97,7 +97,7 @@ static void mock_read_opts(const HxPortalDbus *db, HxPortalDbusIter *arr_it,
 static void mock_reply_objpath(const MockDbus *m, void *conn, void *call, const char *path) {
     void *ret = m->msg_new_ret(call);
     assert(ret != NULL);
-    HxPortalDbusIter it;
+    HxDbusIter it;
     m->db.iter_init_append(ret, &it);
     assert(m->db.iter_append_basic(&it, HX_DBUS_TYPE_OBJPATH, &path));
     assert(m->conn_send(conn, ret, NULL));
@@ -110,7 +110,7 @@ static void mock_send_response(const MockDbus *m, void *conn, const char *req_pa
                                bool has_devs, uint32_t devs, const char *rtok) {
     void *sig = m->msg_new_sig(req_path, HX_PORTAL_REQ_IFACE, "Response");
     assert(sig != NULL);
-    HxPortalDbusIter root, dict;
+    HxDbusIter root, dict;
     m->db.iter_init_append(sig, &root);
     assert(m->db.iter_append_basic(&root, HX_DBUS_TYPE_UINT32, &code));
     assert(m->db.iter_open(&root, HX_DBUS_TYPE_ARRAY, "{sv}", &dict));
@@ -131,9 +131,9 @@ static void mock_send_response(const MockDbus *m, void *conn, const char *req_pa
 }
 
 static void mock_handle_msg(MockPortal *mp, const MockDbus *m, void *conn, void *msg, int *seq) {
-    const HxPortalDbus *db = &m->db;
+    const HxDbusApi *db = &m->db;
     if (m->msg_is_call(msg, HX_PORTAL_PROPS_IFACE, "Get")) {
-        HxPortalDbusIter it;
+        HxDbusIter it;
         const char *iface = NULL, *prop = NULL;
         assert(db->iter_init(msg, &it));
         db->iter_get_basic(&it, &iface);
@@ -150,7 +150,7 @@ static void mock_handle_msg(MockPortal *mp, const MockDbus *m, void *conn, void 
         }
         pthread_mutex_unlock(&mp->mu);
         void *ret = m->msg_new_ret(msg);
-        HxPortalDbusIter r, v;
+        HxDbusIter r, v;
         db->iter_init_append(ret, &r);
         assert(db->iter_open(&r, HX_DBUS_TYPE_VARIANT, "u", &v));
         assert(db->iter_append_basic(&v, HX_DBUS_TYPE_UINT32, &val));
@@ -163,7 +163,7 @@ static void mock_handle_msg(MockPortal *mp, const MockDbus *m, void *conn, void 
 
     char sender[HX_PORTAL_SENDER_CAP], htok[64], req_path[HX_PORTAL_OBJPATH_CAP];
     if (m->msg_is_call(msg, HX_PORTAL_RD_IFACE, "CreateSession")) {
-        HxPortalDbusIter it;
+        HxDbusIter it;
         assert(db->iter_init(msg, &it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_ARRAY);
         mock_read_opts(db, &it, htok, sizeof(htok), NULL, NULL, NULL, NULL, 0, NULL);
         assert(hx_portal_sanitize_sender(m->msg_get_sender(msg), sender, sizeof(sender)));
@@ -186,7 +186,7 @@ static void mock_handle_msg(MockPortal *mp, const MockDbus *m, void *conn, void 
         if (alt) mock_sleep_ms(30);
         mock_send_response(m, conn, req_path, 0, sess, as_obj, false, 0, NULL);
     } else if (m->msg_is_call(msg, HX_PORTAL_RD_IFACE, "SelectDevices")) {
-        HxPortalDbusIter it;
+        HxDbusIter it;
         assert(db->iter_init(msg, &it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_OBJPATH);
         assert(db->iter_next(&it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_ARRAY);
         bool sp = false, sr = false;
@@ -207,7 +207,7 @@ static void mock_handle_msg(MockPortal *mp, const MockDbus *m, void *conn, void 
         mock_reply_objpath(m, conn, msg, req_path);
         mock_send_response(m, conn, req_path, 0, NULL, false, false, 0, NULL);
     } else if (m->msg_is_call(msg, HX_PORTAL_RD_IFACE, "Start")) {
-        HxPortalDbusIter it;
+        HxDbusIter it;
         assert(db->iter_init(msg, &it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_OBJPATH);
         assert(db->iter_next(&it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_STRING);
         assert(db->iter_next(&it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_ARRAY);
@@ -229,7 +229,7 @@ static void mock_handle_msg(MockPortal *mp, const MockDbus *m, void *conn, void 
     } else if (m->msg_is_call(msg, HX_PORTAL_RD_IFACE, "NotifyKeyboardKeycode") ||
                m->msg_is_call(msg, HX_PORTAL_RD_IFACE, "NotifyKeyboardKeysym")) {
         bool is_kc = m->msg_is_call(msg, HX_PORTAL_RD_IFACE, "NotifyKeyboardKeycode") != 0;
-        HxPortalDbusIter it;
+        HxDbusIter it;
         int32_t key = 0;
         uint32_t state = 0;
         assert(db->iter_init(msg, &it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_OBJPATH);
@@ -265,16 +265,16 @@ static void *mock_portal_thread(void *arg) {
     void *lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
     assert(lib != NULL);
     MockDbus m;
-    assert(hx_portal_dbus_bind(lib, &m.db));
-    assert(hx_portal_load_sym(lib, "dbus_bus_request_name", &m.req_name, sizeof(m.req_name)));
-    assert(hx_portal_load_sym(lib, "dbus_message_is_method_call", &m.msg_is_call, sizeof(m.msg_is_call)));
-    assert(hx_portal_load_sym(lib, "dbus_message_get_sender", &m.msg_get_sender, sizeof(m.msg_get_sender)));
-    assert(hx_portal_load_sym(lib, "dbus_message_new_method_return", &m.msg_new_ret, sizeof(m.msg_new_ret)));
-    assert(hx_portal_load_sym(lib, "dbus_message_new_error", &m.msg_new_err, sizeof(m.msg_new_err)));
-    assert(hx_portal_load_sym(lib, "dbus_message_new_signal", &m.msg_new_sig, sizeof(m.msg_new_sig)));
-    assert(hx_portal_load_sym(lib, "dbus_connection_send", &m.conn_send, sizeof(m.conn_send)));
+    assert(hx_dbus_bind(lib, &m.db));
+    assert(hx_dbus_load_sym(lib, "dbus_bus_request_name", &m.req_name, sizeof(m.req_name)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_is_method_call", &m.msg_is_call, sizeof(m.msg_is_call)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_get_sender", &m.msg_get_sender, sizeof(m.msg_get_sender)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_new_method_return", &m.msg_new_ret, sizeof(m.msg_new_ret)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_new_error", &m.msg_new_err, sizeof(m.msg_new_err)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_new_signal", &m.msg_new_sig, sizeof(m.msg_new_sig)));
+    assert(hx_dbus_load_sym(lib, "dbus_connection_send", &m.conn_send, sizeof(m.conn_send)));
 
-    HxPortalDbusErr err;
+    HxDbusErr err;
     m.db.err_init(&err);
     void *conn = m.db.bus_get_private(HX_DBUS_BUS_SESSION, &err);
     assert(conn && !m.db.err_is_set(&err));

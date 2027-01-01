@@ -75,3 +75,113 @@ static void test_sni_object_paths(void *lib, void *obs, const char *dest, uint64
     // Peer.Ping remains valid on any path per the D-Bus specification.
     assert(sni_dbus_call_path(dest, "/", "org.freedesktop.DBus.Peer.Ping", NULL, NULL, buf, sizeof(buf)));
 }
+
+void hx_sni_effective_title(uint64_t h, char *out, size_t cap);
+
+static void test_sni_title_and_icon_setters(void) {
+    char buf[192];
+    hx_sni_effective_title(0, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex") == 0);
+    assert(hex_mac_status_set_title(0, (const uint8_t *)"hi", 2) == 0u);
+    assert(hex_mac_status_set_icon(0, (const uint8_t *)"ruby", 4) == 0u);
+
+    // Avoid spawning a live D-Bus thread during the offline unit check.
+    const char *raw_addr = getenv("DBUS_SESSION_BUS_ADDRESS");
+    char *saved_addr = raw_addr ? strdup(raw_addr) : NULL;
+    assert(unsetenv("DBUS_SESSION_BUS_ADDRESS") == 0);
+
+    uint64_t tray = hex_mac_status_open();
+    assert(tray != 0);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex") == 0);
+
+    // Mode change alone updates the base title.
+    assert(hex_mac_status_set_mode(tray, 4u) == 1u);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex (Recording)") == 0);
+
+    // Non-empty suffix is trimmed and appended, matching status_win.c.
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)" 01:23\t ", 8) == 1u);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex (Recording) - 01:23") == 0);
+
+    // Invalid inputs are rejected and leave the prior title intact.
+    assert(hex_mac_status_set_title(tray, NULL, 3) == 0u);
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)"a\0b", 3) == 0u);
+    uint8_t too_long[128];
+    memset(too_long, 'x', sizeof(too_long));
+    assert(hex_mac_status_set_title(tray, too_long, sizeof(too_long)) == 0u);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex (Recording) - 01:23") == 0);
+
+    // Whitespace-only, empty, and (NULL, 0) fall back to the mode title.
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)"  \t ", 4) == 1u);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex (Recording)") == 0);
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)"02:00", 5) == 1u);
+    assert(hex_mac_status_set_title(tray, NULL, 0) == 1u);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex (Recording)") == 0);
+    assert(hex_mac_status_set_mode(tray, 0u) == 1u);
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)"", 0) == 1u);
+    hx_sni_effective_title(tray, buf, sizeof(buf));
+    assert(strcmp(buf, "Blood Hex") == 0);
+
+    // set_icon validates app-icon slugs without overriding mode-driven SNI IconName.
+    assert(hex_mac_status_set_icon(tray, (const uint8_t *)"ruby", 4) == 1u);
+    assert(hex_mac_status_set_icon(tray, NULL, 4) == 0u);
+    assert(hex_mac_status_set_icon(tray, (const uint8_t *)"", 0) == 0u);
+    assert(hex_mac_status_set_icon(tray, (const uint8_t *)"ru\0by", 5) == 0u);
+    assert(hex_mac_status_set_icon(tray, too_long, 64) == 0u);
+
+    assert(hex_mac_status_close(tray) == 1u);
+    if (saved_addr) { assert(setenv("DBUS_SESSION_BUS_ADDRESS", saved_addr, 1) == 0); free(saved_addr); }
+}
+
+static void test_sni_live_title_and_icon(void *obs, const char *dest, uint64_t tray,
+                                         uint32_t (*conn_rw)(void *, int),
+                                         void *(*conn_pop)(void *),
+                                         uint32_t (*is_sig)(void *, const char *, const char *),
+                                         void (*msg_unref)(void *),
+                                         int *new_icon, int *new_title) {
+    char buf[4096];
+    int want_icon = *new_icon;
+    int want_title = *new_title + 1;
+
+    // App-icon slug must not replace the freedesktop tray IconName or emit NewIcon.
+    assert(hex_mac_status_set_icon(tray, (const uint8_t *)"ruby", 4) == 1u);
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)" 01:23", 6) == 1u);
+    for (int i = 0; i < 40 && *new_title < want_title; i++) {
+        assert(conn_rw(obs, 50));
+        void *m;
+        while ((m = conn_pop(obs)) != NULL) {
+            if (is_sig(m, "org.kde.StatusNotifierItem", "NewIcon")) (*new_icon)++;
+            if (is_sig(m, "org.kde.StatusNotifierItem", "NewTitle")) (*new_title)++;
+            msg_unref(m);
+        }
+    }
+    assert(*new_icon == want_icon && *new_title == want_title);
+    assert(sni_dbus_call(dest, "org.freedesktop.DBus.Properties.Get",
+                         "string:org.kde.StatusNotifierItem", "string:Title", buf, sizeof(buf)));
+    assert(strstr(buf, "Blood Hex - 01:23") != NULL);
+    assert(sni_dbus_call(dest, "org.freedesktop.DBus.Properties.Get",
+                         "string:org.kde.StatusNotifierItem", "string:IconName", buf, sizeof(buf)));
+    assert(strstr(buf, "audio-input-microphone") != NULL);
+
+    // Clearing title restores the mode default and emits NewTitle again.
+    want_title++;
+    assert(hex_mac_status_set_title(tray, (const uint8_t *)"", 0) == 1u);
+    for (int i = 0; i < 40 && *new_title < want_title; i++) {
+        assert(conn_rw(obs, 50));
+        void *m;
+        while ((m = conn_pop(obs)) != NULL) {
+            if (is_sig(m, "org.kde.StatusNotifierItem", "NewIcon")) (*new_icon)++;
+            if (is_sig(m, "org.kde.StatusNotifierItem", "NewTitle")) (*new_title)++;
+            msg_unref(m);
+        }
+    }
+    assert(*new_icon == want_icon && *new_title == want_title);
+    assert(sni_dbus_call(dest, "org.freedesktop.DBus.Properties.Get",
+                         "string:org.kde.StatusNotifierItem", "string:Title", buf, sizeof(buf)));
+    assert(strstr(buf, "Blood Hex") != NULL && strstr(buf, "01:23") == NULL);
+}

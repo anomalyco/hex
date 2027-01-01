@@ -15,8 +15,10 @@ void     hx_strlcpy(char *dst, const char *src, size_t cap);
 
 // Session & PATH helpers (used by audio_linux.c, hotkey_linux.c, and runtime_linux.c).
 bool hx_is_wayland(void);
-bool hx_is_x11(void);
-bool hx_has_cmd(const char *name);
+bool  hx_is_x11(void);
+bool  hx_has_cmd(const char *name);
+// Opens libX11.so.6 with RTLD_NODELETE and calls XInitThreads() once via pthread_once.
+void *hx_x11_open_lib(void);
 
 // Safe subprocess helpers (posix_spawnp, never /bin/sh -c; used by audio_linux.c).
 int     hx_spawn_wait(char *const argv[], int timeout_ms);

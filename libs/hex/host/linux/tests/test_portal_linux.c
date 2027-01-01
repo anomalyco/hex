@@ -373,24 +373,24 @@ static void test_dbus_asv_roundtrip(void) {
         printf("skip: libdbus-1.so.3 not installed; skipping a{sv} round-trip\n");
         return;
     }
-    HxPortalDbus db;
-    assert(hx_portal_dbus_bind(lib, &db));
+    HxDbusApi db;
+    assert(hx_dbus_bind(lib, &db));
     void *(*msg_new_sig)(const char *, const char *, const char *) = NULL;
     uint32_t (*msg_marshal)(void *, char **, int *) = NULL;
-    void *(*msg_demarshal)(const char *, int, HxPortalDbusErr *) = NULL;
+    void *(*msg_demarshal)(const char *, int, HxDbusErr *) = NULL;
     void (*msg_set_serial)(void *, uint32_t) = NULL;
     void (*dbus_free_fn)(void *) = NULL;
-    assert(hx_portal_load_sym(lib, "dbus_message_new_signal", &msg_new_sig, sizeof(msg_new_sig)));
-    assert(hx_portal_load_sym(lib, "dbus_message_set_serial", &msg_set_serial, sizeof(msg_set_serial)));
-    assert(hx_portal_load_sym(lib, "dbus_message_marshal", &msg_marshal, sizeof(msg_marshal)));
-    assert(hx_portal_load_sym(lib, "dbus_message_demarshal", &msg_demarshal, sizeof(msg_demarshal)));
-    assert(hx_portal_load_sym(lib, "dbus_free", &dbus_free_fn, sizeof(dbus_free_fn)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_new_signal", &msg_new_sig, sizeof(msg_new_sig)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_set_serial", &msg_set_serial, sizeof(msg_set_serial)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_marshal", &msg_marshal, sizeof(msg_marshal)));
+    assert(hx_dbus_load_sym(lib, "dbus_message_demarshal", &msg_demarshal, sizeof(msg_demarshal)));
+    assert(hx_dbus_load_sym(lib, "dbus_free", &dbus_free_fn, sizeof(dbus_free_fn)));
 
     // 1. Response(0, { session_handle: s, devices: u(1), restore_token: s }) wire round-trip.
     void *sig = msg_new_sig("/org/freedesktop/portal/desktop/request/1_1/t1",
                             HX_PORTAL_REQ_IFACE, "Response");
     assert(sig != NULL);
-    HxPortalDbusIter root, dict;
+    HxDbusIter root, dict;
     uint32_t code = 0u;
     db.iter_init_append(sig, &root);
     assert(db.iter_append_basic(&root, HX_DBUS_TYPE_UINT32, &code));
@@ -406,7 +406,7 @@ static void test_dbus_asv_roundtrip(void) {
     int wlen = 0;
     assert(msg_marshal(sig, &wire, &wlen) && wire && wlen > 0);
     db.msg_unref(sig);
-    HxPortalDbusErr err;
+    HxDbusErr err;
     db.err_init(&err);
     void *dec = msg_demarshal(wire, wlen, &err);
     dbus_free_fn(wire);
@@ -467,7 +467,7 @@ static void test_dbus_asv_roundtrip(void) {
 
     // 4. Variant u32 parser accepts v(u) and rejects v(s) and bare u.
     sig = msg_new_sig("/org/freedesktop/portal/desktop", HX_PORTAL_PROPS_IFACE, "Test");
-    HxPortalDbusIter var;
+    HxDbusIter var;
     uint32_t v = 7u, got = 0u;
     db.iter_init_append(sig, &root);
     assert(db.iter_open(&root, HX_DBUS_TYPE_VARIANT, "u", &var));

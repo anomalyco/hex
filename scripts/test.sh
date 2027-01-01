@@ -120,20 +120,22 @@ elif [ "$(uname -s)" = Linux ]; then
   "$LIN_TEST_DIR/test_linux_host"
   "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
     libs/hex/host/linux/portal_util_linux.c libs/hex/host/linux/portal_linux.c \
-    libs/hex/host/linux/kde_linux.c \
-    libs/hex/host/linux/util_linux.c libs/hex/host/linux/runtime_linux.c \
+    libs/hex/host/linux/kde_linux.c libs/hex/host/linux/wayland_linux.c \
+    libs/hex/host/linux/dbus_linux.c libs/hex/host/linux/util_linux.c \
+    libs/hex/host/linux/runtime_linux.c \
     libs/hex/host/linux/tests/test_portal_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_portal_linux"
   "$LIN_TEST_DIR/test_portal_linux"
   "$CC" "${LIN_CFLAGS[@]}" ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
-    libs/hex/host/linux/updater_linux.c libs/hex/host/linux/util_linux.c \
-    libs/hex/host/linux/runtime_linux.c \
+    libs/hex/host/linux/updater_linux.c libs/hex/host/linux/dbus_linux.c \
+    libs/hex/host/linux/util_linux.c libs/hex/host/linux/runtime_linux.c \
     libs/hex/host/linux/tests/test_updater_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_updater_linux"
   "$LIN_TEST_DIR/test_updater_linux"
   "$CC" "${LIN_CFLAGS[@]}" -DHX_EVDEV_DIR='""' ${LIN_SAN_FLAGS[@]+"${LIN_SAN_FLAGS[@]}"} \
-    libs/hex/host/linux/util_linux.c libs/hex/host/linux/runtime_linux.c \
-    libs/hex/host/linux/hotkey_linux.c \
+    libs/hex/host/linux/dbus_linux.c libs/hex/host/linux/util_linux.c \
+    libs/hex/host/linux/runtime_linux.c libs/hex/host/linux/hotkey_linux.c \
+    libs/hex/host/linux/hotkey_x11_linux.c \
     libs/hex/host/linux/tests/test_wake_linux.c \
     -lm -ldl -o "$LIN_TEST_DIR/test_wake_linux"
   "$LIN_TEST_DIR/test_wake_linux"
