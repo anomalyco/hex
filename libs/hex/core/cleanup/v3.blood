@@ -65,25 +65,28 @@ priv fn core_has_raw_punct(core: str, trailing_sep: str) -> bool {
 
 priv const PUNCT_MARKS: [str; 9] = ["", "", ",", ".", "?", "!", ":", "", ""]
 
-/// Appends `core` and `sep` to `out` with punctuation edit `edit` applied.
-priv fn push_punct_edit(mut out: str, core: str, sep: str, edit: u64, has_next: bool, next_core: str) {
+/// Appends `core` and `sep` to `out` with punctuation edit `edit` applied, returning whether the
+/// emitted atom and separator end a sentence (or colon/newline) for the next atom's casing gate.
+priv fn push_punct_edit(mut out: str, core: str, sep: str, edit: u64, has_next: bool, next_core: str) -> bool {
     if edit == 0 || (!has_next && edit >= 7) {
         out.push(core)
         out.push(sep)
-        return
+        return has_byte(sep, '\n') || core_ends_sentence_or_colon(core)
     }
     let end = rskip_chars(core, 0, core.len(), is_closer)
     let bare = core[..rskip_chars(core, 0, end, |c| is_punct(c) || is_dash(c))]
+    let core_start = out.len()
     out.push(bare)
     out.push(PUNCT_MARKS[edit])
     out.push(core[end..])
+    let core_end = out.len()
     if edit == 7 {
         out.push("\n")
-        return
+        return true
     }
     if edit == 8 {
         out.push("\n- ")
-        return
+        return true
     }
     let before = out.len()
     for c in sep.chars() {
@@ -93,6 +96,7 @@ priv fn push_punct_edit(mut out: str, core: str, sep: str, edit: u64, has_next: 
         let right_cjk = next_core.len() > 0 && is_cjk(std.text.scalar_at(next_core, 0))
         if !right_cjk && !is_cjk(char_before(bare, bare.len())) { out.push(" ") }
     }
+    has_byte(out[before..], '\n') || core_ends_sentence_or_colon(out[core_start..core_end])
 }
 
 @derive(Copy)
@@ -172,6 +176,7 @@ pub fn cleanup_v3_decode(
     let rv = logits.right.view_of()
     let cv = logits.casing.view_of()
     let punct_asr = !(asr is .Parakeet)
+    let prev_ended_sentence = true
 
     let m: u64 = 0
     while m < kept.len() {
@@ -238,14 +243,15 @@ pub fn cleanup_v3_decode(
             }
         }
         let case_edit = if lock is .Free {
-            softmax_winner(cv[(start * 4)..(start * 4 + 4)], dec.min_case_edit_prob)
+            let edit = softmax_winner(cv[(start * 4)..(start * 4 + 4)], dec.min_case_edit_prob)
+            if !prev_ended_sentence && edit == 1 { 0 } else { edit }
         } else {
             0
         }
         let cased = apply_casing_edit(move core, case_edit)
         let sep_at = if !has_next && seam { n - 1 } else { i }
         let next_core = if has_next { items[right].core } else { "" }
-        push_punct_edit(mut rendered, cased, items[sep_at].trailing_sep, punct_edit, has_next, next_core)
+        prev_ended_sentence = push_punct_edit(mut rendered, cased, items[sep_at].trailing_sep, punct_edit, has_next, next_core)
         m += 1
     }
     .Ok(cleanup_post(move rendered, dec.use_itn))

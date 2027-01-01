@@ -91,6 +91,121 @@ test "cleanup keeps punctuated emphasis without restoring false starts or filler
     assert cleanup_safety_enforce(ums, mut edits, paired.view_of()) == 0
 }
 
+test "cleanup safety preserves completed pre-terminal sentences across deletions" {
+    // Reported in #5130: "What [else?] Anything else..." must keep "else?".
+    let q_words = ["What", "else?", "Anything", "else", "requires", "input"]
+    let q_act: Vec<CleanupAction> = Vec.filled(6, .Keep)
+    q_act[1] = .DeleteRestart
+    let q_pair: Vec<bool> = Vec.filled(6, false)
+    assert cleanup_safety_enforce(q_words, mut q_act, q_pair.view_of()) == 1
+    assert q_act[1] is .Keep
+
+    // Mid-sentence DeleteCorrection crossing `.` restores pre-terminal atoms, keeping post-terminal drop.
+    let c_words = ["Item", "one", "of", "six.", "Uh,", "sorry.", "Next", "item"]
+    let c_act: Vec<CleanupAction> = [.Keep, .Keep, .Keep, .DeleteCorrection, .DeleteFiller, .DeleteCorrection, .Keep, .Keep]
+    let c_pair: Vec<bool> = [false, false, false, true, true, true, false, false]
+    assert cleanup_safety_enforce(c_words, mut c_act, c_pair.view_of()) == 1
+    assert c_act[3] is .Keep
+    assert c_act[4].is_delete() && c_act[5].is_delete()
+
+    // Orphan tail of a split paired correction cannot drop a protected token.
+    let o_words = ["Item", "six.", "not", "next"]
+    let o_act: Vec<CleanupAction> = [.Keep, .DeleteCorrection, .DeleteCorrection, .Keep]
+    let o_pair: Vec<bool> = [false, true, true, false]
+    assert cleanup_safety_enforce(o_words, mut o_act, o_pair.view_of()) == 2
+    assert o_act[1] is .Keep && o_act[2] is .Keep
+
+    // Single-word WH match across `?` ("Wait for [what?] What are you doing?") is vetoed.
+    let w_words = ["Wait", "for", "what?", "What", "are", "you", "doing?"]
+    let w_act: Vec<CleanupAction> = Vec.filled(7, .Keep)
+    w_act[2] = .DeleteRestart
+    let w_pair: Vec<bool> = Vec.filled(7, false)
+    assert cleanup_safety_enforce(w_words, mut w_act, w_pair.view_of()) == 1
+    assert w_act[2] is .Keep
+
+    // Multi-word exact repeat across `?` still collapses cleanly.
+    let r_words = ["Let's", "check", "this?", "check", "this", "today"]
+    let r_act: Vec<CleanupAction> = [.Keep, .DeleteRestart, .DeleteRestart, .Keep, .Keep, .Keep]
+    let r_pair: Vec<bool> = Vec.filled(6, false)
+    assert cleanup_safety_enforce(r_words, mut r_act, r_pair.view_of()) == 0
+    assert r_act[1].is_delete() && r_act[2].is_delete()
+
+    // Sentence-final pure filler ("Ship it, uh.") still deletes so its period migrates.
+    let f_words = ["Ship", "it,", "uh."]
+    let f_act: Vec<CleanupAction> = [.Keep, .Keep, .DeleteFiller]
+    let f_pair: Vec<bool> = Vec.filled(3, false)
+    assert cleanup_safety_enforce(f_words, mut f_act, f_pair.view_of()) == 0
+    assert f_act[2].is_delete()
+}
+
+test "cleanup v3 suppresses mid-sentence cap-first edits but allows them after terminals" {
+    let crf = "[0${std.text.repeat(",0", 14)}]"
+    let trans = "[$crf${std.text.repeat(",$crf", 14)}]"
+    let row = "[0${std.text.repeat(",0", 130)}]"
+    let weight = "[$row${std.text.repeat(",$row", 8)}]"
+    let json = """
+        {
+            "schema_version": 3, "max_seq_len": 128,
+            "action_crf": {"start": $crf, "end": $crf, "trans": $trans},
+            "punct_pair": {"weight": $weight, "bias": [20,0,0,0,0,0,0,0,0]},
+            "decode": {"use_itn": false}
+        }
+        """
+    let .Ok(config) = CleanupConfig.from_json(json) else {
+        assert false
+        return
+    }
+    let cases = [
+        ("Okay, bro, give me the CR link.", 1u64, "Okay, bro, give me the CR link."),
+        ("Okay, should we deploy?", 1u64, "Okay, should we deploy?"),
+        ("on our page we see metrics", 3u64, "on our page we see metrics"),
+        ("on our page Alice sees metrics", 3u64, "on our page Alice sees metrics"),
+        ("hello world.", 0u64, "Hello world."),
+        ("First sentence. next sentence.", 2u64, "First sentence. Next sentence."),
+        ("Ready? let's ship.", 1u64, "Ready? Let's ship."),
+        ("Note: check the output.", 1u64, "Note: Check the output."),
+        ("First line\nsecond line", 2u64, "First line\nSecond line"),
+    ]
+    for (raw, cap_idx, expected) in cases {
+        let atoms = CleanupAtoms.split(raw)
+        let n = atoms.items.len()
+        let logits = CleanupLogits.zeros(n)
+        for i in 0..n { logits.action[i * 15] = 20.0f32 }
+        logits.casing[cap_idx * 4 + 1] = 20.0f32
+        assert cleanup_v3_decode(atoms, logits, config, .Parakeet) == .Ok(expected.clone())
+    }
+
+    // Deleting a leading filler keeps the next survivor at sentence start.
+    let lead_atoms = CleanupAtoms.split("um send it.")
+    let lead_logits = CleanupLogits.zeros(3)
+    lead_logits.action[3] = 20.0f32
+    lead_logits.action[15] = 20.0f32
+    lead_logits.action[30] = 20.0f32
+    lead_logits.casing[4 + 1] = 20.0f32
+    assert cleanup_v3_decode(lead_atoms, lead_logits, config, .Parakeet) == .Ok("Send it.")
+
+    // An inserted comma still suppresses cap-first; an inserted period allows it.
+    let comma_json = json.replace("[20,0,0,0,0,0,0,0,0]", "[0,0,20,0,0,0,0,0,0]")
+    let .Ok(comma_config) = CleanupConfig.from_json(comma_json) else {
+        assert false
+        return
+    }
+    let c_atoms = CleanupAtoms.split("once make")
+    let c_logits = CleanupLogits.zeros(2)
+    c_logits.action[0] = 20.0f32
+    c_logits.action[15] = 20.0f32
+    c_logits.casing[4 + 1] = 20.0f32
+    assert cleanup_v3_decode(c_atoms, c_logits, comma_config, .Parakeet) == .Ok("once, make,")
+
+    let period_json = json.replace("[20,0,0,0,0,0,0,0,0]", "[0,0,0,20,0,0,0,0,0]")
+    let .Ok(period_config) = CleanupConfig.from_json(period_json) else {
+        assert false
+        return
+    }
+    let p_atoms = CleanupAtoms.split("done next")
+    assert cleanup_v3_decode(p_atoms, c_logits, period_config, .Parakeet) == .Ok("done. Next.")
+}
+
 test "cleanup CRF posterior span gate matches exact path mass" {
     let zeros15: Vec<f64> = Vec.filled(15, 0.0)
     let zeros225: Vec<f64> = Vec.filled(225, 0.0)
