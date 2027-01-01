@@ -1,0 +1,105 @@
+/// Exhaustive contract tests for `LabsKey` and its 1:1 tie to `labs_key_specs()`.
+namespace hex
+
+priv const EXPECTED_LABS_KEY_COUNT: u64 = 26
+
+/// Exhaustive ordinal check (no wildcard) so adding a `LabsKey` variant without updating
+/// `LabsKey.all()` and `EXPECTED_LABS_KEY_COUNT` fails to compile.
+priv fn lk_test_ordinal(key: LabsKey) -> u64 {
+    match key {
+        .KeepOnClipboard => 0
+        .CopyOnly => 1
+        .ReturnToApp => 2
+        .ToggleStopImmediately => 3
+        .CancelAnyMode => 4
+        .KeepCancelledWords => 5
+        .UnloadIdle => 6
+        .UnloadIdleMinutes => 7
+        .SpokenFormattingEnabled => 8
+        .FillerWordsEnabled => 9
+        .TechWordsEnabled => 10
+        .StripTrailingPeriod => 11
+        .SignatureEnabled => 12
+        .SignatureSameLine => 13
+        .SignatureText => 14
+        .ClipboardPhraseEnabled => 15
+        .ClipboardPhraseText => 16
+        .HistoryStatsStrip => 17
+        .MeetingExcludeDictation => 18
+        .HideMeetingMenuBarTimer => 19
+        .ConfirmQuickAccessDelete => 20
+        .HideMenuBarIcon => 21
+        .HudHeight => 22
+        .HudBottomGap => 23
+        .ShareDictationShortcut => 24
+        .SinglePassDictation => 25
+    }
+}
+
+test "LabsKey variants are unique, non-empty, round-trip via from_key, and match labs_key_specs 1:1" {
+    let all = LabsKey.all()
+    let specs = labs_key_specs()
+    assert all.len() == EXPECTED_LABS_KEY_COUNT
+    assert specs.len() == all.len()
+
+    let seen: Vec<bool> = Vec.filled(EXPECTED_LABS_KEY_COUNT, false)
+    for i in 0..all.len() {
+        let id = all[i]
+        let ord = lk_test_ordinal(id)
+        assert ord == i
+        assert !seen[ord]
+        seen[ord] = true
+
+        let wire = id.key()
+        assert !wire.is_empty()
+        assert LabsKey.from_key(wire) == .Some(id)
+
+        let spec = id.spec()
+        assert spec.id == id
+        assert spec.key == wire
+        assert specs[i].id == id
+        assert specs[i].key == spec.key
+        assert specs[i].kind == spec.kind
+        assert specs[i].default_val == spec.default_val
+
+        for j in (i + 1)..all.len() {
+            assert all[j] != id
+            assert all[j].key() != wire
+        }
+
+        let extra = labs_validate_extra_key(id, spec.default_val)
+        match spec.kind {
+            .Bool => { assert extra is .None }
+            .U32 | .Str => { assert extra == .Some(.Ok(spec.default_val.clone())) }
+        }
+    }
+
+    assert LabsKey.from_key("") is .None
+    assert LabsKey.from_key("hud_height") is .None
+    assert LabsKey.from_key("not_a_labs_key") is .None
+}
+
+test "la_toggle_bool_key flips boolean keys and ignores non-boolean keys without writing" {
+    provide { std.sys.SystemFs } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let l = LabsSettings {}
+        let t = LabsTexts {}
+
+        assert la_toggle_bool_key(mut l, mut t, mut db, .CopyOnly)
+        assert l.copy_only
+        assert history_get_setting(mut db, LabsKey.CopyOnly.key())? == .Some("1")
+
+        assert !la_toggle_bool_key(mut l, mut t, mut db, .CopyOnly)
+        assert !l.copy_only
+        assert history_get_setting(mut db, LabsKey.CopyOnly.key())? == .Some("0")
+
+        assert !la_toggle_bool_key(mut l, mut t, mut db, .UnloadIdleMinutes)
+        assert l.unload_idle_minutes == LABS_DEFAULT_UNLOAD_MIN
+        assert history_get_setting(mut db, LabsKey.UnloadIdleMinutes.key())? is .None
+
+        assert !la_toggle_bool_key(mut l, mut t, mut db, .SignatureText)
+        assert t.signature_text == ""
+        assert history_get_setting(mut db, LabsKey.SignatureText.key())? is .None
+    }
+}

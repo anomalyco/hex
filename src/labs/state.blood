@@ -170,11 +170,123 @@ priv enum LabsKeyKind {
     Str
 }
 
+/// Exhaustive identifier for every persisted setting owned by `LabsSettings` or `LabsTexts`.
+/// Every persisted SQLite/JSON key string is declared once in `LabsKey.spec`; adding a variant
+/// forces exhaustive updates across spec metadata, get/set, validation, and runtime sync.
+@derive(Copy, Eq, Show)
+priv enum LabsKey {
+    KeepOnClipboard
+    CopyOnly
+    ReturnToApp
+    ToggleStopImmediately
+    CancelAnyMode
+    KeepCancelledWords
+    UnloadIdle
+    UnloadIdleMinutes
+    SpokenFormattingEnabled
+    FillerWordsEnabled
+    TechWordsEnabled
+    StripTrailingPeriod
+    SignatureEnabled
+    SignatureSameLine
+    SignatureText
+    ClipboardPhraseEnabled
+    ClipboardPhraseText
+    HistoryStatsStrip
+    MeetingExcludeDictation
+    HideMeetingMenuBarTimer
+    ConfirmQuickAccessDelete
+    HideMenuBarIcon
+    HudHeight
+    HudBottomGap
+    ShareDictationShortcut
+    SinglePassDictation
+}
+
 /// One persisted Labs setting owned by `LabsSettings` or `LabsTexts`.
 priv struct LabsKeySpec {
+    id: LabsKey
     key: str
     kind: LabsKeyKind
     default_val: str
+}
+
+/// All 26 `LabsKey` variants in the legacy `labs_format_json_fragment` wire order.
+pub fn LabsKey.all() -> Vec<LabsKey> {
+    [
+        .KeepOnClipboard,
+        .CopyOnly,
+        .ReturnToApp,
+        .ToggleStopImmediately,
+        .CancelAnyMode,
+        .KeepCancelledWords,
+        .UnloadIdle,
+        .UnloadIdleMinutes,
+        .SpokenFormattingEnabled,
+        .FillerWordsEnabled,
+        .TechWordsEnabled,
+        .StripTrailingPeriod,
+        .SignatureEnabled,
+        .SignatureSameLine,
+        .SignatureText,
+        .ClipboardPhraseEnabled,
+        .ClipboardPhraseText,
+        .HistoryStatsStrip,
+        .MeetingExcludeDictation,
+        .HideMeetingMenuBarTimer,
+        .ConfirmQuickAccessDelete,
+        .HideMenuBarIcon,
+        .HudHeight,
+        .HudBottomGap,
+        .ShareDictationShortcut,
+        .SinglePassDictation,
+    ]
+}
+
+/// Single source of truth for each `LabsKey`'s persisted key string, value kind, and default.
+pub fn LabsKey.spec(id: LabsKey) -> LabsKeySpec {
+    match id {
+        .KeepOnClipboard => LabsKeySpec { id, key: "keep_on_clipboard", kind: .Bool, default_val: "0" }
+        .CopyOnly => LabsKeySpec { id, key: "copy_only", kind: .Bool, default_val: "0" }
+        .ReturnToApp => LabsKeySpec { id, key: "return_to_app", kind: .Bool, default_val: "0" }
+        .ToggleStopImmediately => LabsKeySpec { id, key: "toggle_stop_immediately", kind: .Bool, default_val: "0" }
+        .CancelAnyMode => LabsKeySpec { id, key: "cancel_any_mode", kind: .Bool, default_val: "0" }
+        .KeepCancelledWords => LabsKeySpec { id, key: "keep_cancelled_words", kind: .Bool, default_val: "0" }
+        .UnloadIdle => LabsKeySpec { id, key: "unload_idle", kind: .Bool, default_val: "0" }
+        .UnloadIdleMinutes => LabsKeySpec { id, key: "unload_idle_minutes", kind: .U32, default_val: "15" }
+        .SpokenFormattingEnabled => LabsKeySpec { id, key: "spoken_formatting_enabled", kind: .Bool, default_val: "0" }
+        .FillerWordsEnabled => LabsKeySpec { id, key: "filler_words_enabled", kind: .Bool, default_val: "0" }
+        .TechWordsEnabled => LabsKeySpec { id, key: "tech_words_enabled", kind: .Bool, default_val: "0" }
+        .StripTrailingPeriod => LabsKeySpec { id, key: "strip_trailing_period", kind: .Bool, default_val: "0" }
+        .SignatureEnabled => LabsKeySpec { id, key: "signature_enabled", kind: .Bool, default_val: "0" }
+        .SignatureSameLine => LabsKeySpec { id, key: "signature_same_line", kind: .Bool, default_val: "0" }
+        .SignatureText => LabsKeySpec { id, key: "signature_text", kind: .Str, default_val: "" }
+        .ClipboardPhraseEnabled => LabsKeySpec { id, key: "clipboard_phrase_enabled", kind: .Bool, default_val: "0" }
+        .ClipboardPhraseText => LabsKeySpec { id, key: "clipboard_phrase_text", kind: .Str, default_val: LABS_DEFAULT_CLIP_PHRASE.clone() }
+        .HistoryStatsStrip => LabsKeySpec { id, key: "history_stats_strip", kind: .Bool, default_val: "1" }
+        .MeetingExcludeDictation => LabsKeySpec { id, key: "meeting_exclude_dictation", kind: .Bool, default_val: "0" }
+        .HideMeetingMenuBarTimer => LabsKeySpec { id, key: "hide_meeting_menu_bar_timer", kind: .Bool, default_val: "0" }
+        .ConfirmQuickAccessDelete => LabsKeySpec { id, key: "confirm_quick_access_delete", kind: .Bool, default_val: "0" }
+        .HideMenuBarIcon => LabsKeySpec { id, key: "hide_menu_bar_icon", kind: .Bool, default_val: "0" }
+        // Distinct from `hud_height` (pill thickness: 26|28|30 pt).
+        .HudHeight => LabsKeySpec { id, key: "labs_hud_height", kind: .Bool, default_val: "0" }
+        .HudBottomGap => LabsKeySpec { id, key: "labs_hud_bottom_gap", kind: .U32, default_val: "24" }
+        .ShareDictationShortcut => LabsKeySpec { id, key: "share_dictation_shortcut", kind: .Bool, default_val: "0" }
+        .SinglePassDictation => LabsKeySpec { id, key: "single_pass_dictation", kind: .Bool, default_val: "0" }
+    }
+}
+
+/// Returns the persisted SQLite/JSON key string for `id`.
+pub fn LabsKey.key(id: LabsKey) -> str {
+    id.spec().key
+}
+
+/// Parses a persisted SQLite/JSON key string at the string boundary, or `.None` if unknown.
+pub fn LabsKey.from_key(raw: str) -> Option<LabsKey> {
+    for id in LabsKey.all() {
+        if id.key() == raw { return .Some(id) }
+    }
+    .None
 }
 
 /// True when the host supports hiding the menu bar status item while keeping it installed (macOS).
@@ -216,193 +328,107 @@ priv fn labs_parse_hud_bottom_gap(raw: str) -> Option<u32> {
 /// The order matches the legacy `labs_format_json_fragment` wire order.
 /// Three additional toggles rendered in the Labs tab (`spoken_symbols_enabled`,
 /// `stop_phrase_enabled`, `stop_phrase_text`) live on `LiveSettings` and are reset alongside
-/// these 26 keys in `labs_actions.blood`.
+/// these 26 keys in `src/labs/actions.blood`.
 priv fn labs_key_specs() -> Vec<LabsKeySpec> {
-    [
-        LabsKeySpec { key: "keep_on_clipboard", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "copy_only", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "return_to_app", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "toggle_stop_immediately", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "cancel_any_mode", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "keep_cancelled_words", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "unload_idle", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "unload_idle_minutes", kind: LabsKeyKind.U32, default_val: "15" },
-        LabsKeySpec { key: "spoken_formatting_enabled", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "filler_words_enabled", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "tech_words_enabled", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "strip_trailing_period", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "signature_enabled", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "signature_same_line", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "signature_text", kind: LabsKeyKind.Str, default_val: "" },
-        LabsKeySpec { key: "clipboard_phrase_enabled", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "clipboard_phrase_text", kind: LabsKeyKind.Str, default_val: LABS_DEFAULT_CLIP_PHRASE.clone() },
-        LabsKeySpec { key: "history_stats_strip", kind: LabsKeyKind.Bool, default_val: "1" },
-        LabsKeySpec { key: "meeting_exclude_dictation", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "hide_meeting_menu_bar_timer", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "confirm_quick_access_delete", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "hide_menu_bar_icon", kind: LabsKeyKind.Bool, default_val: "0" },
-        // Distinct from `hud_height` (pill thickness: 26|28|30 pt).
-        LabsKeySpec { key: "labs_hud_height", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "labs_hud_bottom_gap", kind: LabsKeyKind.U32, default_val: "24" },
-        LabsKeySpec { key: "share_dictation_shortcut", kind: LabsKeyKind.Bool, default_val: "0" },
-        LabsKeySpec { key: "single_pass_dictation", kind: LabsKeyKind.Bool, default_val: "0" },
-    ]
+    let all = LabsKey.all()
+    let out: Vec<LabsKeySpec> = Vec.with_capacity(all.len())
+    for id in all {
+        out.push(id.spec())
+    }
+    out
 }
 
 /// Returns the canonical wire-format default value for a Labs key, or `.None` if unknown.
 priv fn labs_default_value(k: str) -> Option<str> {
-    for spec in labs_key_specs() {
-        if spec.key == k {
-            return .Some(spec.default_val.clone())
-        }
+    let .Some(id) = LabsKey.from_key(k) else { return .None }
+    .Some(id.spec().default_val)
+}
+
+/// Reads a single Labs setting by `LabsKey` in wire format (`"1"`/`"0"`, decimal, or text).
+priv fn labs_get_key(l: LabsSettings, t: LabsTexts, key: LabsKey) -> str {
+    match key {
+        .KeepOnClipboard => bool_setting_val(l.keep_on_clipboard)
+        .CopyOnly => bool_setting_val(l.copy_only)
+        .ReturnToApp => bool_setting_val(l.return_to_app)
+        .ToggleStopImmediately => bool_setting_val(l.toggle_stop_immediately)
+        .CancelAnyMode => bool_setting_val(l.cancel_any_mode)
+        .KeepCancelledWords => bool_setting_val(l.keep_cancelled_words)
+        .UnloadIdle => bool_setting_val(l.unload_idle)
+        .UnloadIdleMinutes => "${l.unload_idle_minutes}"
+        .SpokenFormattingEnabled => bool_setting_val(l.spoken_formatting_enabled)
+        .FillerWordsEnabled => bool_setting_val(l.filler_words_enabled)
+        .TechWordsEnabled => bool_setting_val(l.tech_words_enabled)
+        .StripTrailingPeriod => bool_setting_val(l.strip_trailing_period)
+        .SignatureEnabled => bool_setting_val(l.signature_enabled)
+        .SignatureSameLine => bool_setting_val(l.signature_same_line)
+        .SignatureText => t.signature_text.clone()
+        .ClipboardPhraseEnabled => bool_setting_val(l.clipboard_phrase_enabled)
+        .ClipboardPhraseText => t.clipboard_phrase_text.clone()
+        .HistoryStatsStrip => bool_setting_val(l.history_stats_strip)
+        .MeetingExcludeDictation => bool_setting_val(l.meeting_exclude_dictation)
+        .HideMeetingMenuBarTimer => bool_setting_val(l.hide_meeting_menu_bar_timer)
+        .ConfirmQuickAccessDelete => bool_setting_val(l.confirm_quick_access_delete)
+        .HideMenuBarIcon => bool_setting_val(l.hide_menu_bar_icon)
+        .HudHeight => bool_setting_val(l.hud_height)
+        .HudBottomGap => "${clamp_hud_bottom_gap(l.hud_bottom_gap)}"
+        .ShareDictationShortcut => bool_setting_val(l.share_dictation_shortcut)
+        .SinglePassDictation => bool_setting_val(l.single_pass_dictation)
     }
-    .None
 }
 
 /// Reads a single Labs setting by canonical key in wire format (`"1"`/`"0"`, decimal minutes, or text).
 priv fn labs_get_setting(l: LabsSettings, t: LabsTexts, key: str) -> Option<str> {
-    if key == "keep_on_clipboard" { return .Some(bool_setting_val(l.keep_on_clipboard)) }
-    if key == "copy_only" { return .Some(bool_setting_val(l.copy_only)) }
-    if key == "return_to_app" { return .Some(bool_setting_val(l.return_to_app)) }
-    if key == "toggle_stop_immediately" { return .Some(bool_setting_val(l.toggle_stop_immediately)) }
-    if key == "cancel_any_mode" { return .Some(bool_setting_val(l.cancel_any_mode)) }
-    if key == "keep_cancelled_words" { return .Some(bool_setting_val(l.keep_cancelled_words)) }
-    if key == "unload_idle" { return .Some(bool_setting_val(l.unload_idle)) }
-    if key == "unload_idle_minutes" { return .Some("${l.unload_idle_minutes}") }
-    if key == "spoken_formatting_enabled" { return .Some(bool_setting_val(l.spoken_formatting_enabled)) }
-    if key == "filler_words_enabled" { return .Some(bool_setting_val(l.filler_words_enabled)) }
-    if key == "tech_words_enabled" { return .Some(bool_setting_val(l.tech_words_enabled)) }
-    if key == "strip_trailing_period" { return .Some(bool_setting_val(l.strip_trailing_period)) }
-    if key == "signature_enabled" { return .Some(bool_setting_val(l.signature_enabled)) }
-    if key == "signature_same_line" { return .Some(bool_setting_val(l.signature_same_line)) }
-    if key == "signature_text" { return .Some(t.signature_text.clone()) }
-    if key == "clipboard_phrase_enabled" { return .Some(bool_setting_val(l.clipboard_phrase_enabled)) }
-    if key == "clipboard_phrase_text" { return .Some(t.clipboard_phrase_text.clone()) }
-    if key == "history_stats_strip" { return .Some(bool_setting_val(l.history_stats_strip)) }
-    if key == "meeting_exclude_dictation" { return .Some(bool_setting_val(l.meeting_exclude_dictation)) }
-    if key == "hide_meeting_menu_bar_timer" { return .Some(bool_setting_val(l.hide_meeting_menu_bar_timer)) }
-    if key == "confirm_quick_access_delete" { return .Some(bool_setting_val(l.confirm_quick_access_delete)) }
-    if key == "hide_menu_bar_icon" { return .Some(bool_setting_val(l.hide_menu_bar_icon)) }
-    if key == "labs_hud_height" { return .Some(bool_setting_val(l.hud_height)) }
-    if key == "labs_hud_bottom_gap" { return .Some("${clamp_hud_bottom_gap(l.hud_bottom_gap)}") }
-    if key == "share_dictation_shortcut" { return .Some(bool_setting_val(l.share_dictation_shortcut)) }
-    if key == "single_pass_dictation" { return .Some(bool_setting_val(l.single_pass_dictation)) }
-    .None
+    let .Some(id) = LabsKey.from_key(key) else { return .None }
+    .Some(labs_get_key(l, t, id))
+}
+
+/// Applies a validated canonical wire value for `key` to `LabsSettings` / `LabsTexts`.
+priv fn labs_set_key(mut l: LabsSettings, mut t: LabsTexts, key: LabsKey, canon: str) {
+    let b = canon == "1"
+    match key {
+        .KeepOnClipboard => { l.keep_on_clipboard = b }
+        .CopyOnly => { l.copy_only = b }
+        .ReturnToApp => { l.return_to_app = b }
+        .ToggleStopImmediately => { l.toggle_stop_immediately = b }
+        .CancelAnyMode => { l.cancel_any_mode = b }
+        .KeepCancelledWords => { l.keep_cancelled_words = b }
+        .UnloadIdle => { l.unload_idle = b }
+        .UnloadIdleMinutes => {
+            if labs_parse_unload_minutes(canon) is .Some(m) {
+                l.unload_idle_minutes = m
+            }
+        }
+        .SpokenFormattingEnabled => { l.spoken_formatting_enabled = b }
+        .FillerWordsEnabled => { l.filler_words_enabled = b }
+        .TechWordsEnabled => { l.tech_words_enabled = b }
+        .StripTrailingPeriod => { l.strip_trailing_period = b }
+        .SignatureEnabled => { l.signature_enabled = b }
+        .SignatureSameLine => { l.signature_same_line = b }
+        .SignatureText => { t.signature_text = canon.clone() }
+        .ClipboardPhraseEnabled => { l.clipboard_phrase_enabled = b }
+        .ClipboardPhraseText => { t.clipboard_phrase_text = canon.clone() }
+        .HistoryStatsStrip => { l.history_stats_strip = b }
+        .MeetingExcludeDictation => { l.meeting_exclude_dictation = b }
+        .HideMeetingMenuBarTimer => { l.hide_meeting_menu_bar_timer = b }
+        .ConfirmQuickAccessDelete => { l.confirm_quick_access_delete = b }
+        .HideMenuBarIcon => { l.hide_menu_bar_icon = b }
+        .HudHeight => { l.hud_height = b }
+        .HudBottomGap => {
+            if labs_parse_hud_bottom_gap(canon) is .Some(g) {
+                l.hud_bottom_gap = g
+            }
+        }
+        .ShareDictationShortcut => { l.share_dictation_shortcut = b }
+        .SinglePassDictation => { l.single_pass_dictation = b }
+    }
 }
 
 /// Applies a validated canonical wire value to `LabsSettings` / `LabsTexts`.
 /// Returns `false` when `key` is not in `labs_key_specs()`.
 priv fn labs_set_setting(mut l: LabsSettings, mut t: LabsTexts, key: str, canon: str) -> bool {
-    let b = canon == "1"
-    if key == "keep_on_clipboard" {
-        l.keep_on_clipboard = b
-        return true
-    }
-    if key == "copy_only" {
-        l.copy_only = b
-        return true
-    }
-    if key == "return_to_app" {
-        l.return_to_app = b
-        return true
-    }
-    if key == "toggle_stop_immediately" {
-        l.toggle_stop_immediately = b
-        return true
-    }
-    if key == "cancel_any_mode" {
-        l.cancel_any_mode = b
-        return true
-    }
-    if key == "keep_cancelled_words" {
-        l.keep_cancelled_words = b
-        return true
-    }
-    if key == "unload_idle" {
-        l.unload_idle = b
-        return true
-    }
-    if key == "unload_idle_minutes" {
-        if labs_parse_unload_minutes(canon) is .Some(m) {
-            l.unload_idle_minutes = m
-        }
-        return true
-    }
-    if key == "spoken_formatting_enabled" {
-        l.spoken_formatting_enabled = b
-        return true
-    }
-    if key == "filler_words_enabled" {
-        l.filler_words_enabled = b
-        return true
-    }
-    if key == "tech_words_enabled" {
-        l.tech_words_enabled = b
-        return true
-    }
-    if key == "strip_trailing_period" {
-        l.strip_trailing_period = b
-        return true
-    }
-    if key == "signature_enabled" {
-        l.signature_enabled = b
-        return true
-    }
-    if key == "signature_same_line" {
-        l.signature_same_line = b
-        return true
-    }
-    if key == "signature_text" {
-        t.signature_text = canon.clone()
-        return true
-    }
-    if key == "clipboard_phrase_enabled" {
-        l.clipboard_phrase_enabled = b
-        return true
-    }
-    if key == "clipboard_phrase_text" {
-        t.clipboard_phrase_text = canon.clone()
-        return true
-    }
-    if key == "history_stats_strip" {
-        l.history_stats_strip = b
-        return true
-    }
-    if key == "meeting_exclude_dictation" {
-        l.meeting_exclude_dictation = b
-        return true
-    }
-    if key == "hide_meeting_menu_bar_timer" {
-        l.hide_meeting_menu_bar_timer = b
-        return true
-    }
-    if key == "confirm_quick_access_delete" {
-        l.confirm_quick_access_delete = b
-        return true
-    }
-    if key == "hide_menu_bar_icon" {
-        l.hide_menu_bar_icon = b
-        return true
-    }
-    if key == "labs_hud_height" {
-        l.hud_height = b
-        return true
-    }
-    if key == "labs_hud_bottom_gap" {
-        if labs_parse_hud_bottom_gap(canon) is .Some(g) {
-            l.hud_bottom_gap = g
-        }
-        return true
-    }
-    if key == "share_dictation_shortcut" {
-        l.share_dictation_shortcut = b
-        return true
-    }
-    if key == "single_pass_dictation" {
-        l.single_pass_dictation = b
-        return true
-    }
-    false
+    let .Some(id) = LabsKey.from_key(key) else { return false }
+    labs_set_key(mut l, mut t, id, canon)
+    true
 }
 
 /// Builds the default `(LabsSettings, LabsTexts)` pair directly from `labs_key_specs()`.
@@ -410,42 +436,43 @@ priv fn labs_default_state() -> (LabsSettings, LabsTexts) {
     let l = LabsSettings {}
     let t = LabsTexts {}
     for spec in labs_key_specs() {
-        let _ = labs_set_setting(mut l, mut t, spec.key, spec.default_val)
+        labs_set_key(mut l, mut t, spec.id, spec.default_val)
     }
     (l, t)
 }
 
 /// Returns `true` when `k` is a boolean setting owned by `LabsSettings`.
 priv fn labs_is_bool_key(k: str) -> bool {
-    for spec in labs_key_specs() {
-        if spec.key == k {
-            return spec.kind is LabsKeyKind.Bool
-        }
+    let .Some(id) = LabsKey.from_key(k) else { return false }
+    id.spec().kind is LabsKeyKind.Bool
+}
+
+/// Validates non-boolean `LabsKey` values; returns `.None` for boolean keys.
+priv fn labs_validate_extra_key(key: LabsKey, v: str) -> Option<Result<str, str>> {
+    match key {
+        .UnloadIdleMinutes => .Some(match labs_parse_unload_minutes(v) {
+            .Some(m) => .Ok("${m}")
+            .None => .Err("expected 5|15|30|60")
+        })
+        .HudBottomGap => .Some(match labs_parse_hud_bottom_gap(v) {
+            .Some(g) => .Ok("${g}")
+            .None => .Err("expected 0..400")
+        })
+        .SignatureText => .Some(.Ok(labs_validate_signature(v)))
+        .ClipboardPhraseText => .Some(labs_validate_clip_phrase(v))
+        .KeepOnClipboard | .CopyOnly | .ReturnToApp | .ToggleStopImmediately
+        | .CancelAnyMode | .KeepCancelledWords | .UnloadIdle | .SpokenFormattingEnabled
+        | .FillerWordsEnabled | .TechWordsEnabled | .StripTrailingPeriod | .SignatureEnabled
+        | .SignatureSameLine | .ClipboardPhraseEnabled | .HistoryStatsStrip
+        | .MeetingExcludeDictation | .HideMeetingMenuBarTimer | .ConfirmQuickAccessDelete
+        | .HideMenuBarIcon | .HudHeight | .ShareDictationShortcut | .SinglePassDictation => .None
     }
-    false
 }
 
 /// Validates non-boolean Labs keys; returns `.None` if `k` is not a non-boolean Labs key.
 priv fn labs_validate_extra_kv(k: str, v: str) -> Option<Result<str, str>> {
-    if k == "unload_idle_minutes" {
-        return .Some(match labs_parse_unload_minutes(v) {
-            .Some(m) => .Ok("${m}")
-            .None => .Err("expected 5|15|30|60")
-        })
-    }
-    if k == "labs_hud_bottom_gap" {
-        return .Some(match labs_parse_hud_bottom_gap(v) {
-            .Some(g) => .Ok("${g}")
-            .None => .Err("expected 0..400")
-        })
-    }
-    if k == "signature_text" {
-        return .Some(.Ok(labs_validate_signature(v)))
-    }
-    if k == "clipboard_phrase_text" {
-        return .Some(labs_validate_clip_phrase(v))
-    }
-    .None
+    let .Some(id) = LabsKey.from_key(k) else { return .None }
+    labs_validate_extra_key(id, v)
 }
 
 /// Returns a leading-comma JSON object fragment appended inside `format_settings_json`.
@@ -453,7 +480,7 @@ priv fn labs_format_json_fragment(l: LabsSettings, sig_text: str, clip_phrase: s
     let t = LabsTexts { signature_text: sig_text.clone(), clipboard_phrase_text: clip_phrase.clone() }
     let s = ""
     for spec in labs_key_specs() {
-        let val = labs_get_setting(l, t, spec.key) ?? spec.default_val.clone()
+        let val = labs_get_key(l, t, spec.id)
         s.push(",\"${spec.key}\":")
         match spec.kind {
             LabsKeyKind.Bool => s.push(if val == "1" { "true" } else { "false" })

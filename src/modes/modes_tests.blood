@@ -237,4 +237,181 @@ test "init_live_modes loads defaults then persisted modes and personal commands"
     }
 }
 
+test "apply_modes_ui_action handles subtabs, mode CRUD, toggles, and personal commands" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-modes-act-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.hud.haptics_enabled = false
+        app.modes = init_live_modes(mut db)
+        sync_modes_and_vocab_ui(mut app, mut db)
+        let base_count = app.modes.modes.len()
+        assert base_count >= 1 && app.modes.modes[0].is_global
+
+        // Validation on Modes subtab.
+        apply_modes_ui_action(mut app, .AddEntry, 1000, mut db)
+        assert app.history.status_note == "Enter a mode name." && !app.history.modes.focus_right
+        app.history.modes.left.set("  Chat  ")
+        apply_modes_ui_action(mut app, .AddEntry, 1000, mut db)
+        assert app.history.status_note == "Enter at least one app or site." && app.history.modes.focus_right
+
+        // Add custom mode and verify persistence + UI sync.
+        app.history.modes.right.set("Slack, app.slack.com")
+        apply_modes_ui_action(mut app, .AddEntry, 1234, mut db)
+        assert app.modes.custom_modes
+        assert app.modes.modes.len() == base_count + 1
+        assert app.history.modes.modes.len() == base_count + 1
+        let idx = base_count
+        assert app.modes.modes[idx].name == "Chat"
+        assert app.modes.modes[idx].id == "mode-1234-${idx}"
+        assert app.history.modes.left.value == "" && app.history.modes.right.value == ""
+        assert !app.history.modes.focus_right
+        assert app.history.status_note == "Added mode: Chat"
+
+        // Verbatim rejects cleanup; switching to Polished allows toggling cleanup, auto-submit, and CJK.
+        apply_modes_ui_action(mut app, .SetModeStyle { index: idx, style: .Verbatim }, 1235, mut db)
+        assert app.modes.modes[idx].style is .Verbatim
+        apply_modes_ui_action(mut app, .ToggleModeCleanup { index: idx }, 1236, mut db)
+        assert app.history.status_note == "Verbatim skips cleanup. Pick Polished, Casual, or Notes to use it."
+        apply_modes_ui_action(mut app, .SetModeStyle { index: idx, style: .Polished }, 1237, mut db)
+        let was_clean = app.modes.modes[idx].cleanup_enabled
+        let was_send = app.modes.modes[idx].auto_submit
+        let was_cjk = app.modes.modes[idx].cjk_spacing
+        apply_modes_ui_action(mut app, .ToggleModeCleanup { index: idx }, 1238, mut db)
+        apply_modes_ui_action(mut app, .ToggleModeAutoSubmit { index: idx }, 1239, mut db)
+        apply_modes_ui_action(mut app, .ToggleModeCjk { index: idx }, 1240, mut db)
+        assert app.modes.modes[idx].cleanup_enabled == !was_clean
+        assert app.modes.modes[idx].auto_submit == !was_send
+        assert app.modes.modes[idx].cjk_spacing == !was_cjk
+
+        // Global mode and out-of-range deletes are ignored; custom mode delete succeeds.
+        apply_modes_ui_action(mut app, .DeleteMode { index: 0 }, 1241, mut db)
+        apply_modes_ui_action(mut app, .DeleteMode { index: 999 }, 1242, mut db)
+        assert app.modes.modes.len() == base_count + 1
+        apply_modes_ui_action(mut app, .DeleteMode { index: idx }, 1243, mut db)
+        assert app.modes.modes.len() == base_count && app.history.status_note == ""
+
+        // Switching subtabs resets draft fields, scroll, and status note.
+        app.history.modes.left.set("draft")
+        app.history.modes.right.set("scope")
+        app.history.modes.focus_right = true
+        app.history.page_scroll = 40.0
+        app.history.status_note = "stale"
+        apply_modes_ui_action(mut app, .SetSubTab { sub: .Commands }, 1244, mut db)
+        assert app.history.modes.subtab is .Commands
+        assert app.history.modes.left.value == "" && app.history.modes.right.value == ""
+        assert !app.history.modes.focus_right && app.history.page_scroll == 0.0 && app.history.status_note == ""
+
+        // Commands validation, add, case-insensitive duplicate guard, toggle, and delete.
+        apply_modes_ui_action(mut app, .AddEntry, 2000, mut db)
+        assert app.history.status_note == "Enter a trigger phrase." && !app.history.modes.focus_right
+        app.history.modes.left.set("Sign off")
+        apply_modes_ui_action(mut app, .AddEntry, 2001, mut db)
+        assert app.history.status_note == "Enter text to insert." && app.history.modes.focus_right
+        app.history.modes.right.set("Best regards")
+        apply_modes_ui_action(mut app, .AddEntry, 2002, mut db)
+        assert app.modes.commands.len() == 1 && app.modes.commands[0].enabled
+        assert app.history.status_note == "Added command: Sign off"
+
+        app.history.modes.left.set("sign OFF")
+        app.history.modes.right.set("Cheers")
+        apply_modes_ui_action(mut app, .AddEntry, 2003, mut db)
+        assert app.modes.commands.len() == 1
+        assert app.history.status_note == "A command with that trigger already exists."
+
+        apply_modes_ui_action(mut app, .ToggleCommand { index: 0 }, 2004, mut db)
+        assert !app.modes.commands[0].enabled
+        let persisted = init_live_modes(mut db)
+        assert persisted.modes.len() == base_count
+        assert persisted.commands.len() == 1 && !persisted.commands[0].enabled
+
+        apply_modes_ui_action(mut app, .DeleteCommand { index: 0 }, 2005, mut db)
+        assert app.modes.commands.is_empty() && init_live_modes(mut db).commands.is_empty()
+    }
+}
+
+test "apply_vocab_v2_action adds, edits, guards duplicates and stale rows, and deletes terms" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-vocab-act-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, tmp.path())
+        app.hud.haptics_enabled = false
+
+        // Ignored outside Terms mode.
+        app.history.vocab_mode = .Replacements
+        app.history.vocab_spoken.set("OpenCode")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.vocab_terms.is_empty()
+
+        // Empty term rejected in Terms mode.
+        app.history.vocab_mode = .Terms
+        app.history.vocab_spoken.set("   ")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.status_note == "Enter a term to add."
+
+        // Add two terms and verify persistence.
+        app.history.vocab_spoken.set("OpenCode")
+        app.history.vocab_replace.set("open code")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.vocab_terms.len() == 1
+        assert app.history.vocab_terms[0].term == "OpenCode"
+        assert app.history.status_note == "Saved term: OpenCode"
+
+        app.history.vocab_spoken.set("SQLite")
+        app.history.vocab_replace.set("sequel lite")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.vocab_terms.len() == 2
+
+        // Inline edit colliding with another term (case-insensitive) is rejected.
+        let first_sounds = vocab_join_sounds_like(app.history.vocab_terms[0].sounds_like.view_of())
+        app.history.vocab_edit = .Some(VocabEdit { index: 0, spoken: "OpenCode", output: first_sounds.clone(), whole_word: true, draft: VocabDraft {} })
+        app.history.vocab_spoken.set("sqlite")
+        app.history.vocab_replace.set("")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.status_note == "That term already exists."
+        assert app.history.vocab_edit is .Some
+
+        // Valid inline edit updates the entry in place and clears edit state.
+        app.history.vocab_spoken.set("OpenCode CLI")
+        app.history.vocab_replace.set("open code cli")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.vocab_edit is .None
+        assert app.history.vocab_terms[0].term == "OpenCode CLI"
+        assert app.history.status_note == "Saved term: OpenCode CLI"
+
+        // Stale inline edit is rejected and refreshes UI state from SQLite.
+        app.history.vocab_edit = .Some(VocabEdit { index: 0, spoken: "OpenCode CLI", output: "open code cli", whole_word: true, draft: VocabDraft {} })
+        let ext: Vec<VocabTerm> = [
+            VocabTerm { term: "OpenCode App", sounds_like: ["open code app"] },
+            VocabTerm { term: "SQLite", sounds_like: ["sequel lite"] },
+        ]
+        assert ppa_save_vocab_terms(mut db, ext.view_of())
+        app.history.vocab_spoken.set("Renamed")
+        apply_vocab_v2_action(mut app, .AddTerm, mut db)
+        assert app.history.status_note == "This term changed elsewhere. Cancel and reopen it."
+        assert app.history.vocab_terms[0].term == "OpenCode App"
+        app.history.finish_vocab_edit()
+
+        // Stale delete is rejected and refreshes; matching delete removes and persists.
+        let ext2: Vec<VocabTerm> = [VocabTerm { term: "SQLite", sounds_like: ["sequel lite"] }]
+        assert ppa_save_vocab_terms(mut db, ext2.view_of())
+        apply_vocab_v2_action(mut app, .DeleteTerm { index: 0 }, mut db)
+        assert app.history.status_note == "That term was already modified elsewhere."
+        assert app.history.vocab_terms.len() == 1 && app.history.vocab_terms[0].term == "SQLite"
+
+        apply_vocab_v2_action(mut app, .DeleteTerm { index: 99 }, mut db)
+        assert app.history.vocab_terms.len() == 1
+        apply_vocab_v2_action(mut app, .DeleteTerm { index: 0 }, mut db)
+        assert app.history.vocab_terms.is_empty()
+        match ppa_load_vocab_terms(mut db) {
+            .Ok(rem) => { assert rem.is_empty() }
+            .Err(_) => { assert false }
+        }
+    }
+}
+
 priv fn modes_content_bottom(ms: ModesUiState) -> f32 { modes_content_bottom_for(ms, DS_WINDOW_W) }
