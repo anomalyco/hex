@@ -916,6 +916,14 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   which that click only closes), a session is sent, the desktop moves the
   keyboard elsewhere, or the capsule hides. The capsule's other states, and
   the capsule on X11 or XWayland, never take the keyboard.
+- Labs › Record the screen under the pointer (`hex labs on
+  annotate-pointer-screen`, off by default) finds the pointer's monitor
+  through `ext-image-copy-capture-v1` cursor sessions. Where the compositor
+  doesn't offer them (KDE), Hex briefly covers each monitor with a transparent
+  layer-shell surface and sees which one the pointer enters, before the
+  recording starts; what you were hovering may lose its hover. Each monitor's
+  ScreenCast picker shows once. When neither way answers (GNOME, or a mouse
+  button held down), the portal's one remembered screen is recorded.
 - Shortcuts come from the GlobalShortcuts portal or from your own keybindings
   for the `hex` commands ([Shortcuts](#shortcuts)). Hex reads no input devices
   and needs no `input` group membership or other device permission. If the
