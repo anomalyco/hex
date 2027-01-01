@@ -96,19 +96,12 @@ priv fn la_spawn_worker(
 ) -> std.sync.Shared<std.sync.Mutex<Option<std.sys.Thread<u64>>>>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Threads, Wake }
 {
-    let p_res = try std.sys.Poll.open()
-    let p = match move p_res {
-        .Ok(poller) => poller
-        .Err(_) => return std.sync.Shared.new_mutex(.None)
+    let pw_opt = open_poll_with_waker()
+    let pw = match move pw_opt {
+        .Some(pair) => pair
+        .None => return std.sync.Shared.new_mutex(.None)
     }
-    let w_res = try std.sys.Poller.waker(mut p, std.sys.Token { raw: WAKE_TOKEN_RAW })
-    let waker = match move w_res {
-        .Ok(w) => w
-        .Err(_) => {
-            close_poller_quiet(mut p)
-            return std.sync.Shared.new_mutex(.None)
-        }
-    }
+    let (p, waker) = move pw
     let prev_w = std.sync.Shared.with_mutex(shared, { mut s =>
         s.worker_alive = true
         std.mem.replace(mut s.waker, .Some(waker.share()))

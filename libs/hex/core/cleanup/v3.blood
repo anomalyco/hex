@@ -141,7 +141,7 @@ pub fn cleanup_v3_decode(
     let items = atoms.items.view_of()
     let n = items.len()
     if n == 0 { return .Ok(atoms.leading.clone()) }
-    if logits.n_words != n { return .Err(CleanupError { message: "cleanup v3 atom count mismatch" }) }
+    if logits.n_words != n { return .Err(cleanup_err(.AtomCountMismatch, "cleanup v3 atom count mismatch")) }
 
     let dec = cleanup_decode_for(config, asr)
     let states = crf_gated_15(

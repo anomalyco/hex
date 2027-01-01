@@ -18,11 +18,15 @@ priv fn cfg_test_doc(extra: str) -> str {
     doc
 }
 
-priv fn cfg_test_err(doc: str) -> str {
+priv fn cfg_test_err(doc: str) -> Option<CleanupError> {
     match CleanupConfig.from_json(doc) {
-        .Ok(_) => "ok"
-        .Err(e) => e.message
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
     }
+}
+
+priv fn assert_cfg_err(doc: str, kind: CleanupErrorKind, message: str) {
+    assert cfg_test_err(doc) == .Some(CleanupError { kind, message: message.clone() })
 }
 
 test "cleanup config reads weights and layers per-ASR overrides over shared defaults" {
@@ -44,31 +48,31 @@ test "cleanup config reads weights and layers per-ASR overrides over shared defa
 
 test "cleanup config rejects malformed documents" {
     let doc = cfg_test_doc("")
-    assert cfg_test_err(doc) == "ok"
-    assert cfg_test_err("  ${doc}\n") == "ok"
+    assert cfg_test_err(doc) is .None
+    assert cfg_test_err("  ${doc}\n") is .None
     for bad in ["", "{", "nope", r#"{"a":1,}"#] {
-        assert cfg_test_err(bad) == "cleanup runtime.json parse error"
+        assert_cfg_err(bad, .InvalidConfigJson, "cleanup runtime.json parse error")
     }
-    assert cfg_test_err("${doc}{}") == "cleanup runtime.json parse error"
+    assert_cfg_err("${doc}{}", .InvalidConfigJson, "cleanup runtime.json parse error")
 }
 
 test "cleanup config rejects out-of-range headers and missing or misshapen weights" {
     let doc = cfg_test_doc("")
     let header = "cleanup v3 requires schema_version 3 and max_seq_len 5..512"
-    assert cfg_test_err("[]") == header
-    assert cfg_test_err(doc.replace(":3,", ":2,")) == header
-    assert cfg_test_err(doc.replace(":256,", ":4,")) == header
-    assert cfg_test_err(doc.replace(":256,", ":513,")) == header
-    assert cfg_test_err(doc.replace(":256,", ":256.5,")) == header
-    assert cfg_test_err(doc.replace(":256,", ":5,")) == "ok"
-    assert cfg_test_err(doc.replace(":256,", ":512,")) == "ok"
-    assert cfg_test_err(doc.replace("action_crf", "crf")) == "missing action_crf"
-    assert cfg_test_err(doc.replace("punct_pair", "pair")) == "missing punct_pair"
-    assert cfg_test_err(doc.replace("\"end\"", "\"stop\"")) == "missing action_crf.end"
-    assert cfg_test_err(doc.replace("\"weight\"", "\"w\"")) == "missing punct_pair.weight"
-    assert cfg_test_err(doc.replace("[0.5,", "[")) == "bad action_crf.start"
-    assert cfg_test_err(doc.replace("[0.5,", "[1e999,")) == "bad action_crf.start"
-    assert cfg_test_err(doc.replace("-0.25", "null")) == "bad punct_pair.weight"
-    assert cfg_test_err(doc.replace("[2,", "[2,2,")) == "bad punct_pair.bias"
-    assert cfg_test_err(cfg_test_doc(r#","action_crf":{}"#)) == "missing action_crf.start"
+    assert_cfg_err("[]", .UnsupportedSchema, header)
+    assert_cfg_err(doc.replace(":3,", ":2,"), .UnsupportedSchema, header)
+    assert_cfg_err(doc.replace(":256,", ":4,"), .UnsupportedSchema, header)
+    assert_cfg_err(doc.replace(":256,", ":513,"), .UnsupportedSchema, header)
+    assert_cfg_err(doc.replace(":256,", ":256.5,"), .UnsupportedSchema, header)
+    assert cfg_test_err(doc.replace(":256,", ":5,")) is .None
+    assert cfg_test_err(doc.replace(":256,", ":512,")) is .None
+    assert_cfg_err(doc.replace("action_crf", "crf"), .MissingConfigField, "missing action_crf")
+    assert_cfg_err(doc.replace("punct_pair", "pair"), .MissingConfigField, "missing punct_pair")
+    assert_cfg_err(doc.replace("\"end\"", "\"stop\""), .MissingConfigField, "missing action_crf.end")
+    assert_cfg_err(doc.replace("\"weight\"", "\"w\""), .MissingConfigField, "missing punct_pair.weight")
+    assert_cfg_err(doc.replace("[0.5,", "["), .InvalidConfigWeights, "bad action_crf.start")
+    assert_cfg_err(doc.replace("[0.5,", "[1e999,"), .InvalidConfigWeights, "bad action_crf.start")
+    assert_cfg_err(doc.replace("-0.25", "null"), .InvalidConfigWeights, "bad punct_pair.weight")
+    assert_cfg_err(doc.replace("[2,", "[2,2,"), .InvalidConfigWeights, "bad punct_pair.bias")
+    assert_cfg_err(cfg_test_doc(r#","action_crf":{}"#), .MissingConfigField, "missing action_crf.start")
 }

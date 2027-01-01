@@ -46,9 +46,19 @@ priv fn remove_dir_link_quiet(link: str) needs { std.sys.Fs, std.sys.Process } {
         std.sys.arg(mut cmd, "/c")
         std.sys.arg(mut cmd, "rmdir")
         std.sys.arg(mut cmd, link)
-        let _ = try std.sys.Process.run_status(cmd)
+        let _ = try {
+            let _ = std.sys.Process.run_status(cmd)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
     } else {
-        let _ = try std.sys.Fs.remove(link)
+        let _removed = try {
+            std.sys.Fs.remove(link)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
     }
 }
 
