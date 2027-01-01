@@ -215,7 +215,7 @@ test "cleanup_prepare handles empty input, missing prefix tokens, and valid wind
                 return
             }
         }
-        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true) }
         assert cleanup_prepare(rt, "", .Parakeet, false) is .Ok(.None)
         assert cleanup_prepare(rt, "   \t ", .Parakeet, false) is .Ok(.None)
         match cleanup_prepare(rt, "hello world", .Parakeet, false) {
@@ -249,7 +249,7 @@ test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job ==
                 return
             }
         }
-        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true), folder: "" }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true) }
         assert rt.clean("", .Parakeet, false) is .Ok(s) && s == ""
         assert rt.clean("   ", .Parakeet, false) is .Ok(s) && s == "   "
         assert rt.clean("hello", .Qwen3, false) is .Err(e) && e.kind == .MissingPrefixToken && e.message == "missing cleanup asr prefix token"
@@ -288,5 +288,42 @@ test "pending_cleanup_decode moves logits and PendingCleanup.poll handles job ==
         pc.deadline_ns = 1_000
         assert pc.poll(rt, 500) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
         assert pc.poll(rt, 1_000) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
+    }
+}
+
+test "CleanupHostStatus maps shim codes and shared helpers preserve fallback and margins" {
+    assert cleanup_host_status(0) == .Pending
+    assert cleanup_host_status(1) == .Ready
+    assert cleanup_host_status(2) == .Failed
+    assert cleanup_host_status(3) == .Failed
+    assert cleanup_host_status(std.u64.MAX) == .Failed
+
+    provide { std.sys.Stdio.Null, hex.host.AsrHost, hex.host.CleanupHost } {
+        assert cleanup_warn_skip("keep raw", "reason") == "keep raw"
+
+        let bpe = match hex.core.CleanupBpe.from_json(test_bpe_json(TEST_PREFIXES)) {
+            .Ok(v) => v
+            .Err(e) => {
+                assert e.message == ""
+                return
+            }
+        }
+        let rt = CleanupRuntime { handle: 0, bpe, cfg: test_cleanup_config(true) }
+        let .Ok(.Some(prep)) = cleanup_prepare(rt, "hello world", .Parakeet, false) else {
+            assert false
+            return
+        }
+        let pc = pending_cleanup_from_prepared(7, true, "hello world", .Parakeet, move prep)
+        assert pending_cleanup_score_window(mut pc, 0, .Run { model_h: 0 }) == .Failed
+        assert pending_cleanup_score_window(mut pc, 0, .Poll { job: 0 }) == .Failed
+        assert pc.margins[0] == 0 && pc.margins[1] == 0
+
+        pc.windows = []
+        assert pending_cleanup_advance(mut pc, rt) is CleanupPoll.Done { text, ms } && text == "hello world" && ms == 0
+        pc.margins[0] = 1
+        pc.margins[1] = 1
+        pc.started_ns = host_now_ns()
+        pc.deadline_ns = pc.started_ns + 10_000_000_000
+        assert pending_cleanup_advance(mut pc, rt) is CleanupPoll.Done { text, ms } && text == "hello world" && ms >= 0
     }
 }
