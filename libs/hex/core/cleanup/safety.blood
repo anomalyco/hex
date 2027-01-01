@@ -169,6 +169,20 @@ priv fn core_ends_terminal(core: str) -> bool {
     is_terminal(char_before(core, rskip_chars(core, 0, core.len(), is_closer)))
 }
 
+priv fn is_sentence_closer(c: u32) -> bool { is_closer(c) || c == 0x00bb }
+
+/// Whether `core` ends a sentence (ASCII or fullwidth terminal), ignoring closing quotes/brackets.
+priv fn core_ends_sentence_terminal(core: str) -> bool {
+    let c = char_before(core, rskip_chars(core, 0, core.len(), is_sentence_closer))
+    is_terminal(c) || c is 0x3002 | 0xff1f | 0xff01
+}
+
+/// Whether `core` ends a sentence or colon (ASCII or fullwidth), ignoring closing quotes/brackets.
+priv fn core_ends_sentence_or_colon(core: str) -> bool {
+    let c = char_before(core, rskip_chars(core, 0, core.len(), is_sentence_closer))
+    is_terminal(c) || c is 0x3002 | 0xff1f | 0xff01 | ':' | 0xff1a
+}
+
 priv fn cleanup_ends_beat(word: str) -> bool { word.ends_with(",") || core_ends_terminal(word) }
 
 /// A restart continues into new words. A punctuated phrase repeated to a
@@ -206,6 +220,39 @@ priv fn cleanup_repeat_end(words: [str], actions: [CleanupAction], start: u64, e
     0
 }
 
+/// End index (exclusive) of a pre-terminal prefix of `start..end` that must be kept so a
+/// non-filler deletion cannot drop the end of an already-started sentence (`safety.rs:enforce`).
+/// Returns `start` when the deletion may proceed.
+priv fn cleanup_cross_terminal_restore_end(words: [str], actions: [CleanupAction], start: u64, end: u64) -> u64 {
+    let p = start
+    let has_prev = false
+    while p > 0 {
+        p -= 1
+        if !actions[p].is_delete() {
+            has_prev = true
+            break
+        }
+    }
+    if !has_prev || core_ends_sentence_terminal(words[p]) { return start }
+    let term = start
+    while term < end && !core_ends_sentence_terminal(words[term]) { term += 1 }
+    if term == end { return start }
+    let term_end = term + 1
+    if actions[start..term_end].all(|a| a is .DeleteFiller) { return start }
+    let span_len = term_end - start
+    let exact_repeat = end + span_len <= words.len()
+        && actions[end..(end + span_len)].all(|a| !a.is_delete())
+        && (for k in 0..span_len {
+            if !cleanup_same_word(words[start + k], words[end + k]) { break false }
+        } else {
+            true
+        })
+        && !(span_len == 1
+            && (cleanup_norm_word(words[start]) is "no" | "not" | "never"
+                || !core_ends_sentence_terminal(words[end])))
+    if exact_repeat { start } else { term_end }
+}
+
 priv fn cleanup_keep(mut actions: Vec<CleanupAction>, from: u64, to: u64) -> u64 {
     for i in from..to { actions[i] = .Keep }
     to - from
@@ -228,10 +275,17 @@ priv fn cleanup_safety_enforce(
         }
         let end = start
         while end < n && actions[end].is_delete() { end += 1 }
+        let restore_to = cleanup_cross_terminal_restore_end(words, actions, start, end)
+        if restore_to > start {
+            restored += cleanup_keep(mut actions, start, restore_to)
+            start = restore_to
+            continue
+        }
+        let span_paired = start == 0 || !paired[start - 1] || actions[start - 1].is_delete()
         let repeat_end = cleanup_repeat_end(words, actions, start, end)
         let veto = cleanup_emphatic_restart(words, actions, start, end, repeat_end == end) || for i in start..end {
             if (actions[i] is .DeleteFiller && cleanup_is_quotative(words, i))
-                || (!paired[i] && i >= repeat_end && cleanup_word_protected(words[i]))
+                || (!(span_paired && paired[i]) && i >= repeat_end && cleanup_word_protected(words[i]))
             {
                 break true
             }
