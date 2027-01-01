@@ -475,7 +475,8 @@ vertex GlyphVOut glyph_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
     device const GlyphInst *glyphs [[buffer(0)]],
-    constant FrameUniforms &u      [[buffer(1)]]
+    constant FrameUniforms &u      [[buffer(1)]],
+    constant float2 &proj_px       [[buffer(4)]]
 ) {
     device const GlyphInst &g = glyphs[iid];
     float2 px0 = floor(g.pos);
@@ -500,7 +501,9 @@ vertex GlyphVOut glyph_vs(
     float2 cell = o * (sz + grow + 2.0f * pad) - pad;
     float2 px = px0 + cell;
     float2 pt = px / max(u.scale, 1e-4f);
-    float2 ndc = to_ndc_pt(pt, u.viewport_pt);
+    // Match stock pkg/ui glyph_vs: project against the render target's pixel extent (buffer 4)
+    // so glyph and icon atlas texels stay 1:1 across fractional window-size rounding.
+    float2 ndc = to_ndc_pt(px, proj_px);
     GlyphVOut out;
     out.pos = float4(ndc, 0.0f, 1.0f);
     out.uv = uv0 + cell * (uvs / max(sz, float2(1.0f)));
