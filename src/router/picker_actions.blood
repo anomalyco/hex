@@ -180,7 +180,7 @@ priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction
                 undo_until_ms: 0u64,
                 status: "pending",
             }
-            match router_deliver_async_typed(mut app, rdir, bdir, rec, ep, cfg.delivery, now_ms, cfg.undo_window_sec, ctx, remember) {
+            match router_deliver_async(mut app, rdir, bdir, rec, ep, cfg.delivery, now_ms, cfg.undo_window_sec, ctx, remember) {
                 .Ok(_) => {
                     app.history.status_note = "Sending to ${sess_title}…"
                     app.history.dirty = true

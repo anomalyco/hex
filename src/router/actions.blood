@@ -1,5 +1,6 @@
 /// Loopback-only OpenCode annotation router: config persistence, discovery, delivery with
-/// retry/undo queues, `.hex-annotate-v1` receipt issuance, live auto-route hook, and CLI.
+/// retry/undo queues, `.hex-annotate-v1` receipt issuance, and live auto-route hook.
+/// The `blood-hex router` CLI subcommand lives in `cli.blood`.
 namespace hex
 
 priv struct RouterEndpoint {
@@ -392,7 +393,7 @@ priv fn router_start_picker_refresh(mut app: LiveRuntime, rdir: str, bundle_dir:
 
 /// Submits a non-blocking annotation delivery from the picker. Returns `.Ok(token)` once queued,
 /// or `.Err(RouterError)` if validation or queueing failed (persisting a retry record on submit failure).
-priv fn router_deliver_async_typed(
+priv fn router_deliver_async(
     mut app: LiveRuntime,
     rdir: str,
     bundle_dir: str,
@@ -427,18 +428,6 @@ priv fn router_deliver_async_typed(
         remember,
     })
     .Ok(tok)
-}
-
-/// Thin string-error boundary wrapper for callers in `src/annotate/`.
-priv fn router_deliver_async(
-    mut app: LiveRuntime, rdir: str, bundle_dir: str, rec_in: RouterDeliveryRecord,
-    ep: RouterEndpoint, mode: RouterDeliveryMode, now_ms: u64, undo_window_sec: u64,
-    ctx: RouteInput, remember: bool,
-) -> Result<u64, str> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
-    match router_deliver_async_typed(mut app, rdir, bundle_dir, rec_in, ep, mode, now_ms, undo_window_sec, ctx, remember) {
-        .Ok(tok) => .Ok(tok)
-        .Err(e) => .Err(e.message())
-    }
 }
 
 priv fn ract_on_picker_probe(mut app: LiveRuntime, rdir: str, ctx: RouteInput, bundle_dir: str, res: AsyncHttpPoll)
@@ -595,189 +584,4 @@ priv fn router_context_from_target(target: AnnotationTarget, fallback_bundle: st
     let title = target.title.trim().clone()
     let cwd = router_extract_terminal_cwd(TerminalCwdQuery { bundle_id: bid.clone(), app: app.clone(), window_title: title.clone() })
     RouteInput { app, bundle_id: bid, window_title: title, url: target.url.trim().clone(), cwd }
-}
-
-priv fn ract_default_router_dir(db_path: str) -> str needs { std.sys.Fs } {
-    let base = path_dirname(db_path)
-    if db_path.len() > 0 && db_path != ":memory:" {
-        let custom: Option<str> = (try {
-            let db = history_open_readonly(db_path)?
-            defer { bsqlite.Database.close(move db) }
-            history_get_setting(mut db, "capture_folder")?
-        }).ok() ?? .None
-        if custom is .Some(raw) {
-            let f = raw.trim()
-            if f.len() > 0 { return router_dir_for_root(capture_strip_trailing_slashes(f)) }
-        }
-    }
-    router_dir_for_root(base)
-}
-
-priv fn cmd_router_cli(args: [str], db_path: str) -> u8
-    needs { hex.host.AsrHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Stdio }
-{
-    let sub = if args.len() > 0 { args[0] } else { "status" }
-    let rdir: str = ""
-    let explicit_dir = false
-    let ep = router_discover_endpoint()
-    let pos: Vec<str> = []
-    let save_rule = false
-    let i: u64 = 1
-    while i < args.len() {
-        let a = args[i]
-        if a == "--dir" && i + 1 < args.len() {
-            i += 1
-            rdir = args[i].clone()
-            explicit_dir = true
-        } else if a == "--host" && i + 1 < args.len() {
-            i += 1
-            ep.host = args[i].clone()
-        } else if a == "--port" && i + 1 < args.len() {
-            i += 1
-            ep.port = try { std.num.parse_u64(args[i])? } catch { std.Malformed { .. } => return 2u8, std.Overflow {} => return 2u8 }
-            if !ract_valid_port(ep.port) {
-                std.sys.Stdio.eprintln("error: invalid --port (expected 1..=65535)")
-                return 2u8
-            }
-        } else if a == "--save-rule" { save_rule = true }
-        else if a.starts_with("--") {
-            std.sys.Stdio.eprintln("error: unknown option '${a}'")
-            return 2u8
-        } else { pos.push(a.clone()) }
-        i += 1
-    }
-    if !explicit_dir { rdir = ract_default_router_dir(db_path) }
-    let now_ms = host_epoch_ms().to_u64()
-    if sub == "status" {
-        let cfg = router_load_config(rdir)
-        let ok = router_probe_opencode(ep)
-        let retries = router_list_retries(rdir)
-        println("configured=${router_config_exists(rdir)} send=${cfg.send_captures} auto=${cfg.auto_send.slug()} delivery=${cfg.delivery.slug()} opencode=${ok} retries=${retries.len()}")
-        return 0u8
-    }
-    if sub == "sessions" {
-        for s in router_fetch_sessions(ep) { println("${s.id}\t${s.title}\t${s.directory}") }
-        return 0u8
-    }
-    if sub == "config" {
-        println(router_config_serialize(router_load_config(rdir)))
-        return 0u8
-    }
-    if sub == "set" {
-        if pos.len() < 2 {
-            std.sys.Stdio.eprintln("error: expected <auto|delivery|send> <value>")
-            return 2u8
-        }
-        let cfg = router_load_config(rdir)
-        if pos[0] == "auto" {
-            match RouterAutoSend.from_slug(pos[1]) { .Some(m) => cfg.auto_send = m, .None => return 2u8 }
-        } else if pos[0] == "delivery" {
-            match RouterDeliveryMode.from_slug(pos[1]) { .Some(m) => cfg.delivery = m, .None => return 2u8 }
-        } else if pos[0] == "send" {
-            cfg.send_captures = pos[1] == "true" || pos[1] == "1" || pos[1] == "on"
-        } else { return 2u8 }
-        if !router_save_config(rdir, cfg) {
-            std.sys.Stdio.eprintln("error: failed to save config")
-            return 1u8
-        }
-        println("ok")
-        return 0u8
-    }
-    if sub == "decide" {
-        let cfg = router_load_config(rdir)
-        let ctx = RouteInput {
-            app: if pos.len() >= 1 { pos[0].clone() } else { "" },
-            url: if pos.len() >= 2 { pos[1].clone() } else { "" },
-            cwd: if pos.len() >= 3 { pos[2].clone() } else { "" },
-            explicit_alias: if pos.len() >= 4 { pos[3].clone() } else { "" },
-        }
-        let host = router_extract_host(ctx.url)
-        let sessions = router_fetch_sessions(ep)
-        match router_decide(cfg, ctx, sessions.view_of()) {
-            .Disabled => println("disabled host=${host}")
-            .Deliver { session, title, reason, via } => println("deliver\t${session}\t${reason.slug()}\t${via}\t${title}")
-            .Ask { suggested_session, suggested_title, reason } => println("ask\t${suggested_session}\t${reason.slug()}\t${suggested_title}")
-        }
-        return 0u8
-    }
-    if sub == "send" {
-        if pos.len() < 2 {
-            std.sys.Stdio.eprintln("error: expected <bundle_dir> <session_id> [title]")
-            return 2u8
-        }
-        let cfg = router_load_config(rdir)
-        let title = if pos.len() >= 3 { pos[2].clone() } else { pos[1].clone() }
-        let rec = RouterDeliveryRecord {
-            capture_id: "", bundle_dir: pos[0].clone(), session: pos[1].clone(),
-            title: title, via: "cli", sent_at_ms: now_ms,
-            undo_until_ms: 0u64, status: "pending",
-        }
-        match router_deliver_bundle(rdir, pos[0], rec, ep, cfg.delivery is .Queue, now_ms, cfg.undo_window_sec) {
-            .Ok(done) => {
-                println(done.msg)
-                return 0u8
-            }
-            .Err(e) => {
-                std.sys.Stdio.eprintln("error: ${e.message()}")
-                return 1u8
-            }
-        }
-    }
-    if sub == "retries" {
-        for r in router_list_retries(rdir) { println("${r.capture_id}\t${r.session}\t${r.bundle_dir}") }
-        return 0u8
-    }
-    if sub == "retry-all" {
-        let cfg = router_load_config(rdir)
-        let errs: u64 = 0
-        for r in router_list_retries(rdir) {
-            let bdir = r.bundle_dir.clone()
-            match router_deliver_bundle(rdir, bdir, r, ep, cfg.delivery is .Queue, now_ms, cfg.undo_window_sec) {
-                .Ok(done) => println(done.msg)
-                .Err(e) => {
-                    std.sys.Stdio.eprintln("error: ${e.message()}")
-                    errs += 1
-                }
-            }
-        }
-        return if errs > 0 { 1u8 } else { 0u8 }
-    }
-    if sub == "undo" {
-        if pos.len() < 1 {
-            std.sys.Stdio.eprintln("error: expected <capture_id>")
-            return 2u8
-        }
-        match router_take_undo_typed(rdir, pos[0], now_ms) {
-            .Ok(r) => {
-                let _ = ract_append_log_private(rdir, RouterLogEntry { now_ms, capture_id: r.capture_id.clone(), action: "undo_local", session: r.session.clone(), detail: "dismissed local undo token" })
-                println("undo-cleared (local only; remote message already posted) ${r.capture_id} (${r.session})")
-                return 0u8
-            }
-            .Err(e) => {
-                std.sys.Stdio.eprintln("error: ${e.message()}")
-                return 1u8
-            }
-        }
-    }
-    if sub == "learn" || sub == "refuse" {
-        if pos.len() < 2 {
-            std.sys.Stdio.eprintln("error: expected <app> <session_id> [url]")
-            return 2u8
-        }
-        let cfg = router_load_config(rdir)
-        let ctx = RouteInput { app: pos[0].clone(), url: if pos.len() >= 3 { pos[2].clone() } else { "" } }
-        if sub == "learn" {
-            let refused = router_is_refused(cfg, ctx, pos[1])
-            router_learn_choice(mut cfg, ctx, pos[1], pos[1], save_rule)
-            if !router_save_config(rdir, cfg) { return 1u8 }
-            println("learned (was_refused=${refused})")
-        } else {
-            router_record_refusal(mut cfg, ctx, pos[1])
-            if !router_save_config(rdir, cfg) { return 1u8 }
-            println("refused")
-        }
-        return 0u8
-    }
-    std.sys.Stdio.eprintln("usage: blood-hex router <status|sessions|config|set|decide|send|retries|retry-all|undo|learn|refuse>")
-    2u8
 }

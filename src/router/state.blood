@@ -229,7 +229,7 @@ priv fn router_list_retries(router_dir: str) -> Vec<RouterDeliveryRecord> needs 
     out
 }
 
-priv fn router_take_undo_typed(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, RouterError> needs { std.sys.Fs } {
+priv fn router_take_undo(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, RouterError> needs { std.sys.Fs } {
     if !rst_valid_root(router_dir) || !rst_safe_capture_id(capture_id) { return .Err(.UndoGone) }
     let udir: str = path_join(router_dir, "undo")
     if rst_is_symlink(udir) { return .Err(.UndoGone) }
@@ -251,14 +251,6 @@ priv fn router_take_undo_typed(router_dir: str, capture_id: str, now_ms: u64) ->
     } catch { std.sys.IoError { .. } => false }
     if !removed { return .Err(.UndoGone) }
     .Ok(rec)
-}
-
-/// Thin string-error boundary wrapper for callers in `src/annotate/`.
-priv fn router_take_undo(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, str> needs { std.sys.Fs } {
-    match router_take_undo_typed(router_dir, capture_id, now_ms) {
-        .Ok(rec) => .Ok(rec)
-        .Err(err) => .Err(err.message())
-    }
 }
 
 priv struct RouterLogEntry {

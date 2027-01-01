@@ -263,7 +263,7 @@ priv fn aact_deliver_capsule(
             host_annot_capsule_set_result(HostAnnotResult { kind: 3u64, title: "Sending to ${stitle}…" })
         }
         .Err(e) => {
-            host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: e })
+            host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: e.message() })
             aact_clear_result(mut app.annot)
         }
     }
@@ -509,8 +509,8 @@ priv fn aact_begin_capsule_undo(mut app: LiveRuntime, now_ms: u64)
         match router_take_undo(rdir, cid, clicked_ms) {
             .Ok(_) => ()
             .Err(e) => {
-                if e == "too-old" {
-                    aact_finish_undo(mut app, 5u64, "Too late to undo", "undo_too_old", e, now_ms)
+                if e is .UndoTooOld {
+                    aact_finish_undo(mut app, 5u64, "Too late to undo", "undo_too_old", e.message(), now_ms)
                     return
                 }
             }
