@@ -1,0 +1,189 @@
+/// Greedy TDT control flow, flat SentencePiece vocabulary, and chunk seam merging for
+/// Parakeet Core ML bundles whose joint graph already emits argmax `token_id` and `duration`.
+namespace hex.mobile
+
+priv const TDT_MAX_TOKENS: u64 = 1_880
+
+/// One emitted token on the utterance's 80 ms frame grid.
+@derive(Copy, Eq, Show)
+priv struct TdtToken {
+    id: u32
+    frame: u32
+    dur: u32
+}
+
+/// What the host must run next.
+@derive(Copy, Eq, Show)
+priv enum TdtNext {
+    /// Run the joint at `frame`; when `feed` is set, advance the predictor with `token` first.
+    Joint { frame: u32, feed: bool, token: u32 }
+    Done
+}
+
+priv struct TdtLoop {
+    cursor: hex.dsp.RnntGreedyCursor
+    blank: u32
+    base: u32
+    count: u64 = 0
+    limit: u64
+    steps: u32 = 0
+}
+
+/// `base` is the chunk's first frame on the utterance grid; `limit` caps emitted tokens.
+pub fn TdtLoop.new(blank: u32, n_frames: u32, base: u32, limit: u64) -> TdtLoop {
+    let v3 = hex.dsp.RnntConfig.parakeet_tdt_v3()
+    let config = if blank == v3.blank_id { v3 } else { hex.dsp.RnntConfig.parakeet_tdt_en() }
+    TdtLoop {
+        cursor: hex.dsp.rnnt_cursor_new(config, n_frames.to_u64()), blank, base,
+        limit: if limit < TDT_MAX_TOKENS { limit } else { TDT_MAX_TOKENS },
+    }
+}
+
+priv fn TdtLoop.next(mut l: TdtLoop, feed: bool, token: u32) -> TdtNext {
+    if l.count >= l.limit || !hex.dsp.rnnt_cursor_next(mut l.cursor) { return .Done }
+    .Joint { frame: l.cursor.step.to_u32(), feed, token }
+}
+
+/// The predictor is primed with the blank id.
+pub fn TdtLoop.first(mut l: TdtLoop) -> TdtNext {
+    l.next(true, l.blank)
+}
+
+/// Count real predictions separately from the cursor's budget for skipped blanks.
+pub fn TdtLoop.step(mut l: TdtLoop, token: u32, dur: u32, mut out: Vec<TdtToken>) -> TdtNext {
+    if l.count >= l.limit || token > l.blank || dur > 4 { return .Done }
+    l.steps += 1
+    let blank = token == l.blank
+    if !blank {
+        out[l.count] = TdtToken { id: token, frame: l.base + l.cursor.step.to_u32(), dur }
+        l.count += 1
+    }
+    hex.dsp.rnnt_cursor_advance(mut l.cursor, blank, dur.to_u64())
+    l.next(!blank, if blank { 0 } else { token })
+}
+
+/// Vocabularies may list extra pieces after the blank. The host selects the
+/// blank from the graph contract, independently of the JSON entry count.
+priv struct Vocabulary {
+    pieces: hex.dsp.TokenVocab
+    word_start: Vec<bool>
+}
+
+pub fn Vocabulary.parse(json: [u8]) -> Option<Vocabulary> {
+    if json.len() > 16_000_000 { return .None }
+    try { read_vocabulary(json)? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn read_vocabulary(json: [u8]) -> Option<Vocabulary> fails { std.json.Bad } {
+    let fields = std.json.Cursor.new(json)
+    let entries: Vec<Option<str>> = []
+    let seen: u64 = 0
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let id = std.num.parse_u64(key) ?? std.u64.MAX
+        if id > 65_535 || key != "$id" { return .None }
+        if entries.len() <= id {
+            entries.reserve(id + 1 - entries.len())
+            while entries.len() <= id { entries.push(.None) }
+        }
+        if entries[id] is .Some(_) { return .None }
+        entries[id] = .Some(field.value.as_str()?)
+        seen += 1
+    }
+    if !fields.at_end() || seen == 0 || seen != entries.len() { return .None }
+
+    let data: Vec<u8> = []
+    let lengths: Vec<u32> = Vec.with_capacity(seen)
+    let word_start: Vec<bool> = Vec.with_capacity(seen)
+    for entry in entries {
+        let .Some(piece) = entry else { return .None }
+        // The two conversions spell a word boundary as either a literal
+        // space or U+2581. Normalize once so DSP trims only the initial one.
+        let ascii_space = piece.starts_with(" ")
+        word_start.push(ascii_space || piece.starts_with("▁"))
+        let start = data.len()
+        if ascii_space {
+            let marker = "▁"
+            for i in 0..marker.len() { data.push(marker.byte(i)) }
+        }
+        let first: u64 = if ascii_space { 1 } else { 0 }
+        for i in first..piece.len() { data.push(piece.byte(i)) }
+        lengths.push((data.len() - start).to_u32())
+    }
+    let .Some(pieces) = hex.dsp.TokenVocab.from_flat(data, lengths) else { return .None }
+    .Some(Vocabulary { pieces, word_start })
+}
+
+pub fn Vocabulary.starts_word(v: Vocabulary, id: u32) -> bool {
+    id.to_u64() < v.word_start.len() && v.word_start[id.to_u64()]
+}
+
+pub fn Vocabulary.decode(v: Vocabulary, tokens: [TdtToken], mut out: [u8]) -> u64 {
+    let ids: Vec<u32> = Vec.with_capacity(tokens.len())
+    for token in tokens { ids.push(token.id) }
+    v.pieces.decode(ids, false, mut out)
+}
+
+priv fn seam_near(a: u32, b: u32) -> bool {
+    if a > b { a - b <= 6 } else { b - a <= 6 }
+}
+
+/// Merges `right`, decoded from a chunk starting at frame `right_start`, onto `left`, whose
+/// chunk ended at frame `left_end`. Both are on the same frame grid.
+///
+/// Inside the overlap the longest run of identical tokens with nearby timestamps anchors the
+/// splice; the cut falls in the middle of that run. Without an anchor the cut is the overlap
+/// midpoint, advanced to the next word start when one exists.
+priv fn seam_merge(v: Vocabulary, mut left: Vec<TdtToken>, right: [TdtToken], left_end: u32, right_start: u32) {
+    if right.len() == 0 { return }
+    if right_start >= left_end || left.len() == 0 {
+        for t in right { left.push(t) }
+        return
+    }
+    let lo = left.len()
+    while lo > 0 && left[lo - 1].frame + 6 >= right_start { lo -= 1 }
+    let hi: u64 = 0
+    while hi < right.len() && right[hi].frame <= left_end + 6 { hi += 1 }
+
+    let best: u64 = 0
+    let bi: u64 = 0
+    let bj: u64 = 0
+    for i in lo..left.len() {
+        for j in 0..hi {
+            let k: u64 = 0
+            while i + k < left.len() && j + k < hi && left[i + k].id == right[j + k].id
+                && seam_near(left[i + k].frame, right[j + k].frame) { k += 1 }
+            if k > best {
+                best = k
+                bi = i
+                bj = j
+            }
+        }
+    }
+    let keep: u64 = 0
+    let from: u64 = 0
+    if best > 0 {
+        keep = bi + (best + 1) / 2
+        from = bj + (best + 1) / 2
+    } else {
+        let mid = right_start + (left_end - right_start) / 2
+        keep = lo
+        while keep < left.len() && left[keep].frame < mid { keep += 1 }
+        while keep < left.len() && !v.starts_word(left[keep].id) { keep += 1 }
+        let cut = if keep < left.len() {
+            left[keep].frame
+        } else if keep > lo {
+            let last = left[keep - 1]
+            last.frame + last.dur + 1
+        } else {
+            mid
+        }
+        while from < right.len() && right[from].frame < cut { from += 1 }
+        // A suffix made entirely of continuation pieces is still speech.
+        let word = from
+        while word < right.len() && !v.starts_word(right[word].id) { word += 1 }
+        if word < right.len() { from = word }
+    }
+    left.truncate(keep)
+    for j in from..right.len() { left.push(right[j]) }
+}

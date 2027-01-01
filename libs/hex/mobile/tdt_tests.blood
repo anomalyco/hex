@@ -1,0 +1,129 @@
+namespace hex.mobile
+
+priv fn tt(id: u32, frame: u32) -> TdtToken { TdtToken { id, frame, dur: 1 } }
+
+priv fn tt_vocab() -> Option<Vocabulary> {
+    let json = r#"{"3": "lo", "0": "<unk>", "1": " hel", "2": "▁wörld", "4": "▁a", "5": "▁b", "6": "▁c", "7": "▁d", "8": "\"", "9": "▁x"}"#
+    Vocabulary.parse(json)
+}
+
+priv fn tt_text(v: Vocabulary, toks: [TdtToken]) -> str {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(256, 0u8)
+        let n = v.decode(toks, mut out)
+        try { std.text.from_utf8_slice(out[0..n])? } catch { std.Malformed { .. } => "?" }
+    }
+}
+
+test "vocab: parses out-of-order ids, escapes and UTF-8" {
+    let .Some(v) = tt_vocab() else {
+        assert false
+        return
+    }
+    assert v.pieces.len() == 10
+    let toks: [TdtToken; 6] = [tt(0, 0), tt(1, 1), tt(3, 2), tt(2, 3), tt(8, 4), tt(9, 5)]
+    assert tt_text(v, toks) == "hello wörld\" x"
+    assert v.starts_word(1) && !v.starts_word(3)
+    let small: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    // "hello w" is 7 bytes; the 8th would split the two-byte scalar.
+    assert v.decode(toks, mut small) == 7
+}
+
+test "vocab: rejects holes, duplicates and malformed JSON" {
+    assert Vocabulary.parse(r#"{"0": "a", "2": "b"}"#) is .None
+    assert Vocabulary.parse(r#"{"0": "a", "0": "b"}"#) is .None
+    assert Vocabulary.parse(r#"{"0": "a""#) is .None
+    assert Vocabulary.parse(r#"{"x": "a"}"#) is .None
+    assert Vocabulary.parse("[]") is .None
+}
+
+test "tdt: greedy loop follows durations" {
+    let out: Vec<TdtToken> = Vec.filled(150, tt(0, 0))
+    let l = TdtLoop.new(1024, 10, 100, 150)
+    assert l.first() == .Joint { frame: 0, feed: true, token: 1024 }
+    assert l.step(1024, 0, mut out) == .Joint { frame: 1, feed: false, token: 0 }
+    assert l.step(7, 0, mut out) == .Joint { frame: 1, feed: true, token: 7 }
+    assert l.step(8, 3, mut out) == .Joint { frame: 4, feed: true, token: 8 }
+    assert l.step(1024, 4, mut out) == .Joint { frame: 8, feed: false, token: 0 }
+    assert l.step(9, 2, mut out) == .Done
+    assert l.count == 3 && l.steps == 5
+    assert out[0].frame == 101 && out[1].frame == 101 && out[2].frame == 108
+}
+
+test "tdt: symbol and token caps and invalid ids" {
+    let out: Vec<TdtToken> = Vec.filled(150, tt(0, 0))
+    let l = TdtLoop.new(8192, 1000, 0, 150)
+    assert l.first() == .Joint { frame: 0, feed: true, token: 8192 }
+    for _ in 0..9u64 { assert l.step(5000, 0, mut out) == .Joint { frame: 0, feed: true, token: 5000 } }
+    assert l.step(5000, 0, mut out) == .Joint { frame: 1, feed: true, token: 5000 }
+    let n: u64 = 0
+    while !(l.step(11, 0, mut out) is .Done) { n += 1 }
+    assert l.count == 150 && n == 139
+    let bad = TdtLoop.new(1024, 10, 0, 150)
+    assert bad.step(2000, 1, mut out) == .Done
+    assert bad.step(5, 9, mut out) == .Done
+}
+
+test "seam: anchored overlap splices without duplicates" {
+    let .Some(v) = tt_vocab() else {
+        assert false
+        return
+    }
+    let left: Vec<TdtToken> = [tt(4, 10), tt(5, 90), tt(6, 95), tt(7, 99)]
+    let right: [TdtToken; 4] = [tt(5, 91), tt(6, 95), tt(7, 100), tt(4, 120)]
+    seam_merge(v, mut left, right, 100, 88)
+    assert tt_text(v, left) == "a b c d a"
+}
+
+test "seam: unanchored overlap cuts on a word boundary" {
+    let .Some(v) = tt_vocab() else {
+        assert false
+        return
+    }
+    let left: Vec<TdtToken> = [tt(4, 10), tt(1, 89), tt(3, 91), tt(5, 96)]
+    let right: [TdtToken; 3] = [tt(8, 90), tt(6, 97), tt(7, 110)]
+    seam_merge(v, mut left, right, 100, 80)
+    assert tt_text(v, left) == "a hello c d"
+    let more: [TdtToken; 1] = [tt(5, 130)]
+    seam_merge(v, mut left, more, 120, 120)
+    assert tt_text(v, left) == "a hello c d b"
+}
+
+test "seam: preserve continuation pieces when the right suffix has no word start" {
+    let .Some(v) = tt_vocab() else {
+        assert false
+        return
+    }
+    let left: Vec<TdtToken> = [tt(1, 87), tt(4, 95)]
+    let right: [TdtToken; 3] = [tt(6, 84), tt(3, 96), tt(8, 103)]
+    seam_merge(v, mut left, right, 100, 80)
+    assert tt_text(v, left) == "hello\""
+}
+
+test "merge rejects ends without room for the six frame search" {
+    let h = c_tdt_new(r#"{"0":"a"}"#, 1)
+    assert h != 0
+    defer c_tdt_free(h)
+    assert c_tdt_merge(h, 0, std.u32.MAX - 6, 0) == 0
+    assert c_tdt_merge(h, 0, std.u32.MAX - 5, 0) == -3
+    assert c_tdt_merge(h, 0, std.u32.MAX, 1) == -3
+    assert c_tdt_merge(h, 2, 1, 0) == -3
+    assert c_tdt_reset(h) == 0
+}
+
+test "reset removes the pending chunk and prefix before an empty utterance" {
+    let .Some(vocab) = tt_vocab() else {
+        assert false
+        return
+    }
+    let h = std.hot.box_new_shared<Tdt>(Tdt {
+        vocab, blank: 10, chunk: [tt(4, 0)], count: 1, merged: [], merged_end: 0,
+    })
+    defer c_tdt_free(h)
+    let out = Vec.filled(16, 0u8)
+    assert c_tdt_merge(h, 0, 1, 0) == 1
+    assert c_tdt_text(h, 1, mut out) == 1
+    assert c_tdt_reset(h) == 0
+    assert c_tdt_text(h, 1, mut out) == 0
+    assert c_tdt_text(h, 0, mut out) == 0
+}

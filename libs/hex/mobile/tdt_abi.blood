@@ -1,0 +1,144 @@
+namespace hex.mobile
+
+/// Host inference kernels for one TDT step. Advances the predictor with `feed` when
+/// `feed >= 0`, then runs the joint at `frame`. Returns `token | duration << 24`,
+/// or all ones on failure.
+priv shareable extern service TdtHost {
+    fn step(ctx: u64, frame: u32, feed: i32) -> u64 = "hex_host_tdt_step"
+}
+
+priv const API_ERR_INPUT: i64 = -3
+priv const API_ERR_HANDLE: i64 = -1
+priv struct Tdt {
+    vocab: Vocabulary
+    blank: u32
+    chunk: Vec<TdtToken>
+    count: u64
+    merged: Vec<TdtToken>
+    merged_end: u32
+}
+
+/// `blank` is the model's blank id: 1024 for Parakeet V2, 8192 for V3.
+@export("hex_tdt_new")
+pub fn c_tdt_new(json: [u8], blank: u32) -> u64 {
+    let .Some(vocab) = Vocabulary.parse(json) else { return 0 }
+    if blank == 0 || vocab.pieces.len() < blank.to_u64() { return 0 }
+    let zero = TdtToken { id: 0, frame: 0, dur: 0 }
+    std.hot.box_new_shared<Tdt>(Tdt {
+        vocab, blank, chunk: Vec.filled(TDT_MAX_TOKENS, zero), count: 0,
+        merged: Vec.with_capacity(1_024), merged_end: 0,
+    })
+}
+
+priv fn tdt_run(ctx: u64, mut l: TdtLoop, mut out: Vec<TdtToken>) -> bool needs { TdtHost } {
+    let next = l.first()
+    loop {
+        let .Joint { frame, feed, token } = next else { break }
+        let f: i32 = if feed { token.to_i32() } else { -1i32 }
+        let r = TdtHost.step(ctx, frame, f)
+        if r == std.u64.MAX { return false }
+        let tok = (r & 0xFF_FFFF).to_u32()
+        let bin = ((r >> 24) & 0xFF).to_u32()
+        if tok > l.blank || bin > 4 { return false }
+        next = l.step(tok, bin, mut out)
+    }
+    true
+}
+
+/// Decodes one encoded chunk. `base` is its first 80 ms frame in the utterance.
+/// Returns `(steps << 16) | tokens`, or a negative error.
+@export("hex_tdt_decode")
+pub fn c_tdt_decode(h: u64, ctx: u64, n_frames: u32, base: u32) -> i64 {
+    if n_frames > 188 || base > 100_000_000 { return API_ERR_INPUT }
+    let .Some(t) = std.hot.try_box_take<Tdt>(h) else { return API_ERR_HANDLE }
+    let l = TdtLoop.new(t.blank, n_frames, base, TDT_MAX_TOKENS)
+    let ok = provide { TdtHost } { tdt_run(ctx, mut l, mut t.chunk) }
+    t.count = if ok { l.count } else { 0 }
+    let r: i64 = if ok { ((l.steps.to_u64() << 16) | t.count).to_i64() } else { -7 }
+    std.hot.box_put<Tdt>(h, move t)
+    r
+}
+
+/// Clear both views even when the next utterance contains no decodable window.
+@export("hex_tdt_reset")
+pub fn c_tdt_reset(h: u64) -> i64 {
+    let .Some(t) = std.hot.try_box_take<Tdt>(h) else { return API_ERR_HANDLE }
+    t.count = 0
+    t.merged.clear()
+    t.merged_end = 0
+    std.hot.box_put<Tdt>(h, move t)
+    0
+}
+
+/// Appends the last chunk to the merged transcript. `reset` drops earlier chunks.
+@export("hex_tdt_merge")
+pub fn c_tdt_merge(h: u64, start: u32, end: u32, reset: u32) -> i64 {
+    if end < start || end > std.u32.MAX - 6 { return API_ERR_INPUT }
+    let .Some(t) = std.hot.try_box_take<Tdt>(h) else { return API_ERR_HANDLE }
+    if reset != 0 {
+        t.merged.clear()
+        t.merged_end = 0
+    }
+    let prev = t.merged_end
+    seam_merge(t.vocab, mut t.merged, t.chunk.view_of()[0..t.count], prev, start)
+    t.merged_end = end
+    let n = t.merged.len().to_i64()
+    std.hot.box_put<Tdt>(h, move t)
+    n
+}
+
+/// Detokenizes the last chunk (`merged == 0`) or the merged transcript.
+@export("hex_tdt_text")
+pub fn c_tdt_text(h: u64, merged: u32, mut out: [u8]) -> i64 {
+    let .Some(t) = std.hot.try_box_take<Tdt>(h) else { return API_ERR_HANDLE }
+    let n = if merged == 0 {
+        t.vocab.decode(t.chunk.view_of()[0..t.count], mut out)
+    } else {
+        t.vocab.decode(t.merged, mut out)
+    }
+    std.hot.box_put<Tdt>(h, move t)
+    n.to_i64()
+}
+
+@export("hex_tdt_free")
+pub fn c_tdt_free(h: u64) { let _ = std.hot.try_box_drop<Tdt>(h) }
+
+priv struct Mel {
+    fe: hex.dsp.MelFrontend
+    scratch: hex.dsp.MelScratch
+    tmp: Vec<f32>
+}
+
+@export("hex_mel_new")
+pub fn c_mel_new() -> u64 {
+    let .Some(fe) = hex.dsp.MelFrontend.new(hex.dsp.MelConfig.parakeet()) else { return 0 }
+    let scratch = hex.dsp.MelScratch.for_frontend(fe, 240_000)
+    std.hot.box_new_shared<Mel>(Mel { fe, scratch, tmp: Vec.filled(128 * 1_501, 0.0f32) })
+}
+
+/// Writes `[128, 1501]` features in the encoder's layout. Returns the valid frame count.
+@export("hex_mel_compute")
+pub fn c_mel_compute(h: u64, pcm: [f32], mut out: [f32]) -> i64 {
+    if out.len() < 128 * 1_501 || pcm.len() < MIN_SAMPLES || pcm.len() > 240_000 { return API_ERR_INPUT }
+    let .Some(m) = std.hot.try_box_take<Mel>(h) else { return API_ERR_HANDLE }
+    let shape_opt = {
+        let dst = std.buf.slice_mut<f32>(mut m.tmp.items, 0, 128 * 1_501)
+        m.fe.compute_into(pcm, mut m.scratch, mut dst)
+    }
+    let r: i64 = match shape_opt {
+        .Some(shape) => {
+            let nf = shape.n_frames.to_u64()
+            for b in 0..128u64 {
+                for i in 0..nf { out[b * 1_501 + i] = m.tmp[b * nf + i] }
+                for i in nf..1_501u64 { out[b * 1_501 + i] = 0.0 }
+            }
+            nf.to_i64()
+        }
+        .None => API_ERR_INPUT
+    }
+    std.hot.box_put<Mel>(h, move m)
+    r
+}
+
+@export("hex_mel_free")
+pub fn c_mel_free(h: u64) { let _ = std.hot.try_box_drop<Mel>(h) }

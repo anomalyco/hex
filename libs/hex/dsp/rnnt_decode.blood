@@ -221,10 +221,10 @@ priv fn joint_step_f32(
 }
 
 /// Shared greedy TDT/RNN-T frame cursor, advance, and runaway-termination policy
-/// consumed by both `rnnt_decode_greedy` (f32) and `RnntI8Decoder` (INT8).
+/// used by `rnnt_decode_greedy`, `RnntI8Decoder` and the mobile Core ML loop.
 @derive(Copy, Eq, Show)
-priv struct RnntGreedyCursor {
-    step: u64
+pub struct RnntGreedyCursor {
+    pub step: u64
     t_enc: u64
     new_symbols: u32
     max_symbols: u32
@@ -243,7 +243,7 @@ priv fn rnnt_config_and_offset_ok(cfg: RnntConfig, frame_offset: i32) -> bool {
 
 @inline
 @budget(max_heap_allocs: 0)
-priv fn rnnt_cursor_new(cfg: RnntConfig, t_enc: u64) -> RnntGreedyCursor {
+pub fn rnnt_cursor_new(cfg: RnntConfig, t_enc: u64) -> RnntGreedyCursor {
     let is_tdt = cfg.head_kind == RNNT_HEAD_TDT
     let global_budget = is_tdt && cfg.tdt_global_budget != 0u32
     let budget_sym: u32 = if cfg.tdt_max_symbols > 0u32 { cfg.tdt_max_symbols } else { 10u32 }
@@ -263,7 +263,7 @@ priv fn rnnt_cursor_new(cfg: RnntConfig, t_enc: u64) -> RnntGreedyCursor {
 /// Consumes one iteration while frames, `max_iters`, and any global budget remain.
 @inline
 @budget(max_heap_allocs: 0)
-priv fn rnnt_cursor_next(mut cur: RnntGreedyCursor) -> bool {
+pub fn rnnt_cursor_next(mut cur: RnntGreedyCursor) -> bool {
     if cur.step >= cur.t_enc || cur.iter >= cur.max_iters { return false }
     if cur.global_budget && cur.steps_remaining <= 0 { return false }
     cur.iter += 1
@@ -273,7 +273,7 @@ priv fn rnnt_cursor_next(mut cur: RnntGreedyCursor) -> bool {
 /// Advances the cursor after decoding one token (and its TDT `duration`, ignored for RNN-T).
 @inline
 @budget(max_heap_allocs: 0)
-priv fn rnnt_cursor_advance(mut cur: RnntGreedyCursor, is_blank: bool, duration: u64) {
+pub fn rnnt_cursor_advance(mut cur: RnntGreedyCursor, is_blank: bool, duration: u64) {
     if !cur.is_tdt {
         if is_blank {
             cur.step += 1
