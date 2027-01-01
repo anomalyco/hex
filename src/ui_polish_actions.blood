@@ -94,6 +94,7 @@ priv fn apply_find_opened(mut app: LiveRuntime) needs { std.sys.Fs, hex.host.Aud
     if app.history.theme_mode is .System { app.history.system_dark = host_system_is_dark() }
     app.settings.hex_import_available = hex_import_source_exists(live_hex_data_dir(app.settings))
     app.history.hex_import_available = app.settings.hex_import_available
+    app.history.updater_enabled = app.settings.updater.enabled
     app.history.dirty = true
 }
 
@@ -107,6 +108,15 @@ priv fn apply_find_action(mut app: LiveRuntime, act: FindAction, mut db: bsqlite
             let snap = companion_snap(app.hud, app.settings, app.models, host_now_ns())
             app.history.page_scroll = appearance_icon_scroll_for(appearance_pill_mode(snap))
             clamp_page_scroll(mut app.history, snap)
+        }
+        FindAction.OpenUpdates => {
+            let _ = set_tab(mut app.history, .General)
+            let snap = companion_snap(app.hud, app.settings, app.models, host_now_ns())
+            if snap.updater.enabled {
+                wheel_cancel_all(mut app.history.wheel)
+                app.history.page_scroll = general_updates_scroll_for(app.history, snap)
+                clamp_page_scroll(mut app.history, snap)
+            }
         }
         FindAction.TriggerCapture { mode } => { let _ = trigger_live_capture(mut app, mode) }
         FindAction.TriggerAnnotate => { let _ = trigger_live_annotate(mut app, host_epoch_ms().to_u64()) }
