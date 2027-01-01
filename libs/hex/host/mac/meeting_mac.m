@@ -286,23 +286,25 @@ static bool hex_scan_active_mic_apps(uint8_t *out, uint64_t out_cap, uint64_t *o
         AudioObjectID *procs = hex_copy_process_list(&count);
         if (!procs) return false;
         uint64_t pos = 0; pid_t self_pid = getpid();
-        const AudioObjectPropertyAddress in_a = { kAudioProcessPropertyIsRunningInput, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+        const char *out_tag = hex_audio_session_is_locked() ? "out_locked" : "out";
         const AudioObjectPropertyAddress pid_a = { kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
         const AudioObjectPropertyAddress bid_a = { kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-        for (size_t i = 0; i < count; i++) {
-            UInt32 running = 0, bytes = sizeof(running);
-            if (AudioObjectGetPropertyData(procs[i], &in_a, 0, NULL, &bytes, &running) != noErr || running == 0) continue;
-            pid_t pid = 0; bytes = sizeof(pid);
-            if (AudioObjectGetPropertyData(procs[i], &pid_a, 0, NULL, &bytes, &pid) != noErr || pid <= 0 || pid == self_pid) continue;
-            CFStringRef cf_bundle = NULL; bytes = sizeof(cf_bundle); NSString *bundle = nil;
-            if (AudioObjectGetPropertyData(procs[i], &bid_a, 0, NULL, &bytes, &cf_bundle) == noErr && cf_bundle) bundle = CFBridgingRelease(cf_bundle);
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            if ((!bundle || bundle.length == 0) && app.bundleIdentifier.length > 0) bundle = app.bundleIdentifier;
-            if (!bundle || bundle.length == 0 || hex_recorder_bundle(bundle)) continue;
-            NSString *name = app.localizedName.length > 0 ? app.localizedName : bundle;
-            const char *b_u = bundle.UTF8String, *n_u = name.UTF8String ?: b_u;
-            if (!b_u) continue;
-            pos = hex_format_mic_app_row(out, pos, out_cap, (int32_t)pid, b_u, (uint64_t)strlen(b_u), n_u, (uint64_t)strlen(n_u));
+        // Pass 0 emits mic-active rows first so output-only rows (pass 1) never crowd them out.
+        for (int pass = 0; pass < 2; pass++) {
+            for (size_t i = 0; i < count; i++) {
+                bool in_on = hex_audio_proc_running(procs[i], kAudioProcessPropertyIsRunningInput);
+                if (pass == 0 ? !in_on : (in_on || !hex_audio_proc_running(procs[i], kAudioProcessPropertyIsRunningOutput))) continue;
+                pid_t pid = 0; UInt32 bytes = sizeof(pid);
+                if (AudioObjectGetPropertyData(procs[i], &pid_a, 0, NULL, &bytes, &pid) != noErr || pid <= 0 || pid == self_pid) continue;
+                CFStringRef cf_bundle = NULL; bytes = sizeof(cf_bundle); NSString *bundle = nil;
+                if (AudioObjectGetPropertyData(procs[i], &bid_a, 0, NULL, &bytes, &cf_bundle) == noErr && cf_bundle) bundle = CFBridgingRelease(cf_bundle);
+                NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+                if ((!bundle || bundle.length == 0) && app.bundleIdentifier.length > 0) bundle = app.bundleIdentifier;
+                if (!bundle || bundle.length == 0 || hex_recorder_bundle(bundle)) continue;
+                NSString *name = app.localizedName.length > 0 ? app.localizedName : bundle;
+                const char *b_u = bundle.UTF8String, *n_u = name.UTF8String ?: b_u;
+                if (b_u) pos = hex_format_mic_app_row_tag(out, pos, out_cap, (int32_t)pid, b_u, (uint64_t)strlen(b_u), n_u, (uint64_t)strlen(n_u), pass == 0 ? NULL : out_tag);
+            }
         }
         free(procs);
         *out_len = pos;

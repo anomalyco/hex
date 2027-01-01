@@ -548,7 +548,7 @@ priv fn meeting_speakers_step(mut rt: LiveMeetingRuntime, now_ns: u64) needs { s
         rt.speakers.next_probe_ns = now_ns + SPEAKER_CALL_APP_WAIT_NS
         let apps = parse_active_mic_apps_tsv(host_active_mic_apps_tsv())
         let has_slack = for a in apps {
-            if a.canonical_key == SLACK_BUNDLE_ID { break true }
+            if a.on_mic && a.canonical_key == SLACK_BUNDLE_ID { break true }
         } else {
             false
         }

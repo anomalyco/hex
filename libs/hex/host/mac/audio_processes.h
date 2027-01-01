@@ -1,5 +1,6 @@
 #pragma once
 #import <CoreAudio/AudioHardware.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -79,4 +80,22 @@ static inline bool hex_exclude_audio_process(AudioObjectID object) {
     if (AudioObjectGetPropertyData(object, &addr, 0, NULL, &bytes, &bundle) != noErr) return true;
     NSString *identifier = CFBridgingRelease(bundle);
     return !identifier || hex_recorder_bundle(identifier);
+}
+
+static inline bool hex_audio_proc_running(AudioObjectID obj, AudioObjectPropertySelector sel) {
+    const AudioObjectPropertyAddress addr = { sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    UInt32 running = 0, bytes = sizeof(running);
+    return AudioObjectGetPropertyData(obj, &addr, 0, NULL, &bytes, &running) == noErr && running != 0;
+}
+
+// True when the GUI session is locked or off-console (browsers can keep output open past a call while locked).
+static inline bool hex_audio_session_is_locked(void) {
+    CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+    if (!dict) return false;
+    CFTypeRef locked = CFDictionaryGetValue(dict, CFSTR("CGSSessionScreenIsLocked"));
+    CFTypeRef on_console = CFDictionaryGetValue(dict, kCGSessionOnConsoleKey);
+    bool is_locked = (locked && CFGetTypeID(locked) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)locked))
+        || (on_console && CFGetTypeID(on_console) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef)on_console));
+    CFRelease(dict);
+    return is_locked;
 }

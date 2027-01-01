@@ -20,6 +20,9 @@ priv struct ActiveMicApp {
     canonical_key: str
     display_name: str
     is_browser: bool
+    /// `false` for output-only rows (`out` / `out_locked`), which keep an already-seen
+    /// recording alive while muted without ever starting or offering a new call.
+    on_mic: bool = true
 }
 
 /// Maps a lowercased Windows `.exe` name to its canonical provider key, display label, and browser flag.
@@ -132,11 +135,13 @@ priv fn parse_active_mic_apps_tsv(tsv: str) -> Vec<ActiveMicApp> {
             if line.len() > 0 {
                 let t1: Option<u64> = .None
                 let t2: Option<u64> = .None
+                let t3: Option<u64> = .None
                 for k in 0..line.len() {
                     if line.byte(k) == '\t' {
                         if t1 is .None { t1 = .Some(k) }
-                        else if t2 is .None {
-                            t2 = .Some(k)
+                        else if t2 is .None { t2 = .Some(k) }
+                        else {
+                            t3 = .Some(k)
                             break
                         }
                     }
@@ -144,21 +149,33 @@ priv fn parse_active_mic_apps_tsv(tsv: str) -> Vec<ActiveMicApp> {
                 if t1 is .Some(a) && t2 is .Some(b) {
                     let pid_i = parse_i64_checked(line[0..a]) ?? 0
                     let bundle = line[(a + 1)..b].trim()
-                    let name = line[(b + 1)..line.len()].trim()
+                    let (name, tag) = match t3 {
+                        .Some(c) => (line[(b + 1)..c].trim(), line[(c + 1)..line.len()].trim())
+                        .None => (line[(b + 1)..line.len()].trim(), "")
+                    }
+                    let out_locked = tag == "out_locked"
+                    let on_mic = tag != "out" && !out_locked
                     if pid_i > 0 && canonicalize_call_provider(bundle, name) is .Some((ckey, label, is_br)) {
-                        let dup = for ex in apps {
-                            if ex.canonical_key == ckey { break true }
-                        } else {
-                            false
-                        }
-                        if !dup {
-                            apps.push(ActiveMicApp {
-                                pid: pid_i.to_i32(),
-                                bundle_id: bundle.clone(),
-                                canonical_key: ckey,
-                                display_name: label,
-                                is_browser: is_br,
-                            })
+                        // Browsers can keep output open past a call while the Mac is locked (Hex #2685).
+                        if !(out_locked && is_br) {
+                            let dup = for ex in mut apps {
+                                if ex.canonical_key == ckey {
+                                    if on_mic { ex.on_mic = true }
+                                    break true
+                                }
+                            } else {
+                                false
+                            }
+                            if !dup {
+                                apps.push(ActiveMicApp {
+                                    pid: pid_i.to_i32(),
+                                    bundle_id: bundle.clone(),
+                                    canonical_key: ckey,
+                                    display_name: label,
+                                    is_browser: is_br,
+                                    on_mic,
+                                })
+                            }
                         }
                     }
                 }
@@ -431,13 +448,17 @@ pub fn MeetingDetector.observe(
     // 1. While recording a tracked call app, watch for call end / return.
     if is_recording {
         if d.rec_watch_key.len() == 0 { return .None }
-        let present = for a in apps {
-            if a.canonical_key == d.rec_watch_key { break true }
-        } else {
-            false
+        let on_mic = false
+        let on_out = false
+        for a in apps {
+            if a.canonical_key == d.rec_watch_key {
+                if a.on_mic { on_mic = true } else { on_out = true }
+            }
         }
-        if present {
-            d.rec_seen_on_mic = true
+        // Only microphone input marks a call seen; once seen, active output keeps it
+        // present when an app releases the mic on mute (Hex #835).
+        if on_mic { d.rec_seen_on_mic = true }
+        if on_mic || (d.rec_seen_on_mic && on_out) {
             d.rec_absent_since_ms = 0
             let was_ended = d.rec_call_ended_emitted
             d.rec_call_ended_emitted = false
@@ -473,7 +494,7 @@ pub fn MeetingDetector.observe(
     // 2. Clear snooze once the snoozed app has stayed off the microphone for 60 s.
     if d.snoozed_key.len() > 0 {
         let snoozed_present = for a in apps {
-            if a.canonical_key == d.snoozed_key { break true }
+            if a.on_mic && a.canonical_key == d.snoozed_key { break true }
         } else {
             false
         }
@@ -490,7 +511,7 @@ pub fn MeetingDetector.observe(
     // 3. Withdraw an unanswered offer if its app left the microphone beyond dropout grace.
     if d.active_offer_id != 0 {
         let still_here = for a in apps {
-            if a.canonical_key == d.active_offer_key { break true }
+            if a.on_mic && a.canonical_key == d.active_offer_key { break true }
         } else {
             false
         }
@@ -511,7 +532,7 @@ pub fn MeetingDetector.observe(
     // 4. Pick highest-priority eligible active mic app.
     let picked: Option<ActiveMicApp> = .None
     for a in apps {
-        if a.canonical_key != d.snoozed_key {
+        if a.on_mic && a.canonical_key != d.snoozed_key {
             let pol = settings.policy_for(a.canonical_key)
             if !(pol is .NeverOffer) {
                 picked = .Some(a.clone())

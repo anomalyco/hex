@@ -9,10 +9,10 @@
 #include <stdio.h>
 #include <string.h>
 
-// Formats one `pid\tbundle_id\tname\n` TSV row into `out[pos..cap)`, replacing control/tab/newline
+// Formats one `pid\tbundle_id\tname[\ttag]\n` TSV row into `out[pos..cap)`, replacing control/tab/newline
 // bytes with spaces and never writing a partial row or splitting a UTF-8 codepoint.
 // Returns the updated byte offset (`pos` unchanged if the row does not fit).
-static inline uint64_t hex_format_mic_app_row(
+static inline uint64_t hex_format_mic_app_row_tag(
     uint8_t *out,
     uint64_t pos,
     uint64_t cap,
@@ -20,7 +20,8 @@ static inline uint64_t hex_format_mic_app_row(
     const char *bundle,
     uint64_t bundle_len,
     const char *name,
-    uint64_t name_len
+    uint64_t name_len,
+    const char *tag
 ) {
     if (!out || cap <= pos || pid <= 0 || !bundle || bundle_len == 0) return pos;
     char pid_buf[32];
@@ -35,9 +36,9 @@ static inline uint64_t hex_format_mic_app_row(
         nm = bundle;
         n_len = b_len;
     }
-
-    uint64_t needed = (uint64_t)pid_n + b_len + 1u + n_len + 1u;
-    if (pos + needed > cap) return pos;
+    uint64_t t_len = (tag && tag[0]) ? (uint64_t)strlen(tag) : 0u;
+    uint64_t needed = (uint64_t)pid_n + b_len + 1u + n_len + (t_len > 0 ? 1u + t_len : 0u) + 1u;
+    if (needed > cap - pos) return pos;
 
     memcpy(out + pos, pid_buf, (size_t)pid_n);
     pos += (uint64_t)pid_n;
@@ -50,8 +51,20 @@ static inline uint64_t hex_format_mic_app_row(
         uint8_t c = (uint8_t)nm[i];
         out[pos++] = (c < 0x20u || c == '\t') ? (uint8_t)' ' : c;
     }
+    if (t_len > 0) {
+        out[pos++] = (uint8_t)'\t';
+        memcpy(out + pos, tag, (size_t)t_len);
+        pos += t_len;
+    }
     out[pos++] = (uint8_t)'\n';
     return pos;
+}
+
+static inline uint64_t hex_format_mic_app_row(
+    uint8_t *out, uint64_t pos, uint64_t cap, int32_t pid,
+    const char *bundle, uint64_t bundle_len, const char *name, uint64_t name_len
+) {
+    return hex_format_mic_app_row_tag(out, pos, cap, pid, bundle, bundle_len, name, name_len, NULL);
 }
 
 // Downmixes interleaved or planar float32 CoreAudio tap buffers into mono finite samples.
