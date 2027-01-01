@@ -350,12 +350,13 @@ priv fn apply_meeting_ui_action(
                 .Some((t, src)) => (.Some(t), src)
                 .None => (.None, TitleSource.Call)
             }
-            let (app_opt, pkey): (Option<str>, str) = match offer {
-                .Some(c) => (.Some(c.app_label), c.provider_key)
-                .None => (.None, "")
+            let (app_opt, pkey, bid): (Option<str>, str, str) = match offer {
+                .Some(c) => (.Some(c.app_label), c.provider_key, c.bundle_id)
+                .None => (.None, "", "")
             }
             match start_live_meeting_with_source(mut app.meetings, t_opt, t_src, app_opt, pkey, now_ms, now_ns) {
                 .Ok(_) => {
+                    meeting_seed_recorded_browser(mut app.meetings.browser_page, bid, pkey)
                     app.history.status_note = ""
                     refresh_meetings_ui_with_tz(mut app, now_ms)
                 }
