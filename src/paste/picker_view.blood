@@ -109,8 +109,8 @@ pub struct PastePickerView {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn ppv_kind_tint(kind: u64, is_audio: bool, pal: Palette) -> ui.Color {
-    if kind == 2 { pal.warning } else if kind == 3 { pal.tile_indigo } else if is_audio { pal.tile_amber } else { pal.tile_blue }
+priv fn ppv_kind_tint(kind: PasteItemKind, is_audio: bool, pal: Palette) -> ui.Color {
+    match kind { .Video => pal.warning, .Annotation => pal.tile_indigo, .Shot | .Dictation => if is_audio { pal.tile_amber } else { pal.tile_blue } }
 }
 
 @budget(max_heap_allocs: 0)
@@ -119,7 +119,7 @@ priv fn ppv_thumb_ready(th: PastePickerThumb) -> bool { !th.tex.is_none() && th.
 @budget(max_heap_allocs: 0)
 priv fn ppv_thumb_at(st: PastePickerView, ii: u64) -> PastePickerThumb { if ii < st.thumbs.len() { st.thumbs[ii] } else { PastePickerThumb {} } }
 
-priv fn ppv_item_wants_thumb(it: PastePickerItem) -> bool { ((it.kind == 1 && !it.is_audio) || it.kind == 3) && is_blood_editable_image_path(it.preview_path) }
+priv fn ppv_item_wants_thumb(it: PastePickerItem) -> bool { (((it.kind is .Shot) && !it.is_audio) || (it.kind is .Annotation)) && is_blood_editable_image_path(it.preview_path) }
 
 @budget(max_heap_allocs: 0)
 priv fn ppv_aspect_fit(box: ui.Rect, iw: u32, ih: u32) -> ui.Rect {
@@ -209,7 +209,7 @@ pub fn PastePickerView.rebuild_scopes(mut st: PastePickerView) {
     let has_annot = false
     for i in 0..st.items.len() {
         let k = st.items[i].kind
-        if k == 1 { has_shot = true } else if k == 2 { has_vid = true } else if k == 3 { has_annot = true }
+        if k is .Shot { has_shot = true } else if k is .Video { has_vid = true } else if k is .Annotation { has_annot = true }
     }
     st.scopes = [.All, .Dictations]
     if has_shot { st.scopes.push(.Shots) }
@@ -235,7 +235,7 @@ pub fn PastePickerView.insp_body_h() -> f32 {
 pub fn PastePickerView.insp_text_h(st: PastePickerView) -> f32 {
     let .Some(ii) = st.cur_item_idx() else { return 0.0 }
     let it = st.items[ii]
-    if it.kind != 0 { return 0.0 }
+    if !(it.kind is .Dictation) { return 0.0 }
     let iw = (PP_W - PP_RW - PP_IN) - PP_PAD * 2.0
     ppv_wrap_body(ppv_shown_text(st.show_raw, it), iw, PP_INSP_FONT).len().to_f32() * PP_INSP_LH + PP_INSP_PAD_Y * 2.0
 }
@@ -254,11 +254,10 @@ pub fn PastePickerView.reveal_sel(mut st: PastePickerView) {
 pub fn PastePickerView.refilter(mut st: PastePickerView, keep_orig: Option<u64>, to_top: bool) {
     let prev_orig: Option<u64> = if st.cur_item_idx() is .Some(ii) { .Some(st.items[ii].orig_idx) } else { .None }
     let terms = ppv_tokens(std.text.lower(st.field.value))
-    let sc = st.scope.code()
     st.filt.clear()
     for i in 0..st.items.len() {
         let it = st.items[i]
-        if sc != 0 && it.kind + 1 != sc { continue }
+        if !st.scope.matches(it.kind) { continue }
         let ok = for t in terms {
             if !it.haystack.contains(t) { break false }
         } else { true }
@@ -437,7 +436,7 @@ priv fn paste_picker_layout(st: PastePickerView, card: ui.Rect, plat: KeycapPlat
     let pic_y = insp_r.y + PP_INSP_TOP + 12.0
     let pic_w = insp_r.w - PP_BIN * 2.0
     let cur = st.cur_item_idx()
-    let pic_r = if cur is .Some(ii) && st.items[ii].kind != 0 {
+    let pic_r = if cur is .Some(ii) && !(st.items[ii].kind is .Dictation) {
         let it = st.items[ii]
         let thumb = ppv_thumb_at(st, ii)
         let has_img = ppv_thumb_ready(thumb)
@@ -452,7 +451,7 @@ priv fn paste_picker_layout(st: PastePickerView, card: ui.Rect, plat: KeycapPlat
     } else { ui.Rect.new(insp_r.x + PP_BIN, pic_y, pic_w, hex.dsp.f32_max(48.0, ay - 12.0 - pic_y)) }
     let has_item = cur is .Some
     let has_seg = if cur is .Some(ii) { st.items[ii].has_raw } else { false }
-    let has_open = if cur is .Some(ii) { st.items[ii].kind != 0 } else { false }
+    let has_open = if cur is .Some(ii) { !(st.items[ii].kind is .Dictation) } else { false }
     let (seg_r, clean_r, raw_r) = if has_seg {
         let w0 = ppv_btn_w("Cleaned", "", 11.5, 9.0)
         let w1 = ppv_btn_w("Raw", "", 11.5, 9.0)
@@ -559,14 +558,14 @@ priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Paste
         let it = st.items[st.filt[fi]]
         let sel = fi == st.sel
         let hov = !sel && st.hov_row == fi.to_i64()
-        let has_thumb = it.kind != 0
+        let has_thumb = !(it.kind is .Dictation)
         let sb_pad: f32 = if st.rail_h > PP_BH + 1.0 { 3.0 } else { 0.0 }
         let rr = ui.Rect.new(card.x + PP_IN, ry, PP_RW - PP_IN * 2.0 - sb_pad, sl.h)
         if sel { fill_rect(mut fb, rr, list_clip, PP_R1, pal.list_sel) }
         else if hov { fill_rect(mut fb, rr, list_clip, PP_R1, if light { color_lerp(pal.row_hover, pal.group_border, 0.45) } else { pal.row_hover }) }
         let tx = card.x + PP_TX
         let tw = hex.dsp.f32_max(40.0, rr.x + rr.w - (if has_thumb { PP_BIN + PP_TW + 10.0 } else { PP_RPX + 2.0 }) - tx)
-        let lines: Vec<str> = if (it.kind == 1 || it.kind == 2) && !it.disp_title.contains(" ") {
+        let lines: Vec<str> = if (it.kind is .Shot || it.kind is .Video) && !it.disp_title.contains(" ") {
             [ppv_fit_line(it.disp_title, tw, 12.5)]
         } else {
             ppv_wrap_clamped(it.disp_title, tw, 12.5, 2u64)
@@ -580,7 +579,7 @@ priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Paste
             if sel { fill_rect(mut fb, kr, list_clip, PP_RKEY, color_with_alpha(pal.label_primary, 0.10)) }
             push_text(mut fb, mut tb, ui.Rect.new(kr.x, text_top(kr.y, kr.h, 11.0), kr.w, 15.0), list_clip, "${fi + 1}", 11.0, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, lead_col)
         } else {
-            let sym = if it.kind == 0 { "text.quote" } else { ppv_kind_symbol(it.kind, it.is_audio) }
+            let sym = if it.kind is .Dictation { "text.quote" } else { ppv_kind_symbol(it.kind, it.is_audio) }
             push_symbol(mut fb, mut tb, ui.Rect.new(rr.x + PP_RPX + 2.0, ty + 2.0, 14.0, 14.0), list_clip, sym, 11.5, ICON_WEIGHT_REGULAR, lead_col)
         }
         if has_thumb {
@@ -595,7 +594,7 @@ priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Paste
                 let tbg = color_lerp(if light { pal.page_bg } else { pal.control_well }, tint, if light { 0.10 } else { 0.05 })
                 let trim = color_lerp(pal.group_border, tint, if light { 0.22 } else { 0.14 })
                 fb.quads.push(ui.engine.quad(tr, list_clip, ui.engine.QUAD_RECT, 0u32, PP_R2, 0.75, tbg, trim, 0.0, 0.0, 0.0, 1.0))
-                let sym = if it.kind == 2 { "play.fill" } else { ppv_kind_symbol(it.kind, it.is_audio) }
+                let sym = if it.kind is .Video { "play.fill" } else { ppv_kind_symbol(it.kind, it.is_audio) }
                 push_symbol(mut fb, mut tb, ui.Rect.new(tr.x + (tr.w - 15.0) * 0.5, tr.y + (tr.h - 15.0) * 0.5, 15.0, 15.0), list_clip, sym, 12.0, ICON_WEIGHT_MEDIUM, tint)
             }
         }
@@ -604,7 +603,7 @@ priv fn ppv_draw_rail(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Paste
             push_text(mut fb, mut tb, ui.Rect.new(tx, ty + li.to_f32() * PP_LH, tw, PP_LH), list_clip, lines[li], 12.5, tface, TEXT_ALIGN_LEFT, pal.label_primary)
         }
         let kname = ppv_kind_name(it.kind, it.is_audio)
-        let lead = if !it.app_name.is_empty() { it.app_name.clone() } else if it.kind != 0 { kname.clone() } else { "" }
+        let lead = if !it.app_name.is_empty() { it.app_name.clone() } else if !(it.kind is .Dictation) { kname.clone() } else { "" }
         let raw_meta = if !lead.is_empty() && !it.subtitle.is_empty() { "${lead} · ${it.subtitle}" } else if !lead.is_empty() { lead } else if !it.subtitle.is_empty() { it.subtitle.clone() } else { kname }
         push_text(mut fb, mut tb, ui.Rect.new(tx, ty + th + 2.0, tw, 15.0), list_clip, ppv_fit_line(raw_meta, tw, 11.0), 11.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, if sel { pal.label_secondary } else { pal.label_tertiary })
     }
@@ -628,9 +627,9 @@ priv fn ppv_draw_inspector(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     let tag = ppv_kind_name(it.kind, it.is_audio)
     let tag_w = std.f32.ceil(ppv_text_w(tag, 11.0)) + 16.0
     let tag_r = ui.Rect.new(ir.x + ir.w - PP_BIN - tag_w, ir.y + PP_BIN, tag_w, 22.0)
-    let (badge_bg, badge_fg, badge_rim) = if it.kind == 0 {
+    let (badge_bg, badge_fg, badge_rim) = if it.kind is .Dictation {
         (pal.control_well, pal.label_secondary, pal.group_border)
-    } else if it.kind == 2 {
+    } else if it.kind is .Video {
         (pal.warning_surface, pal.warning, pal.warning_border)
     } else {
         let tint = ppv_kind_tint(it.kind, it.is_audio, pal)
@@ -651,7 +650,7 @@ priv fn ppv_draw_inspector(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
     push_text(mut fb, mut tb, ui.Rect.new(ir.x + PP_PAD, ir.y + 33.0, meta_w, 16.0), ir, ppv_fit_line(meta_raw, meta_w, 11.0), 11.0, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
     draw_hairline(mut fb, ir.x + PP_BIN, ir.y + PP_INSP_TOP, ir.w - PP_BIN * 2.0, ir, pal.row_sep)
 
-    if it.kind == 0 {
+    if it.kind is .Dictation {
         let br = lay.insp_body_r
         let lines = ppv_wrap_body(ppv_shown_text(st.show_raw, it), br.w, PP_INSP_FONT)
         let content_h = lines.len().to_f32() * PP_INSP_LH + PP_INSP_PAD_Y * 2.0

@@ -173,7 +173,7 @@ priv fn ppw_trigger_hit(mut st: PastePickerView, hit: PastePickerHit, now_ns: u6
         .Open | .Preview => {
             let .Some(ii) = st.cur_item_idx() else { return .Noop }
             let it = st.items[ii]
-            if it.kind == 0 { .Noop } else { .Open { orig_idx: it.orig_idx } }
+            if it.kind is .Dictation { .Noop } else { .Open { orig_idx: it.orig_idx } }
         }
     }
 }
@@ -403,7 +403,7 @@ priv fn paste_picker_dispatch_for(
         if dy == 0.0 { return .Noop }
         let lay = paste_picker_layout(st, card, plat)
         let in_insp = st.pointer.pointer_inside && rect_contains(lay.insp_r, st.pointer.hover_x, st.pointer.hover_y)
-        let is_txt = if st.cur_item_idx() is .Some(ii) { st.items[ii].kind == 0 } else { false }
+        let is_txt = if st.cur_item_idx() is .Some(ii) { st.items[ii].kind is .Dictation } else { false }
         if in_insp && is_txt {
             let mx = hex.dsp.f32_max(0.0, st.insp_text_h() - lay.insp_body_r.h)
             let nxt = hex.dsp.f32_clamp(st.insp_scroll - dy, 0.0, mx)
@@ -711,8 +711,7 @@ priv fn ppw_step_event(mut w: PastePickerWin, ev: ui.engine.HostEvent, now_ns: u
 }
 
 /// Non-blocking poll and dirty-only repaint for an open `PastePickerWin`.
-/// Returns the native-compatible `(act, orig_idx)` pair.
-priv fn ppw_poll(mut w: PastePickerWin, now_ns: u64, theme: ui.tokens.Theme, pal: Palette) -> (u64, u64)
+priv fn ppw_poll(mut w: PastePickerWin, now_ns: u64, theme: ui.tokens.Theme, pal: Palette) -> PastePickerAction
     needs { ui.WindowHost, std.sys.Fs }
 {
     w.st.tick(now_ns)
@@ -742,5 +741,5 @@ priv fn ppw_poll(mut w: PastePickerWin, now_ns: u64, theme: ui.tokens.Theme, pal
         ppw_sync_thumbs(mut w, PP_THUMB_DECODES_PER_TICK)
         if w.st.dirty { ppw_paint(mut w, pal) }
     }
-    out.to_code()
+    out
 }

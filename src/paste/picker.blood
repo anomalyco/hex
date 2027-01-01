@@ -218,10 +218,38 @@ priv fn select_latest_paste_row(
     .Some(rows[0].clone())
 }
 
-/// One unified Paste Last picker row: kind is 0 for a dictation, 1 for a
-/// capture file, and 2 for an annotation bundle.
+/// Source kind for a unified Paste Last row (distinct from `PasteItemKind`,
+/// where native host code 2 is a video and 3 is an annotation).
+@derive(Copy, Eq, Show)
+priv enum PasteRowKind {
+    Transcript
+    Capture
+    Annotation
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PasteRowKind.to_code(k: PasteRowKind) -> u64 {
+    match k { .Transcript => 0, .Capture => 1, .Annotation => 2 }
+}
+
+/// Normalized display and native-host TSV kind for a Paste Last picker item:
+/// 0 dictation, 1 screenshot/audio, 2 video, 3 annotation.
+@derive(Copy, Eq, Show)
+priv enum PasteItemKind {
+    Dictation
+    Shot
+    Video
+    Annotation
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PasteItemKind.to_native_code(k: PasteItemKind) -> u64 {
+    match k { .Dictation => 0, .Shot => 1, .Video => 2, .Annotation => 3 }
+}
+
+/// One unified Paste Last picker row (dictation, capture file, or annotation bundle).
 priv struct PastePickerRow {
-    kind: u64
+    kind: PasteRowKind
     id: str
     title: str
     subtitle: str
@@ -233,10 +261,6 @@ priv struct PastePickerRow {
     stats: str = ""
     at_ms: i64 = 0
 }
-
-priv const ppk_kind_transcript: u64 = 0
-priv const ppk_kind_capture: u64 = 1
-priv const ppk_kind_annotation: u64 = 2
 
 priv struct PickerItem {
     at_ms: i64
@@ -375,7 +399,7 @@ priv fn build_paste_picker_rows(
         items.push(PickerItem {
             at_ms: t.created_ms,
             row: PastePickerRow {
-                kind: ppk_kind_transcript,
+                kind: .Transcript,
                 id: "${t.id}",
                 title: text.clone(),
                 subtitle: history_format_age(t.created_ms, now_ms),
@@ -396,7 +420,7 @@ priv fn build_paste_picker_rows(
         items.push(PickerItem {
             at_ms,
             row: PastePickerRow {
-                kind: ppk_kind_capture,
+                kind: .Capture,
                 id: path.clone(),
                 title: c.name.clone(),
                 subtitle: history_format_age(at_ms, now_ms),
@@ -428,7 +452,7 @@ priv fn build_paste_picker_rows(
         items.push(PickerItem {
             at_ms,
             row: PastePickerRow {
-                kind: ppk_kind_annotation,
+                kind: .Annotation,
                 id: a.id.clone(),
                 title,
                 subtitle: history_format_age(at_ms, now_ms),
@@ -447,7 +471,7 @@ priv fn build_paste_picker_rows(
             return if a.at_ms > b.at_ms { .Less } else { .Greater }
         }
         if a.row.kind != b.row.kind {
-            return if a.row.kind < b.row.kind { .Less } else { .Greater }
+            return if a.row.kind.to_code() < b.row.kind.to_code() { .Less } else { .Greater }
         }
         a.row.id.cmp(b.row.id)
     }
@@ -457,14 +481,14 @@ priv fn build_paste_picker_rows(
     out
 }
 
-/// Serializes rows as escaped TSV: kind, id, title, subtitle, preview_path,
-/// and full_text per line, followed by optional trailing columns (day_label,
-/// raw_text, app_name, stats, at_ms) whenever any optional field is set.
+/// Serializes rows as escaped TSV for the native host picker: native item kind
+/// (0 dictation, 1 shot/audio, 2 video, 3 annotation), id, title, subtitle,
+/// preview_path, and full_text, plus optional trailing metadata columns.
 priv fn serialize_paste_picker_rows_tsv(rows: [PastePickerRow]) -> str {
     let out = ""
     for i in 0..rows.len() {
         let r = rows[i]
-        out.push("${r.kind}")
+        out.push("${ppa_native_kind(r).to_native_code()}")
         out.push("\t")
         out.push(ppk_escape_field(r.id))
         out.push("\t")
@@ -505,8 +529,15 @@ priv const PP_MAX_ROWS: u64 = 128
 @derive(Copy, Eq, Show)
 pub enum PastePickerScope { All, Dictations, Shots, Videos, Annotations }
 
-pub fn PastePickerScope.code(s: PastePickerScope) -> u64 {
-    match s { .All => 0, .Dictations => 1, .Shots => 2, .Videos => 3, .Annotations => 4 }
+@budget(max_heap_allocs: 0)
+pub fn PastePickerScope.matches(s: PastePickerScope, kind: PasteItemKind) -> bool {
+    match s {
+        .All => true
+        .Dictations => kind is .Dictation
+        .Shots => kind is .Shot
+        .Videos => kind is .Video
+        .Annotations => kind is .Annotation
+    }
 }
 
 pub fn PastePickerScope.label(s: PastePickerScope) -> str {
@@ -544,10 +575,22 @@ pub fn PastePickerAction.to_code(a: PastePickerAction) -> (u64, u64) {
     }
 }
 
+@budget(max_heap_allocs: 0)
+pub fn PastePickerAction.from_code(code: u64, orig_idx: u64) -> PastePickerAction {
+    match code {
+        1 => .Paste { orig_idx, raw: false }
+        2 => .Copy { orig_idx, raw: false }
+        3 => .Open { orig_idx }
+        4 => .Dismiss
+        5 => .Paste { orig_idx, raw: true }
+        6 => .Copy { orig_idx, raw: true }
+        _ => .Noop
+    }
+}
+
 priv struct PastePickerItem {
     orig_idx: u64
-    /// Normalized display kind: 0 dictation, 1 screenshot/audio, 2 video, 3 annotation.
-    kind: u64
+    kind: PasteItemKind
     is_audio: bool
     has_raw: bool
     title: str
@@ -585,12 +628,12 @@ priv fn ppv_is_audio_path(path: str) -> bool {
     low.ends_with(".wav") || low.ends_with(".m4a") || low.ends_with(".mp3") || low.ends_with(".ogg") || low.ends_with(".flac")
 }
 
-priv fn ppv_kind_name(kind: u64, is_audio: bool) -> str {
-    if kind == 0 { "Dictation" } else if kind == 2 { "Video" } else if kind == 3 { "Annotation" } else if is_audio { "Audio" } else { "Screenshot" }
+priv fn ppv_kind_name(kind: PasteItemKind, is_audio: bool) -> str {
+    match kind { .Dictation => "Dictation", .Video => "Video", .Annotation => "Annotation", .Shot => if is_audio { "Audio" } else { "Screenshot" } }
 }
 
-priv fn ppv_kind_symbol(kind: u64, is_audio: bool) -> str {
-    if kind == 0 || is_audio { "waveform" } else if kind == 2 { "video" } else if kind == 3 { "pencil.and.outline" } else { "photo" }
+priv fn ppv_kind_symbol(kind: PasteItemKind, is_audio: bool) -> str {
+    match kind { .Dictation => "waveform", .Video => "video", .Annotation => "pencil.and.outline", .Shot => if is_audio { "waveform" } else { "photo" } }
 }
 
 priv fn ppv_infer_day(sub: str) -> str {
@@ -704,7 +747,7 @@ priv fn ppv_when_text(it: PastePickerItem) -> str {
 
 priv fn ppv_stats_text(show_raw: bool, it: PastePickerItem) -> str {
     let parts: Vec<str> = []
-    let wc = if it.kind != 0 { ppv_word_count(it.full_text) } else { ppv_word_count(ppv_shown_text(show_raw, it)) }
+    let wc = if it.kind is .Dictation { ppv_word_count(ppv_shown_text(show_raw, it)) } else { ppv_word_count(it.full_text) }
     if wc == 1 { parts.push("1 word") } else if wc > 1 { parts.push("${wc} words") }
     if !it.stats.is_empty() { parts.push(it.stats.clone()) }
     if parts.is_empty() { "" } else { std.text.join(parts, " · ") }
@@ -717,11 +760,11 @@ priv fn ppv_build_items(rows: [PastePickerRow]) -> Vec<PastePickerItem> {
     for i in 0..cap {
         let r = rows[i]
         let kind = ppa_native_kind(r)
-        let is_audio = kind == 1 && ppv_is_audio_path(r.preview_path)
+        let is_audio = (kind is .Shot) && ppv_is_audio_path(r.preview_path)
         let disp = ppv_collapse_ws(if !r.title.is_empty() { r.title } else { r.full_text })
         let disp_title = if !disp.is_empty() { disp } else { ppv_kind_name(kind, is_audio) }
         let rt = r.raw_text.trim()
-        let has_raw = kind == 0 && !rt.is_empty() && rt != r.full_text.trim()
+        let has_raw = (kind is .Dictation) && !rt.is_empty() && rt != r.full_text.trim()
         let day_label = if !r.day_label.is_empty() { r.day_label.clone() } else { ppv_infer_day(r.subtitle) }
         let haystack = std.text.lower("${r.title}\n${r.full_text}\n${r.raw_text}\n${r.app_name}\n${r.subtitle}")
         out.push(PastePickerItem {
