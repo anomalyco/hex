@@ -4,6 +4,7 @@
 #import "screen_picker_options.h"
 #import "screen_picker_reticle.h"
 #import "screen_picker_toolbar.h"
+#import "screen_picker_view.h"
 #import "screen_self_filter.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -26,11 +27,8 @@ static double g_slot_rect[4] = {0.0, 0.0, 0.0, 0.0};
 static atomic_uint_fast64_t g_picker_tap_state = 0; // (open_seq << 2) | phase (0=idle, 1=freezing, 2=visible)
 static void picker_tap_sync_locked(uint64_t phase) { atomic_store_explicit(&g_picker_tap_state, (phase && g_open_seq > g_picker_close_seq) ? ((g_open_seq << 2) | (phase & 3u)) : 0u, memory_order_release); }
 
-static double ph_main(void) { return (double)CGDisplayBounds(CGMainDisplayID()).size.height; }
-static CGRect cg_rect(NSRect r) { double h = ph_main(); return CGRectMake(r.origin.x, h - (r.origin.y + r.size.height), r.size.width, r.size.height); }
-static NSRect appkit_rect(CGRect r) { double h = ph_main(); return NSMakeRect(r.origin.x, h - (r.origin.y + r.size.height), r.size.width, r.size.height); }
-static uint64_t display_id(NSScreen *s) { NSNumber *n = s.deviceDescription[@"NSScreenNumber"]; return n ? (uint64_t)n.unsignedIntValue : (uint64_t)CGMainDisplayID(); }
-static NSPoint clamp_pt(NSPoint p, NSRect b) { return NSMakePoint(MAX(0.0, MIN(p.x, b.size.width)), MAX(0.0, MIN(p.y, b.size.height))); }
+uint64_t hex_sp_shot_timer(void) { return hex_po_snapshot().shot_timer; }
+BOOL hex_sp_cursor_info(void) { return hex_po_cursor_info(); }
 
 static BOOL post_result(uint64_t req_seq, uint64_t st, uint64_t m, uint64_t t, const double r4[4], uint64_t fl) {
     BOOL accepted = NO;
@@ -113,183 +111,6 @@ CGImageRef hex_mac_picker_take_frozen_image(uint64_t mode, uint64_t req_id, CGRe
     frozen_free_entries(entries, count);
     return hex_picker_crop_scale_image(src, bounds, mode, rect_cg, scale_1x);
 }
-
-@class HexPickerController;
-@class HexPickerView;
-
-@interface HexPickerPanel : NSPanel
-@property (nonatomic, copy) void (^onEscape)(void);
-@property (nonatomic, copy) void (^onSpace)(void);
-@property (nonatomic, copy) void (^onFlags)(NSEventModifierFlags);
-@property (nonatomic, copy) void (^onDismiss)(void);
-@end
-@implementation HexPickerPanel
-- (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)canBecomeMainWindow { return NO; }
-static BOOL picker_space_unmodified(NSEvent *e) { return !e.isARepeat && (e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand | NSEventModifierFlagFunction)) == 0; }
-- (void)keyDown:(NSEvent *)e {
-    if (e.keyCode == 53) { if (!e.isARepeat && self.onEscape) self.onEscape(); return; }
-    if (e.keyCode == 49) { if (picker_space_unmodified(e) && self.onSpace) self.onSpace(); return; }
-    [super keyDown:e];
-}
-- (void)flagsChanged:(NSEvent *)e { if (self.onFlags) self.onFlags(e.modifierFlags); [super flagsChanged:e]; }
-- (void)cancelOperation:(nullable id)sender { (void)sender; if (self.onEscape) self.onEscape(); }
-- (void)orderOut:(nullable id)sender {
-    BOOL wasVis = self.isVisible;
-    [super orderOut:sender];
-    if (wasVis && self.onDismiss) self.onDismiss();
-}
-@end
-
-@interface HexPickerController : NSObject {
-@public
-    uint64_t openSeq, mode, hoverTarget;
-    BOOL recMic, recSys, recWindow, hasHover, completed, showLoupe, hideToolbar;
-    id flagsGlobalMon, clickGlobalMon, appHideObs, sessionResignObs;
-    NSMutableArray<id> *closeObservers;
-    CGRect hoverRectCG; NSString *hoverTitle;
-    NSMutableArray<HexPickerPanel *> *panels; NSMutableArray<HexPickerView *> *views;
-    NSArray<NSDictionary *> *windowList; HexPickerBar *bar;
-    HexPickerOptionsMenu *optsMenu;
-    NSView *toolbar; // the bar's glass, whose frame says where the pointer is an arrow
-    NSDictionary<NSNumber *, HexFrozenImage *> *frozenFrames;
-    __weak HexPickerView *toolbarHost;
-}
-- (instancetype)initWithMode:(uint64_t)m mic:(BOOL)mic sys:(BOOL)sys frozen:(NSDictionary<NSNumber *, HexFrozenImage *> *)frozen;
-- (BOOL)present;
-- (void)teardown;
-- (void)cancel;
-- (void)handleSpace;
-- (void)updateLoupeFromFlags:(NSEventModifierFlags)flags;
-- (void)attachFrozen:(NSDictionary<NSNumber *, HexFrozenImage *> *)frozen hideIcons:(BOOL)hideIcons;
-- (void)confirmFullscreenRecord;
-- (void)confirmWithMode:(uint64_t)m target:(uint64_t)t rectCG:(CGRect)r;
-- (void)mouseMovedAtAppKitPoint:(NSPoint)pt;
-@end
-
-@interface HexPickerView : NSView {
-@public
-    __weak HexPickerController *ctrl; NSScreen *screen; NSTrackingArea *trackingArea;
-    BOOL hasSelection, dragging, hasCursor, overToolbar;
-    NSRect selectionRect; NSPoint dragStart, cursorPt;
-    CGImageRef frozenImage; CGRect frozenBoundsCG;
-    CALayer *frozenLayer;
-}
-- (instancetype)initWithFrame:(NSRect)f screen:(NSScreen *)s controller:(HexPickerController *)c;
-- (NSRect)localRectForCG:(CGRect)cg;
-@end
-
-@implementation HexPickerView
-- (instancetype)initWithFrame:(NSRect)f screen:(NSScreen *)s controller:(HexPickerController *)c {
-    if (!(self = [super initWithFrame:f])) return nil;
-    screen = s; ctrl = c; self.wantsLayer = YES;
-    self.layer.backgroundColor = NSColor.clearColor.CGColor; self.layer.opaque = NO;
-    return self;
-}
-- (void)dealloc { hex_rt_release_frozen(&frozenImage, &frozenLayer, YES); }
-- (BOOL)isOpaque { return NO; }
-- (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)acceptsFirstMouse:(nullable NSEvent *)e { (void)e; return YES; }
-- (BOOL)isFlipped { return NO; }
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (trackingArea) [self removeTrackingArea:trackingArea];
-    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
-        NSTrackingCursorUpdate | NSTrackingActiveAlways | NSTrackingInVisibleRect;
-    trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:opts owner:self userInfo:nil];
-    [self addTrackingArea:trackingArea];
-}
-- (void)resetCursorRects {
-    BOOL hasBar = (ctrl && ctrl->toolbarHost == self && ctrl->toolbar && !ctrl->toolbar.hidden);
-    hex_rt_add_cursor_rects(self, hasBar ? NSRectToCGRect(ctrl->toolbar.frame) : CGRectZero, hasBar);
-}
-- (void)cursorUpdate:(NSEvent *)e {
-    (void)e;
-    [(overToolbar ? [NSCursor arrowCursor] : hex_rt_blank_cursor()) set];
-}
-- (NSRect)localRectForCG:(CGRect)cg { return [self convertRect:[self.window convertRectFromScreen:appkit_rect(cg)] fromView:nil]; }
-- (void)drawRect:(NSRect)dirtyRect {
-    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
-    if (!ctx) return;
-    uint64_t m = ctrl ? ctrl->mode : 0;
-    BOOL frzOn = frozenImage != NULL && hex_picker_frozen_active(m, hex_po_snapshot().shot_timer) != 0;
-    CGRect b = NSRectToCGRect(self.bounds), cut = CGRectNull, stroke = CGRectNull, anchor = CGRectNull;
-    if (frozenLayer) CGContextClearRect(ctx, NSRectToCGRect(dirtyRect));
-    else hex_rt_draw_bg(ctx, b, frozenImage, frzOn);
-    BOOL hasCut = NO; NSString *badge = nil;
-    if ((m == 0 || m == 3 || m == 4) && hasSelection) {
-        badge = hex_rt_area_selection(NSRectToCGRect(selectionRect), b, dragging, &cut);
-        if (badge) { stroke = anchor = cut; hasCut = YES; }
-    } else if (m == 1 && ctrl && ctrl->hasHover && !CGRectIsNull(ctrl->hoverRectCG)) {
-        CGRect local = NSRectToCGRect([self localRectForCG:ctrl->hoverRectCG]);
-        CGRect vis = CGRectIntersection(local, b);
-        if (!CGRectIsNull(vis) && vis.size.width > 0.5 && vis.size.height > 0.5) { cut = vis; hasCut = YES; stroke = local; anchor = vis; badge = ctrl->hoverTitle; }
-    } else if (m == 2 && ctrl && ctrl->hasHover && display_id(screen) == ctrl->hoverTarget) {
-        cut = stroke = CGRectInset(b, 2.0, 2.0); hasCut = YES; anchor = b; badge = ctrl->hoverTitle;
-    }
-    CGFloat scale = (self.window && self.window.backingScaleFactor > 0.0) ? self.window.backingScaleFactor : (screen ? screen.backingScaleFactor : 2.0);
-    hex_rt_draw_overlay_opts(ctx, m, b, 0.34, frozenLayer != nil, hasCut, cut, stroke, anchor, badge, (m == 0 || m == 3 || m == 4) && hasCut,
-                             dragging, hasCursor, overToolbar, cursorPt, dragStart, scale, frzOn ? frozenImage : NULL, ctrl && ctrl->showLoupe && frzOn, hex_po_cursor_info());
-}
-- (void)mouseEntered:(NSEvent *)e { (void)e; [ctrl mouseMovedAtAppKitPoint:[NSEvent mouseLocation]]; }
-- (void)mouseExited:(NSEvent *)e { (void)e; if (hasCursor || overToolbar) { hasCursor = NO; overToolbar = NO; [self setNeedsDisplay:YES]; } [ctrl mouseMovedAtAppKitPoint:[NSEvent mouseLocation]]; }
-- (void)mouseMoved:(NSEvent *)e { [ctrl updateLoupeFromFlags:e.modifierFlags]; [ctrl mouseMovedAtAppKitPoint:[NSEvent mouseLocation]]; }
-- (void)mouseDown:(NSEvent *)e {
-    if (!ctrl) return;
-    [ctrl updateLoupeFromFlags:e.modifierFlags];
-    [self.window makeFirstResponder:self];
-    uint64_t m = ctrl->mode;
-    if (m == 1 || m == 2) {
-        [ctrl mouseMovedAtAppKitPoint:[NSEvent mouseLocation]];
-        if (ctrl->hasHover) [ctrl confirmWithMode:m target:ctrl->hoverTarget rectCG:ctrl->hoverRectCG]; return;
-    }
-    NSPoint p = clamp_pt([self convertPoint:e.locationInWindow fromView:nil], self.bounds);
-    dragging = YES; dragStart = p; cursorPt = p; hasCursor = YES; overToolbar = NO;
-    hasSelection = NO; selectionRect = NSMakeRect(p.x, p.y, 0.0, 0.0);
-    [hex_rt_blank_cursor() set]; [self setNeedsDisplay:YES];
-}
-- (void)mouseDragged:(NSEvent *)e {
-    if (!dragging) return;
-    [ctrl updateLoupeFromFlags:e.modifierFlags];
-    NSPoint oldPt = cursorPt;
-    NSPoint cur = clamp_pt([self convertPoint:e.locationInWindow fromView:nil], self.bounds);
-    cursorPt = cur; hasCursor = YES; overToolbar = NO;
-    BOOL isRec = (ctrl && ctrl->mode == 3);
-    BOOL withLoupe = (ctrl && ctrl->showLoupe && ctrl->mode == 0 && frozenImage != NULL && hex_picker_frozen_active(0u, hex_po_snapshot().shot_timer));
-    hex_rt_apply_drag(self, dragStart, oldPt, cur, isRec, withLoupe, &selectionRect, &hasSelection);
-}
-- (void)mouseUp:(NSEvent *)e {
-    if (!dragging) return;
-    dragging = NO;
-    if (!ctrl) return;
-    NSPoint cur = clamp_pt([self convertPoint:e.locationInWindow fromView:nil], self.bounds);
-    cursorPt = cur; hasCursor = YES;
-    overToolbar = (ctrl->toolbarHost == self && ctrl->toolbar && !ctrl->toolbar.hidden && NSPointInRect(cur, ctrl->toolbar.frame));
-    double rx = 0.0, ry = 0.0, rw = 0.0, rh = 0.0;
-    uint64_t m = ctrl->mode;
-    if (hex_picker_finalize_rect(dragStart.x, dragStart.y, cur.x, cur.y, self.bounds.size.width, self.bounds.size.height, (m == 3) ? 1 : 0, &rx, &ry, &rw, &rh)) {
-        selectionRect = NSMakeRect(rx, ry, rw, rh);
-        NSRect scr = [self.window convertRectToScreen:[self convertRect:selectionRect toView:nil]];
-        [ctrl confirmWithMode:m target:display_id(self->screen) rectCG:cg_rect(scr)];
-    } else {
-        // Zero-area click never commits fullscreen Record; use Space or an explicit drag (Hex #4152/#4268).
-        hasSelection = NO;
-        [(overToolbar ? [NSCursor arrowCursor] : hex_rt_blank_cursor()) set];
-        [self setNeedsDisplay:YES];
-    }
-}
-// Control+left-click starts a pixel-aimed drag while the loupe is held open instead of opening a menu.
-- (void)rightMouseDown:(NSEvent *)e { if (e.buttonNumber == 0) [self mouseDown:e]; else [super rightMouseDown:e]; }
-- (void)rightMouseDragged:(NSEvent *)e { if (e.buttonNumber == 0) [self mouseDragged:e]; else [super rightMouseDragged:e]; }
-- (void)rightMouseUp:(NSEvent *)e { if (e.buttonNumber == 0) [self mouseUp:e]; else [super rightMouseUp:e]; }
-- (void)flagsChanged:(NSEvent *)e { [ctrl updateLoupeFromFlags:e.modifierFlags]; [super flagsChanged:e]; }
-- (void)keyDown:(NSEvent *)e {
-    if (e.keyCode == 53) { if (!e.isARepeat) [ctrl cancel]; }
-    else if (e.keyCode == 49) { if (picker_space_unmodified(e)) [ctrl handleSpace]; }
-    else [super keyDown:e];
-}
-- (void)cancelOperation:(nullable id)sender { (void)sender; [ctrl cancel]; }
-@end
 
 static HexPickerController *g_picker = nil;
 static void teardown_main(void);
@@ -432,7 +253,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
         }
     }
     if (!completed) [(overAny && !overBarAny ? hex_rt_blank_cursor() : [NSCursor arrowCursor]) set];
-    CGPoint cg = CGPointMake(pt.x, ph_main() - pt.y);
+    CGPoint cg = CGPointMake(pt.x, hex_sp_main_height() - pt.y);
     if (mode == 1) {
         BOOL found = NO;
         for (NSDictionary *d in windowList) {
@@ -449,9 +270,9 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     } else if (mode == 2) {
         BOOL found = NO;
         for (NSScreen *s in [NSScreen screens]) {
-            CGRect r = cg_rect(s.frame);
+            CGRect r = hex_sp_cg_rect(s.frame);
             if (!CGRectContainsPoint(r, cg)) continue;
-            apply_hover(self, YES, display_id(s), r, [self badgeTitle:(s.localizedName ?: @"Display") width:r.size.width height:r.size.height]);
+            apply_hover(self, YES, hex_sp_display_id(s), r, [self badgeTitle:(s.localizedName ?: @"Display") width:r.size.width height:r.size.height]);
             found = YES; break;
         }
         if (!found) apply_hover(self, NO, 0, CGRectNull, @"");
@@ -474,7 +295,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     BOOL changed = NO;
     for (HexPickerView *v in views) {
         if (!hex_picker_can_attach_frozen(mode, snap.shot_timer, completed ? 1 : 0, v->frozenImage != NULL, v->dragging ? 1 : 0, sameIcons)) continue;
-        HexFrozenImage *fi = frozen[@(display_id(v->screen))];
+        HexFrozenImage *fi = frozen[@(hex_sp_display_id(v->screen))];
         if (fi && fi->image) { v->frozenImage = CGImageRetain(fi->image); v->frozenBoundsCG = fi->boundsCG; changed = YES; }
         hex_rt_sync_frozen_layer(v->frozenLayer, v->frozenImage, YES);
     }
@@ -493,7 +314,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     size_t idx = 0;
     for (HexPickerView *v in views) {
         if (!v->frozenImage || (v->frozenLayer && v->frozenLayer.hidden)) continue;
-        entries[idx].display_id = display_id(v->screen);
+        entries[idx].display_id = hex_sp_display_id(v->screen);
         entries[idx].image = v->frozenImage; entries[idx].bounds_cg = v->frozenBoundsCG;
         v->frozenImage = NULL; idx++;
     }
@@ -547,7 +368,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
         p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                                NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
         HexPickerView *v = [[HexPickerView alloc] initWithFrame:NSMakeRect(0, 0, f.size.width, f.size.height) screen:s controller:self];
-        HexFrozenImage *fi = frozenFrames[@(display_id(s))];
+        HexFrozenImage *fi = frozenFrames[@(hex_sp_display_id(s))];
         if (fi && fi->image) { v->frozenImage = CGImageRetain(fi->image); v->frozenBoundsCG = fi->boundsCG; }
         p.contentView = hex_rt_make_frozen_host(v, &v->frozenLayer);
         hex_rt_sync_frozen_layer(v->frozenLayer, v->frozenImage, hex_rt_show_frozen(mode));
@@ -615,7 +436,7 @@ static void apply_hover(HexPickerController *c, BOOL has, uint64_t target, CGRec
     }
     if (!target) target = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
     if (!target) return;
-    [self confirmWithMode:3 target:display_id(target) rectCG:CGRectZero];
+    [self confirmWithMode:3 target:hex_sp_display_id(target) rectCG:CGRectZero];
 }
 - (void)confirmWithMode:(uint64_t)m target:(uint64_t)t rectCG:(CGRect)r {
     if (completed) return;
@@ -781,17 +602,3 @@ uint64_t hex_mac_picker_poll(uint64_t *out_words, uint64_t words_cap, double *ou
     pthread_mutex_unlock(&g_picker_mu);
     return status;
 }
-
-#ifdef HEX_PARITY_SNAPSHOT
-@interface HexSnapPickerReticleView : NSView { @public uint64_t mode; BOOL dragging, dark; CGRect sel; NSPoint cursor; }
-@end
-@implementation HexSnapPickerReticleView
-- (BOOL)isFlipped { return NO; }
-- (void)drawRect:(NSRect)dirtyRect { (void)dirtyRect; hex_rt_draw_snapshot(self, mode, dragging, sel, cursor, dark); }
-@end
-NSView *hex_snap_picker_reticle(uint64_t mode, BOOL dragging, CGRect sel, NSPoint cursor, BOOL dark) {
-    HexSnapPickerReticleView *v = [[HexSnapPickerReticleView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 220.0, 160.0)];
-    v->mode = mode; v->dragging = dragging; v->sel = sel; v->cursor = cursor; v->dark = dark;
-    return v;
-}
-#endif

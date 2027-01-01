@@ -18,6 +18,7 @@ NSView *hex_snap_meeting_capsule(uint64_t kind, BOOL expanded, BOOL dark, uint64
                                  NSString *title, NSString *subtitle, NSString *url);
 #endif
 
+#import "meeting_capsule_internal.h"
 #import "meeting_capsule_views.h"
 
 #define CAPSULE_RING_CAP 32u
@@ -26,7 +27,7 @@ static uint32_t g_capsule_ring[CAPSULE_RING_CAP];
 static uint32_t g_capsule_ring_w = 0;
 static uint32_t g_capsule_ring_r = 0;
 
-static void capsule_push_action(uint32_t tag) {
+void hex_mc_push_action(uint32_t tag) {
     pthread_mutex_lock(&g_capsule_ring_lock);
     if ((uint32_t)(g_capsule_ring_w - g_capsule_ring_r) < CAPSULE_RING_CAP) {
         g_capsule_ring[g_capsule_ring_w % CAPSULE_RING_CAP] = tag;
@@ -37,26 +38,6 @@ static void capsule_push_action(uint32_t tag) {
     hex_mac_wake_ui();
 #endif
 }
-
-@interface HexMeetingCapsule : NSObject <HexCapsuleSurfaceDelegate> {
-    CapThrow _throw;
-}
-@property (nonatomic, strong) HexCapsulePanel *panel;
-@property (nonatomic, strong) HexCapsuleSurfaceView *surface;
-@property (nonatomic, strong) id displayLink, mouseLocal, mouseGlobal;
-@property (nonatomic, strong) HexCapLinkProxy *linkProxy;
-@property (nonatomic, assign) int linkTier;
-@property (nonatomic, assign) double stayLeft, hoverExitDeadline;
-@property (nonatomic, assign) CFTimeInterval lastTickTime, elapsedBaseTime, countdownBaseTime, stayResumeTime;
-@property (nonatomic, assign) uint64_t kind, corner, flags, elapsedBaseSec, countdownBaseSec;
-@property (nonatomic, assign) BOOL expanded, pinnedExpanded, exiting, stageMoving;
-@property (nonatomic, assign) BOOL elapsedValid, countdownValid, stayRunning;
-@property (nonatomic, assign) BOOL hasDualLevels, suppressHoverUntilExit, recordClicked;
-@property (nonatomic, assign) NSSize contentSize, boxSize;
-@property (nonatomic, weak) NSScreen *glideScreen;
-@property (nonatomic, copy) NSString *titleText, *subtitleText, *urlText;
-- (void)applyLevelsMic:(float)mic sys:(float)sys;
-@end
 
 @implementation HexMeetingCapsule
 - (instancetype)init {
@@ -108,32 +89,6 @@ static void capsule_push_action(uint32_t tag) {
     _displayLink = dl;
     cap_throw_reset(&_throw);
     return self;
-}
-
-- (void)installPointerMonitors {
-    if (_mouseLocal || _mouseGlobal) return;
-    __weak HexMeetingCapsule *ws = self;
-    NSEventMask m = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
-    _mouseLocal = [NSEvent addLocalMonitorForEventsMatchingMask:m handler:^NSEvent *(NSEvent *e) { [ws syncPointer]; return e; }];
-    _mouseGlobal = [NSEvent addGlobalMonitorForEventsMatchingMask:m handler:^(NSEvent *e) { (void)e; [ws syncPointer]; }];
-}
-
-- (void)removePointerMonitors {
-    if (_mouseLocal) { [NSEvent removeMonitor:_mouseLocal]; _mouseLocal = nil; }
-    if (_mouseGlobal) { [NSEvent removeMonitor:_mouseGlobal]; _mouseGlobal = nil; }
-}
-
-- (void)syncPointer {
-    if (!_panel.isVisible || _exiting || _kind == MC_KIND_HIDDEN || _surface.dragging) return;
-    NSPoint screenPt = NSEvent.mouseLocation;
-    if (!NSPointInRect(screenPt, _panel.frame)) {
-        if (_surface.pointerInside || _surface.pointerInTarget || _surface.hoveredTag != 0) {
-            [_surface handlePointerOutside];
-        }
-        return;
-    }
-    NSPoint winPt = [_panel convertPointFromScreen:screenPt];
-    [_surface handlePointerAt:[_surface convertPoint:winPt fromView:nil]];
 }
 
 - (void)dealloc {
@@ -346,7 +301,7 @@ static void capsule_push_action(uint32_t tag) {
             [self syncPanelFrameAllowShrink:!_stageMoving forceScreen:nil];
             if (changed) {
                 needInk = YES;
-                capsule_push_action((uint32_t)(100u + nc));
+                hex_mc_push_action((uint32_t)(100u + nc));
             }
         }
     } else if (!_stageMoving && wasMoving && !_exiting) {
@@ -444,7 +399,7 @@ static void capsule_push_action(uint32_t tag) {
 
     if (kindChanged || (kind == MC_KIND_OFFER && ![nt isEqualToString:_titleText])) {
         if (!kindChanged && kind == MC_KIND_OFFER && _expanded) {
-            capsule_push_action(kCapTagOfferCancel);
+            hex_mc_push_action(kCapTagOfferCancel);
         }
         _expanded = NO;
         _pinnedExpanded = NO;
@@ -520,150 +475,6 @@ static void capsule_push_action(uint32_t tag) {
         [_surface markInkDirty];
     }
     [self syncDisplayLink];
-}
-
-- (void)setRecordingExpanded:(BOOL)exp {
-    if (_kind != MC_KIND_RECORDING || _exiting || _expanded == exp) return;
-    _expanded = exp;
-    _hoverExitDeadline = 0.0;
-    [self pushSurfaceStateAt:CACurrentMediaTime()];
-    mb_stage_retarget(&_surface->stage, _contentSize.width, _contentSize.height);
-    [_surface aimControls];
-    _stageMoving = YES;
-    [self syncPanelFrameAllowShrink:NO forceScreen:nil];
-    [_surface markInkDirty];
-    [self syncDisplayLink];
-}
-
-- (void)capsuleSurfaceControlTouched {
-    if (_exiting || _kind == MC_KIND_HIDDEN) return;
-    _stageMoving = YES;
-    [self syncDisplayLink];
-}
-
-- (void)capsuleSurfaceHoverChanged:(BOOL)inside {
-    if (_exiting) return;
-    if (!inside) _suppressHoverUntilExit = NO;
-    if (_kind == MC_KIND_RECORDING && !_surface.dragging) {
-        if (inside) {
-            _hoverExitDeadline = 0.0;
-            if (!_suppressHoverUntilExit) [self setRecordingExpanded:YES];
-        } else if (!_pinnedExpanded && _expanded) {
-            if (_surface.pointerInTarget && fabs(_surface->stage.h.x - _contentSize.height) > 2.0) {
-                _hoverExitDeadline = CACurrentMediaTime() + 0.08;
-                [self syncDisplayLink];
-            } else {
-                [self setRecordingExpanded:NO];
-            }
-        }
-    } else if (_kind == MC_KIND_SAVED) {
-        CFTimeInterval now = CACurrentMediaTime();
-        if (inside && _stayRunning) {
-            _stayLeft = [self currentStayLeftAt:now];
-            _stayRunning = NO;
-        } else if (!inside && !_stayRunning) {
-            _stayResumeTime = now;
-            _stayRunning = YES;
-        }
-        _surface.stayLeft = [self currentStayLeftAt:now];
-        [_surface markInkDirty];
-        [self syncDisplayLink];
-    }
-}
-
-- (void)capsuleSurfaceClickedBackground {
-    if (_exiting) return;
-    if (_kind != MC_KIND_RECORDING) {
-        [self syncPanelFrameAllowShrink:!_stageMoving forceScreen:nil];
-        return;
-    }
-    _suppressHoverUntilExit = NO;
-    _pinnedExpanded = !_expanded;
-    [self setRecordingExpanded:_pinnedExpanded];
-}
-
-- (void)capsuleSurfaceDragBeganAt:(CFTimeInterval)now {
-    _hoverExitDeadline = 0.0;
-    NSPoint po = [self currentPillScreenOrigin];
-    cap_throw_press(&_throw, now, (float)po.x, (float)po.y);
-}
-
-- (void)capsuleSurfaceDraggedTo:(NSPoint)winOrigin at:(CFTimeInterval)now {
-    [_panel setFrameOrigin:winOrigin];
-    NSPoint po = [self currentPillScreenOrigin];
-    cap_throw_sample(&_throw, now, (float)po.x, (float)po.y);
-}
-
-- (void)capsuleSurfaceDragEndedAt:(CFTimeInterval)now {
-    (void)now;
-    float vx = 0.0f, vy = 0.0f, cdx = 0.0f, cdy = 0.0f;
-    cap_throw_velocity(&_throw, &vx, &vy);
-    cap_throw_coast(vx, vy, &cdx, &cdy);
-    NSPoint po = [self currentPillScreenOrigin];
-    NSSize ps = NSMakeSize(_surface->stage.w.x, _surface->stage.h.x);
-    NSPoint curMid = NSMakePoint(po.x + ps.width * 0.5, po.y + ps.height * 0.5);
-    NSPoint predMid = NSMakePoint(curMid.x + cdx, curMid.y + cdy);
-    NSScreen *curScreen = cap_screen_at(curMid);
-    NSScreen *dstScreen = cap_screen_at(predMid);
-    if (!dstScreen) return;
-    uint64_t bestCorner = 0;
-    CGFloat bestD = CGFLOAT_MAX;
-    NSPoint bestOrigin = NSZeroPoint;
-    for (uint64_t i = 0; i < 4; i++) {
-        NSPoint o = cap_corner_origin(i, ps, dstScreen.visibleFrame);
-        CGFloat dx = (o.x + ps.width * 0.5) - predMid.x;
-        CGFloat dy = (o.y + ps.height * 0.5) - predMid.y;
-        CGFloat d = dx * dx + dy * dy;
-        if (d < bestD) {
-            bestD = d;
-            bestCorner = i;
-            bestOrigin = o;
-        }
-    }
-    if (hg_reduce_motion() || dstScreen != curScreen) {
-        BOOL changed = (bestCorner != _corner);
-        _corner = bestCorner;
-        _surface.corner = bestCorner;
-        [self syncPanelFrameAllowShrink:!_stageMoving forceScreen:dstScreen];
-        if (changed) {
-            [_surface markInkDirty];
-            capsule_push_action((uint32_t)(100u + bestCorner));
-        }
-    } else {
-        _glideScreen = dstScreen;
-        cap_throw_start_glide(&_throw, (float)po.x, (float)po.y, vx, vy,
-                              (float)bestOrigin.x, (float)bestOrigin.y, bestCorner);
-        [self syncDisplayLink];
-    }
-}
-
-- (void)setOfferMoreOpen:(BOOL)open {
-    if (_kind != MC_KIND_OFFER || _exiting || _expanded == open) return;
-    _expanded = open;
-    [_surface cancelDrag];
-    [self pushSurfaceStateAt:CACurrentMediaTime()];
-    mb_stage_retarget(&_surface->stage, _contentSize.width, _contentSize.height);
-    [_surface aimControls];
-    _stageMoving = YES;
-    [self syncPanelFrameAllowShrink:NO forceScreen:nil];
-    [_surface markInkDirty];
-    [self syncDisplayLink];
-}
-
-- (void)capsuleSurfaceAction:(uint32_t)tag {
-    if (_exiting) return;
-    if (tag == kCapTagRecord) _recordClicked = YES;
-    if (_kind == MC_KIND_OFFER && tag == kCapTagOfferMore) {
-        [self setOfferMoreOpen:YES];
-        capsule_push_action(tag);
-        return;
-    }
-    if (_kind == MC_KIND_OFFER && tag == kCapTagOfferCancel) {
-        [self setOfferMoreOpen:NO];
-        capsule_push_action(tag);
-        return;
-    }
-    if (tag > 0) capsule_push_action(tag);
 }
 
 - (void)hideCapsule {
