@@ -870,6 +870,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // Screenshots, and so their editor, are macOS only.
             #[cfg(hex_capture)]
             rows.push(row(Feature::StepMarkers, Some(&CAMERA)));
+            // Copy text reads the screen with Apple Vision, on macOS only.
+            #[cfg(hex_capture)]
+            rows.push(row(Feature::CopyQrCodes, Some(&CAMERA)));
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {

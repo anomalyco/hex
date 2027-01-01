@@ -16,6 +16,11 @@ unsafe extern "C" {
         fallback_out: *mut i32,
         error_out: *mut *mut c_char,
     ) -> *mut c_char;
+    fn hex_vision_qr_codes(
+        bytes: *const u8,
+        count: usize,
+        error_out: *mut *mut c_char,
+    ) -> *mut c_char;
     fn hex_vision_warm(error_out: *mut *mut c_char) -> i32;
 }
 
@@ -269,10 +274,8 @@ pub(crate) fn prewarm() {
     });
 }
 
-/// Recognizes text with a bounded wait for prewarm and a Vision slot. The
-/// Vision call itself is synchronous and cannot be interrupted by this
-/// deadline; callers bound its result separately.
-pub(crate) fn recognize_until(png: &[u8], deadline: Instant) -> Result<String, Error> {
+/// Waits for prewarm and then a Vision slot, both bounded by `deadline`.
+fn acquire_warm(deadline: Instant) -> Result<Lease, Error> {
     {
         let mut gate = gate();
         loop {
@@ -284,7 +287,53 @@ pub(crate) fn recognize_until(png: &[u8], deadline: Instant) -> Result<String, E
             }
         }
     }
-    let _lease = acquire(deadline)?;
+    acquire(deadline)
+}
+
+/// Recognizes text with a bounded wait for prewarm and a Vision slot. The
+/// Vision call itself is synchronous and cannot be interrupted by this
+/// deadline; callers bound its result separately.
+pub(crate) fn recognize_until(png: &[u8], deadline: Instant) -> Result<String, Error> {
+    let _lease = acquire_warm(deadline)?;
+    recognize_text(png)
+}
+
+/// Reads the QR codes in the image, one payload per line, or its text when it
+/// has none. Waits and bounds are [`recognize_until`]'s.
+pub(crate) fn recognize_qr_codes_or_text_until(
+    png: &[u8],
+    deadline: Instant,
+) -> Result<String, Error> {
+    let _lease = acquire_warm(deadline)?;
+    match qr_codes(png) {
+        Some(codes) => Ok(codes),
+        None => recognize_text(png),
+    }
+}
+
+/// The image's QR payloads, or `None` without any. A failed detection only
+/// logs, so the text can still be read.
+fn qr_codes(png: &[u8]) -> Option<String> {
+    let mut error_out: *mut c_char = std::ptr::null_mut();
+    // SAFETY: Vision finishes before the slice expires. The bridge
+    // returns/writes either null or owned, NUL-terminated strdup allocations
+    // for the result and `error_out`.
+    let result = unsafe { hex_vision_qr_codes(png.as_ptr(), png.len(), &mut error_out) };
+    // SAFETY: Both pointers are null or uniquely owned strdup allocations
+    // returned by `hex_vision_qr_codes`.
+    let (codes, error) = unsafe { (take_c_string(result), take_c_string(error_out)) };
+    if let Some(error) = error {
+        tracing::warn!(
+            target: "hex::screenshots",
+            error,
+            "Vision QR code detection failed"
+        );
+    }
+    codes.filter(|codes| !codes.trim().is_empty())
+}
+
+/// One text recognition; the caller holds a [`Lease`].
+fn recognize_text(png: &[u8]) -> Result<String, Error> {
     let mut fallback: i32 = 0;
     let mut error_out: *mut c_char = std::ptr::null_mut();
     // SAFETY: Vision finishes before the slice expires. The bridge writes a

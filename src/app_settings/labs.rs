@@ -549,6 +549,9 @@ pub struct LabsSettings {
     /// The screenshot editor offers a tool that places numbered markers
     /// (macOS; Labs › Numbered step markers).
     pub step_markers: bool,
+    /// Copy text copies what a QR code in the selection contains instead of
+    /// the text around it (macOS; Labs › Copy QR codes).
+    pub copy_qr_codes: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -906,6 +909,7 @@ impl Default for LabsSettings {
             recording_shift_ink: false,
             remember_redaction: false,
             step_markers: false,
+            copy_qr_codes: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

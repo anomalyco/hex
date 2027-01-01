@@ -315,6 +315,9 @@ impl Feature {
             Self::StepMarkers => {
                 "With Capture on, the screenshot editor gains a Step marker tool (N): each click places the next number in a filled circle, dragging a marker moves it, and deleting one renumbers the rest. Markers use the color and size controls, and First number sets where they start (macOS)"
             }
+            Self::CopyQrCodes => {
+                "With Capture on, Copy text also looks for QR codes in the selected area. When it finds any, it copies what they contain, one per line, instead of the text around them; with none, it copies the text as before. Codes are read on this Mac, and links are never opened (macOS)"
+            }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"
             }

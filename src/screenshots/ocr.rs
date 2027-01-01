@@ -776,6 +776,12 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
     };
     let id = ticket.id;
     let coordinator_runtime = Arc::clone(&RUNTIME);
+    let recognize: fn(&[u8], Instant) -> Result<String, VisionError> =
+        if crate::labs::copy_qr_codes() {
+            crate::screenshot_ocr::recognize_qr_codes_or_text_until
+        } else {
+            crate::screenshot_ocr::recognize_until
+        };
     let fallback_runtime = Arc::clone(&RUNTIME);
     let spawned = thread::Builder::new()
         .name("hex-screenshot-text".into())
@@ -793,7 +799,7 @@ pub(super) fn copy_text(target: CaptureTarget, frozen: Option<FrozenDisplay>) {
                 ticket,
                 &ctx,
                 move || prepare(target, frozen),
-                crate::screenshot_ocr::recognize_until,
+                recognize,
             );
         });
     if spawned.is_err() {

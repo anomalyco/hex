@@ -1108,6 +1108,9 @@ support this lab.
   `screenshots.redaction_strength` (1 to 100; 40 by default).
   Labs › Numbered step markers (`labs.step_markers`, macOS, off by default)
   adds the editor's Step marker tool.
+  Labs › Copy QR codes (`labs.copy_qr_codes`, macOS, off by default) makes
+  Copy text copy what the QR codes in its selection contain, one per line,
+  instead of the text. Without a QR code it copies the text as before.
   `screenshots.stack_corner`
   places quick-access cards at `bottom_left` (default), `bottom_right`,
   `top_left`, or `top_right`. Its opt-in private history is
