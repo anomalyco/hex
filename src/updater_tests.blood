@@ -132,12 +132,12 @@ test "updater_idle_for_apply blocks on every active runtime state and allows idl
 }
 
 test "meeting_other_asr_busy defers on dictation, retranscribe, drop, and annotation" {
-    assert !meeting_other_asr_busy(false, false, 0, 0)
-    assert meeting_other_asr_busy(true, false, 0, 0)
-    assert meeting_other_asr_busy(false, true, 0, 0)
-    assert meeting_other_asr_busy(false, false, 7, 0)
-    assert meeting_other_asr_busy(false, false, 0, 9)
-    assert meeting_other_asr_busy(false, false, 7, 9)
+    assert !meeting_other_asr_busy(MeetingOtherAsr {})
+    assert meeting_other_asr_busy(MeetingOtherAsr { dictation_active: true })
+    assert meeting_other_asr_busy(MeetingOtherAsr { retranscribe_active: true })
+    assert meeting_other_asr_busy(MeetingOtherAsr { drop_asr_job_id: 7 })
+    assert meeting_other_asr_busy(MeetingOtherAsr { annot_asr_job_id: 9 })
+    assert meeting_other_asr_busy(MeetingOtherAsr { drop_asr_job_id: 7, annot_asr_job_id: 9 })
 }
 
 test "updater_is_eligible_win strictly gates to writable packaged Windows installs" {

@@ -105,7 +105,7 @@ priv fn cmd_annotate_cli(args: [str], db_path: str) -> u8 needs { hex.host.AsrHo
         let dest = AnnotationDestination { session: pos[1].clone(), title, via, sent_at_ms: host_epoch_ms().to_u64() }
         match annot_update_destination_json(raw, .Some(dest)) {
             .Ok(updated) => {
-                if !aact_write_text_atomic(pos[0], updated) {
+                if !annot_write_text_atomic(pos[0], updated) {
                     std.sys.Stdio.eprintln("error: cannot write manifest")
                     return 1u8
                 }

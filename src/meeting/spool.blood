@@ -354,6 +354,11 @@ priv fn MeetingTrackResampler.finish(mut r: MeetingTrackResampler, mut out: Vec<
     r.clip.finish(mut out)
 }
 
+@derive(Eq, Show)
+pub struct MeetingSpoolError {
+    pub message: str
+}
+
 pub struct MeetingWavTrackStream {
     priv path: str = ""
     priv hdr: Option<WavHeader> = .None
@@ -367,11 +372,14 @@ pub struct MeetingWavTrackStream {
 }
 
 pub fn MeetingWavTrackStream.open(source: MeetingSource, file_name: str, wav_path: Option<str>)
-    -> Result<MeetingWavTrackStream, str> needs { std.sys.Fs }
+    -> Result<MeetingWavTrackStream, MeetingSpoolError> needs { std.sys.Fs }
 {
     let acc = MeetingTrackAccumulator.new(file_name)
     if wav_path is .Some(p) && p.len() > 0 {
-        let hdr = wav_open_header(p)?
+        let hdr = match wav_open_header(p) {
+            .Ok(h) => h
+            .Err(message) => return .Err(MeetingSpoolError { message })
+        }
         return .Ok(MeetingWavTrackStream {
             path: p.clone(),
             hdr: .Some(hdr),
@@ -391,7 +399,7 @@ pub fn MeetingWavTrackStream.next_chunks(
     meeting_dir: str,
     mut env: EchoEnvelope,
     max_frames: u64,
-) -> Result<Vec<PendingMeetingChunk>, str> needs { std.sys.Fs } {
+) -> Result<Vec<PendingMeetingChunk>, MeetingSpoolError> needs { std.sys.Fs } {
     if st.done { return .Ok([]) }
     let .Some(hdr) = st.hdr else {
         st.done = true
@@ -404,7 +412,10 @@ pub fn MeetingWavTrackStream.next_chunks(
         max_frames
     }
     let raw: Vec<f32> = if st.cursor < hdr.frames {
-        wav_read_mono_frames(st.path, hdr, st.cursor, win)?
+        match wav_read_mono_frames(st.path, hdr, st.cursor, win) {
+            .Ok(r) => r
+            .Err(message) => return .Err(MeetingSpoolError { message })
+        }
     } else {
         []
     }
@@ -475,18 +486,23 @@ priv fn meeting_apply_track_totals(mut manifest: MeetingManifest, tracks_res: Du
     manifest.duration_ms = .Some(if audio_dur_ms > 0 { audio_dur_ms } else { wall_dur_ms })
 }
 
+@derive(Copy)
+priv struct MeetingPublishOptions {
+    imported: bool = false
+    descriptive_filenames: bool = false
+    tz_offset_secs: i64 = 0
+}
+
 priv fn meeting_publish_offline_lines(
     meeting_dir: str,
     export_dir: str,
-    imported: bool,
-    descriptive_filenames: bool,
-    tz_offset_secs: i64,
+    opts: MeetingPublishOptions,
     mut manifest: MeetingManifest,
     mut raw_lines: Vec<MeetingLine>,
     env: EchoEnvelope,
 ) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
     sort_meeting_lines_chronological(mut raw_lines)
-    let (final_lines, suppressed) = if imported {
+    let (final_lines, suppressed) = if opts.imported {
         (raw_lines.clone(), 0u64)
     } else {
         suppress_microphone_echo(raw_lines.view_of(), env)
@@ -494,7 +510,7 @@ priv fn meeting_publish_offline_lines(
     manifest.echo_suppressed_utterances = suppressed
     let _ = publish_meeting_transcript_files(meeting_dir, manifest, final_lines.view_of())?
     if export_dir.trim().len() > 0 {
-        if export_meeting_markdown(export_dir, mut manifest, final_lines.view_of(), descriptive_filenames, tz_offset_secs) is .Err(ee) {
+        if export_meeting_markdown(export_dir, mut manifest, final_lines.view_of(), opts.descriptive_filenames, opts.tz_offset_secs) is .Err(ee) {
             manifest.export_error = .Some(ee)
         }
     }
