@@ -1,5 +1,8 @@
+// Kernel: f32x4 GEMV and joint_activate_add_f32 use 4-wide SIMD FMA and unrolled activation loops.
+// Reference: libs/hex/dsp/rnnt_decode_tests.blood#ref_sigmoid_f64
+// Test: libs/hex/dsp/rnnt_decode_tests.blood#gemv_add_bias_f32, gemv_two_add_bias_f32, lstm_gates_step_f32 & joint_activate_add_f32 < 1e-6
 /// Pure-Blood SIMD math kernels for `rnnt_decode.blood`: sigmoid/tanh, 8-wide GEMV,
-/// LSTM gate step, joint activation, encoder projection, and entropy-normalized confidence
+/// joint activation, encoder projection, and entropy-normalized confidence
 /// (`0 unsafe`, `@budget(max_heap_allocs: 0)`).
 namespace hex.dsp
 
@@ -245,16 +248,6 @@ priv fn gemv_two_add_bias_f32(
         out[r] = s0 + (if has_bias { bias[r] } else { 0.0f32 })
         r += 1
     }
-}
-
-/// PyTorch-order `[i, f, g, o]` LSTM cell update over `hidden` units using `f32x4.fma`:
-/// `i = sigmoid(g[0..H])`, `f = sigmoid(g[H..2H])`, `g_t = tanh(g[2H..3H])`, `o = sigmoid(g[3H..4H])`,
-/// `out_c = f * prev_c + i * g_t`, `out_h = o * tanh(out_c)`.
-@budget(max_heap_allocs: 0)
-pub fn lstm_gates_step_f32(
-    gates: [f32], prev_c: [f32], hidden: u64, mut out_h: [f32], mut out_c: [f32],
-) -> bool {
-    lstm_gates_step_fast_f32(gates, prev_c, hidden, mut out_h, mut out_c)
 }
 
 /// Elementwise joint hidden combination + activation (`0` = ReLU, `1` = tanh, `2` = sigmoid):
