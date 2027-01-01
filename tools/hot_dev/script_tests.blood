@@ -1,5 +1,5 @@
 /// Contract tests for repository shell scripts (`ctl.sh`, `dev.sh`, `bootstrap.sh`,
-/// `build-transcribe.sh`, `install-toolchain.sh`, and `test.sh`).
+/// `build-transcribe.sh`, `install-toolchain.sh`, `install.sh`, and `test.sh`).
 namespace hot_dev
 
 priv fn hd_dir_of(path: str) -> str {
@@ -12,6 +12,28 @@ priv fn hd_dir_of(path: str) -> str {
         .Some(idx) => path[0..idx].clone()
         .None => ""
     }
+}
+
+priv fn hd_mock_env(bash: str, bin_dir: str, state_dir: str, extra: [str]) -> Vec<str>
+    needs { std.sys.Env }
+{
+    let vars: Vec<str> = if std.os.windows() {
+        let sys_root = std.sys.Env.var_non_empty("SYSTEMROOT") ?? (std.sys.Env.var_non_empty("SystemRoot") ?? r"C:\Windows")
+        let bash_dir = hd_dir_of(bash)
+        let tail = if bash_dir.is_empty() {
+            std.sys.Env.var_non_empty("PATH") ?? ""
+        } else {
+            let git_root = hd_dir_of(bash_dir)
+            "${bash_dir};${git_root}\\usr\\bin;${sys_root}\\System32"
+        }
+        ["PATH=${bin_dir};${tail}", "SYSTEMROOT=${sys_root}", "WINDIR=${sys_root}", "HOME=${state_dir}", "TMPDIR=${state_dir}", "TEMP=${state_dir}", "TMP=${state_dir}", "MOCK_STATE=${state_dir}", "LC_ALL=C"]
+    } else {
+        ["PATH=${bin_dir}:/usr/bin:/bin", "HOME=${state_dir}", "TMPDIR=${state_dir}", "MOCK_STATE=${state_dir}", "LC_ALL=C"]
+    }
+    for entry in extra {
+        vars.push(entry.clone())
+    }
+    vars
 }
 
 priv struct CtlMockEnv {
@@ -35,19 +57,7 @@ priv fn hd_run_ctl_mock(env: CtlMockEnv, reply: str, nc_rc: i32, args: [str]) ->
     for a in args {
         std.sys.arg(mut cmd, a)
     }
-    if std.os.windows() {
-        let sys_root = std.sys.Env.var_non_empty("SYSTEMROOT") ?? (std.sys.Env.var_non_empty("SystemRoot") ?? r"C:\Windows")
-        let bash_dir = hd_dir_of(bash)
-        let tail = if bash_dir.is_empty() {
-            std.sys.Env.var_non_empty("PATH") ?? ""
-        } else {
-            let git_root = hd_dir_of(bash_dir)
-            "${bash_dir};${git_root}\\usr\\bin;${sys_root}\\System32"
-        }
-        cmd.env = .Some(["PATH=${env.bin_dir};${tail}", "SYSTEMROOT=${sys_root}", "WINDIR=${sys_root}", "HOME=${sd}", "TMPDIR=${sd}", "TEMP=${sd}", "TMP=${sd}", "MOCK_STATE=${sd}", "LC_ALL=C"])
-    } else {
-        cmd.env = .Some(["PATH=${env.bin_dir}:/usr/bin:/bin", "HOME=${sd}", "TMPDIR=${sd}", "MOCK_STATE=${sd}", "LC_ALL=C"])
-    }
+    cmd.env = .Some(hd_mock_env(bash, env.bin_dir, sd, []))
     std.sys.in_dir(mut cmd, sd)
     let out = std.sys.Process.run_status(cmd)?
     let wire = std.sys.Fs.read_text("${sd}/wire")?
@@ -176,5 +186,224 @@ test "scripts/test.sh TEST_FILES globs collect every tracked *_tests.blood under
         assert count > 0
         assert collected.contains("libs/hex/host/linux_tests.blood")
         assert missing.is_empty()
+    }
+}
+
+priv fn hd_sh_var(src: str, key: str) -> str {
+    let prefix = "${key}=\""
+    for line in src.lines() {
+        let t = line.trim()
+        if t.starts_with(prefix) && t.ends_with("\"") && t.len() > prefix.len() {
+            return t[prefix.len()..(t.len() - 1)].clone()
+        }
+    }
+    ""
+}
+
+priv fn hd_platform_sha(src: str, platform: str) -> str {
+    let marker = "PLATFORM=\"${platform}\""
+    let prefix = "EXPECTED_SHA256=\""
+    let in_arm = false
+    for line in src.lines() {
+        let t = line.trim()
+        if t == marker {
+            in_arm = true
+        } else if in_arm && t.starts_with(prefix) && t.ends_with("\"") && t.len() > prefix.len() {
+            return t[prefix.len()..(t.len() - 1)].clone()
+        } else if in_arm && t == ";;" {
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn hd_run_toolchain_mock(bin_dir: str, state_dir: str, extra: [str]) -> (i32, str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed }
+{
+    std.sys.write_text("${state_dir}/calls", "")?
+    // Prepend $state/bin *inside* bash: Git for Windows's bin/bash.exe wrapper prepends
+    // /mingw64/bin:/usr/bin ahead of the caller's PATH, which would otherwise shadow our
+    // mock uname/curl/git with the real binaries. Also keep TMPDIR/RUNNER_TEMP POSIX and
+    // run via a script file so Windows argv quoting never sees quotes or newlines.
+    let runner = r#"#!/usr/bin/env bash
+set -euo pipefail
+state="$(pwd -P)"
+export PATH="$state/bin:$PATH"
+export TMPDIR="$state/tmp"
+export RUNNER_TEMP="$state/tmp"
+export MOCK_STATE="$state"
+unset BASH_ENV ENV
+chmod +x "$state/bin/"* "$state/repo/.toolchain/live-"*/bin/blood 2>/dev/null || true
+hash -r
+for tool in uname curl gh git; do
+  resolved="$(command -v "$tool")"
+  if [[ "$resolved" != "$state/bin/$tool" ]]; then
+    printf 'mock %s did not shadow %s (PATH=%s)\n' "$tool" "$resolved" "$PATH" >&2
+    exit 97
+  fi
+done
+real_bash="$BASH"
+if [[ -x /usr/bin/bash ]]; then
+  real_bash="/usr/bin/bash"
+fi
+exec "$real_bash" --noprofile --norc "$state/repo/scripts/install-toolchain.sh"
+"#
+    std.sys.write_text("${state_dir}/run.sh", runner)?
+    let bash = bash_program()
+    let cmd = std.sys.command(bash)
+    std.sys.arg(mut cmd, "--noprofile")
+    std.sys.arg(mut cmd, "--norc")
+    std.sys.arg(mut cmd, "run.sh")
+    cmd.env = .Some(hd_mock_env(bash, bin_dir, state_dir, extra))
+    std.sys.in_dir(mut cmd, state_dir)
+    let out = std.sys.Process.run_status(cmd)?
+    let calls = std.sys.Fs.read_text("${state_dir}/calls")?
+    (exit_code(out.status), out.stderr, calls)
+}
+
+priv fn hd_tc_diag(ok: bool, label: str, rc: i32, err: str, calls: str) -> str {
+    if ok {
+        "ok"
+    } else {
+        "${label}: rc=${rc} calls=[${calls.trim()}] stderr=[${err.trim()}]"
+    }
+}
+
+test "scripts/install-toolchain.sh honors URL, repo, tag, and skip env precedence offline" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.SystemProcess } {
+        let src = std.sys.Fs.read_text("scripts/install-toolchain.sh")?
+        let rev = hd_sh_var(src, "REV")
+        let pkg_sha = hd_sh_var(src, "PKG_TREE_SHA256")
+        let img_sha = hd_sh_var(src, "IMAGE_TREE_SHA256")
+        let default_url = hd_sh_var(src, "DEFAULT_TOOLCHAIN_URL")
+        let tc_rev = hd_sh_var(src, "TRANSCRIBE_REV")
+        let mac_sha = hd_platform_sha(src, "macos-arm64")
+        let linux_sha = hd_platform_sha(src, "linux-x86_64")
+        assert !rev.is_empty() && pkg_sha.len() == 64 && img_sha.len() == 64
+        assert !default_url.is_empty() && !tc_rev.is_empty()
+        assert mac_sha.len() == 64 && linux_sha.len() == 64
+        let tc_tar = "transcribe-${tc_rev}-macos-arm64.tar.gz"
+
+        let tmp = std.r#test.TempDir.with_prefix("bh-itsh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let bin_dir = "${dir}/bin"
+        let repo_dir = "${dir}/repo"
+        let dest = "${repo_dir}/.toolchain/live-${rev}"
+        std.sys.Fs.make_dir_all(bin_dir)?
+        std.sys.Fs.make_dir_all("${dir}/tmp")?
+        std.sys.Fs.make_dir_all("${repo_dir}/scripts")?
+        std.sys.write_text("${repo_dir}/scripts/install-toolchain.sh", src)?
+
+        // Stub a stamped compiler + pkg snapshot so install-toolchain.sh enters only the sidecar steps.
+        std.sys.Fs.make_dir_all("${dest}/bin/std-store")?
+        hd_write_exec("${dest}/bin/blood", "#!/usr/bin/env bash\nexit 0\n")?
+        std.sys.write_text("${dest}/bin/std-store/sysroot.k2", "stub")?
+        std.sys.write_text("${dest}/.sha256", "${mac_sha}\n")?
+        for pkg in ["abi", "objc", "verify", "color", "gpu", "motion", "image"] {
+            std.sys.Fs.make_dir_all("${dest}/pkg/${pkg}")?
+            std.sys.write_text("${dest}/pkg/${pkg}/package.blood", "")?
+        }
+        std.sys.Fs.make_dir_all("${dest}/pkg/ui/tokens")?
+        std.sys.Fs.make_dir_all("${dest}/pkg/bsqlite/fts5")?
+        std.sys.write_text("${dest}/pkg/bsqlite/fts5/fts5.blood", "")?
+        std.sys.write_text("${dest}/pkg/.sha256", "${pkg_sha}\n")?
+        std.sys.write_text("${dest}/pkg/image/.sha256", "${img_sha}\n")?
+
+        let mock_uname = r#"#!/usr/bin/env bash
+case "${1:-}" in
+  -s) printf '%s\n' "$MOCK_OS" ;;
+  -m) printf '%s\n' "$MOCK_ARCH" ;;
+  *) printf '%s %s\n' "$MOCK_OS" "$MOCK_ARCH" ;;
+esac
+"#
+        hd_write_exec("${bin_dir}/uname", mock_uname)?
+        let mock_curl = r#"#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$MOCK_STATE/calls"
+exit 22
+"#
+        let mock_gh = r#"#!/usr/bin/env bash
+printf 'gh %s\n' "$*" >> "$MOCK_STATE/calls"
+exit 22
+"#
+        let mock_git = r#"#!/usr/bin/env bash
+printf 'git %s\n' "$*" >> "$MOCK_STATE/calls"
+exit 99
+"#
+        hd_write_exec("${bin_dir}/curl", mock_curl)?
+        hd_write_exec("${bin_dir}/gh", mock_gh)?
+        hd_write_exec("${bin_dir}/git", mock_git)?
+
+        // 1. Default falls back to DEFAULT_TOOLCHAIN_URL without invoking gh or git.
+        let (rc1, err1, c1) = hd_run_toolchain_mock(bin_dir, dir, ["MOCK_OS=Darwin", "MOCK_ARCH=arm64"])?
+        let ok1 = rc1 == 22 && c1.contains("curl -fsSL --retry 3 --retry-delay 2 ${default_url}/${tc_tar} -o ") && !c1.contains("gh ") && !c1.contains("git ")
+        assert hd_tc_diag(ok1, "default", rc1, err1, c1) == "ok"
+
+        // 2. BLOOD_HEX_TOOLCHAIN_URL strips a trailing slash and overrides REPO + TAG.
+        let (rc2, err2, c2) = hd_run_toolchain_mock(bin_dir, dir, [
+            "MOCK_OS=Darwin",
+            "MOCK_ARCH=arm64",
+            "BLOOD_HEX_TOOLCHAIN_URL=https://mirror.example.invalid/tc/",
+            "BLOOD_HEX_TOOLCHAIN_REPO=acme/tc",
+            "BLOOD_HEX_TOOLCHAIN_TAG=v9",
+        ])?
+        let ok2 = rc2 == 22 && c2.contains("curl -fsSL --retry 3 --retry-delay 2 https://mirror.example.invalid/tc/${tc_tar} -o ") && !c2.contains("acme/tc") && !c2.contains("gh ") && !c2.contains("git ")
+        assert hd_tc_diag(ok2, "url", rc2, err2, c2) == "ok"
+
+        // 3. BLOOD_HEX_TOOLCHAIN_REPO defaults BLOOD_HEX_TOOLCHAIN_TAG to blood-toolchain and falls back to gh.
+        let (rc3, err3, c3) = hd_run_toolchain_mock(bin_dir, dir, [
+            "MOCK_OS=Darwin",
+            "MOCK_ARCH=arm64",
+            "BLOOD_HEX_TOOLCHAIN_REPO=acme/tc",
+        ])?
+        let ok3 = rc3 == 22 && c3.contains("curl -fsSL --retry 3 --retry-delay 2 https://github.com/acme/tc/releases/download/blood-toolchain/${tc_tar} -o ") && c3.contains("gh release download blood-toolchain -R acme/tc -p ${tc_tar} -D ") && !c3.contains("git ")
+        assert hd_tc_diag(ok3, "repo-default-tag", rc3, err3, c3) == "ok"
+
+        // 4. BLOOD_HEX_TOOLCHAIN_TAG overrides the default release tag for both curl and gh.
+        let (rc4, err4, c4) = hd_run_toolchain_mock(bin_dir, dir, [
+            "MOCK_OS=Darwin",
+            "MOCK_ARCH=arm64",
+            "BLOOD_HEX_TOOLCHAIN_REPO=acme/tc",
+            "BLOOD_HEX_TOOLCHAIN_TAG=v9",
+        ])?
+        let ok4 = rc4 == 22 && c4.contains("curl -fsSL --retry 3 --retry-delay 2 https://github.com/acme/tc/releases/download/v9/${tc_tar} -o ") && c4.contains("gh release download v9 -R acme/tc -p ${tc_tar} -D ") && !c4.contains("git ")
+        assert hd_tc_diag(ok4, "repo-custom-tag", rc4, err4, c4) == "ok"
+
+        // 5. BLOOD_HEX_SKIP_TRANSCRIBE=1 skips sidecar download even when URL is configured.
+        let (rc5, err5, c5) = hd_run_toolchain_mock(bin_dir, dir, [
+            "MOCK_OS=Darwin",
+            "MOCK_ARCH=arm64",
+            "BLOOD_HEX_TOOLCHAIN_URL=https://mirror.example.invalid/tc",
+            "BLOOD_HEX_SKIP_TRANSCRIBE=1",
+        ])?
+        let ok5 = rc5 == 0 && c5.is_empty() && err5.contains("BLOOD_HEX_SKIP_TRANSCRIBE=1")
+        assert hd_tc_diag(ok5, "skip-transcribe", rc5, err5, c5) == "ok"
+
+        // 6. BLOOD_HEX_SKIP_WGPU=1 skips the Linux wgpu-native download (while unset attempts it).
+        std.sys.write_text("${dest}/.sha256", "${linux_sha}\n")?
+        let (rc6, err6, c6) = hd_run_toolchain_mock(bin_dir, dir, [
+            "MOCK_OS=Linux",
+            "MOCK_ARCH=x86_64",
+            "BLOOD_HEX_SKIP_WGPU=1",
+        ])?
+        assert hd_tc_diag(rc6 == 0 && c6.is_empty(), "skip-wgpu", rc6, err6, c6) == "ok"
+        let (rc7, err7, c7) = hd_run_toolchain_mock(bin_dir, dir, ["MOCK_OS=Linux", "MOCK_ARCH=x86_64"])?
+        let ok7 = rc7 == 22 && c7.contains("wgpu-linux-x86_64-release.zip") && !c7.contains("git ")
+        assert hd_tc_diag(ok7, "wgpu-default", rc7, err7, c7) == "ok"
+    }
+}
+
+test "scripts/install.sh verifies staged bundle signature before atomic swap with rollback" {
+    provide { std.sys.SystemFs } {
+        let src = std.sys.Fs.read_text("scripts/install.sh")?
+        let stage_pos = src.find(r#"STAGE_DIR="$(mktemp -d "$DST_DIR/.blood-hex-install.XXXXXX")""#)?
+        let verify_pos = src.find(r#"codesign --verify --deep --strict "$STAGE_BUNDLE""#)?
+        let backup_pos = src.find(r#"mv "$DST_APP" "$BACKUP_APP""#)?
+        let swap_pos = src.find(r#"if ! mv "$STAGE_BUNDLE" "$DST_APP"; then"#)?
+        let rollback_pos = src.find(r#"mv "$BACKUP_APP" "$DST_APP""#)?
+        assert stage_pos < verify_pos
+        assert verify_pos < backup_pos
+        assert backup_pos < swap_pos
+        assert swap_pos < rollback_pos
     }
 }
