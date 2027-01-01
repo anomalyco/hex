@@ -49,9 +49,8 @@ priv fn apply_live_hud_height(mut app: LiveRuntime, height_pt: f32, persist: boo
     pt
 }
 
-/// Applies the Live Words rim palette to both settings and HUD state, optionally persisting it.
+/// Applies the Live Words rim palette to HUD state, optionally persisting it.
 priv fn apply_live_words_rim(mut app: LiveRuntime, rim: LiveWordsRim, persist: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
-    app.settings.live_words_rim = rim
     app.hud.live_words_rim = rim
     if persist { save_setting_quiet(mut db, "live_words_rim", rim.slug()) }
     app.history.dirty = true

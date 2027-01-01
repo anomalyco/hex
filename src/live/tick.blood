@@ -1,0 +1,505 @@
+/// Per-tick phase helpers orchestrated by `run_live_app`.
+namespace hex
+
+/// Snapshot taken at the start of a tick before polling host windows.
+@derive(Copy)
+priv struct LiveTickPre {
+    pre_ns: u64
+    is_act: bool
+    comp_open: bool
+}
+
+/// Copyable HUD-side results from polling host window events.
+@derive(Copy)
+priv struct LiveHudPoll {
+    action: HudPillAction = HudPillAction.Idle
+    vsync: bool = false
+    tick_ns: u64 = 0
+}
+
+/// Full outcome of polling the HUD and companion windows for one tick.
+priv struct LivePollOutcome {
+    hud: LiveHudPoll
+    hist_action: HistoryUiAction
+    reopen_requested: bool
+}
+
+/// Audio drain results carried from the pre-input capture step into dictation and UI phases.
+@derive(Copy)
+priv struct LiveAudioTick {
+    want_mic: bool
+    mic_auth: MicAuth
+    live_peak: f32
+}
+
+/// Surfaces deferred history errors, keeps the hotkey tap alive, and updates Escape swallowing.
+priv fn live_tick_prepare_hotkeys(mut app: LiveRuntime, mut hk_tap: HotkeyTapState) -> LiveTickPre
+    needs { hex.host.AsrHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
+{
+    if app.history_open && app.history.tab is .History && app.settings.pending_history_error is .Some {
+        surface_pending_history_error(mut app)
+    }
+    let pre_ns = host_now_ns()
+    let is_act = app.machine.is_active()
+    let hts = ensure_hotkey_running(hk_tap, mut app.settings, pre_ns, is_act)
+    hk_tap = hts
+    app.hotkey_handle = hts.handle
+    if std.os.macos() {
+        let (warn_hk, next_warned) = step_hotkey_missing_keys_warn(hts.handle, HotkeyMissingKeysWarn {
+            missing_keys: app.settings.hk_missing_keys,
+            warned: app.settings.hk_missing_keys_warned,
+            suppressed: app.history.onboarding.active || !(app.annot.phase is .Idle),
+        })
+        app.settings.hk_missing_keys_warned = next_warned
+        if warn_hk {
+            host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: "Key shortcuts need Input Monitoring in System Settings." })
+        }
+    }
+    if app.hud.preview_sync_pending && !is_act {
+        app.hud.preview_sync_pending = false
+        sync_live_preview_mode(mut app)
+    }
+    let hk_swallow_esc = (app.capture.phase is .Countdown && !app.settings.recorder.active)
+        || escape_should_swallow(hk_active_matcher(app.settings), EscapeEnv {
+            phase: app.machine.phase,
+            paused: app.settings.pause.is_suspended(),
+            recording_hotkey: app.settings.recorder.active,
+            auto_submit_pending: app.auto_submit.is_pending(),
+            now_ns: pre_ns,
+            cancel_any_mode: app.settings.labs.cancel_any_mode,
+            escape_cancels: app.settings.cancel_uses_escape,
+        })
+    if hk_swallow_esc != hk_tap.swallow_active {
+        host_hotkey_set_active(hk_tap.handle, hk_swallow_esc)
+        hk_tap.swallow_active = hk_swallow_esc
+    }
+    LiveTickPre { pre_ns, is_act, comp_open: app.history_open && app.companion.is_open() }
+}
+
+/// Computes the next host-poll timeout in milliseconds, clamped to every active deadline.
+priv fn live_tick_compute_wait_ms(app: LiveRuntime, loop_st: LiveLoopState, ctl: u64, pre: LiveTickPre) -> u64
+    needs { hex.host.AsrHost, hex.net.Ctl }
+{
+    let pre_ns = pre.pre_ns
+    let preview_hud = pre_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
+    let pre_eff_mode = effective_hud_mode(app.hud.mode, HudModeOptions {
+        hud_visible: app.settings.hud_visible,
+        preview_now: preview_hud,
+        preview_state: app.history.appearance.state,
+        live_preview: app.settings.live_preview,
+    })
+    let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
+    let settings_live = app.history_open && (appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live || app.settings.recorder.active)
+    let fast = app.hud.visible || preview_hud || settings_live || pre.is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
+    let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
+    let comp_poll = pre.comp_open && (
+        app.history.onboarding.active
+        || app.history.companion_shader_pending
+        || app.history.copied_id >= 0
+        || app.history.editing()
+        || (app.history.window_active && (app.history.find.open || app.history.shortcuts.open || (app.history.tab is .General && app.audio.handle != 0)))
+    )
+    let bg_poll = comp_poll
+        || app.hud.shader_pending
+        || app.updater.child_mode != UPD_CHILD_NONE
+        || app.cleanup_loader.is_active()
+        || app.history.playing_id >= 0
+        || app.settings.login_sync_pending
+        || app.settings.pending_click is .Some
+        || loop_st.corr_watch.inflight
+        || drop_needs_bg_poll(app.drop)
+        || ocr_needs_bg_poll(app.capture.ocr)
+    let wait_ms: u64 = live_base_wait_ms(LiveWaitFlags {
+        fast,
+        reveal_now,
+        tight_handoff,
+        ctl_busy: !fast && host_ctl_busy(ctl),
+        bg_poll,
+        mic_open: app.audio.handle != 0,
+        has_ui_wake: true,
+    })
+    if app.audio.handle != 0 && app.audio.sample_rate > 192_000u32 && wait_ms > 250 { wait_ms = 250 }
+    if app.audio.handle == 0 && app.settings.keep_mic_open && app.audio.reopen_after_ns > pre_ns {
+        wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, .Some(app.audio.reopen_after_ns))
+    }
+    wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, app.machine.next_deadline_ns())
+    if app.hud.notice_until_ns > pre_ns {
+        wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, .Some(app.hud.notice_until_ns))
+    }
+    if app.pending_paste is .Some(pp) {
+        let pp_due = pending_paste_deadline_ns(pp.due_ns, app.paste_gate.wait_ns(pre_ns), pre_ns)
+        wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, .Some(pp_due))
+    }
+    if app.auto_submit.is_pending() {
+        wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, .Some(app.auto_submit.due_ns))
+    }
+    if app.paste_picker.win is .Some(w) && !w.headless && wait_ms > 4 { wait_ms = 4 }
+    wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, app.paste_picker.gesture.next_deadline_ns())
+    if (app.meetings.menu_state is .Recording) && wait_ms > 32 { wait_ms = 32 }
+    if app.capture.shot_editor is .Some && wait_ms > 8 { wait_ms = 8 }
+    if app.history_open && companion_needs_tab_scan(app.history) { wait_ms = 0 }
+    let cap_vis = app.history_open && (app.history.tab is .Captures) && !app.history.captures.settings_open
+    if (cap_vis && app.history.captures.thumbs_pending) || app.history.captures.pending_removal is .Some {
+        wait_ms = captures_wait_clamp_ms(app.history.captures, cap_vis, wait_ms, host_epoch_ms().to_u64())
+    }
+    wait_ms = ch_wait_clamp_ms(app.capture.history_bridge, wait_ms, host_epoch_ms().to_u64())
+    let pause_dl = app.settings.pause.next_deadline_ns()
+    if pause_dl is .Some {
+        wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, pause_dl)
+    } else if app.settings.pause.state is .Resuming && wait_ms > 16 {
+        wait_ms = 16
+    }
+    let aux_dl = app.settings.aux.next_deadline_ns(app.settings.middle_mouse_dictation && !app.settings.pause.is_suspended() && !app.settings.recorder.active)
+    wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, aux_dl)
+    wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, meeting_next_deadline_ns(app.meetings, app.history.meetings))
+    clamp_wait_deadline_ms(wait_ms, pre_ns, drop_next_deadline_ns(app.drop))
+}
+
+/// Polls HUD and companion window events inside a scratch arena and checks shader reload status.
+priv fn live_tick_poll_ui(
+    mut app: LiveRuntime,
+    mut loop_st: LiveLoopState,
+    ctl: u64,
+    pre: LiveTickPre,
+    hud_shader_name: str,
+    pending_events: [Event],
+    mut db: bsqlite.Database,
+) -> LivePollOutcome
+    needs { ui.WindowHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.Ctl, std.sys.Fs, std.sys.Stdio }
+{
+    let hud_poll = LiveHudPoll {}
+    let hist_action = HistoryUiAction.None
+    let reopen_requested = false
+    let snap = if pre.comp_open { companion_snap(app.hud, app.settings, app.models, pre.pre_ns) } else { SettingsSnap {} }
+    provide { Arena } {
+        let hud_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
+        let comp_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(if pre.comp_open { 32 } else { 0 }, zero_host_event())
+        let wait_ms = live_tick_compute_wait_ms(app, loop_st, ctl, pre)
+        app.hud.handoff.poll_ns = host_now_ns()
+        let (n_ev, n_comp) = if pre.comp_open {
+            let poll_opts = CompanionPollOptions {
+                hud_handle: app.panel.host_handle(),
+                wait_ms,
+                now_ms: host_epoch_ms(),
+                live_anim: appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live,
+            }
+            poll_hud_and_companion_live(poll_opts, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label)
+        } else {
+            (app.panel.poll(wait_ms, mut hud_evs), 0u64)
+        }
+        if app.hud.shader_pending {
+            let msg: [u8] = std.slice.new<u8>(1, 0)
+            let st = app.panel.shader_reload_status(mut msg)
+            if st.state != ui.SHADER_RELOAD_BUSY {
+                app.hud.shader_pending = false
+                if st.state == ui.SHADER_RELOAD_OK { app.hud.shader_ready = true }
+                std.sys.Stdio.eprintln("[blood-hex] ${hud_shader_name}: ${host_shader_status_line(app.panel)}")
+            }
+        }
+        reopen_requested = has_reopen_event(hud_evs, n_ev) || has_reopen_event(comp_evs, n_comp)
+        for i in 0..n_ev {
+            if hud_evs[i].kind == ui.engine.EV_QUIT {
+                let _ = request_live_quit(mut app, pending_events)
+            }
+            if hud_evs[i].kind == ui.engine.EV_TICK {
+                hud_poll.vsync = true
+                hud_poll.tick_ns = hud_evs[i].t_ns
+            }
+            if hud_poll.action is .Idle && app.machine.phase is .Recording {
+                hud_poll.action = loop_st.pill_ctrls.pointer(hud_evs[i], app.machine.gen)
+            }
+        }
+        if n_comp > 0 && app.history_open && app.companion.is_open() {
+            if app.capture.phase is .Countdown {
+                for i in 0..n_comp {
+                    if comp_evs[i].kind == ui.engine.EV_KEY && comp_evs[i].a == 27i32 && (comp_evs[i].mods & 15u32) == 0u32 {
+                        let _ = cancel_live_capture(mut app)
+                        comp_evs[i] = zero_host_event()
+                        break
+                    }
+                }
+            }
+            hist_action = dispatch_companion_events(mut app.companion, mut app.history, snap, comp_evs, n_comp, mut db)
+        }
+    }
+    LivePollOutcome { hud: hud_poll, hist_action: move hist_action, reopen_requested }
+}
+
+/// Drains captured audio before processing inputs so new speech invalidates any speculative final
+/// before a key-up (or menu/ctl stop) from the same UI poll can paste it.
+priv fn live_tick_drain_audio(mut app: LiveRuntime, now_ns: u64, mut events: Vec<Event>) -> LiveAudioTick
+    needs { ui.WindowHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio }
+{
+    let is_rec = app.machine.phase is .Recording || app.machine.phase is .ReleaseTail
+    let mtg_rec = app.meetings.menu_state is .Recording
+    let annot_rec = app.annot.phase is .Recording
+    let rec_mic_guard = live_mic_active(app)
+    let want_mic = app.settings.keep_mic_open || rec_mic_guard
+    let mic_auth = if want_mic {
+        audio_ensure_open_at(mut app.audio, rec_mic_guard, now_ns)
+    } else {
+        if app.audio.handle != 0 || app.audio.backup.handle != 0 { audio_close_idle(mut app.audio) }
+        // audio_start_error re-queries mic auth on demand when !keep_mic_open.
+        MicAuth.NotDetermined
+    }
+    app.settings.secure_input_active = host_hotkey_secure_input_active()
+    app.audio.tap_open = mtg_rec || annot_rec
+    let live_peak = audio_drain_tick(mut app.audio, is_rec, now_ns, mut events)
+    if audio_backup_take_replayed(mut app.audio) { app.machine.total_samples = 0 }
+    live_poll_backup_notice(mut app, now_ns)
+    // Keep the smoothed mic meter alive while recording a meeting even when the main window is closed.
+    app.settings.mic_level = live_step_mic_level(app.settings.mic_level, live_peak, app.history_open || mtg_rec)
+    if mtg_rec { labs_capture_meeting_tracks(mut app, is_rec, now_ns) }
+    if annot_rec {
+        annot_push_audio_tap(mut app.annot.clock, mut app.annot.pcm_16k, app.audio.tap_16k.view_of(), now_ns, app.audio.handle != 0)
+    }
+    LiveAudioTick { want_mic, mic_auth, live_peak }
+}
+
+/// Applies side-effect triggers collected while draining global hotkeys.
+priv fn apply_live_hotkey_triggers(mut app: LiveRuntime, triggers: HotkeyTriggers, now_ns: u64, mut db: bsqlite.Database)
+    needs { ui.WindowHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio, std.os.Libc }
+{
+    if triggers.capture_cancel && app.capture.phase is .Countdown {
+        let _ = cancel_live_capture(mut app)
+    }
+    let cap_trigger = triggers.capture
+    let annot_trigger = triggers.annotate
+    if triggers.url_refresh { refresh_dictation_target_url(mut app) }
+    if triggers.pause_changed {
+        app.menu.last_refresh_ns = 0
+        app.history.dirty = true
+    }
+    if triggers.slow_resume { std.sys.Stdio.eprintln("[blood-hex] shortcut resume waiting for neutral keyboard") }
+    if triggers.caps_reset_failed {
+        std.sys.Stdio.eprintln("[blood-hex] warning: could not reset Caps Lock state via IOHIDSystem")
+        app.history.status_note = "Could not reset Caps Lock state"
+        app.history.dirty = true
+    }
+    if triggers.paste_close && app.paste_picker.open {
+        close_live_paste_picker(mut app.paste_picker)
+    } else if triggers.paste_open && !app.paste_picker.open {
+        let tgt = host_frontmost_bundle()
+        if open_live_paste_picker(mut app, mut db, host_epoch_ms()) {
+            app.paste_picker.target_bundle = tgt
+        }
+    }
+    if app.annot.phase is .Recording {
+        if triggers.annotate_down && app.annot.hold_down_ns == 0 {
+            app.annot.hold_down_ns = now_ns
+            app.annot.hold_drawing = false
+        }
+        if triggers.annotate_up && app.annot.hold_down_ns != 0 {
+            let held_ns = if now_ns >= app.annot.hold_down_ns { now_ns - app.annot.hold_down_ns } else { 0u64 }
+            let was_draw = app.annot.hold_drawing || held_ns >= 250_000_000u64
+            app.annot.hold_down_ns = 0
+            app.annot.hold_drawing = false
+            host_annot_overlay_set_hold_draw(false)
+            if !was_draw {
+                let _ = finish_live_annotate(mut app, false, host_epoch_ms().to_u64())
+            }
+        }
+    }
+    if cap_trigger is .Some(CaptureMode.Record) && (app.capture.phase is .Recording || app.capture.phase is .Paused) {
+        let _ = trigger_live_capture(mut app, .Record)
+    } else if annot_trigger {
+        let trig_ms = host_epoch_ms().to_u64()
+        if !trigger_live_annotate(mut app, trig_ms) && cap_trigger is .Some(cm) {
+            let _ = trigger_live_capture_direct(mut app, cm, trig_ms)
+        }
+    } else if triggers.capture_toolbar {
+        let _ = trigger_live_capture(mut app, .Area)
+    } else if triggers.capture_repeat_area {
+        let _ = trigger_live_capture_repeat_area(mut app, host_epoch_ms().to_u64())
+    } else if cap_trigger is .Some(cm) {
+        let _ = trigger_live_capture_direct(mut app, cm, host_epoch_ms().to_u64())
+    }
+    if triggers.capture_history {
+        open_live_capture_history(mut app, mut db)
+    }
+}
+
+/// Dispatches companion actions, reopen requests, status menu, ctl, local API, HUD, and hotkeys.
+priv fn live_tick_dispatch_inputs(
+    mut app: LiveRuntime,
+    ctl: u64,
+    hk: u64,
+    move poll: LivePollOutcome,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+    mut events: Vec<Event>,
+)
+    needs { ui.WindowHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc }
+{
+    if app.history_open {
+        apply_history_action(mut app, poll.hist_action, now_ns, mut db, mut events)
+    }
+    match companion_reopen_action(CompanionReopenState { reopen: poll.reopen_requested, running: app.running, companion_open: app.history_open && app.companion.is_open() }) {
+        .Open => open_companion_window(mut app, .General, mut db)
+        .Focus => {
+            set_live_dock_icon_visible(mut app, true)
+            app.companion.set_visible(true)
+            app.history.window_active = true
+            app.history.dirty = true
+        }
+        .Noop => {}
+    }
+    drain_status_menu_events(mut app, now_ns, mut db, mut events)
+    if ctl != 0 && app.running { handle_live_ctl(mut app, ctl, now_ns, mut db, mut events) }
+    if app.running { step_live_local_api(mut app, now_ns, mut db, mut events) }
+    if app.running { handle_hud_action(mut app, poll.hud.action, now_ns, mut events) }
+    let triggers = HotkeyTriggers {}
+    if app.running {
+        let rec = drain_hotkeys(hk, mut app.settings, app.machine, now_ns, mut app.auto_submit, app.capture.settings, mut triggers, mut app.paste_picker.gesture, mut events, HotkeyActiveModes {
+            annotate: app.annot.phase is .Recording,
+            recording: cap_phase_rec_active(app.capture.phase),
+            paste_picker_open: app.paste_picker.open,
+            capture_countdown: app.capture.phase is .Countdown,
+            capture_picking: cap_is_picking(app.capture),
+        })
+        apply_recorder_result(mut app, rec, mut db)
+    }
+    apply_live_hotkey_triggers(mut app, triggers, now_ns, mut db)
+}
+
+/// Steps ASR, cleanup, meetings, annotate, router, capture, paste picker, downloads, drop, and updater.
+priv fn live_tick_step_subsystems(
+    mut app: LiveRuntime,
+    asr: u64,
+    now_ns: u64,
+    live_peak: f32,
+    move upd_child: Option<std.sys.IoChild>,
+    mut db: bsqlite.Database,
+    mut events: Vec<Event>,
+) -> (Option<std.sys.IoChild>, u64)
+    needs { ui.WindowHost, ui.WaylandHost, CompanionResizeSym, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, hex.net.Ctl, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc }
+{
+    drain_asr_events(mut app, now_ns, mut events, mut db)
+    poll_pending_cleanup(mut app, now_ns, mut events)
+    step_live_meeting_for_app(mut app, asr, now_ns, mut db)
+    tick_blood_meeting_capsule(mut app.meetings, !companion_is_light(app.history), now_ns)
+    let cap_now_ms = host_epoch_ms().to_u64()
+    step_live_annotate(mut app, cap_now_ms, now_ns, live_peak)
+    router_poll_pending(mut app, now_ns)
+    cap_sync_picker_options(mut app, mut db)
+    step_live_capture(mut app, cap_now_ms)
+    if ocr_take_busy_cue(mut app.capture.ocr) { let _ = app.settings.sfx.play(.Error) }
+    if app.capture.settings_dirty {
+        app.capture.settings_dirty = false
+        let _ = persist_live_capture_settings(mut app, mut db)
+    }
+    qa_flush_dismiss_hint(mut app, mut db)
+    flush_capture_intro_seen(mut app, mut db)
+    step_live_rec_editor(mut app)
+    if cap_take_error_log(mut app.capture) is .Some(cerr) { std.sys.Stdio.eprintln("[blood-hex] capture_err: ${cerr}") }
+    if cap_take_delivery_error_cue(mut app.capture) { let _ = app.settings.sfx.play(.Error) }
+    step_blood_shot_editor(mut app, cap_now_ms)
+    step_native_shot_editor(mut app, cap_now_ms)
+    step_native_capture_history(mut app, mut db, cap_now_ms)
+    step_live_paste_picker(mut app, mut db, now_ns, cap_now_ms.to_i64())
+    step_model_downloads(mut app)
+    step_live_drop_transcribe(mut app, now_ns)
+    let next_upd = step_updater(mut app, move upd_child, now_ns)
+    (move next_upd, cap_now_ms)
+}
+
+/// Steps pause pre-decoding, dictation events, post-paste work, HUD painting, and start feedback.
+priv fn live_tick_step_dictation_and_hud(
+    mut app: LiveRuntime,
+    mut loop_st: LiveLoopState,
+    asr: u64,
+    audio_tick: LiveAudioTick,
+    hud_poll: LiveHudPoll,
+    resources: str,
+    now_ns: u64,
+    move events: Vec<Event>,
+    mut db: bsqlite.Database,
+)
+    needs { ui.WindowHost, ui.WaylandHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Stdio }
+{
+    // Pre-decode pause-sealed spans when offline, using a separate draft, or restarting a single draft stream.
+    if !audio_backup_is_probing(app.audio) { live_tick_pauses(mut app, asr, now_ns, mut events) }
+    if !events.is_empty() || !(app.machine.phase is .Idle) || app.machine.error_until_ns > 0 {
+        let mic_auth = if !audio_tick.want_mic && app.audio.keep_mic_open && !events.is_empty() {
+            host_mic_auth()
+        } else {
+            audio_tick.mic_auth
+        }
+        events.push(Event.Tick { t_ns: now_ns })
+        live_step_events(mut app, move events, mic_auth, now_ns, mut db)
+        live_poll_backup_notice(mut app, now_ns)
+    }
+    live_step_post_paste(mut app, mut loop_st.corr_watch, now_ns, mut db)
+    if std.os.linux() && app.hud.layer_shell {
+        let wl_preview = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
+        let wl_eff = effective_hud_mode(app.hud.mode, HudModeOptions {
+            hud_visible: app.settings.hud_visible,
+            preview_now: wl_preview,
+            preview_state: app.history.appearance.state,
+            live_preview: app.settings.live_preview,
+        })
+        let wl_reveal = !(wl_eff is .Hidden) && !app.hud.visible
+        let wl_anchor_flip = !(wl_eff is .Hidden) && app.hud.visible && app.hud.layer_top != hud_wayland_is_top(app.hud.anchor_pref)
+        if wl_reveal || wl_anchor_flip {
+            sync_hud_wayland_layer(mut app, mut loop_st, resources, wl_reveal, now_ns)
+        }
+    }
+    live_step_hud_paint(mut app, mut loop_st, hud_poll.action, hud_poll.vsync, hud_poll.tick_ns, audio_tick.live_peak, now_ns)
+
+    let engage = app.media_gate.take_trigger(now_ns)
+    flush_start_feedback(mut app, engage, now_ns)
+    if engage && app.machine.phase is .Recording {
+        media_guard_on_start(mut app.media, app.settings.media_policy, app.settings.silent_gate, now_ns)
+    }
+
+    // Clipboard item reads can synchronously call another process. Do them
+    // after the first HUD frame, still on key-down and before the next poll.
+    if app.hud.trigger_ns != 0 {
+        app.hud.trigger_ns = 0
+        if app.machine.phase is .Recording { capture_keydown_pre_snap(mut app.hud, app.pending_snap, app.paste_gate) }
+    }
+}
+
+/// Handles deferred quit draining, idle maintenance, and companion window updates at tick end.
+priv fn live_tick_finish(
+    mut app: LiveRuntime,
+    mut loop_st: LiveLoopState,
+    cap_now_ms: u64,
+    live_peak: f32,
+    dt_s: f32,
+    now_ns: u64,
+    mut db: bsqlite.Database,
+)
+    needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, hex.host.CleanupHost, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc }
+{
+    if app.quit_requested {
+        if app.capture.still_picking { let _ = cancel_live_capture(mut app) }
+        if app.capture.phase is .Countdown || app.capture.phase is .RecSetup {
+            let _ = cancel_live_capture(mut app)
+        } else if app.capture.phase is .Starting || app.capture.phase is .Recording || app.capture.phase is .Paused {
+            let _ = stop_live_screen_recording(mut app, false)
+        }
+        if app.annot.phase is .Recording {
+            let _ = finish_live_annotate(mut app, false, host_epoch_ms().to_u64())
+        }
+    }
+    let gates = step_live_deferred_quit(mut app)
+
+    // Hidden mode starts before dismissal finishes; preview also uses Hidden.
+    // Keep device enumeration, login-item and display-only privacy queries
+    // off both animations and the deferred paste/return path.
+    sync_live_status_visibility(mut app)
+    let idle = !app.hud.visible && !gates.dictation_busy && !gates.pending_cleanup && !gates.pending_paste && !gates.auto_submit && !gates.paste_restore && !gates.router_deliver
+    if idle {
+        flush_live_mic_meta(mut app.audio, mut db)
+        cap_ocr_maybe_prewarm(mut app, cap_now_ms)
+        labs_idle_tick(mut app, now_ns, mut db)
+        scripting_poll_tick(mut app.scripting, now_ns)
+    }
+
+    if app.history_open {
+        if app.history.onboarding.active { step_live_onboarding(mut app, now_ns, mut db) }
+        step_live_capture_thumbs(mut app)
+        live_step_companion(mut app, mut loop_st, idle, live_peak, dt_s, now_ns)
+    }
+}

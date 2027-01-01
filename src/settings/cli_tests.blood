@@ -513,7 +513,7 @@ test "startup settings default live_words_rim to Sanguine and live_preview off f
 
         let fresh_flags = LiveStartupFlags { model_pinned: true, no_model: false, shader_pending: false, cleanup_available: false }
         let (_, ls_fresh, hs_fresh) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
-        assert ls_fresh.live_words_rim == .Sanguine && hs_fresh.live_words_rim == .Sanguine
+        assert hs_fresh.live_words_rim == .Sanguine
         assert !ls_fresh.live_preview
 
         let no_model_flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
@@ -524,11 +524,11 @@ test "startup settings default live_words_rim to Sanguine and live_preview off f
         history_set_setting(mut db, "live_words_rim", "garnet")?
         let (_, ls_saved, hs_saved) = load_live_startup_settings(mut db, "parakeet-unified-en-0.6b-Q8_0.gguf", home, db_path, .None, .None, "", fresh_flags)
         assert ls_saved.live_preview
-        assert ls_saved.live_words_rim == .Garnet && hs_saved.live_words_rim == .Garnet
+        assert hs_saved.live_words_rim == .Garnet
 
         history_set_setting(mut db, "live_words_rim", "bogus")?
-        let (_, ls_bad, hs_bad) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
-        assert ls_bad.live_words_rim == .Sanguine && hs_bad.live_words_rim == .Sanguine
+        let (_, _, hs_bad) = load_live_startup_settings(mut db, "", home, db_path, .None, .None, "", no_model_flags)
+        assert hs_bad.live_words_rim == .Sanguine
     }
 }
 

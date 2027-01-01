@@ -341,16 +341,6 @@ test "LiveWordsRim defaults to Sanguine (49) and round-trips all six slugs and m
     let hud = LiveHudState {}
     assert hud.live_words_rim == .Sanguine
     let binding = HotkeyBinding.cmd_shift()
-    let ls = LiveSettings {
-        binding,
-        matcher: HotkeyMatcher.new(binding),
-        recorder: HotkeyRecorder.new(),
-        user_streaming: false,
-        model_path: "",
-        model_label: "",
-        home_dir: "",
-    }
-    assert ls.live_words_rim == .Sanguine
     let snap = SettingsSnap.of(ScopeStyle.HexPearl, binding)
     assert snap.live_words_rim == .Sanguine
 }

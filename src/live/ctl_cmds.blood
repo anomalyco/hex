@@ -69,7 +69,7 @@ priv fn ctl_format_state_or_settings_json(app: LiveRuntime, asr: u64, audio_sr: 
         motion: app.hud.motion_preset.slug(),
         height_pt: app.hud.pill_height_pt.to_i64(),
         live_words_max_width: app.hud.live_words_max_width,
-        live_words_rim: app.settings.live_words_rim.slug(),
+        live_words_rim: app.hud.live_words_rim.slug(),
         visible: app.hud.visible,
         history_open: app.history_open,
         asr_state: ctl_asr_tag(app.models, asr),
@@ -127,7 +127,7 @@ priv fn ctl_get_setting(app: LiveRuntime, key: str, mut db: bsqlite.Database) ->
         else if key == "hud_motion" { app.hud.motion_preset.slug() }
         else if key == "hud_height" { "${app.hud.pill_height_pt.to_i64()}" }
         else if key == "live_words_max_width" { "${app.hud.live_words_max_width}" }
-        else if key == "live_words_rim" { app.settings.live_words_rim.slug() }
+        else if key == "live_words_rim" { app.hud.live_words_rim.slug() }
         else if capture_get_setting(app, key) is .Some(cap_val) { cap_val }
         else if key == "appearance" { app.history.theme_mode.slug() }
         else { labs_get_setting(app.settings.labs, app.settings.labs_texts, key) ?? (load_text_setting(mut db, key) ?? "") }
