@@ -4,13 +4,16 @@
 //!
 //! The sessions are metadata only: nothing is captured, no frame is
 //! requested, and no buffer is created. A desktop that doesn't offer the
-//! staging protocols, or whose cursor is drawn without an output cursor,
-//! reports nothing and the caller falls back to the ScreenCast portal's one
-//! remembered screen.
+//! staging protocols (KWin) is asked with transparent [`surfaces`] instead.
+//! One whose cursor is drawn without an output cursor, or that answers
+//! neither way, reports nothing and the caller falls back to the ScreenCast
+//! portal's one remembered screen.
 //!
-//! One connection and a fixed two round trips, each blocking until the
-//! compositor answers, as [`super::output`] already does; this is not a time
-//! bound.
+//! The sessions take one connection and a fixed two round trips, each
+//! blocking until the compositor answers, as [`super::output`] already does;
+//! this is not a time bound.
+
+mod surfaces;
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -41,19 +44,36 @@ const NAME_VERSION: u32 = 4;
 const ROUND_TRIPS: usize = 2;
 
 /// The name of the output the pointer is on, such as `DP-3`, or `None` when
-/// it can't be known. One connection and a fixed two round trips (each blocks
-/// until the compositor answers); every object is released before it returns.
+/// it can't be known. Every object is released before it returns.
 pub(crate) fn under_pointer() -> Option<String> {
-    match probe() {
-        Ok(found) => found,
-        Err(why) => {
-            tracing::debug!(why, "could not ask the compositor for the pointer's output");
-            None
+    let found = match probe() {
+        Err(Unanswered::NotOffered(why)) => {
+            tracing::debug!(why, "asking for the pointer's output with surfaces");
+            surfaces::under_pointer()
         }
+        Err(Unanswered::Failed(why)) => Err(why),
+        Ok(found) => Ok(found),
+    };
+    found.unwrap_or_else(|why| {
+        tracing::debug!(why, "could not ask the compositor for the pointer's output");
+        None
+    })
+}
+
+/// Why the cursor sessions named no output.
+enum Unanswered {
+    /// The desktop lacks the protocols, so another way may still answer.
+    NotOffered(&'static str),
+    Failed(String),
+}
+
+impl From<String> for Unanswered {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
     }
 }
 
-fn probe() -> Result<Option<String>, String> {
+fn probe() -> Result<Option<String>, Unanswered> {
     let connection =
         Connection::connect_to_env().map_err(|error| format!("no Wayland connection: {error}"))?;
     let (globals, mut queue) = registry_queue_init::<Probe>(&connection)
@@ -70,11 +90,15 @@ fn probe() -> Result<Option<String>, String> {
     let sources = globals
         .bind::<ExtOutputImageCaptureSourceManagerV1, Probe, ()>(&qh, 1..=1, ())
         .map_err(|_| {
-            "the desktop offers no ext_output_image_capture_source_manager_v1".to_owned()
+            Unanswered::NotOffered(
+                "the desktop offers no ext_output_image_capture_source_manager_v1",
+            )
         })?;
     let captures = globals
         .bind::<ExtImageCopyCaptureManagerV1, Probe, ()>(&qh, 1..=1, ())
-        .map_err(|_| "the desktop offers no ext_image_copy_capture_manager_v1".to_owned())?;
+        .map_err(|_| {
+            Unanswered::NotOffered("the desktop offers no ext_image_copy_capture_manager_v1")
+        })?;
 
     let outputs: Vec<(u32, u32)> = globals.contents().with_list(|list| {
         list.iter()
