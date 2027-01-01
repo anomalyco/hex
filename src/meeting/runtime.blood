@@ -672,7 +672,11 @@ priv fn step_live_meeting(
                         .Some((t, src)) => (.Some(t), src)
                         .None => (.None, TitleSource.Call)
                     }
-                    let _ = start_live_meeting_with_source(mut rt, t_opt, t_src, .Some(candidate.app_label), candidate.provider_key, now_ms, now_ns)
+                    let pkey = candidate.provider_key.clone()
+                    let bid = candidate.bundle_id.clone()
+                    if start_live_meeting_with_source(mut rt, t_opt, t_src, .Some(candidate.app_label), pkey, now_ms, now_ns) is .Ok {
+                        meeting_seed_recorded_browser(mut rt.browser_page, bid, pkey)
+                    }
                 }
             }
             MeetingDetectEvent.AutoStopDue => {

@@ -279,12 +279,12 @@ uint64_t hex_mac_sys_audio_close(uint64_t handle) {
     }
 }
 
-static uint64_t hex_scan_active_mic_apps(uint8_t *out, uint64_t out_cap) {
-    if (!out || out_cap == 0) return 0;
+static bool hex_scan_active_mic_apps(uint8_t *out, uint64_t out_cap, uint64_t *out_len) {
+    if (!out || out_cap == 0 || !out_len) return false;
     @autoreleasepool {
         size_t count = 0;
         AudioObjectID *procs = hex_copy_process_list(&count);
-        if (!procs) return 0;
+        if (!procs) return false;
         uint64_t pos = 0; pid_t self_pid = getpid();
         const AudioObjectPropertyAddress in_a = { kAudioProcessPropertyIsRunningInput, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
         const AudioObjectPropertyAddress pid_a = { kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
@@ -305,7 +305,8 @@ static uint64_t hex_scan_active_mic_apps(uint8_t *out, uint64_t out_cap) {
             pos = hex_format_mic_app_row(out, pos, out_cap, (int32_t)pid, b_u, (uint64_t)strlen(b_u), n_u, (uint64_t)strlen(n_u));
         }
         free(procs);
-        return pos;
+        *out_len = pos;
+        return true;
     }
 }
 
@@ -335,11 +336,15 @@ uint64_t hex_mac_active_mic_apps(uint8_t *out, uint64_t out_cap) {
         dispatch_once(&once, ^{ q = dispatch_queue_create("hex.mic.apps", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); });
         dispatch_async(q, ^{
             uint8_t tmp[sizeof(g_mic_apps_buf)];
-            uint64_t len = hex_scan_active_mic_apps(tmp, sizeof(tmp));
+            uint64_t len = 0;
+            bool ok = hex_scan_active_mic_apps(tmp, sizeof(tmp), &len);
             pthread_mutex_lock(&g_mic_apps_mu);
-            if (len > sizeof(g_mic_apps_buf)) len = sizeof(g_mic_apps_buf);
-            if (len > 0) memcpy(g_mic_apps_buf, tmp, (size_t)len);
-            g_mic_apps_len = len; g_mic_apps_req_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_mic_apps_busy = false;
+            if (ok) {
+                if (len > sizeof(g_mic_apps_buf)) len = sizeof(g_mic_apps_buf);
+                if (len > 0) memcpy(g_mic_apps_buf, tmp, (size_t)len);
+                g_mic_apps_len = len;
+            }
+            g_mic_apps_req_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_mic_apps_busy = false;
             pthread_mutex_unlock(&g_mic_apps_mu);
         });
     }

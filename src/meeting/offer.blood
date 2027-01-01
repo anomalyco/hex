@@ -276,6 +276,29 @@ priv fn meeting_recall_browser_page(mut cache: BrowserPageCache, bundle: str, ra
     ("", "")
 }
 
+/// Seeds the browser hosting a newly started web-call recording so switching tabs
+/// before the next 1 Hz poll cannot falsely mark the call as ended.
+priv fn meeting_seed_recorded_browser(mut cache: BrowserPageCache, bundle_id: str, provider_key: str) {
+    if provider_key.len() == 0 { return }
+    if canonicalize_call_provider(bundle_id, "") is .Some((cb, _, is_browser)) && is_browser {
+        cache.rec_bundle = cb
+        cache.rec_key = provider_key.clone()
+    }
+}
+
+/// While recording a web call, keeps the hosting browser pinned to `watch_key` for as
+/// long as that browser stays on the microphone—focusing another tab (even another
+/// known chat/call host like `discord.com`) must not look like the call ended.
+priv fn meeting_pin_recorded_browser(mut cache: BrowserPageCache, raw_bundle: str, watch_key: str, mut app: ActiveMicApp) {
+    if watch_key.len() == 0 { return }
+    if app.canonical_key == watch_key {
+        cache.rec_bundle = raw_bundle.clone()
+        cache.rec_key = watch_key.clone()
+    } else if cache.rec_bundle == raw_bundle && cache.rec_key == watch_key {
+        app.canonical_key = watch_key.clone()
+    }
+}
+
 /// Resolves active browser mic entries to their website host or known call service.
 priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<ActiveMicApp>, now_ms: u64) needs { hex.host.AudioHost } {
     let is_rec = rt.menu_state is .Recording
@@ -290,13 +313,11 @@ priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<Ac
         let raw_bundle = app.canonical_key.clone()
         let raw_tsv = host_browser_call_pages_tsv(raw_bundle)
         let (url, title) = meeting_recall_browser_page(mut rt.browser_page, raw_bundle, raw_tsv, now_ms)
-        let resolved_call = false
         if meeting_extract_url_host(url) is .Some(host) {
             if meeting_known_site_call(url, host) is .Some((pkey, label)) {
                 app.canonical_key = pkey
                 app.display_name = label
                 app.is_browser = false
-                resolved_call = true
             } else {
                 app.canonical_key = host.clone()
                 app.display_name = host
@@ -305,15 +326,9 @@ priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<Ac
             app.canonical_key = "meet.google.com"
             app.display_name = "Google Meet"
             app.is_browser = false
-            resolved_call = true
         }
-        if is_rec && rt.detector.rec_watch_key.len() > 0 {
-            if app.canonical_key == rt.detector.rec_watch_key {
-                rt.browser_page.rec_bundle = raw_bundle
-                rt.browser_page.rec_key = app.canonical_key.clone()
-            } else if !resolved_call && rt.browser_page.rec_bundle == raw_bundle && rt.browser_page.rec_key == rt.detector.rec_watch_key {
-                app.canonical_key = rt.detector.rec_watch_key.clone()
-            }
+        if is_rec {
+            meeting_pin_recorded_browser(mut rt.browser_page, raw_bundle, rt.detector.rec_watch_key, mut app)
         }
     }
     if !has_browser {
@@ -544,4 +559,40 @@ test "meeting_offer: inferred recording title prefers fresh matching Meet tab, t
     rt.browser_page.url = ""
     assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now) == .Some(("Design sync", TitleSource.Call))
     assert meeting_resolve_inferred_title(rt, .Some(meet.clone()), now + BROWSER_PAGE_MEMORY_MS + 1) is .None
+}
+test "meeting_offer: recorded browser call stays pinned across other call-site tabs and honors stop toggle" {
+    let cache = BrowserPageCache {}
+    meeting_seed_recorded_browser(mut cache, "com.google.Chrome.helper", "com.tinyspeck.slackmacgap")
+    assert cache.rec_bundle == "com.google.Chrome" && cache.rec_key == "com.tinyspeck.slackmacgap"
+
+    // Focusing a Discord tab while Chrome still holds the mic keeps the Slack huddle pinned.
+    let chrome = ActiveMicApp { pid: 10, bundle_id: "com.google.Chrome.helper", canonical_key: "com.hnc.Discord", display_name: "Discord", is_browser: false }
+    meeting_pin_recorded_browser(mut cache, "com.google.Chrome", "com.tinyspeck.slackmacgap", mut chrome)
+    assert chrome.canonical_key == "com.tinyspeck.slackmacgap"
+
+    // A different browser is not pinned to Chrome's recording.
+    let brave = ActiveMicApp { pid: 11, bundle_id: "com.brave.Browser", canonical_key: "com.hnc.Discord", display_name: "Discord", is_browser: false }
+    meeting_pin_recorded_browser(mut cache, "com.brave.Browser", "com.tinyspeck.slackmacgap", mut brave)
+    assert brave.canonical_key == "com.hnc.Discord"
+
+    // Native call apps do not seed the browser cache.
+    let nat = BrowserPageCache {}
+    meeting_seed_recorded_browser(mut nat, "us.zoom.xos", "us.zoom.xos")
+    assert nat.rec_bundle == "" && nat.rec_key == ""
+
+    // Turning stop_when_call_ends off mid-countdown disarms AutoStopDue.
+    let det = MeetingDetector.new()
+    let settings = MeetingSettings { enabled: true, stop_when_call_ends: true }
+    let slack: Vec<ActiveMicApp> = [ActiveMicApp { pid: 10, bundle_id: "com.google.Chrome.helper", canonical_key: "com.tinyspeck.slackmacgap", display_name: "Slack huddles", is_browser: false }]
+    let empty: Vec<ActiveMicApp> = []
+    det.begin_recording_watch("com.tinyspeck.slackmacgap", "Slack huddles")
+    assert det.observe(slack.view_of(), settings, true, 1_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 2_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 5_100) is MeetingDetectEvent.CallEnded
+    settings.stop_when_call_ends = false
+    assert det.observe(empty.view_of(), settings, true, 10_000) is .None
+    settings.stop_when_call_ends = true
+    for step in 3..9u64 {
+        assert det.observe(empty.view_of(), settings, true, step * 5_000) is .None
+    }
 }

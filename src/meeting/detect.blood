@@ -450,7 +450,9 @@ pub fn MeetingDetector.observe(
             d.rec_absent_since_ms = now_ms
             return .None
         }
-        if d.rec_auto_stop_due_ms > 0 && now_ms >= d.rec_auto_stop_due_ms && !d.rec_keep_recording {
+        if !settings.stop_when_call_ends {
+            d.rec_auto_stop_due_ms = 0
+        } else if d.rec_auto_stop_due_ms > 0 && now_ms >= d.rec_auto_stop_due_ms && !d.rec_keep_recording {
             d.rec_auto_stop_due_ms = 0
             return .AutoStopDue
         }
