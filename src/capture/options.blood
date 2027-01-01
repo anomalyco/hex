@@ -200,14 +200,6 @@ priv fn cap_apply_picker_options_delta(
     changed
 }
 
-priv fn cap_save_extra_settings(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
-    history_set_setting(mut db, "capture_cursor_info", cap_bool_setting_str(s.cursor_info))?
-    history_set_setting(mut db, "capture_hide_desktop_icons", cap_bool_setting_str(s.hide_desktop_icons))?
-    history_set_setting(mut db, "capture_toolbar_position", s.toolbar_position.slug())?
-    history_set_setting(mut db, "capture_window_wallpaper", cap_bool_setting_str(s.window_wallpaper))?
-    history_set_setting(mut db, "capture_window_padding", "${cap_normalize_window_padding(s.window_padding)}")?
-    history_set_setting(mut db, "capture_window_shadow", cap_bool_setting_str(s.window_shadow))?
-}
 
 priv fn cap_push_picker_options(s: CaptureSettings) needs { hex.host.StatusHost } {
     host_picker_set_options(

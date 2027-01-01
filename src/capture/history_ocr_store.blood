@@ -472,23 +472,23 @@ priv fn ch_used_bytes(inp: ChItemsInput) -> u64 {
 // Event payload parsing
 // ---------------------------------------------------------------------------
 
-/// Maps a native `SET_SETTING` key (or its registry alias) to an allowed SQLite key.
-priv fn ch_setting_db_key(key: str) -> Option<str> {
+/// Maps a native `SET_SETTING` key (or its registry alias) to an allowed `CaptureSetting`.
+priv fn ch_parse_setting_key(key: str) -> Option<CaptureSetting> {
     let k = std.text.lower(key.trim())
     match k {
-        "history_enabled" => return .Some("capture_history_enabled")
-        "history_days" | "retention_days" => return .Some("capture_history_days")
-        "confirm_delete" => return .Some("confirm_quick_access_delete")
-        "default_rail" | "show_rail" | "history_show_rail" => return .Some("capture_history_show_rail")
-        "default_inspector" | "show_inspector" | "history_show_inspector" => return .Some("capture_history_show_inspector")
-        "remember_panes" | "history_remember_panes" => return .Some("capture_history_remember_panes")
-        "save_ocr_captures" | "save_ocr" | "history_save_ocr" => return .Some("capture_history_save_ocr")
-        "ocr_mode" | "history_ocr_mode" => return .Some("capture_history_ocr_mode")
+        "history_enabled" => return .Some(.HistoryEnabled)
+        "history_days" | "retention_days" => return .Some(.HistoryDays)
+        "confirm_delete" => return .Some(.ConfirmDelete)
+        "default_rail" | "show_rail" | "history_show_rail" => return .Some(.HistoryShowRail)
+        "default_inspector" | "show_inspector" | "history_show_inspector" => return .Some(.HistoryShowInspector)
+        "remember_panes" | "history_remember_panes" => return .Some(.HistoryRememberPanes)
+        "save_ocr_captures" | "save_ocr" | "history_save_ocr" => return .Some(.HistorySaveOcr)
+        "ocr_mode" | "history_ocr_mode" => return .Some(.HistoryOcrMode)
         _ => {}
     }
-    let .Some(db) = capture_setting_db_key(k) else { return .None }
-    let allowed = db == "capture_history_enabled" || db == "capture_history_days" || db == "confirm_quick_access_delete" || cap_is_history_pane_key(db)
-    if allowed { .Some(db) } else { .None }
+    let .Some(setting) = CaptureSetting.from_key(k) else { return .None }
+    let allowed = setting == .HistoryEnabled || setting == .HistoryDays || setting == .ConfirmDelete || setting.is_history_pane()
+    if allowed { .Some(setting) } else { .None }
 }
 
 /// Accepts OCR mode slugs plus the wire codes `0|1|2` and the `on-demand` spelling.
@@ -505,14 +505,14 @@ priv fn ch_parse_ocr_mode(raw: str) -> Option<CaptureOcrMode> {
 /// Parses and validates a `CH_EVT_SET_SETTING` `key=value` payload into `(db_key, canonical value)`.
 priv fn ch_parse_setting(payload: str) -> Option<(str, str)> {
     let eq = payload.find("=") ?? return .None
-    let .Some(db) = ch_setting_db_key(payload[0..eq]) else { return .None }
+    let .Some(setting) = ch_parse_setting_key(payload[0..eq]) else { return .None }
     let val = payload[(eq + 1)..payload.len()].trim()
-    if db == "capture_history_ocr_mode" {
+    if setting == .HistoryOcrMode {
         let .Some(mode) = ch_parse_ocr_mode(val) else { return .None }
-        return .Some((db, mode.slug()))
+        return .Some((setting.key(), mode.slug()))
     }
-    match cap_validate_db_kv(db, val) {
-        .Ok(canon) => .Some((db, canon))
+    match cap_validate_setting(setting, val) {
+        .Ok(canon) => .Some((setting.key(), canon))
         .Err(_) => .None
     }
 }

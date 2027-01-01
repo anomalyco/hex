@@ -303,3 +303,167 @@ test "capture settings: recording mic device and name default, persist, and norm
         assert history_get_setting(mut db, "capture_record_mic_name")? == .Some("")
     }
 }
+
+/// Exhaustive ordinal map so adding a `CaptureSetting` variant forces updating
+/// the test alongside `CAPTURE_SETTINGS_ALL`.
+priv fn cap_test_setting_ordinal(setting: CaptureSetting) -> u64 {
+    match setting {
+        .ToolbarHotkey => 0
+        .RecordHotkey => 1
+        .TextHotkey => 2
+        .AreaHotkey => 3
+        .WindowHotkey => 4
+        .ScreenHotkey => 5
+        .HistoryHotkey => 6
+        .Folder => 7
+        .Format => 8
+        .JpegQuality => 9
+        .FreezeScreen => 10
+        .TimerSeconds => 11
+        .Scale1x => 12
+        .SaveFile => 13
+        .CopyFile => 14
+        .QuickAccess => 15
+        .CopyCloses => 16
+        .StackCorner => 17
+        .StackOrder => 18
+        .AutoClose => 19
+        .ConfirmDelete => 20
+        .DismissHintShown => 21
+        .IntroSeen => 22
+        .CursorInfo => 23
+        .HideDesktopIcons => 24
+        .ToolbarPosition => 25
+        .WindowWallpaper => 26
+        .WindowPadding => 27
+        .WindowShadow => 28
+        .MaxResolution => 29
+        .FrameRate => 30
+        .RecordQuality => 31
+        .RecordCodec => 32
+        .RecordKind => 33
+        .RecordMic => 34
+        .RecordCamera => 35
+        .RecordCameraFrame => 36
+        .RecordSysAudio => 37
+        .RecordSaveFile => 38
+        .RecordQuickAccess => 39
+        .RecordCopyFile => 40
+        .RecordOpenEditor => 41
+        .Destination => 42
+        .Image1x => 43
+        .CopyOnly => 44
+        .ExportSize => 45
+        .ExportFolder => 46
+        .ShowClicks => 47
+        .ShowShortcuts => 48
+        .HistoryEnabled => 49
+        .HistoryShowRail => 50
+        .HistoryShowInspector => 51
+        .HistoryRememberPanes => 52
+        .HistorySaveOcr => 53
+        .HistoryOcrMode => 54
+        .HistoryDays => 55
+        .RecordMicDevice => 56
+        .ShowOverlaysInRecordings => 57
+        .Enabled => 58
+        .RecordMicName => 59
+        .RepeatAreaHotkey => 60
+        .AnnotateHotkey => 61
+    }
+}
+
+test "capture settings: descriptor table has unique keys, round-trips, and matches defaults and SQLite" {
+    assert CAPTURE_SETTINGS_ALL.len() == CAPTURE_SETTING_COUNT
+    let seen_ord: Vec<bool> = Vec.filled(CAPTURE_SETTING_COUNT, false)
+    let seen_keys: Vec<str> = []
+    let alias_count: u64 = 0
+    let listed_count: u64 = 0
+
+    for i in 0..CAPTURE_SETTINGS_ALL.len() {
+        let setting = CAPTURE_SETTINGS_ALL[i]
+        let ord = cap_test_setting_ordinal(setting)
+        assert ord == i
+        assert !seen_ord[ord]
+        seen_ord[ord] = true
+
+        let spec = setting.spec()
+        assert !spec.db_key.is_empty()
+        assert setting.key() == spec.db_key
+        assert setting.kind() == spec.kind
+        assert !seen_keys.contains(spec.db_key)
+        seen_keys.push(spec.db_key.clone())
+
+        assert CaptureSetting.from_key(spec.db_key) == .Some(setting)
+        assert CaptureSetting.from_key(" ${spec.db_key} ") == .Some(setting)
+        assert capture_setting_db_key(spec.db_key) == .Some(spec.db_key.clone())
+
+        if !spec.alias.is_empty() {
+            alias_count += 1
+            assert !seen_keys.contains(spec.alias)
+            seen_keys.push(spec.alias.clone())
+            assert CaptureSetting.from_key(spec.alias) == .Some(setting)
+            assert CaptureSetting.from_key(" ${spec.alias} ") == .Some(setting)
+            assert capture_setting_db_key(spec.alias) == .Some(spec.db_key.clone())
+        }
+        if spec.json is .Listed {
+            listed_count += 1
+            assert spec.alias.starts_with("screenshots.")
+        }
+
+        // Every default is already valid and canonical.
+        let def_val = setting.default_value()
+        assert capture_validate_setting_kv(spec.db_key, def_val) == .Some(.Ok(def_val.clone()))
+    }
+
+    assert alias_count == 58
+    assert listed_count == 56
+    assert CaptureSetting.from_key("") is .None
+    assert CaptureSetting.from_key("   ") is .None
+    assert CaptureSetting.from_key("capture_nonexistent") is .None
+    assert CaptureSetting.from_key("screenshots.nonexistent") is .None
+
+    // JSON fragment is valid JSON and lists the 56 `screenshots.*` keys in table order.
+    let frag = capture_format_json_fragment(CaptureSettings {}, false)
+    let wrapped = "{\"lead\":0${frag}}"
+    let _ = std.json.decode<std.json.Value>(wrapped)?
+    let cursor: u64 = 0
+    for setting in CAPTURE_SETTINGS_ALL {
+        let spec = setting.spec()
+        if spec.json is .Listed {
+            let needle = "\"${spec.alias}\":"
+            let pos = frag.find_from(needle, cursor)?
+            cursor = pos + needle.len()
+        } else if !spec.alias.is_empty() {
+            assert !frag.contains("\"${spec.alias}\":")
+        }
+    }
+
+    // Empty-DB load and save/load round-trip match every `CaptureSettings`-owned default;
+    // `ConfirmDelete` stays owned by `LabsSettings` and is not written by `save_capture_settings`.
+    provide { std.sys.Host } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        let empty_loaded = load_capture_settings(mut db)
+        for setting in CAPTURE_SETTINGS_ALL {
+            if setting == .ConfirmDelete {
+                assert cap_format_stored_setting(empty_loaded, setting) is .None
+            } else {
+                assert cap_format_stored_setting(empty_loaded, setting) == .Some(setting.default_value())
+            }
+        }
+
+        save_capture_settings(mut db, CaptureSettings {})?
+        let reloaded = load_capture_settings(mut db)
+        for setting in CAPTURE_SETTINGS_ALL {
+            if setting == .ConfirmDelete {
+                assert history_get_setting(mut db, setting.key())? is .None
+            } else {
+                let def_val = setting.default_value()
+                assert history_get_setting(mut db, setting.key())? == .Some(def_val.clone())
+                assert cap_format_stored_setting(reloaded, setting) == .Some(def_val)
+            }
+        }
+    }
+}

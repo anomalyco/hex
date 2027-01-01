@@ -1,0 +1,301 @@
+/// Single-source-of-truth descriptor table for all capture settings: the typed
+/// `CaptureSetting` enum, canonical SQLite `settings` keys, Rust Hex
+/// `screenshots.*` / `capture.*` aliases, value kinds, and JSON listing order.
+/// Zero `hex.host` imports.
+namespace hex
+
+@derive(Copy, Eq, Show)
+priv enum CaptureSetting {
+    // 56 settings listed in `capture_format_json_fragment` (exact wire order).
+    ToolbarHotkey
+    RecordHotkey
+    TextHotkey
+    AreaHotkey
+    WindowHotkey
+    ScreenHotkey
+    HistoryHotkey
+    Folder
+    Format
+    JpegQuality
+    FreezeScreen
+    TimerSeconds
+    Scale1x
+    SaveFile
+    CopyFile
+    QuickAccess
+    CopyCloses
+    StackCorner
+    StackOrder
+    AutoClose
+    /// Owned by `LabsSettings.confirm_quick_access_delete`; exposed here for
+    /// `screenshots.confirm_delete` registry/CLI/JSON parity, not loaded or
+    /// saved by `load_capture_settings` / `save_capture_settings`.
+    ConfirmDelete
+    DismissHintShown
+    IntroSeen
+    CursorInfo
+    HideDesktopIcons
+    ToolbarPosition
+    WindowWallpaper
+    WindowPadding
+    WindowShadow
+    MaxResolution
+    FrameRate
+    RecordQuality
+    RecordCodec
+    RecordKind
+    RecordMic
+    RecordCamera
+    RecordCameraFrame
+    RecordSysAudio
+    RecordSaveFile
+    RecordQuickAccess
+    RecordCopyFile
+    RecordOpenEditor
+    Destination
+    Image1x
+    CopyOnly
+    ExportSize
+    ExportFolder
+    ShowClicks
+    ShowShortcuts
+    HistoryEnabled
+    HistoryShowRail
+    HistoryShowInspector
+    HistoryRememberPanes
+    HistorySaveOcr
+    HistoryOcrMode
+    HistoryDays
+    // 6 settings omitted from `capture_format_json_fragment`.
+    RecordMicDevice
+    ShowOverlaysInRecordings
+    Enabled
+    RecordMicName
+    RepeatAreaHotkey
+    AnnotateHotkey
+}
+
+priv const CAPTURE_SETTING_COUNT: u64 = 62
+
+/// Every `CaptureSetting` variant. The first 56 entries preserve the exact
+/// `capture_format_json_fragment` wire order.
+priv const CAPTURE_SETTINGS_ALL: [CaptureSetting; 62] = [
+    .ToolbarHotkey,
+    .RecordHotkey,
+    .TextHotkey,
+    .AreaHotkey,
+    .WindowHotkey,
+    .ScreenHotkey,
+    .HistoryHotkey,
+    .Folder,
+    .Format,
+    .JpegQuality,
+    .FreezeScreen,
+    .TimerSeconds,
+    .Scale1x,
+    .SaveFile,
+    .CopyFile,
+    .QuickAccess,
+    .CopyCloses,
+    .StackCorner,
+    .StackOrder,
+    .AutoClose,
+    .ConfirmDelete,
+    .DismissHintShown,
+    .IntroSeen,
+    .CursorInfo,
+    .HideDesktopIcons,
+    .ToolbarPosition,
+    .WindowWallpaper,
+    .WindowPadding,
+    .WindowShadow,
+    .MaxResolution,
+    .FrameRate,
+    .RecordQuality,
+    .RecordCodec,
+    .RecordKind,
+    .RecordMic,
+    .RecordCamera,
+    .RecordCameraFrame,
+    .RecordSysAudio,
+    .RecordSaveFile,
+    .RecordQuickAccess,
+    .RecordCopyFile,
+    .RecordOpenEditor,
+    .Destination,
+    .Image1x,
+    .CopyOnly,
+    .ExportSize,
+    .ExportFolder,
+    .ShowClicks,
+    .ShowShortcuts,
+    .HistoryEnabled,
+    .HistoryShowRail,
+    .HistoryShowInspector,
+    .HistoryRememberPanes,
+    .HistorySaveOcr,
+    .HistoryOcrMode,
+    .HistoryDays,
+    .RecordMicDevice,
+    .ShowOverlaysInRecordings,
+    .Enabled,
+    .RecordMicName,
+    .RepeatAreaHotkey,
+    .AnnotateHotkey,
+]
+
+@derive(Copy, Eq, Show)
+priv enum CaptureSettingKind {
+    Bool
+    Hotkey
+    Folder
+    UintRange { min: u64, max: u64 }
+    HistoryDays
+    HistoryOcrMode
+    Format
+    RecordCodec
+    RecordKind
+    RecordCameraFrame
+    RecordCamera
+    RecordMic
+    RecordMicDevice
+    RecordMicName
+    MaxResolution
+    FrameRate
+    RecordQuality
+    ToolbarPosition
+    StackCorner
+    StackOrder
+    Destination
+    ExportSize
+}
+
+@derive(Copy, Eq, Show)
+priv enum CaptureSettingJson {
+    Listed
+    Hidden
+}
+
+priv struct CaptureSettingSpec {
+    db_key: str
+    alias: str
+    kind: CaptureSettingKind
+    json: CaptureSettingJson
+}
+
+priv fn cap_spec(db_key: str, alias: str, kind: CaptureSettingKind) -> CaptureSettingSpec {
+    CaptureSettingSpec { db_key: db_key.clone(), alias: alias.clone(), kind, json: .Listed }
+}
+
+priv fn cap_spec_hidden(db_key: str, alias: str, kind: CaptureSettingKind) -> CaptureSettingSpec {
+    CaptureSettingSpec { db_key: db_key.clone(), alias: alias.clone(), kind, json: .Hidden }
+}
+
+/// Canonical descriptor for a `CaptureSetting`. Every SQLite key and registry
+/// alias string lives solely in this match.
+pub fn CaptureSetting.spec(setting: CaptureSetting) -> CaptureSettingSpec {
+    match setting {
+        .ToolbarHotkey => cap_spec("capture_toolbar_hotkey", "screenshots.hotkey", .Hotkey)
+        .RecordHotkey => cap_spec("capture_record_hotkey", "screenshots.record_hotkey", .Hotkey)
+        .TextHotkey => cap_spec("capture_text_hotkey", "screenshots.text_hotkey", .Hotkey)
+        .AreaHotkey => cap_spec("capture_area_hotkey", "screenshots.area_hotkey", .Hotkey)
+        .WindowHotkey => cap_spec("capture_window_hotkey", "screenshots.window_hotkey", .Hotkey)
+        .ScreenHotkey => cap_spec("capture_screen_hotkey", "screenshots.screen_hotkey", .Hotkey)
+        .HistoryHotkey => cap_spec("capture_history_hotkey", "screenshots.history_hotkey", .Hotkey)
+        .Folder => cap_spec("capture_folder", "screenshots.folder", .Folder)
+        .Format => cap_spec("capture_format", "screenshots.format", .Format)
+        .JpegQuality => cap_spec("capture_jpeg_quality", "screenshots.jpeg_quality", .UintRange { min: 1, max: 100 })
+        .FreezeScreen => cap_spec("capture_freeze_screen", "screenshots.freeze_screen", .Bool)
+        .TimerSeconds => cap_spec("capture_timer_seconds", "screenshots.timer_seconds", .UintRange { min: 0, max: 60 })
+        .Scale1x => cap_spec("capture_scale_1x", "screenshots.scale_to_1x", .Bool)
+        .SaveFile => cap_spec("capture_save_file", "screenshots.save_file", .Bool)
+        .CopyFile => cap_spec("capture_copy_file", "screenshots.copy_file", .Bool)
+        .QuickAccess => cap_spec("capture_quick_access", "screenshots.quick_access", .Bool)
+        .CopyCloses => cap_spec("capture_copy_closes", "screenshots.copy_closes", .Bool)
+        .StackCorner => cap_spec("capture_stack_corner", "screenshots.stack_corner", .StackCorner)
+        .StackOrder => cap_spec("capture_stack_order", "screenshots.stack_order", .StackOrder)
+        .AutoClose => cap_spec("screenshot_auto_close", "screenshots.auto_close", .Bool)
+        .ConfirmDelete => cap_spec("confirm_quick_access_delete", "screenshots.confirm_delete", .Bool)
+        .DismissHintShown => cap_spec("capture_dismiss_hint_shown", "screenshots.dismiss_hint_shown", .Bool)
+        .IntroSeen => cap_spec("capture_intro_seen", "screenshots.intro_seen", .Bool)
+        .CursorInfo => cap_spec("capture_cursor_info", "screenshots.cursor_info", .Bool)
+        .HideDesktopIcons => cap_spec("capture_hide_desktop_icons", "screenshots.hide_desktop_icons", .Bool)
+        .ToolbarPosition => cap_spec("capture_toolbar_position", "screenshots.toolbar_position", .ToolbarPosition)
+        .WindowWallpaper => cap_spec("capture_window_wallpaper", "screenshots.window_wallpaper", .Bool)
+        .WindowPadding => cap_spec("capture_window_padding", "screenshots.window_padding", .UintRange { min: 0, max: 128 })
+        .WindowShadow => cap_spec("capture_window_shadow", "screenshots.window_shadow", .Bool)
+        .MaxResolution => cap_spec("capture_max_resolution", "screenshots.max_resolution", .MaxResolution)
+        .FrameRate => cap_spec("capture_frame_rate", "screenshots.frame_rate", .FrameRate)
+        .RecordQuality => cap_spec("capture_record_quality", "screenshots.quality", .RecordQuality)
+        .RecordCodec => cap_spec("capture_record_codec", "screenshots.record_codec", .RecordCodec)
+        .RecordKind => cap_spec("capture_record_kind", "screenshots.record_kind", .RecordKind)
+        .RecordMic => cap_spec("capture_record_mic", "screenshots.record_microphone", .RecordMic)
+        .RecordCamera => cap_spec("capture_record_camera", "screenshots.record_camera", .RecordCamera)
+        .RecordCameraFrame => cap_spec("capture_record_camera_frame", "screenshots.record_camera_frame", .RecordCameraFrame)
+        .RecordSysAudio => cap_spec("capture_record_sys_audio", "screenshots.record_system_audio", .Bool)
+        .RecordSaveFile => cap_spec("capture_record_save_file", "screenshots.record_save_file", .Bool)
+        .RecordQuickAccess => cap_spec("capture_record_quick_access", "screenshots.record_quick_access", .Bool)
+        .RecordCopyFile => cap_spec("capture_record_copy_file", "screenshots.record_copy_file", .Bool)
+        .RecordOpenEditor => cap_spec("capture_record_open_editor", "screenshots.record_open_editor", .Bool)
+        .Destination => cap_spec("capture_destination", "screenshots.destination", .Destination)
+        .Image1x => cap_spec("capture_image_1x", "screenshots.image_1x", .Bool)
+        .CopyOnly => cap_spec("capture_copy_only", "screenshots.copy_only", .Bool)
+        .ExportSize => cap_spec("capture_export_size", "screenshots.export_size", .ExportSize)
+        .ExportFolder => cap_spec("capture_export_folder", "screenshots.export_folder", .Folder)
+        .ShowClicks => cap_spec("capture_show_clicks", "screenshots.show_clicks", .Bool)
+        .ShowShortcuts => cap_spec("capture_show_shortcuts", "screenshots.show_shortcuts", .Bool)
+        .HistoryEnabled => cap_spec("capture_history_enabled", "screenshots.history_enabled", .Bool)
+        .HistoryShowRail => cap_spec("capture_history_show_rail", "screenshots.history_show_rail", .Bool)
+        .HistoryShowInspector => cap_spec("capture_history_show_inspector", "screenshots.history_show_inspector", .Bool)
+        .HistoryRememberPanes => cap_spec("capture_history_remember_panes", "screenshots.history_remember_panes", .Bool)
+        .HistorySaveOcr => cap_spec("capture_history_save_ocr", "screenshots.history_save_ocr", .Bool)
+        .HistoryOcrMode => cap_spec("capture_history_ocr_mode", "screenshots.history_ocr_mode", .HistoryOcrMode)
+        .HistoryDays => cap_spec("capture_history_days", "screenshots.history_days", .HistoryDays)
+        .RecordMicDevice => cap_spec_hidden("capture_record_mic_device", "screenshots.record_microphone_device", .RecordMicDevice)
+        .ShowOverlaysInRecordings => cap_spec_hidden("capture_show_overlays_in_recordings", "capture.show_overlays_in_recordings", .Bool)
+        .Enabled => cap_spec_hidden("capture_enabled", "", .Bool)
+        .RecordMicName => cap_spec_hidden("capture_record_mic_name", "", .RecordMicName)
+        .RepeatAreaHotkey => cap_spec_hidden("capture_repeat_area_hotkey", "", .Hotkey)
+        .AnnotateHotkey => cap_spec_hidden("capture_annotate_hotkey", "", .Hotkey)
+    }
+}
+
+/// Canonical SQLite `settings` table key.
+pub fn CaptureSetting.key(setting: CaptureSetting) -> str {
+    setting.spec().db_key
+}
+
+/// Value validation and JSON-encoding kind.
+pub fn CaptureSetting.kind(setting: CaptureSetting) -> CaptureSettingKind {
+    setting.spec().kind
+}
+
+/// Resolves a canonical SQLite key or its Rust Hex `screenshots.*` / `capture.*` alias.
+pub fn CaptureSetting.from_key(key: str) -> Option<CaptureSetting> {
+    let k = key.trim()
+    if k.is_empty() { return .None }
+    for setting in CAPTURE_SETTINGS_ALL {
+        let spec = setting.spec()
+        if k == spec.db_key || (!spec.alias.is_empty() && k == spec.alias) {
+            return .Some(setting)
+        }
+    }
+    .None
+}
+
+/// Canonical persisted default value derived directly from `CaptureSettings {}`
+/// (and `LabsSettings {}` for `ConfirmDelete`).
+pub fn CaptureSetting.default_value(setting: CaptureSetting) -> str {
+    if setting == .ConfirmDelete {
+        return cap_bool_setting_str((LabsSettings {}).confirm_quick_access_delete)
+    }
+    cap_format_stored_setting(CaptureSettings {}, setting) ?? ""
+}
+
+/// True for the native Capture History window pane/OCR settings.
+pub fn CaptureSetting.is_history_pane(setting: CaptureSetting) -> bool {
+    match setting {
+        .HistoryShowRail | .HistoryShowInspector | .HistoryRememberPanes | .HistorySaveOcr | .HistoryOcrMode => true
+        _ => false
+    }
+}
