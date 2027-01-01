@@ -100,7 +100,7 @@ priv fn modes_scope_summary(m: DictationMode) -> str {
     }
     if m.replacements.len() > 0 {
         out.push(" · ")
-        out.push("${m.replacements.len()} rules")
+        out.push(if m.replacements.len() == 1 { "1 rule" } else { "${m.replacements.len()} rules" })
     }
     out
 }
@@ -111,13 +111,21 @@ priv fn modes_add_layout(width: f32) -> ModesAddLayout {
     let bar = mdv_add_bar(width)
     ModesAddLayout { add: bar.bar, left: bar.left, right: bar.right, add_btn: bar.add_btn, list_top: mdv_list_top() }
 }
-priv fn modes_content_bottom_for(ms: ModesUiState, w_pt: f32) -> f32 {
+/// Space reserved above the first mode card for its section header (`card.y - DS_SECTION_DY`).
+priv const MDV_SECTION_HDR_H: f32 = 26.0
+@budget(max_heap_allocs: 0)
+priv fn mdv_mode_row_count() -> u64 {
+    if cleanup_model_download_supported() { 4u64 } else { 3u64 }
+}
+@budget(max_heap_allocs: 0)
+priv fn mdv_mode_card_h() -> f32 { mdv_mode_row_count().to_f32() * DS_ROW_H }
+priv fn modes_content_bottom_for(ms: ModesUiState, _w_pt: f32) -> f32 {
     let top = mdv_list_top()
     if ms.subtab is .Modes {
         let n = ms.modes.len()
         if n == 0 { return top + mdv_card_h }
-        let ch = mdv_mode_card_h(pane_content_w(w_pt))
-        return top + n.to_f32() * ch + (n - 1).to_f32() * DS_SPACE_3
+        let ch = mdv_mode_card_h()
+        return top + MDV_SECTION_HDR_H + n.to_f32() * ch + (n - 1).to_f32() * DS_SECTION_GAP
     }
     let n = ms.commands.len()
     let h = if n == 0 { mdv_card_h } else { n.to_f32() * DS_ROW_H }
@@ -132,65 +140,31 @@ priv fn mdv_style_at(i: u64) -> DictationStyle {
     else if i == 3u64 { DictationStyle.Notes }
     else { DictationStyle.Verbatim }
 }
+/// Modes | Commands switch beside the page title, matching Vocabulary and Captures.
 priv fn mdv_header_seg_rect(width: f32) -> ui.Rect {
-    pane_header_accessory_rect(width, segmented_w(mdv_subtab_labels()), DS_SEG_H)
-}
-priv const MDV_CHIP_GAP: f32 = 6.0
-priv const MDV_CHIP_CHECK_W: f32 = 13.0
-priv const MDV_CHIP_PAD_X: f32 = 9.0
-
-@derive(Copy, Eq, Show)
-priv enum ModeChipState {
-    Off
-    On
-    Disabled
-}
-
-/// Fixed width sized for the checked state so toggling a chip never shifts its neighbors.
-priv fn mdv_chip_w(label: str) -> f32 {
-    MDV_CHIP_CHECK_W + approx_text_w(label, DS_FONT_SUB) * 1.05 + MDV_CHIP_PAD_X * 2.0
-}
-priv fn mdv_toggles_w() -> f32 {
-    let base = mdv_chip_w("CJK spacing") + mdv_chip_w("Auto-submit") + MDV_CHIP_GAP
-    if cleanup_model_download_supported() { base + mdv_chip_w("Clean up") + MDV_CHIP_GAP } else { base }
-}
-priv fn mdv_card_wraps(card_w: f32) -> bool {
-    segmented_w(mdv_style_labels()) + mdv_toggles_w() + DS_ROW_PX * 2.0 + DS_SPACE_2 > card_w
-}
-priv fn mdv_mode_card_h(card_w: f32) -> f32 {
-    if mdv_card_wraps(card_w) { mdv_card_h + DS_ROW_H } else { mdv_card_h }
+    let w = segmented_w(mdv_subtab_labels())
+    let title_span: f32 = if std.os.linux() { 82.0 } else { 68.0 }
+    let max_x = pane_content_x(width) + pane_content_w(width) - w
+    ui.Rect.new(min_f32(pane_content_x(width) + title_span, max_x), DS_HEADER_CY - DS_SEG_H * 0.5, w, DS_SEG_H)
 }
 priv fn mdv_mode_card_rect(x: f32, w: f32, top: f32, i: u64) -> ui.Rect {
-    let ch = mdv_mode_card_h(w)
-    ui.Rect.new(x, top + i.to_f32() * (ch + DS_SPACE_3), w, ch)
+    let ch = mdv_mode_card_h()
+    ui.Rect.new(x, top + MDV_SECTION_HDR_H + i.to_f32() * (ch + DS_SECTION_GAP), w, ch)
 }
 priv fn mdv_mode_trash_rect(card: ui.Rect) -> ui.Rect {
-    let top_row = group_row_rect(card, 0, DS_ROW_H)
-    ui.Rect.new(card.x + card.w - DS_ROW_PX - 19.0, top_row.y + (top_row.h - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+    let cy = card.y - DS_SECTION_DY
+    ui.Rect.new(card.x + card.w - DS_ROW_PX - 19.0, cy - DS_ICON_HIT * 0.5, DS_ICON_HIT, DS_ICON_HIT)
 }
 priv fn mdv_mode_seg_rect(card: ui.Rect) -> ui.Rect {
-    let row = group_row_rect(card, 1, DS_ROW_H)
-    ui.Rect.new(card.x + DS_ROW_PX, row.y + (row.h - DS_SEG_H) * 0.5, segmented_w(mdv_style_labels()), DS_SEG_H)
+    row_segmented_rect(group_row_rect(card, 0, DS_ROW_H), mdv_style_labels())
 }
+/// Returns the switch rects `(cjk, auto_submit, cleanup)` for a mode's grouped card.
 priv fn mdv_toggle_rects(card: ui.Rect) -> (ui.Rect, ui.Rect, ui.Rect) {
-    let wraps = mdv_card_wraps(card.w)
     let has_clean = cleanup_model_download_supported()
-    let row = group_row_rect(card, if wraps { 2 } else { 1 }, DS_ROW_H)
-    let y = row.y + (row.h - DS_BUTTON_H) * 0.5
-    let w_cjk = mdv_chip_w("CJK spacing")
-    let w_send = mdv_chip_w("Auto-submit")
-    let w_clean = mdv_chip_w("Clean up")
-    if wraps {
-        let cjk = ui.Rect.new(card.x + DS_ROW_PX, y, w_cjk, DS_BUTTON_H)
-        let send = ui.Rect.new(cjk.x + w_cjk + MDV_CHIP_GAP, y, w_send, DS_BUTTON_H)
-        let clean = if has_clean { ui.Rect.new(send.x + w_send + MDV_CHIP_GAP, y, w_clean, DS_BUTTON_H) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
-        return (cjk, send, clean)
-    }
-    let right = card.x + card.w - DS_ROW_PX
-    let clean = if has_clean { ui.Rect.new(right - w_clean, y, w_clean, DS_BUTTON_H) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
-    let send_right = if has_clean { clean.x - MDV_CHIP_GAP } else { right }
-    let send = ui.Rect.new(send_right - w_send, y, w_send, DS_BUTTON_H)
-    let cjk = ui.Rect.new(send.x - MDV_CHIP_GAP - w_cjk, y, w_cjk, DS_BUTTON_H)
+    let clean = if has_clean { row_switch_rect(group_row_rect(card, 1, DS_ROW_H)) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let send_i: u64 = if has_clean { 2u64 } else { 1u64 }
+    let send = row_switch_rect(group_row_rect(card, send_i, DS_ROW_H))
+    let cjk = row_switch_rect(group_row_rect(card, send_i + 1u64, DS_ROW_H))
     (cjk, send, clean)
 }
 priv fn mdv_command_trash_rect(row: ui.Rect) -> ui.Rect {
@@ -214,83 +188,51 @@ priv fn mdv_draw_add_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width:
     let note = if status_note.len() > 0 { status_note.clone() } else { hint }
     draw_card_note(mut fb, mut tb, bar.bar, clip, note, pal.label_tertiary)
 }
+priv fn mdv_draw_switch_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, sw: ui.Rect, clip: ui.Rect, title: str, detail: str, on: bool, disabled: bool, pointer: Pointer, pal: Palette) {
+    let text_w = hex.dsp.f32_max(sw.x - (row.x + DS_ROW_PX) - DS_SPACE_3, 40.0)
+    draw_row_text(mut fb, mut tb, row, text_w, clip, title, detail, pal)
+    let fx = if disabled { Interact.Idle } else { pointer.on(slop(sw, 4.0)) }
+    draw_switch(mut fb, sw, clip, if on && !disabled { 1.0 } else { 0.0 }, 0.0, fx, pal)
+}
+
 priv fn mdv_draw_mode_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, clip: ui.Rect, pointer: Pointer, m: DictationMode, pal: Palette) {
-    let is_global = m.is_global
     let name = if m.name.len() > 0 { m.name.clone() } else { "Untitled" }
-    let style_i = mdv_style_index(m.style)
-    let cjk_on = m.cjk_spacing
-    let auto_on = m.auto_submit
-    let clean_on = m.cleanup_enabled
     let summary = modes_scope_summary(m)
-    draw_group(mut fb, card, clip, pal)
-    let top_row = group_row_rect(card, 0, DS_ROW_H)
-    let cy = top_row.y + top_row.h * 0.5
+    let hy = card.y - DS_SECTION_DY
     let x = card.x + DS_ROW_PX
     let trash = mdv_mode_trash_rect(card)
-    let trail_x = if is_global { card.x + card.w - DS_ROW_PX } else { trash.x - DS_SPACE_2 }
-    let name_w = approx_text_w(name, DS_FONT_BODY) * 1.07
+    let trail_x = if m.is_global { card.x + card.w - DS_ROW_PX } else { trash.x - DS_SPACE_2 }
     let avail = hex.dsp.f32_max(trail_x - x, 0.0)
-    let max_name = avail * 0.45
-    let nw = if name_w < max_name { name_w } else { max_name }
-    push_text(mut fb, mut tb, text_line(x, cy, nw + 4.0, DS_FONT_BODY), clip, name, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
+    let nw = min_f32(approx_text_w(name, DS_FONT_BODY) * 1.07, avail * 0.45)
+    push_text(mut fb, mut tb, text_line(x, hy, nw + 4.0, DS_FONT_BODY), clip, name, DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_secondary)
     let sx = x + nw + DS_SPACE_2
     if sx < trail_x {
-        push_text(mut fb, mut tb, text_line(sx, cy, trail_x - sx, DS_FONT_SUB), clip, summary, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_secondary)
+        push_text(mut fb, mut tb, text_line(sx, hy, trail_x - sx, DS_FONT_SUB), clip, summary, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, pal.label_tertiary)
     }
-    if !is_global {
+    if !m.is_global {
         let tfx = pointer.on(slop(trash, 4.0))
-        let rest = if tfx is .Idle { pal.label_tertiary } else { pal.label_secondary }
-        draw_icon_action(mut fb, mut tb, trash, clip, "trash", tfx, rest, pal)
+        draw_icon_action(mut fb, mut tb, trash, clip, "trash", tfx, if tfx is .Idle { pal.label_tertiary } else { pal.label_secondary }, pal)
     }
+
+    draw_group(mut fb, card, clip, pal)
+    draw_group_separators(mut fb, card, mdv_mode_row_count(), DS_ROW_H, clip, pal)
+
+    let r0 = group_row_rect(card, 0, DS_ROW_H)
     let seg = mdv_mode_seg_rect(card)
+    draw_row_text(mut fb, mut tb, r0, hex.dsp.f32_max(seg.x - x - DS_SPACE_3, 40.0), clip, "Style", "", pal)
     let seg_hov: Option<u64> = if pointer.on(seg) is .Idle { .None } else { segment_at(seg, mdv_style_labels(), pointer.hover_x, pointer.hover_y) }
-    draw_segmented(mut fb, mut tb, seg, clip, mdv_style_labels(), style_i.to_f32(), Option<u64>.None, seg_hov, pal.control_well, pal)
+    draw_segmented(mut fb, mut tb, seg, clip, mdv_style_labels(), mdv_style_index(m.style).to_f32(), Option<u64>.None, seg_hov, pal.control_well, pal)
+
+    let has_clean = cleanup_model_download_supported()
     let (cjk, send, clean) = mdv_toggle_rects(card)
-    mdv_draw_chip(mut fb, mut tb, cjk, clip, "CJK spacing", if cjk_on { .On } else { .Off }, pointer.on(cjk), pal)
-    mdv_draw_chip(mut fb, mut tb, send, clip, "Auto-submit", if auto_on { .On } else { .Off }, pointer.on(send), pal)
-    if cleanup_model_download_supported() {
-        let clean_st: ModeChipState = if m.style is .Verbatim { .Disabled } else if clean_on { .On } else { .Off }
-        mdv_draw_chip(mut fb, mut tb, clean, clip, "Clean up", clean_st, pointer.on(clean), pal)
+    if has_clean {
+        let verbatim = m.style is .Verbatim
+        let detail = if verbatim { "Skipped in Verbatim style" } else { "" }
+        mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, 1, DS_ROW_H), clean, clip, "Clean up speech", detail, m.cleanup_enabled, verbatim, pointer, pal)
     }
-}
-/// Neutral toggle chip matching `draw_segmented`'s elevated thumb surface (opaque sRGB mixes
-/// avoid linear-light oversaturation from translucent accent fills).
-priv fn mdv_draw_chip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, state: ModeChipState, fx: Interact, pal: Palette) {
-    let light = pal_is_light(pal)
-    let top = text_top(r.y, r.h, DS_FONT_SUB)
-    match state {
-        .Disabled => {
-            let ink = ui.Color.mix_srgb(pal.group_bg, pal.label_tertiary, 0.55)
-            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.5, pal.group_bg, pal.row_sep, 0.0, 0.0, 0.0, 1.0))
-            push_text(mut fb, mut tb, ui.Rect.new(r.x, top, r.w, 16.0), clip, label, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, ink)
-        }
-        .Off => {
-            let fill = match fx {
-                .Idle => pal.group_bg
-                .Hover => pal.row_hover
-                .Press => pal.button_press
-            }
-            let rim = if fx is .Idle { pal.group_border } else { pal.modal_rim }
-            let ink = if fx is .Idle { pal.label_secondary } else { pal.label_primary }
-            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 1.0, fill, rim, 0.0, 0.0, 0.0, 1.0))
-            push_text(mut fb, mut tb, ui.Rect.new(r.x, top, r.w, 16.0), clip, label, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, ink)
-        }
-        .On => {
-            let fill = match fx {
-                .Idle => pal.control_thumb
-                .Hover => ui.Color.mix_srgb(pal.control_thumb, if light { pal.label_primary } else { pal.knob }, 0.06)
-                .Press => ui.Color.mix_srgb(pal.control_thumb, if light { pal.label_primary } else { pal.key_rim }, 0.14)
-            }
-            let rim = if light { ui.Color.mix_srgb(pal.modal_rim, pal.label_tertiary, 0.25) } else { pal.modal_rim }
-            fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 1.0, fill, rim, 1.0, 0.5, 0.16, 1.0))
-            let est_w = approx_text_w(label, DS_FONT_SUB) * 1.05
-            let x0 = r.x + hex.dsp.f32_max((r.w - (MDV_CHIP_CHECK_W + est_w)) * 0.5, MDV_CHIP_PAD_X - 2.0)
-            let sym_r = ui.Rect.new(x0, r.y + (r.h - 10.0) * 0.5, 10.0, 10.0)
-            push_symbol(mut fb, mut tb, sym_r, clip, "checkmark", 8.5, ICON_WEIGHT_MEDIUM, pal.label_primary)
-            let tw = hex.dsp.f32_max(r.x + r.w - x0 - MDV_CHIP_CHECK_W - 2.0, 0.0)
-            push_text(mut fb, mut tb, ui.Rect.new(x0 + MDV_CHIP_CHECK_W, top, tw, 16.0), clip, label, DS_FONT_SUB, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, pal.label_primary)
-        }
-    }
+    let send_i: u64 = if has_clean { 2u64 } else { 1u64 }
+    mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i, DS_ROW_H), send, clip, "Auto-submit", "", m.auto_submit, false, pointer, pal)
+    mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i + 1u64, DS_ROW_H), cjk, clip, "CJK spacing", "", m.cjk_spacing, false, pointer, pal)
 }
 
 priv fn mdv_draw_command_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, clip: ui.Rect, pointer: Pointer, cmd: PersonalTextCommand, pal: Palette) {
@@ -339,7 +281,7 @@ priv fn draw_modes_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: 
         for i in 0..n {
             let card = mdv_mode_card_rect(x, w, top, i)
             if card.y + card.h < clip.y { continue }
-            if card.y > clip.y + clip.h { break }
+            if card.y - MDV_SECTION_HDR_H > clip.y + clip.h { break }
             let m = ms.modes[i]
             mdv_draw_mode_card(mut fb, mut tb, card, clip, lptr, m, pal)
         }
@@ -377,15 +319,14 @@ priv fn modes_pane_click(width: f32, height: f32, scroll_y: f32, ms: ModesUiStat
         let n = ms.modes.len()
         for i in 0..n {
             let card = mdv_mode_card_rect(list_x, list_w, top, i)
-            if !rect_contains(card, x, y) { continue }
-            let is_global = ms.modes[i].is_global
-            if !is_global && rect_contains(slop(mdv_mode_trash_rect(card), 4.0), x, y) {
+            if !ms.modes[i].is_global && rect_contains(slop(mdv_mode_trash_rect(card), 4.0), x, y) {
                 return .Some(ModesUiAction.DeleteMode { index: i })
             }
+            if !rect_contains(card, x, y) { continue }
             let (cjk, send, clean) = mdv_toggle_rects(card)
-            if rect_contains(slop(cjk, 2.0), x, y) { return .Some(ModesUiAction.ToggleModeCjk { index: i }) }
-            if rect_contains(slop(send, 2.0), x, y) { return .Some(ModesUiAction.ToggleModeAutoSubmit { index: i }) }
-            if cleanup_model_download_supported() && rect_contains(slop(clean, 2.0), x, y) { return .Some(ModesUiAction.ToggleModeCleanup { index: i }) }
+            if rect_contains(slop(cjk, 4.0), x, y) { return .Some(ModesUiAction.ToggleModeCjk { index: i }) }
+            if rect_contains(slop(send, 4.0), x, y) { return .Some(ModesUiAction.ToggleModeAutoSubmit { index: i }) }
+            if cleanup_model_download_supported() && rect_contains(slop(clean, 4.0), x, y) { return .Some(ModesUiAction.ToggleModeCleanup { index: i }) }
             let style_r = mdv_mode_seg_rect(card)
             if segment_at(slop(style_r, 2.0), mdv_style_labels(), x, y) is .Some(si) {
                 return .Some(ModesUiAction.SetModeStyle { index: i, style: mdv_style_at(si) })
