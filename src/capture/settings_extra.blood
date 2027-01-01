@@ -1,7 +1,7 @@
 /// Rust Hex `screenshots.*` still/export settings: `ScreenshotDestination`,
 /// `ExportSize`, legacy `copy_only`, still `image_1x`, recording
-/// `record_open_editor`, editor `export_size`/`export_folder`, and their
-/// SQLite persistence helpers. Zero `hex.host` imports.
+/// `record_open_editor`, and editor `export_size`/`export_folder` helpers.
+/// Persistence lives in `settings_store.blood`. Zero `hex.host` imports.
 namespace hex
 
 @derive(Copy, Eq, Show)
@@ -140,71 +140,4 @@ priv fn cap_parse_export_folder(raw: str) -> str {
         .Some(clean) => clean
         .None => ""
     }
-}
-
-priv fn cap_load_extra_settings(mut s: CaptureSettings, mut db: bsqlite.Database) needs { std.sys.Fs } {
-    s.copy_only = cap_load_bool(mut db, "capture_copy_only", false)
-    s.image_1x = cap_load_bool(mut db, "capture_image_1x", false)
-    s.destination = ScreenshotDestination.from_slug(load_text_setting(mut db, "capture_destination") ?? "")
-    s.record_open_editor = cap_load_bool(mut db, "capture_record_open_editor", false)
-    s.export_size = ExportSize.from_slug(load_text_setting(mut db, "capture_export_size") ?? "")
-    s.export_folder = cap_parse_export_folder(load_text_setting(mut db, "capture_export_folder") ?? "")
-    s.history_show_rail = cap_load_bool(mut db, "capture_history_show_rail", true)
-    s.history_show_inspector = cap_load_bool(mut db, "capture_history_show_inspector", false)
-    s.history_remember_panes = cap_load_bool(mut db, "capture_history_remember_panes", true)
-    s.history_save_ocr = cap_load_bool(mut db, "capture_history_save_ocr", false)
-    s.history_ocr_mode = CaptureOcrMode.from_slug(load_text_setting(mut db, "capture_history_ocr_mode") ?? "")
-}
-
-priv fn cap_save_settings_extra(mut db: bsqlite.Database, s: CaptureSettings) needs { std.sys.Fs } fails { bsqlite.Error } {
-    history_set_setting(mut db, "capture_copy_only", cap_bool_setting_str(s.copy_only))?
-    history_set_setting(mut db, "capture_image_1x", cap_bool_setting_str(s.image_1x))?
-    history_set_setting(mut db, "capture_destination", s.destination.slug())?
-    history_set_setting(mut db, "capture_record_open_editor", cap_bool_setting_str(s.record_open_editor))?
-    history_set_setting(mut db, "capture_export_size", s.export_size.slug())?
-    history_set_setting(mut db, "capture_export_folder", cap_parse_export_folder(s.export_folder))?
-    history_set_setting(mut db, "capture_history_show_rail", cap_bool_setting_str(s.history_show_rail))?
-    history_set_setting(mut db, "capture_history_show_inspector", cap_bool_setting_str(s.history_show_inspector))?
-    history_set_setting(mut db, "capture_history_remember_panes", cap_bool_setting_str(s.history_remember_panes))?
-    history_set_setting(mut db, "capture_history_save_ocr", cap_bool_setting_str(s.history_save_ocr))?
-    history_set_setting(mut db, "capture_history_ocr_mode", s.history_ocr_mode.slug())?
-}
-
-// ---------------------------------------------------------------------------
-// Native Capture History window settings (`screenshots.history_*`)
-// ---------------------------------------------------------------------------
-
-priv fn cap_is_history_pane_bool_key(db: str) -> bool {
-    db == "capture_history_show_rail" || db == "capture_history_show_inspector"
-        || db == "capture_history_remember_panes" || db == "capture_history_save_ocr"
-}
-
-priv fn cap_is_history_pane_key(db: str) -> bool {
-    cap_is_history_pane_bool_key(db) || db == "capture_history_ocr_mode"
-}
-
-/// Reads one `capture_history_*` window setting in its canonical persisted form.
-priv fn cap_get_history_pane_setting(s: CaptureSettings, db: str) -> Option<str> {
-    match db {
-        "capture_history_show_rail" => .Some(cap_bool_setting_str(s.history_show_rail))
-        "capture_history_show_inspector" => .Some(cap_bool_setting_str(s.history_show_inspector))
-        "capture_history_remember_panes" => .Some(cap_bool_setting_str(s.history_remember_panes))
-        "capture_history_save_ocr" => .Some(cap_bool_setting_str(s.history_save_ocr))
-        "capture_history_ocr_mode" => .Some(s.history_ocr_mode.slug())
-        _ => .None
-    }
-}
-
-/// Applies one validated `capture_history_*` window setting.
-priv fn cap_apply_history_pane_setting(mut s: CaptureSettings, db: str, canon: str) {
-    let b = canon == "1"
-    if db == "capture_history_show_rail" { s.history_show_rail = b }
-    else if db == "capture_history_show_inspector" { s.history_show_inspector = b }
-    else if db == "capture_history_remember_panes" { s.history_remember_panes = b }
-    else if db == "capture_history_save_ocr" { s.history_save_ocr = b }
-    else if db == "capture_history_ocr_mode" { s.history_ocr_mode = CaptureOcrMode.from_slug(canon) }
-}
-
-priv fn cap_history_pane_json_fragment(s: CaptureSettings) -> str {
-    ",\"screenshots.history_show_rail\":${cap_json_bool(s.history_show_rail)},\"screenshots.history_show_inspector\":${cap_json_bool(s.history_show_inspector)},\"screenshots.history_remember_panes\":${cap_json_bool(s.history_remember_panes)},\"screenshots.history_save_ocr\":${cap_json_bool(s.history_save_ocr)},\"screenshots.history_ocr_mode\":\"${s.history_ocr_mode.slug()}\""
 }
