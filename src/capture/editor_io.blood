@@ -1,0 +1,178 @@
+/// Shot Editor image loading, preview downscaling, `pkg/image` PNG/JPEG codec,
+/// and symlink-safe atomic file I/O (including staged temporary PNG export).
+/// Zero `hex.host` references.
+namespace hex
+
+priv fn se_scan_has_alpha(px: [u8]) -> bool {
+    let i: u64 = 3
+    let n = px.len()
+    while i < n {
+        if px[i] < 255 { return true }
+        i += 4
+    }
+    false
+}
+
+/// Returns an alpha-weighted box-downscaled copy when `src` exceeds `max_dim` on either axis,
+/// or `.None` when it already fits. Leaves `src` untouched for coordinates and full-res export.
+priv fn se_downscale_preview(src: ShotImage, max_dim: u32) -> Option<ShotImage> {
+    let (dw, dh) = se_fit_max_dim(src.w, src.h, max_dim)
+    if dw == 0 || dh == 0 || (dw == src.w && dh == src.h) { return .None }
+    let sw = src.w.to_u64()
+    let sh = src.h.to_u64()
+    let px = src.pixels.view_of()
+    if px.len() < sw * sh * 4 { return .None }
+    let uw = dw.to_u64()
+    let uh = dh.to_u64()
+    let out: Vec<u8> = Vec.filled(uw * uh * 4, 0u8)
+    for dy in 0..uh {
+        let y0 = dy * sh / uh
+        let y1 = std.num.max(y0 + 1, (dy + 1) * sh / uh)
+        for dx in 0..uw {
+            let x0 = dx * sw / uw
+            let x1 = std.num.max(x0 + 1, (dx + 1) * sw / uw)
+            let (sr, sg, sb, sa): (u64, u64, u64, u64) = (0, 0, 0, 0)
+            for sy in y0..y1 {
+                let row = sy * sw
+                for sx in x0..x1 {
+                    let o = (row + sx) * 4
+                    let a = px[o + 3].to_u64()
+                    sr += px[o].to_u64() * a
+                    sg += px[o + 1].to_u64() * a
+                    sb += px[o + 2].to_u64() * a
+                    sa += a
+                }
+            }
+            let cnt = (y1 - y0) * (x1 - x0)
+            let dst = (dy * uw + dx) * 4
+            if sa > 0 {
+                let ha = sa / 2
+                out[dst] = ((sr + ha) / sa).to_u8()
+                out[dst + 1] = ((sg + ha) / sa).to_u8()
+                out[dst + 2] = ((sb + ha) / sa).to_u8()
+                out[dst + 3] = ((sa + cnt / 2) / cnt).to_u8()
+            }
+        }
+    }
+    .Some(ShotImage { w: dw, h: dh, has_alpha: src.has_alpha, pixels: move out })
+}
+
+priv fn se_image_err_text(e: image.Error) -> str {
+    match e {
+        .Malformed => "malformed image data"
+        .Unsupported => "unsupported image format"
+        .PixelLimit { w, h } => "image exceeds pixel limit (${w}x${h})"
+    }
+}
+
+/// Decodes PNG or JPEG bytes via `pkg/image` without linking unused raster decoders.
+priv fn se_decode_png_or_jpeg(bytes: [u8], caps: image.Caps) -> image.Image fails { image.Error } {
+    if bytes.len() >= 4 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G' {
+        return image.png_decode(bytes, caps, .Libpng)?
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        return image.jpeg_decode_with(bytes, caps, image.JpegOptions {})?
+    }
+    fail image.Error.Unsupported
+}
+
+/// Decodes PNG/JPEG bytes into straight-alpha RGBA8 via `pkg/image`.
+priv fn se_load_image_bytes(bytes: [u8]) -> Result<ShotImage, str> {
+    if bytes.is_empty() { return .Err("empty image file") }
+    if bytes.len() > SE_MAX_FILE_BYTES { return .Err("image exceeds 64 MiB limit") }
+    let caps = image.Caps { max_pixels: SE_MAX_PIXELS, max_chunks: image.DEFAULT_MAX_CHUNKS }
+    let dec = try {
+        se_decode_png_or_jpeg(bytes, caps)?
+    } catch {
+        e => return .Err(se_image_err_text(e))
+    }
+    if !se_dims_valid(dec.w, dec.h) { return .Err("invalid image dimensions (${dec.w}x${dec.h})") }
+    let need = dec.w.to_u64() * dec.h.to_u64() * 4
+    if dec.pixels.len() < need { return .Err("truncated decoded pixel buffer") }
+    let has_a = se_scan_has_alpha(dec.pixels.view_of())
+    .Ok(ShotImage { w: dec.w, h: dec.h, has_alpha: has_a, pixels: move dec.pixels })
+}
+
+priv fn se_is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Loads a regular, non-symlink image file (<= 64 MiB, <= 16384 px per axis).
+priv fn se_load_image_file(path: str) -> Result<ShotImage, str> needs { std.sys.Fs } {
+    let p = path.trim()
+    if p.is_empty() || p.len() >= 4096 || p.ends_with("/") { return .Err("invalid image path") }
+    if se_is_symlink(p) { return .Err("refusing symlinked image") }
+    let st = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => return .Err("could not stat image") }
+    if !(st.kind is std.sys.FileKind.File) { return .Err("not a regular file") }
+    if st.len == 0 { return .Err("empty image file") }
+    if st.len > SE_MAX_FILE_BYTES { return .Err("image exceeds 64 MiB limit") }
+    let raw = try { std.sys.Fs.read(p)? } catch { std.sys.IoError { .. } => return .Err("could not read image") }
+    se_load_image_bytes(raw.view_of())
+}
+
+priv fn se_encode_png(img: ShotImage) -> Result<Vec<u8>, str> {
+    if !se_dims_valid(img.w, img.h) { return .Err("invalid image dimensions") }
+    let src = image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+    try { .Ok(image.png_encode(src)?) } catch { e => .Err(se_image_err_text(e)) }
+}
+
+priv fn se_encode_jpeg(img: ShotImage, quality: u32) -> Result<Vec<u8>, str> {
+    if !se_dims_valid(img.w, img.h) { return .Err("invalid image dimensions") }
+    let q = if quality < 1 { 1u32 } else if quality > 100 { 100u32 } else { quality }
+    let src = image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+    try { .Ok(image.jpeg_encode(src, q)?) } catch { e => .Err(se_image_err_text(e)) }
+}
+
+priv fn se_path_is_jpeg(path: str) -> bool {
+    let low = std.text.lower(path.trim())
+    low.ends_with(".jpg") || low.ends_with(".jpeg")
+}
+
+/// Encodes `img` (JPEG q=92 for `.jpg`/`.jpeg`, PNG otherwise) and writes atomically via a
+/// sibling temp file + rename. Refuses symlink targets.
+priv fn se_save_image_file(path: str, img: ShotImage, nonce: u64) -> Result<(), str> needs { std.sys.Fs } {
+    let p = path.trim()
+    if p.is_empty() || p.len() >= 4096 || p.ends_with("/") { return .Err("invalid output path") }
+    if se_is_symlink(p) { return .Err("refusing symlinked output path") }
+    let encoded = if se_path_is_jpeg(p) { se_encode_jpeg(img, 92) } else { se_encode_png(img) }
+    let .Ok(bytes) = encoded else {
+        return match encoded { .Err(e) => .Err(e), .Ok(_) => .Err("encode failed") }
+    }
+    let dir = path_dirname(p)
+    if !dir.is_empty() {
+        let _ = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    let tmp = "${p}.bh-tmp-${nonce}"
+    if se_is_symlink(tmp) { return .Err("refusing symlinked temp path") }
+    let err = if (try std.sys.Fs.write(tmp, bytes)).is_err() { "could not write image file" }
+        else if (try std.sys.Fs.rename(tmp, p)).is_err() { "could not replace output file" }
+        else { "" }
+    if !err.is_empty() {
+        let _ = try {
+            std.sys.Fs.remove(tmp)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        return .Err(err)
+    }
+    .Ok(())
+}
+
+priv fn se_stage_temp_png(st: ShotEditorState, base_dir: str, prefix: str, nonce: u64) -> Result<str, str>
+    needs { std.sys.Fs }
+{
+    let .Ok(flat) = se_render_flattened(st) else { return .Err("Could not render image") }
+    let clean = capture_strip_trailing_slashes(base_dir.trim())
+    let dir = if !clean.is_empty() { capture_temp_dir(clean) } else { path_dirname(st.file_path) }
+    if dir.is_empty() { return .Err("No temporary directory available") }
+    let out = "${dir}/${prefix}-${nonce}.png"
+    match se_save_image_file(out, flat, nonce) {
+        .Ok(()) => .Ok(out)
+        .Err(e) => .Err(e)
+    }
+}
