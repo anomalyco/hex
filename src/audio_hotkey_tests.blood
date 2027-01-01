@@ -42,13 +42,19 @@ test "hotkey HoldOrDoubleTap: hold stops on release, double-tap locks hands-free
     let b2 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(1080) }, true)
     assert b2 is HotkeyAction.Cancel && !hm.locked_hands_free
     let b3 = hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(1250) }, false)
-    assert b3 is HotkeyAction.Start && hm.locked_hands_free
+    assert b3 is HotkeyAction.Start && !hm.locked_hands_free
     let b4 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(1330) }, true)
     assert b4 is HotkeyAction.Noop && hm.locked_hands_free
     let b5 = hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(4000) }, true)
     assert b5 is HotkeyAction.Stop && !hm.locked_hands_free
     let b6 = hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(4080) }, false)
     assert b6 is HotkeyAction.Noop
+
+    // Tap (or bounce) followed within DOUBLE_TAP_WINDOW_NS by a real hold stops on release.
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(5000) }, false) is HotkeyAction.Start
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(5060) }, true) is HotkeyAction.Cancel
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: w1_ms(5200) }, false) is HotkeyAction.Start
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(6000) }, true) is HotkeyAction.Stop && !hm.locked_hands_free
 
     assert HotkeyBinding.from_preset("right-option-auto") == .Some(b)
     assert b.slug() == "right-option-auto"
@@ -491,14 +497,14 @@ test "custom:auto:opt with Option->Shift->V cancels or preempts cleanly without 
     assert hk_can_preempt_for_paste_last(HotkeyTakeFlags {}, m1, opt_shift, false)
 
     // 2. Right after a prior Option tap (within DOUBLE_TAP_WINDOW_NS): second Option down
-    // eagerly sets locked_hands_free, but adding Shift while still held clears it and cancels.
+    // arms a pending double-tap without locking yet; adding Shift while held clears it and cancels.
     let m2 = HotkeyMatcher.new(opt_auto)
     assert m2.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(100) }, false) is .Start
     assert m2.step(.ModifiersChanged { mask: 0, t_ns: w1_ms(150) }, true) is .Cancel
     assert m2.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: w1_ms(250) }, false) is .Start
-    assert m2.locked_hands_free
+    assert m2.pending_double_tap && !m2.locked_hands_free
     assert m2.step(.ModifiersChanged { mask: opt_shift, t_ns: w1_ms(320) }, true) is .Cancel
-    assert !m2.locked_hands_free
+    assert !m2.pending_double_tap && !m2.locked_hands_free
     assert hk_can_preempt_for_paste_last(HotkeyTakeFlags {}, m2, opt_shift, false)
 
     // 3. Outside CHORD_CANCEL_WINDOW_NS: Option -> (1.2s) -> Shift emits Stop (ReleaseTail),
