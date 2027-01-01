@@ -587,11 +587,11 @@ pub fn validate_shortcut<E>(
     conflict_settings: &AppSettings,
     slot: HotkeySlot,
     binding: &HotkeyBinding,
-    host_rule: impl FnOnce(HotkeySlot, &HotkeyBinding) -> Result<(), E>,
+    host_rule: impl FnOnce(&AppSettings, HotkeySlot, &HotkeyBinding) -> Result<(), E>,
 ) -> Result<(), ShortcutValidationError<E>> {
     check_shortcut_policy(policy_settings, slot, binding)
         .map_err(ShortcutValidationError::Policy)?;
-    host_rule(slot, binding).map_err(ShortcutValidationError::Host)?;
+    host_rule(policy_settings, slot, binding).map_err(ShortcutValidationError::Host)?;
     if conflict_settings.hotkey_in_use(slot, binding) {
         return Err(ShortcutValidationError::Policy(ShortcutRefusal::InUse));
     }

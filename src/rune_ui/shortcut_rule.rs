@@ -4,7 +4,7 @@
 
 use super::host;
 use super::host::ShortcutTarget;
-use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeySlot};
+use crate::app_settings::{AppSettings, HotkeyBinding, HotkeyKey, HotkeySlot};
 
 /// The key `name` names on the active keyboard layout ("v", "space", "f5").
 #[cfg(target_os = "macos")]
@@ -23,7 +23,9 @@ pub(crate) fn hotkey_key_named(name: &str) -> Result<HotkeyKey, &'static str> {
 pub(crate) fn shortcut_rules() -> crate::control::settings::ShortcutRules {
     crate::control::settings::ShortcutRules {
         key_named: |name| hotkey_key_named(name).map_err(str::to_owned),
-        rule: |slot, binding| shortcut_rule(slot, binding).map_err(str::to_owned),
+        rule: |settings, slot, binding| {
+            shortcut_rule(settings, slot, binding).map_err(str::to_owned)
+        },
     }
 }
 
@@ -66,7 +68,11 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
     }
 }
 
-pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result<(), &'static str> {
+pub(crate) fn shortcut_rule(
+    settings: &AppSettings,
+    slot: HotkeySlot,
+    binding: &HotkeyBinding,
+) -> Result<(), &'static str> {
     let target = match slot {
         HotkeySlot::Dictation => ShortcutTarget::Dictation,
         HotkeySlot::PasteLast => ShortcutTarget::PasteLast,
@@ -136,7 +142,7 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         #[cfg(not(target_os = "macos"))]
         HotkeySlot::TerminalPaste => ShortcutTarget::RawDictation,
     };
-    host::validate_hotkey(target, binding)
+    host::validate_hotkey(settings, target, binding)
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -2,7 +2,8 @@
 //! wayland-protocols `xx-hotkey-v1` protocol (Hyprland 0.57 and newer), Hex
 //! asks the compositor for exactly the keys Settings records, and the
 //! compositor answers each with `bound` or `denied` and then reports its
-//! presses and releases. Without the lab, or on a compositor without the
+//! presses and releases. Unlike the portal, it can bind a mouse's side
+//! buttons. Without the lab, or on a compositor without the
 //! protocol, the listener uses the shortcuts portal as before.
 //!
 //! The protocol keeps nothing: every binding lives as long as its object and
@@ -20,6 +21,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum};
 use self::protocol::xx_hotkey_manager_v1::{self, Modifiers, XxHotkeyManagerV1};
 use self::protocol::xx_hotkey_v1::{self, DenyReason, XxHotkeyV1};
 use super::{Backend, Dispatcher, HotkeyOptions, Input, LinuxHotkey, PORTAL_WAIT, Shortcut};
+use crate::app_settings::HotkeyKey;
 use crate::desktop::host::{DesktopGrantedShortcut, DesktopShortcuts};
 
 mod protocol {
@@ -104,10 +106,49 @@ impl Hotkeys {
     }
 }
 
-/// The keysym and modifiers `key` asks the compositor for: the keys the
-/// shortcuts portal accepts, so Escape and mouse buttons stay unbound.
-fn trigger(key: &LinuxHotkey) -> Result<(u32, Modifiers)> {
-    key.portal_trigger()?;
+/// What a shortcut asks the compositor to watch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trigger {
+    Keysym(u32),
+    /// A `wl_pointer.button` code.
+    Button(u32),
+}
+
+/// The `wl_pointer.button` code of a mouse's side buttons, the only ones
+/// Hex asks for: the others click, paste, or open menus in every app.
+fn side_button(key: &str) -> Option<u32> {
+    const BTN_SIDE: u32 = 0x113;
+    const BTN_EXTRA: u32 = 0x114;
+    match HotkeyKey::mouse_number(key)? {
+        4 => Some(BTN_SIDE),
+        5 => Some(BTN_EXTRA),
+        _ => None,
+    }
+}
+
+impl LinuxHotkey {
+    /// Whether Wayland can bind this shortcut: what the portal accepts, and
+    /// a side button while Labs › Compositor shortcuts is on (`lab`) and the
+    /// compositor offers the protocol.
+    pub(crate) fn check_wayland(&self, lab: bool) -> Result<()> {
+        if lab && side_button(&self.key).is_some() && offered() {
+            return Ok(());
+        }
+        self.portal_trigger().map(drop)
+    }
+}
+
+/// The trigger and modifiers `key` asks the compositor for: a side button,
+/// or a key the shortcuts portal accepts, so Escape and the other mouse
+/// buttons stay unbound.
+fn trigger(key: &LinuxHotkey) -> Result<(Trigger, Modifiers)> {
+    let trigger = match side_button(&key.key) {
+        Some(button) => Trigger::Button(button),
+        None => {
+            key.portal_trigger()?;
+            Trigger::Keysym(key.keysym()?.value)
+        }
+    };
     let mut modifiers = Modifiers::empty();
     for (held, modifier) in [
         (key.shift, Modifiers::Shift),
@@ -119,7 +160,7 @@ fn trigger(key: &LinuxHotkey) -> Result<(u32, Modifiers)> {
             modifiers |= modifier;
         }
     }
-    Ok((key.keysym()?.value, modifiers))
+    Ok((trigger, modifiers))
 }
 
 fn has_modifiers(key: &LinuxHotkey) -> bool {
@@ -149,10 +190,13 @@ impl Backend {
         let mut hotkeys = Vec::new();
         for (shortcut, key) in requested.iter().flatten() {
             match trigger(key) {
-                Ok((keysym, modifiers)) => {
+                Ok((trigger, modifiers)) => {
                     let hotkey = manager.create_hotkey(&handle, *shortcut);
                     hotkey.set_description(shortcut.portal_id().1.into());
-                    hotkey.set_key_trigger(keysym, modifiers);
+                    match trigger {
+                        Trigger::Keysym(keysym) => hotkey.set_key_trigger(keysym, modifiers),
+                        Trigger::Button(button) => hotkey.set_button_trigger(button, modifiers),
+                    }
                     hotkey.commit();
                     hotkeys.push(hotkey);
                 }
@@ -362,16 +406,41 @@ mod tests {
     /// Settings recorded, and the keys the portal refuses stay unbound.
     #[test]
     fn triggers_name_the_recorded_key_exactly() {
-        let (keysym, modifiers) = trigger(&LinuxHotkey::default()).unwrap();
-        assert_eq!((keysym, modifiers), (0x20, Modifiers::Alt));
-        let (keysym, modifiers) = trigger(&key(true, true, "Q")).unwrap();
+        let (asked, modifiers) = trigger(&LinuxHotkey::default()).unwrap();
+        assert_eq!((asked, modifiers), (Trigger::Keysym(0x20), Modifiers::Alt));
+        let (asked, modifiers) = trigger(&key(true, true, "Q")).unwrap();
         assert_eq!(
-            (keysym, modifiers),
-            (u32::from('q'), Modifiers::Ctrl | Modifiers::Shift)
+            (asked, modifiers),
+            (
+                Trigger::Keysym(u32::from('q')),
+                Modifiers::Ctrl | Modifiers::Shift
+            )
         );
-        let (keysym, modifiers) = trigger(&key(false, false, "f9")).unwrap();
-        assert_eq!((keysym, modifiers), (0xffc6, Modifiers::empty()));
+        let (asked, modifiers) = trigger(&key(false, false, "f9")).unwrap();
+        assert_eq!(
+            (asked, modifiers),
+            (Trigger::Keysym(0xffc6), Modifiers::empty())
+        );
         assert!(trigger(&key(false, false, "escape")).is_err());
+    }
+
+    /// Side buttons go out as pointer button codes, which the portal can't
+    /// name; every other mouse button stays unbound.
+    #[test]
+    fn side_buttons_are_button_triggers() {
+        assert_eq!(
+            trigger(&key(false, false, "mouse4")).unwrap(),
+            (Trigger::Button(0x113), Modifiers::empty())
+        );
+        assert_eq!(
+            trigger(&key(true, false, "mouse5")).unwrap(),
+            (Trigger::Button(0x114), Modifiers::Ctrl)
+        );
+        for other in ["mouse1", "mouse2", "mouse3", "mouse6"] {
+            assert!(trigger(&key(true, false, other)).is_err(), "{other}");
+        }
+        // With the lab off, Wayland refuses side buttons as before.
+        assert!(key(false, false, "mouse4").check_wayland(false).is_err());
     }
 
     /// Settings shows what the compositor answered: the key when bound, a

@@ -313,7 +313,7 @@ mod tests {
     fn rules() -> ShortcutRules {
         ShortcutRules {
             key_named: |name| Ok(HotkeyKey::named(name)),
-            rule: |_, _| Ok(()),
+            rule: |_, _, _| Ok(()),
         }
     }
 

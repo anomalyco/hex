@@ -104,7 +104,7 @@ mod tests {
     fn rules() -> ShortcutRules {
         ShortcutRules {
             key_named: |_| panic!("tone batches contain no shortcut"),
-            rule: |_, _| panic!("tone batches contain no shortcut"),
+            rule: |_, _, _| panic!("tone batches contain no shortcut"),
         }
     }
 

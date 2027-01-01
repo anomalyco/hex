@@ -104,7 +104,7 @@ const OWN_COMMAND: &[&str] = &["vocabulary"];
 /// active layout, and the rules recording one in Settings applies.
 pub struct ShortcutRules {
     pub key_named: fn(&str) -> Result<HotkeyKey, String>,
-    pub rule: fn(HotkeySlot, &HotkeyBinding) -> Result<(), String>,
+    pub rule: fn(&AppSettings, HotkeySlot, &HotkeyBinding) -> Result<(), String>,
 }
 
 /// Something the host does beyond saving `settings.json`.
@@ -1179,7 +1179,7 @@ mod tests {
                 }),
                 _ => Err("Unsupported key".into()),
             },
-            rule: |_, _| Ok(()),
+            rule: |_, _, _| Ok(()),
         }
     }
 
@@ -2342,7 +2342,7 @@ mod tests {
     fn caps_lock_alone_needs_no_lab_on_windows_but_navigation_still_does() {
         let rules = ShortcutRules {
             key_named: |name| Ok(HotkeyKey::named(name)),
-            rule: |_, _| Ok(()),
+            rule: |_, _, _| Ok(()),
         };
         let settings = AppSettings::default();
         assert!(!settings.labs.standalone_special_keys);
@@ -2618,7 +2618,7 @@ mod tests {
         assert_eq!(change.settings.paste_last_hotkey, None);
         let refuse = ShortcutRules {
             key_named: rules.key_named,
-            rule: |_, _| Err("Modifier-only shortcuts aren't supported here".into()),
+            rule: |_, _, _| Err("Modifier-only shortcuts aren't supported here".into()),
         };
         assert_eq!(
             apply(&settings, "dictation_hotkey", "control+shift", &refuse)
@@ -2716,7 +2716,7 @@ mod tests {
         // The OS's own rule for a recorded shortcut applies to a row too.
         let refuse = ShortcutRules {
             key_named: rules.key_named,
-            rule: |_, _| Err("Modifier-only shortcuts aren't supported here".into()),
+            rule: |_, _, _| Err("Modifier-only shortcuts aren't supported here".into()),
         };
         assert_eq!(
             apply(

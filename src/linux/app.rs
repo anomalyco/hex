@@ -1205,6 +1205,7 @@ impl LinuxDesktopHost {
             };
             let target = edit.target;
             let canceled = edit.canceled.clone();
+            let compositor = crate::labs::Feature::CompositorShortcuts.saved_on(&self.settings);
             edit.worker = Some(std::thread::spawn(move || {
                 binding.validate()?;
                 match target {
@@ -1213,7 +1214,7 @@ impl LinuxDesktopHost {
                     ShortcutTarget::Cancel => {}
                     _ if crate::linux::session::LinuxSession::detect().is_wayland() => {
                         // The listener asks the desktop again and reports what it granted.
-                        binding.portal_trigger()?;
+                        binding.check_wayland(compositor)?;
                     }
                     _ => {
                         // Fail before saving when another X11 client holds the chord.

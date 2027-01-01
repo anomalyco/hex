@@ -220,7 +220,11 @@ pub(super) fn modifier_only_hint(peak: HotkeyModifiers) -> &'static str {
 
 /// Saves a recorded chord, or keeps listening with why it was rejected.
 /// Plain ⌫ (or Delete) turns a shortcut that can be off off.
-fn record(ui: &mut Ui, target: ShortcutTarget, binding: Result<HotkeyBinding, &'static str>) {
+pub(super) fn record(
+    ui: &mut Ui,
+    target: ShortcutTarget,
+    binding: Result<HotkeyBinding, &'static str>,
+) {
     if can_turn_off(target) && binding.as_ref().is_ok_and(HotkeyBinding::is_bare_erase) {
         erase(ui, target);
         return;
@@ -354,8 +358,8 @@ pub(super) fn validate(
 ) -> Result<(), &'static str> {
     use crate::app_settings::{ShortcutRefusal, ShortcutValidationError, validate_shortcut};
     let slot = super::shortcut_rule::slot_of(target);
-    validate_shortcut(settings, settings, slot, binding, |_, binding| {
-        host::validate_hotkey(target, binding)
+    validate_shortcut(settings, settings, slot, binding, |settings, _, binding| {
+        host::validate_hotkey(settings, target, binding)
     })
     .map_err(|error| match error {
         ShortcutValidationError::Host(message) => message,
@@ -745,6 +749,14 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
     (search, section(p, "listening", tr("Status"), rows))
 }
 
+/// Whether Labs › Compositor shortcuts asked the desktop for this mouse
+/// button: a side button, where the compositor offers the protocol.
+fn compositor_asked(ui: &Ui, key: &HotkeyKey) -> bool {
+    ui.platform.compositor_hotkeys
+        && ui.settings.labs.compositor_shortcuts
+        && matches!(HotkeyKey::mouse_number(&key.name()), Some(4 | 5))
+}
+
 /// The desktop kept `target`'s shortcut for itself: the note under its row.
 pub(super) fn refused_note(ui: &Ui, p: Paint, target: ShortcutTarget) -> Option<El> {
     portal_grant(ui, target)
@@ -752,7 +764,7 @@ pub(super) fn refused_note(ui: &Ui, p: Paint, target: ShortcutTarget) -> Option<
         .then(|| {
             note(
                 "refused",
-                if binding(&ui.settings, target).is_some_and(|binding| binding.key.as_ref().is_some_and(HotkeyKey::is_mouse)) {
+                if binding(&ui.settings, target).is_some_and(|binding| binding.key.as_ref().is_some_and(|key| key.is_mouse() && !compositor_asked(ui, key))) {
                     tr("Configure mouse shortcuts in your Wayland desktop using the hex commands")
                 } else {
                     tr("Your desktop kept a shortcut for itself. Record another one, or free it in your desktop's keyboard settings (on niri, remove its bind from config.kdl).")
