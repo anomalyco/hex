@@ -148,18 +148,9 @@ priv fn win_dl_is_safe_leaf(name: str) -> bool {
 }
 
 priv fn win_dl_is_hex64(s: str) -> bool { s.len() == 64 && std.enc.is_lower_hex(s) }
-priv fn win_dl_ends_with_bin_ci(name: str) -> bool {
-    if name.len() < 4 || !name.is_char_boundary(name.len() - 4) { return false }
-    std.text.eq_ignore_ascii_case(name[(name.len() - 4)..name.len()], ".bin")
-}
-priv fn win_dl_has_gguf_magic(b: [u8]) -> bool { b.len() >= 4 && b[0] == 'G' && b[1] == 'G' && b[2] == 'U' && b[3] == 'F' }
-priv fn win_dl_has_model_magic(b: [u8], name: str) -> bool {
-    if win_dl_ends_with_bin_ci(name) {
-        b.len() >= 4 && b[0] == 'l' && b[1] == 'm' && b[2] == 'g' && b[3] == 'g'
-    } else {
-        win_dl_has_gguf_magic(b)
-    }
-}
+priv fn win_dl_ends_with_bin_ci(name: str) -> bool { host_ends_with_bin_ci(name) }
+priv fn win_dl_has_gguf_magic(b: [u8]) -> bool { host_has_gguf_magic_bytes(b) }
+priv fn win_dl_has_model_magic(b: [u8], name: str) -> bool { host_has_model_magic_bytes(b, name) }
 priv fn win_dl_is_retryable_status(c: u32) -> bool { c == 408u32 || c == 429u32 || (c >= 500u32 && c <= 599u32) }
 priv fn win_dl_digest_matches(digest: [u8], expected_hex: str) -> bool {
     digest.len() == 32 && win_dl_is_hex64(expected_hex) && std.crypto.ct_eq(std.enc.hex_str(digest), expected_hex)
@@ -224,9 +215,7 @@ priv fn win_dl_join_path(dir: str, leaf: str) -> str {
     if end > 0 && (base.byte(end - 1) == '\\' || base.byte(end - 1) == '/') { "${base}${leaf}" } else { "${base}\\${leaf}" }
 }
 
-priv fn win_dl_decode_str(raw: [u8], max_len: u64) -> Option<str> {
-    if raw.is_empty() || raw.len() > max_len || has_nul_byte(raw) { .None } else { slice_to_str_exact(raw, raw.len()) }
-}
+priv fn win_dl_decode_str(raw: [u8], max_len: u64) -> Option<str> { host_decode_cstr(raw, max_len) }
 
 priv fn win_dl_sanitize_ua(raw: [u8]) -> str {
     let .Some(s) = win_dl_decode_str(raw, 256) else { return "hex/beta" }
@@ -234,12 +223,7 @@ priv fn win_dl_sanitize_ua(raw: [u8]) -> str {
     s
 }
 
-priv fn win_dl_write_utf8(s: str, mut out: [u8]) -> u64 {
-    if s.is_empty() || out.is_empty() { return 0 }
-    let n = if s.len() <= out.len() { s.len() } else { s.floor_char_boundary(out.len()) }
-    for i in 0..n { out[i] = s.byte(i) }
-    n
-}
+priv fn win_dl_write_utf8(s: str, mut out: [u8]) -> u64 { host_write_utf8(s, mut out) }
 
 priv fn win_dl_to_wide_nul(s: str) -> Vec<u16> {
     let out = std.utf16.utf8_to_utf16(s)
