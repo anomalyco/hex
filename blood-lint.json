@@ -1,0 +1,9 @@
+{
+  "lexicon": true,
+  "allow": [
+    "bool_param_flag",
+    "default_boilerplate",
+    "enum_none_variant",
+    "result_str_return"
+  ]
+}
