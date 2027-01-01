@@ -603,7 +603,7 @@ priv fn build_single_pill_frame_ex(
     let show_toast = scope.mode is .Error || opaque_backdrop
     if show_toast && live_text.len() > 0 && cap_a > 0.01 && h_pt >= 68.0 {
         let u = scope.uniforms(backing_scale)
-        let caption = if scope.mode is .Error { format_single_line(live_text, 48) } else { format_live_line(live_text, 56) }
+        let caption = if scope.mode is .Error { hex.core.format_single_line(live_text, 48) } else { hex.core.format_live_line(live_text, 56) }
         let slide = (1.0 - hex.dsp.f32_clamp(cap_a, 0.0, 1.0)) * 5.0
         let toast_h: f32 = 28.0
         let gap: f32 = 10.0

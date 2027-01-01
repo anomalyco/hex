@@ -172,10 +172,10 @@ test "validate_gguf_model_file rejects missing and invalid GGUF files before C++
 }
 
 test "truncate_utf8_ellipsis trims trailing spaces and never splits multi-byte code points" {
-    assert flatten_single_line("  hello\n\tworld  ") == "hello world"
-    assert truncate_utf8_ellipsis("hello world", 6) == "hello…"
-    assert truncate_utf8_ellipsis("café latte", 4) == "caf…"
-    assert truncate_utf8_ellipsis("short", 20) == "short"
+    assert hex.core.flatten_single_line("  hello\n\tworld  ") == "hello world"
+    assert hex.core.truncate_utf8_ellipsis("hello world", 6) == "hello…"
+    assert hex.core.truncate_utf8_ellipsis("café latte", 4) == "caf…"
+    assert hex.core.truncate_utf8_ellipsis("short", 20) == "short"
 }
 
 test "auto_submit is off by default, matches opted-in apps, encodes/decodes cleanly, and honors Escape & app switch" {

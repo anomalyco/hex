@@ -465,9 +465,9 @@ test "Parakeet skips chunked streaming (Hex #1933) and offline pad adds 400ms tr
 }
 
 test "format_live_line keeps newest words with leading ellipsis on clean word boundary" {
-    assert format_live_line("hello world", 56) == "hello world"
+    assert hex.core.format_live_line("hello world", 56) == "hello world"
     let long_s = "this is a longer sentence that should keep the newest trailing words cleanly"
-    let out = format_live_line(long_s, 36)
+    let out = hex.core.format_live_line(long_s, 36)
     assert out.len() <= 36
     assert out.starts_with("…")
     assert out.ends_with("words cleanly")

@@ -12,8 +12,8 @@ priv struct HexImportApplied {
     hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     extra_hotkeys: Vec<HotkeyBinding> = []
     extra_hotkeys_changed: bool = false
-    merged_replacements: Vec<Replacement> = []
-    merged_vocab_terms: Vec<VocabTerm> = []
+    merged_replacements: Vec<hex.core.Replacement> = []
+    merged_vocab_terms: Vec<hex.core.VocabTerm> = []
     merged_modes: Vec<DictationMode> = []
     skipped: Vec<str> = []
 }
@@ -233,7 +233,7 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
     let res = HexImportApplied {}
     if preview.replacements.len() > 0 {
         let cur = match history_get_setting(mut db, "replacements")? {
-            .Some(v) => parse_replacements_setting(v)
+            .Some(v) => hex.core.parse_replacements_setting(v)
             .None => []
         }
         for nr in preview.replacements {
@@ -243,14 +243,14 @@ priv fn himp_apply_tx(preview: HexImportPreview, mut db: bsqlite.Database) -> He
                 false
             }
             if !seen {
-                cur.push(Replacement { find: nr.find.clone(), replace: nr.replace.clone(), whole_word: nr.whole_word })
+                cur.push(hex.core.Replacement { find: nr.find.clone(), replace: nr.replace.clone(), whole_word: nr.whole_word })
                 res.replacements_added += 1
             }
         }
         if res.replacements_added > 0 {
-            let enc = serialize_replacements_setting(cur.view_of())
+            let enc = hex.core.serialize_replacements_setting(cur.view_of())
             history_set_setting(mut db, "replacements", enc)?
-            res.merged_replacements = parse_replacements_setting(enc)
+            res.merged_replacements = hex.core.parse_replacements_setting(enc)
         } else {
             res.merged_replacements = move cur
         }
@@ -480,9 +480,9 @@ priv fn sync_live_hex_import_preview(
     mut db: bsqlite.Database,
 ) -> bool needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.StatusHost, std.sys.Fs, std.sys.Stdio } {
     if applied.replacements_added > 0 || applied.vocab_changed {
-        let enc = serialize_replacements_setting(applied.merged_replacements.view_of())
-        app.machine.set_replacements(parse_replacements_setting(enc))
-        app.history.rules = parse_replacements_setting(enc)
+        let enc = hex.core.serialize_replacements_setting(applied.merged_replacements.view_of())
+        app.machine.set_replacements(hex.core.parse_replacements_setting(enc))
+        app.history.rules = hex.core.parse_replacements_setting(enc)
     }
     if applied.vocab_changed {
         app.history.vocab_terms = applied.merged_vocab_terms.clone()

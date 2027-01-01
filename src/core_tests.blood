@@ -248,41 +248,6 @@ test "hotkey matcher: right option, dirty-hold invariant, key-chord autorepeat &
     assert HotkeyBinding.from_preset("bogus") is .None
 }
 
-test "text pipeline: UTF-8 word bounds, replacements parser, continuation quotes/hyphens & truncation" {
-    let rules = parse_replacements_setting("open code => OpenCode; cpp => C++; caf => coffee; ~foo => BAR")
-    assert rules.len() == 4
-    let cont = ContinuationState.new()
-    let t1 = process_transcript("  hello   open code, café!  ", rules.view_of(), cont, 1, "com.app.Notes")
-    // Whole-word "caf" MUST NOT corrupt accented "café"!
-    assert t1 == "Hello OpenCode, café!"
-
-    let sub = process_transcript("prefoo", rules.view_of(), cont, 1, "com.app.Notes")
-    assert sub == "preBAR"
-
-    cont.record("hello OpenCode,", 1, "com.app.Notes")
-    let t2 = process_transcript("Built with cpp.", rules.view_of(), cont, 1, "com.app.Notes")
-    assert t2 == " built with C++."
-
-    // Closing quote after period still capitalizes the next sentence.
-    cont.record("He said \"Hello.\"", 1, "com.app.Notes")
-    let t3 = process_transcript("next thought", rules.view_of(), cont, 1, "com.app.Notes")
-    assert t3 == " Next thought"
-
-    // Hyphen & open paren join with NO extra space.
-    let no_rules: Vec<Replacement> = []
-    cont.record("pre-", 1, "com.app.Notes")
-    assert process_transcript("release", no_rules.view_of(), cont, 1, "com.app.Notes") == "release"
-    cont.record("(", 1, "com.app.Notes")
-    assert process_transcript("note", no_rules.view_of(), cont, 1, "com.app.Notes") == "note"
-
-    // User activity bump (key/click) starts standalone without leading space.
-    assert process_transcript("fresh", no_rules.view_of(), cont, 2, "com.app.Notes") == "Fresh"
-
-    // UTF-8 safe single-line truncation never splits multibyte characters.
-    let flat = format_single_line("line1\n\tline2 café", 16)
-    assert flat.ends_with("…")
-}
-
 test "paste gate: preserves original snapshot across back-to-back pastes and AX cancel" {
     let pg = PasteGate.new()
     assert pg.wait_ns(ms(100)) == 0
@@ -446,15 +411,6 @@ test "dot scope: 60Hz==120Hz parity, edge taper & Processing->Hidden holds 76pt 
     let active = true
     for _ in 0..240 { active = a.step(1.0 / 60.0, .Hidden, 0.0) }
     assert !active && a.opacity == 0.0
-}
-
-test "text pipeline: sentence-start capitalization after . / ? / ! and accidental article stutter dedupe" {
-    assert fix_sentence_caps_and_stutters("Are you back on Monday? when are you back?") == "Are you back on Monday? When are you back?"
-    assert fix_sentence_caps_and_stutters("That's the exact blood logo. but you get the idea.") == "That's the exact blood logo. But you get the idea."
-    assert fix_sentence_caps_and_stutters("Doesn't feel like old Hex. so yeah, closer.") == "Doesn't feel like old Hex. So yeah, closer."
-    assert fix_sentence_caps_and_stutters("It's a a maxed out mini with a a red logo.") == "It's a maxed out mini with a red logo."
-    assert fix_sentence_caps_and_stutters("Damn. Damn, damn, damn!") == "Damn. Damn, damn, damn!"
-    assert fix_sentence_caps_and_stutters("Try e.g. macOS or v1. foo.blood now.") == "Try e.g. macOS or v1. foo.blood now."
 }
 
 /// Budget the complete HUD pass here, including tags, captions and the

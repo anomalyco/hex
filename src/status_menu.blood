@@ -364,7 +364,7 @@ priv struct StatusMenuSnapshot {
 }
 
 priv fn sanitize_menu_field(s: str) -> str {
-    let flat = format_single_line(s, 52)
+    let flat = hex.core.format_single_line(s, 52)
     let out = Vec.with_capacity<u8>(flat.len())
     for i in 0..flat.len() {
         let b = flat.byte(i)

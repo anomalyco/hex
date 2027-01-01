@@ -1,28 +1,28 @@
 /// SQLite persistence for Vocabulary v2 terms and synced managed replacement rules.
 namespace hex
 
-priv fn ppa_load_vocab_terms(mut db: bsqlite.Database) -> Result<Vec<VocabTerm>, str> needs { std.sys.Fs } {
+priv fn ppa_load_vocab_terms(mut db: bsqlite.Database) -> Result<Vec<hex.core.VocabTerm>, str> needs { std.sys.Fs } {
     let opt = try { history_get_setting(mut db, "vocab_v2_hexwords")? } catch { e => return .Err("could not read vocabulary setting: ${bsqlite.error_text(e)}") }
     match opt {
-        .Some(raw) => hexwords_v1_parse(raw)
+        .Some(raw) => hex.core.hexwords_v1_parse(raw)
         .None => .Ok([])
     }
 }
 
 /// Writes `vocab_v2_hexwords` and syncs managed `vocab_to_replacements` rules inside the
 /// caller's open SQLite transaction, returning the updated `replacements` list.
-priv fn ppa_save_vocab_terms_in_tx(mut db: bsqlite.Database, terms: [VocabTerm]) -> Result<Vec<Replacement>, str>
+priv fn ppa_save_vocab_terms_in_tx(mut db: bsqlite.Database, terms: [hex.core.VocabTerm]) -> Result<Vec<hex.core.Replacement>, str>
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let serialized = hexwords_v1_serialize(terms)
-    let reps = vocab_to_replacements(terms)
+    let serialized = hex.core.hexwords_v1_serialize(terms)
+    let reps = hex.core.vocab_to_replacements(terms)
     let old_terms = match ppa_load_vocab_terms(mut db) {
         .Ok(v) => v
         .Err(e) => return .Err(e)
     }
-    let old_reps = vocab_to_replacements(old_terms.view_of())
+    let old_reps = hex.core.vocab_to_replacements(old_terms.view_of())
     let raw_existing = history_load_replacements(mut db)
-    let existing: Vec<Replacement> = []
+    let existing: Vec<hex.core.Replacement> = []
     for e in raw_existing {
         let was_managed = for o in old_reps {
             if std.text.eq_fold(o.find, e.find) && o.replace == e.replace { break true }
@@ -44,7 +44,7 @@ priv fn ppa_save_vocab_terms_in_tx(mut db: bsqlite.Database, terms: [VocabTerm])
     .Ok(existing)
 }
 
-priv fn ppa_save_vocab_terms(mut db: bsqlite.Database, terms: [VocabTerm]) -> bool needs { std.sys.Fs } {
+priv fn ppa_save_vocab_terms(mut db: bsqlite.Database, terms: [hex.core.VocabTerm]) -> bool needs { std.sys.Fs } {
     if !history_try_exec(mut db, "BEGIN IMMEDIATE") { return false }
     let saved: Result<bool, bsqlite.Error> = try {
         if ppa_save_vocab_terms_in_tx(mut db, terms)? is .Ok {

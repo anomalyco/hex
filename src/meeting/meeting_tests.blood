@@ -272,7 +272,7 @@ test "meetings: MemFs dual-track pipeline, rename, line deletion, retention & st
             mic_full[16_000 * 8 + 12_800 + i] = mic_local[i]
         }
 
-        let rules = parse_replacements_setting("blood hex=>Blood Hex\npara keet=>Parakeet")
+        let rules = hex.core.parse_replacements_setting("blood hex=>Blood Hex\npara keet=>Parakeet")
         let spec = MeetingPipelineSpec {
             meetings_root: "/mem/meetings",
             export_dir: "/mem/exports",
@@ -588,7 +588,7 @@ test "meetings: leading silence must not put a reply before the question on two 
     provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         queue_live_chunk(mut rt, .Microphone, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: mic })
         queue_live_chunk(mut rt, .System, MeetingChunk { start_sample: 0, overlap_samples: 0, tail_samples: 0, samples: system })
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
         rt.in_flight = .Some(12)
         on_meeting_asr_result(mut rt, 12, "An answer.", true, rules.view_of(), 10_000)
         rt.in_flight = .Some(13)
@@ -763,7 +763,7 @@ test "meetings: open detail syncs live ASR lines and rebuilds turns while record
     st.meetings.detail_open = true
     st.meetings.set_items([active, other])
     assert meeting_detail_visible(st) && st.meetings.items[0].lines.len() == 0
-    let rules: Vec<Replacement> = []
+    let rules: Vec<hex.core.Replacement> = []
     provide { std.sys.Fs = std.sys.MemFs, std.os.Libc } {
         ensure_visible_meeting_lines(mut st)
         let rev0 = st.meetings.items_rev

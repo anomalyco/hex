@@ -70,7 +70,7 @@ priv fn draw_hud_info_notice(
     let pal = Palette.dark()
     let full = ui.Rect.new(0.0, 0.0, w_pt, h_pt)
     let pill_half_h = if hud.has_word_glass() { LIVE_CAP_H * 0.5 } else { scope.tuning.height_pt * 0.5 }
-    let caption = format_single_line(hud.notice_text, 96)
+    let caption = hex.core.format_single_line(hud.notice_text, 96)
     let toast_h: f32 = 28.0
     let gap: f32 = 10.0
     let slide = (1.0 - a) * 4.0

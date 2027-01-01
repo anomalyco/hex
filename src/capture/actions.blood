@@ -761,7 +761,7 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     app.history.captures.settings_data.cfg = app.capture.settings.clone()
     app.history.captures.settings_data.auto_close = app.capture.settings.auto_close
     app.history.captures.settings_data.confirm_delete = app.settings.labs.confirm_quick_access_delete
-    app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
+    app.history.captures.settings_data.folder_label = hex.core.format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot
     app.history.captures.settings_data.sym_hotkeys_available = app.capture.sym_hotkeys_available

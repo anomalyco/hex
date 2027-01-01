@@ -59,7 +59,7 @@ test "meetings: >16-chunk backlog spools to disk, preserves FIFO order, and clea
         assert spooled == total - MEETING_HOT_QUEUE_MAX
 
         // Drain all 25 chunks in FIFO order, verifying lossless PCM round-trip on spooled chunks.
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
         for i in 0..total {
             assert meeting_ensure_front_loaded(mut rt)
             assert rt.pending_chunks[0].samples.len() == 4_000
@@ -102,7 +102,7 @@ test "meetings: single-chunk failure retries once, skips only that chunk, and pu
         queue_live_chunk(mut rt, .System, make_test_speech_chunk(0, 4_000))
         queue_live_chunk(mut rt, .Microphone, make_test_speech_chunk(1, 4_000))
         queue_live_chunk(mut rt, .System, make_test_speech_chunk(2, 4_000))
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
 
         // Chunk 0 succeeds.
         rt.in_flight = .Some(1)
@@ -274,7 +274,7 @@ test "meetings: streaming WAV reader matches wav_parse and feeds transcribe_meet
             ended_at_ms: 1_765_735_205_000,
             title: .Some("Streamed Sync"),
         }
-        let rules: Vec<Replacement> = []
+        let rules: Vec<hex.core.Replacement> = []
         let .Ok(done) = transcribe_meeting_wav_files(spec, .Some("/in/sys.wav"), .Some("/in/mic.wav"), 0, rules.view_of()) else {
             assert false
             return

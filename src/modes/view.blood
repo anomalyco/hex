@@ -12,14 +12,14 @@ priv struct ModesUiState {
     right: ui.TextField = ui.TextField {}
     focus_right: bool = false
     modes: Vec<DictationMode> = []
-    commands: Vec<PersonalTextCommand> = []
+    commands: Vec<hex.core.PersonalTextCommand> = []
 }
 @derive(Copy, Eq, Show)
 priv enum ModesUiAction {
     SetSubTab { sub: ModesSubTab }
     AddEntry
     DeleteMode { index: u64 }
-    SetModeStyle { index: u64, style: DictationStyle }
+    SetModeStyle { index: u64, style: hex.core.DictationStyle }
     ToggleModeCleanup { index: u64 }
     ToggleModeAutoSubmit { index: u64 }
     ToggleModeCjk { index: u64 }
@@ -131,14 +131,14 @@ priv fn modes_content_bottom_for(ms: ModesUiState, _w_pt: f32) -> f32 {
     let h = if n == 0 { mdv_card_h } else { n.to_f32() * DS_ROW_H }
     top + h
 }
-priv fn mdv_style_index(s: DictationStyle) -> u64 {
+priv fn mdv_style_index(s: hex.core.DictationStyle) -> u64 {
     if s is .Verbatim { 0u64 } else if s is .Polished { 1u64 } else if s is .Casual { 2u64 } else { 3u64 }
 }
-priv fn mdv_style_at(i: u64) -> DictationStyle {
-    if i == 1u64 { DictationStyle.Polished }
-    else if i == 2u64 { DictationStyle.Casual }
-    else if i == 3u64 { DictationStyle.Notes }
-    else { DictationStyle.Verbatim }
+priv fn mdv_style_at(i: u64) -> hex.core.DictationStyle {
+    if i == 1u64 { hex.core.DictationStyle.Polished }
+    else if i == 2u64 { hex.core.DictationStyle.Casual }
+    else if i == 3u64 { hex.core.DictationStyle.Notes }
+    else { hex.core.DictationStyle.Verbatim }
 }
 /// Modes | Commands switch beside the page title, matching Vocabulary and Captures.
 priv fn mdv_header_seg_rect(width: f32) -> ui.Rect {
@@ -257,7 +257,7 @@ priv fn mdv_draw_mode_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card
     mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i + 1u64, DS_ROW_H), cjk, clip, "CJK spacing", "", SwitchRowState { on: m.cjk_spacing }, pointer, pal)
 }
 
-priv fn mdv_draw_command_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, clip: ui.Rect, pointer: Pointer, cmd: PersonalTextCommand, pal: Palette) {
+priv fn mdv_draw_command_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, clip: ui.Rect, pointer: Pointer, cmd: hex.core.PersonalTextCommand, pal: Palette) {
     let sw = row_switch_rect(row)
     let tr = mdv_command_trash_rect(row)
     let sw_fx = pointer.on(slop(sw, 4.0))

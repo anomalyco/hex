@@ -1,5 +1,5 @@
 /// Pure-Blood unit tests for spoken formatting and spoken symbols.
-namespace hex
+namespace hex.core
 
 test "spoken format fold maps ASCII case and Spanish accents" {
     assert spf_fold_char(0x41u32) == 0x61u32 && spf_fold_char(0x5Au32) == 0x7Au32

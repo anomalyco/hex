@@ -1,6 +1,5 @@
-/// Pure-Blood unit tests for Wave 3: live AX caret continuation, voice commands & user snippets,
-/// and strictly read-only real-Hex settings.json parser.
-namespace hex
+/// Continuation, voice commands, snippets, and replacement rules.
+namespace hex.core
 
 test "fresh prose starts uppercase without changing identifiers or an attached continuation" {
     let st = ContinuationState.new()
@@ -55,35 +54,6 @@ test "voice commands & snippets expand formatting directives, custom triggers & 
     // Must preserve leading continuation space across back-to-back dictations!
     assert apply_voice_commands_and_snippets(" And you can share it.", snips.view_of(), true) == .Dictate { text: " And you can share it." }
     assert apply_voice_commands_and_snippets(" My email.", snips.view_of(), true) == .Dictate { text: " kit@example.com" }
-}
-
-test "read-only Hex settings.json parser extracts replacements, media guard, SFX, cleanup & retention" {
-    let sample = "{ \"clean_up_what_i_say\": true, \"commands_enabled\": false, \"recording_audio_behavior\": \"duck\", \"sound_effects\": true, \"sound_theme\": \"thock\", \"history_retention\": \"30_days\", \"transcription_device\": \"metal\", \"typing_wpm\": 72, \"dictation_processing\": { \"default_mode\": { \"replacements\": [ { \"matched_phrase\": \"blood hacks\", \"output\": \"Blood Hex\" }, { \"matched_phrase\": \"open code\", \"output\": \"OpenCode\" } ] } } }"
-    let p = parse_hex_settings_json(sample)
-    assert p.replacements.len() == 2
-    assert p.replacements[0].find == "blood hacks" && p.replacements[0].replace == "Blood Hex"
-    assert p.replacements[1].find == "open code" && p.replacements[1].replace == "OpenCode"
-    assert p.cleanup_enabled == .Some(true)
-    assert p.commands_enabled == .Some(false)
-    assert p.media_policy == .Some(.DuckOutput)
-    assert p.sfx_preset == .Some(.Thock)
-    assert p.retention == .Some(.Days30)
-    assert p.compute_device == .Some(.Metal)
-    assert p.typing_wpm == .Some(72u32)
-}
-
-test "Hex import scans past multibyte settings, malformed booleans and clipped output windows" {
-    let sample = "{\"device\":\"Kit’s AirPods Pro 中文\",\"sound_effects\":\"🚀\",\"matched_phrase\":\"coffee\",\"output\":\"Café\",\"pad\":\""
-    // The legacy 400-byte window ends three bytes into a four-byte scalar.
-    for _ in 0..100 { sample.push("🚀") }
-    sample.push("\",\"commands_enabled\":false,\"clean_up_what_i_say\":true,\"typing_wpm\":72}")
-    let p = parse_hex_settings_json(sample)
-    assert p.replacements.len() == 1
-    assert p.replacements[0].find == "coffee" && p.replacements[0].replace == "Café"
-    assert p.sfx_preset is .None
-    assert p.commands_enabled == .Some(false)
-    assert p.cleanup_enabled == .Some(true)
-    assert p.typing_wpm == .Some(72u32)
 }
 
 test "replacements choose leftmost longest original match, first tie, no recursion" {
@@ -159,7 +129,7 @@ test "replacements match non-ASCII letters case-insensitively (#4623)" {
 test "replacements respect Unicode word boundaries, punctuation, and variable-length folds" {
     let whole = parse_replacements_setting("привет=>hello")
     assert apply_replacements("Приветствие и допривет и привет_1 и привет2", whole.view_of()) == "Приветствие и допривет и привет_1 и привет2"
-    assert apply_replacements("«Привет» “Привет” „Привет“ ‘Привет’ Привет—мир Привет… Привет\u{00A0}мир", whole.view_of()) == "«hello» “hello” „hello“ ‘hello’ hello—мир hello… hello\u{00A0}мир"
+    assert apply_replacements("«Привет» “Привет” „Привет“ ‘Привет’ Привет\u{2014}мир Привет… Привет\u{00A0}мир", whole.view_of()) == "«hello» “hello” „hello“ ‘hello’ hello\u{2014}мир hello… hello\u{00A0}мир"
     assert apply_replacements("【Привет】Привет。", whole.view_of()) == "【hello】hello。"
 
     let sub = parse_replacements_setting("~привет=>hello")

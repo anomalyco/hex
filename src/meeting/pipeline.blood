@@ -132,7 +132,7 @@ priv fn stage_dual_tracks_pipeline(
 priv fn finish_staged_dual_tracks(
     mut staged: StagedMeetingTracks,
     decoded_texts: [str],
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
 ) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
     let raw_lines: Vec<MeetingLine> = []
     let prev_sys = ""
@@ -163,7 +163,7 @@ priv fn transcribe_dual_tracks_pipeline(
     spec: MeetingPipelineSpec,
     system_packets: [MeetingAudioPacket],
     mic_packets: [MeetingAudioPacket],
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
     decode_chunk: (MeetingSource, u64, u64, [f32]) -> Result<str, str>,
 ) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
     let staged = stage_dual_tracks_pipeline(spec, system_packets, mic_packets)?
@@ -202,7 +202,7 @@ priv fn decode_offline_meeting_chunk(asr: u64, ch: PendingMeetingChunk) -> Resul
 priv fn decode_streamed_chunks(
     asr: u64,
     chunks: [PendingMeetingChunk],
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
     mut prev_sys: str,
     mut prev_mic: str,
     mut raw_lines: Vec<MeetingLine>,
@@ -231,7 +231,7 @@ priv fn transcribe_meeting_wav_files(
     system_wav: Option<str>,
     mic_wav: Option<str>,
     asr: u64,
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
 ) -> Result<LoadedMeeting, str> needs { std.sys.Fs, hex.host.AsrHost } {
     let sys_stream = match MeetingWavTrackStream.open(.System, "system.wav", system_wav) {
         .Ok(s) => s

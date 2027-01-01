@@ -313,14 +313,14 @@ priv fn host_asr_set_vocabulary(handle: u64, tsv: str) -> bool needs { hex.host.
     hex.host.AsrHost.set_vocabulary(handle, tsv) != 0
 }
 
-priv fn asr_vocabulary(rules: [Replacement], screen_vocab_enabled: bool) -> str needs { hex.host.PasteHost } {
+priv fn asr_vocabulary(rules: [hex.core.Replacement], screen_vocab_enabled: bool) -> str needs { hex.host.PasteHost } {
     let terms: Vec<str> = if screen_vocab_enabled {
-        if host_ax_screen_context() is .Some(sc) && sc.len() > 0 { extract_screen_terms(sc) } else { [] }
+        if host_ax_screen_context() is .Some(sc) && sc.len() > 0 { hex.core.extract_screen_terms(sc) } else { [] }
     } else { [] }
-    build_asr_vocab_tsv(rules, terms.view_of())
+    hex.core.build_asr_vocab_tsv(rules, terms.view_of())
 }
 
-priv fn sync_asr_vocabulary(asr: u64, rules: [Replacement], screen_vocab_enabled: bool) needs { hex.host.AsrHost, hex.host.PasteHost } {
+priv fn sync_asr_vocabulary(asr: u64, rules: [hex.core.Replacement], screen_vocab_enabled: bool) needs { hex.host.AsrHost, hex.host.PasteHost } {
     if asr == 0 { return }
     let _ = host_asr_set_vocabulary(asr, asr_vocabulary(rules, screen_vocab_enabled))
 }

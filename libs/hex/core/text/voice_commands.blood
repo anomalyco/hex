@@ -1,20 +1,20 @@
 /// Pure-Blood spoken formatting commands, voice actions (`scratch that`), and user-defined snippets.
-namespace hex
+namespace hex.core
 
-priv struct VoiceSnippet {
+pub struct VoiceSnippet {
     trigger: str
     expansion: str
 }
 
 @derive(Eq, Show)
-priv enum VoiceAction {
+pub enum VoiceAction {
     Dictate { text: str }
     /// User spoke standalone `"scratch that"` / `"undo last"` to retract the last dictation.
     ScratchLast
 }
 
 /// Uses the same escaped fields as replacements; a leading tilde is literal here.
-priv fn parse_snippets_setting(raw: str) -> Vec<VoiceSnippet> {
+pub fn parse_snippets_setting(raw: str) -> Vec<VoiceSnippet> {
     let out: Vec<VoiceSnippet> = []
     let start: u64 = 0
     while next_rule_pair(raw, mut start) is .Some((trigger, expansion)) {
@@ -23,7 +23,7 @@ priv fn parse_snippets_setting(raw: str) -> Vec<VoiceSnippet> {
     out
 }
 
-priv fn serialize_snippets_setting(snippets: [VoiceSnippet]) -> str {
+pub fn serialize_snippets_setting(snippets: [VoiceSnippet]) -> str {
     let out = ""
     for s in snippets {
         let t = escape_rule_field(s.trigger)
@@ -43,7 +43,7 @@ priv fn strip_trailing_punct(s: str) -> view str {
     t[0..end]
 }
 
-priv fn strip_trailing_punct_lower(s: str) -> str {
+pub fn strip_trailing_punct_lower(s: str) -> str {
     std.text.lower(strip_trailing_punct(s))
 }
 
@@ -56,7 +56,7 @@ priv fn replace_phrase_ci(input: str, phrase: str, repl: str) -> str {
 
 /// Applies spoken commands (`scratch that`, `new line`, `new paragraph`) and user snippets,
 /// strictly preserving any leading continuation space prepended by `apply_continuation`.
-priv fn apply_voice_commands_and_snippets(
+pub fn apply_voice_commands_and_snippets(
     input: str,
     snippets: [VoiceSnippet],
     commands_enabled: bool,

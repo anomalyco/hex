@@ -1,13 +1,42 @@
 /// Pure-Blood, zero-allocation UTF-8 transcript post-processing primitives shared via C11 ABI
 /// (no OS/I/O caps, 0 `unsafe`, `@budget(max_heap_allocs = 0)` on every function).
 ///
-/// Mirrors `Hex/src/continuation.rs` and `src/text_pipeline.blood`:
+/// Shared with the DSP C exports:
 /// - `text_normalize_ws`: trims leading/trailing whitespace & collapses space/tab runs (keeps `\n`)
 /// - `text_flatten_line`: collapses all whitespace including newlines to single ASCII spaces
 /// - `text_truncate_ellipsis`: UTF-8 codepoint-boundary truncation with `…` (U+2026)
 /// - `text_continuation_join`: smart spacing & capitalization between back-to-back dictations
 /// - `text_replace_literal`: case-insensitive ASCII replacement with UTF-8 word boundaries
-namespace hex.dsp
+namespace hex.core
+
+/// Rewinds `w` so `out[0..w]` never ends inside a truncated multi-byte UTF-8 sequence.
+@budget(max_heap_allocs: 0)
+pub fn clamp_utf8_tail(out: [u8], w: u64) -> u64 {
+    if w == 0 { return 0 }
+    // Walk back past up to 3 trailing continuation bytes (10xxxxxx).
+    let start = w - 1
+    let cont: u64 = 0
+    while cont < 3 && start > 0 && (out[start] & 0xC0) == 0x80 {
+        start -= 1
+        cont += 1
+    }
+    let lead = out[start]
+    if (lead & 0x80) == 0 {
+        return if cont > 0 { start + 1 } else { w }
+    }
+    let need: u64 = if (lead & 0xE0) == 0xC0 {
+        2
+    } else if (lead & 0xF0) == 0xE0 {
+        3
+    } else if (lead & 0xF8) == 0xF0 {
+        4
+    } else {
+        // Lone continuation or invalid lead byte at tail.
+        return start
+    }
+    let have = w - start
+    if have < need { start } else { w }
+}
 
 @budget(max_heap_allocs: 0)
 priv fn txt_is_ws(b: u8) -> bool {
@@ -16,17 +45,17 @@ priv fn txt_is_ws(b: u8) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn txt_is_word(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80u8
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80
 }
 
 @budget(max_heap_allocs: 0)
 priv fn txt_lower(b: u8) -> u8 {
-    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn txt_upper(b: u8) -> u8 {
-    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+    if b >= 'a' && b <= 'z' { b - 32 } else { b }
 }
 
 @budget(max_heap_allocs: 0)
@@ -115,17 +144,17 @@ pub fn text_truncate_ellipsis(src: [u8], max_bytes: u64, mut out: [u8]) -> u64 {
     }
     if lim < 3 {
         let c = lim
-        while c > 0 && (src[c] & 0xC0u8) == 0x80u8 { c -= 1 }
+        while c > 0 && (src[c] & 0xC0) == 0x80 { c -= 1 }
         for i in 0..c { out[i] = src[i] }
         return c
     }
     let cut = lim - 3
-    while cut > 0 && (src[cut] & 0xC0u8) == 0x80u8 { cut -= 1 }
+    while cut > 0 && (src[cut] & 0xC0) == 0x80 { cut -= 1 }
     while cut > 0 && src[cut - 1] == ' ' { cut -= 1 }
     for i in 0..cut { out[i] = src[i] }
-    out[cut] = 0xE2u8
-    out[cut + 1] = 0x80u8
-    out[cut + 2] = 0xA6u8
+    out[cut] = 0xE2
+    out[cut + 1] = 0x80
+    out[cut + 2] = 0xA6
     cut + 3
 }
 
@@ -136,7 +165,7 @@ pub fn text_truncate_ellipsis(src: [u8], max_bytes: u64, mut out: [u8]) -> u64 {
 pub fn text_continuation_join(prev: [u8], next: [u8], mut out: [u8]) -> i64 {
     if next.len() == 0 { return 0 }
     // Find last non-whitespace byte of `prev` and punctuation before closing quotes/parens.
-    let tail: u8 = 0u8
+    let tail: u8 = 0
     let saw_nl = false
     let i = prev.len()
     while i > 0 {
@@ -152,12 +181,12 @@ pub fn text_continuation_join(prev: [u8], next: [u8], mut out: [u8]) -> i64 {
         }
     }
     if saw_nl { tail = '\n' }
-    if tail == 0u8 {
+    if tail == 0 {
         if out.len() < next.len() { return -2 }
         for k in 0..next.len() { out[k] = next[k] }
         return next.len().to_i64()
     }
-    let punct: u8 = 0u8
+    let punct: u8 = 0
     let pi = prev.len()
     while pi > 0 {
         pi -= 1

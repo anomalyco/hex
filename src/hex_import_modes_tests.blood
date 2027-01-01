@@ -429,9 +429,9 @@ test "hex import empty or skipped-only mode transformations do not inherit globa
         let rt_modes = parse_dictation_modes(history_get_setting(mut db, "dictation_modes")? ?? "")
         assert rt_modes.len() == 4 && rt_modes[1].transform == "none" && rt_modes[2].transform == "none" && rt_modes[3].transform == "custom-cleanup-email,casual-final-period"
         assert rt_modes[1].replacements.len() == 1 && rt_modes[1].replacements[0].replace == ""
-        let rt_reps = parse_replacements_setting(history_get_setting(mut db, "replacements")? ?? "")
+        let rt_reps = hex.core.parse_replacements_setting(history_get_setting(mut db, "replacements")? ?? "")
         assert rt_reps.len() == 1 && rt_reps[0].find == "um" && rt_reps[0].replace == ""
-        assert normalize_whitespace(apply_replacements("hello um world", rt_reps.view_of())) == "hello world"
+        assert hex.core.normalize_whitespace(hex.core.apply_replacements("hello um world", rt_reps.view_of())) == "hello world"
         let gate = DictationModeGate { modes: true, commands: false }
         let mail_tgt = DictationModeTarget { bundle: "com.apple.mail", name: "Mail" }
         assert apply_live_dictation_mode_gated(app.modes, "hello uh world", mail_tgt, gate) == "hello world"
@@ -584,7 +584,7 @@ test "hex import stores global vocabulary in Vocabulary v2, syncs live, and isol
         assert saw_new_alias
 
         // Deleting all imported terms removes managed rules while preserving explicit user replacements.
-        let empty_terms: Vec<VocabTerm> = []
+        let empty_terms: Vec<hex.core.VocabTerm> = []
         assert ppa_save_vocab_terms(mut db, empty_terms.view_of())
         let after_del = history_load_replacements(mut db)
         assert after_del.len() == 1
@@ -597,10 +597,10 @@ test "hex import adopts beta.12 flattened replacements idempotently and skips co
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
         // Simulate a beta.12 DB: flattened replacements exist, vocab_v2_hexwords is unset.
-        let seeded: Vec<Replacement> = [
-            Replacement { find: "opencode", replace: "OpenCode", whole_word: true },
-            Replacement { find: "open coat", replace: "OpenCode", whole_word: true },
-            Replacement { find: "keep me", replace: "KeepMe", whole_word: true },
+        let seeded: Vec<hex.core.Replacement> = [
+            hex.core.Replacement { find: "opencode", replace: "OpenCode", whole_word: true },
+            hex.core.Replacement { find: "open coat", replace: "OpenCode", whole_word: true },
+            hex.core.Replacement { find: "keep me", replace: "KeepMe", whole_word: true },
         ]
         history_save_replacements(mut db, seeded.view_of())?
         assert history_get_setting(mut db, "vocab_v2_hexwords")? is .None
@@ -617,7 +617,7 @@ test "hex import adopts beta.12 flattened replacements idempotently and skips co
         assert second.vocab_added == 0 && !second.vocab_changed && second.replacements_added == 0
 
         // Adopted rules are now managed: deleting the term removes them, keeping unrelated user rules.
-        let empty_terms: Vec<VocabTerm> = []
+        let empty_terms: Vec<hex.core.VocabTerm> = []
         assert ppa_save_vocab_terms(mut db, empty_terms.view_of())
         let left = history_load_replacements(mut db)
         assert left.len() == 1 && left[0].find == "keep me" && left[0].replace == "KeepMe"
@@ -738,4 +738,33 @@ test "hex import reads root share_dictation_shortcut, persists, syncs live, and 
         assert app.settings.labs.share_dictation_shortcut
         assert !app.settings.hk_swallow.valid
     }
+}
+
+test "read-only Hex settings.json parser extracts replacements, media guard, SFX, cleanup & retention" {
+    let sample = "{ \"clean_up_what_i_say\": true, \"commands_enabled\": false, \"recording_audio_behavior\": \"duck\", \"sound_effects\": true, \"sound_theme\": \"thock\", \"history_retention\": \"30_days\", \"transcription_device\": \"metal\", \"typing_wpm\": 72, \"dictation_processing\": { \"default_mode\": { \"replacements\": [ { \"matched_phrase\": \"blood hacks\", \"output\": \"Blood Hex\" }, { \"matched_phrase\": \"open code\", \"output\": \"OpenCode\" } ] } } }"
+    let p = parse_hex_settings_json(sample)
+    assert p.replacements.len() == 2
+    assert p.replacements[0].find == "blood hacks" && p.replacements[0].replace == "Blood Hex"
+    assert p.replacements[1].find == "open code" && p.replacements[1].replace == "OpenCode"
+    assert p.cleanup_enabled == .Some(true)
+    assert p.commands_enabled == .Some(false)
+    assert p.media_policy == .Some(.DuckOutput)
+    assert p.sfx_preset == .Some(.Thock)
+    assert p.retention == .Some(.Days30)
+    assert p.compute_device == .Some(.Metal)
+    assert p.typing_wpm == .Some(72u32)
+}
+
+test "Hex import scans past multibyte settings, malformed booleans and clipped output windows" {
+    let sample = "{\"device\":\"Kit’s AirPods Pro 中文\",\"sound_effects\":\"🚀\",\"matched_phrase\":\"coffee\",\"output\":\"Café\",\"pad\":\""
+    // The legacy 400-byte window ends three bytes into a four-byte scalar.
+    for _ in 0..100 { sample.push("🚀") }
+    sample.push("\",\"commands_enabled\":false,\"clean_up_what_i_say\":true,\"typing_wpm\":72}")
+    let p = parse_hex_settings_json(sample)
+    assert p.replacements.len() == 1
+    assert p.replacements[0].find == "coffee" && p.replacements[0].replace == "Café"
+    assert p.sfx_preset is .None
+    assert p.commands_enabled == .Some(false)
+    assert p.cleanup_enabled == .Some(true)
+    assert p.typing_wpm == .Some(72u32)
 }

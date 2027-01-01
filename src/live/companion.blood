@@ -261,21 +261,21 @@ priv fn fit_single_line_measured(handle: u64, raw: str, max_w: f32) -> str needs
 }
 
 priv fn fit_measured_at(handle: u64, raw: str, max_w: f32, size: f32) -> str needs { ui.WindowHost } {
-    let flat = flatten_single_line(raw)
+    let flat = hex.core.flatten_single_line(raw)
     if flat.len() == 0 || handle == 0u64 || max_w <= 12.0 { return flat }
     if host_measure_line(handle, flat, size) <= max_w { return flat }
     let lo: u64 = 0
     let hi: u64 = flat.len()
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2
-        let cand = truncate_utf8_ellipsis(flat, mid)
+        let cand = hex.core.truncate_utf8_ellipsis(flat, mid)
         if host_measure_line(handle, cand, size) <= max_w {
             lo = mid
         } else {
             hi = mid
         }
     }
-    truncate_utf8_ellipsis(flat, lo)
+    hex.core.truncate_utf8_ellipsis(flat, lo)
 }
 
 /// Populates cached CoreText proportional text metrics for the companion window (used by both
@@ -446,7 +446,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         if tab is .General && app.history.models.len() == 0 { app.history.picker = .Model }
         app.history.rules = history_load_replacements(mut db)
         app.history.snippets = match load_text_setting(mut db, "snippets") {
-            .Some(raw) => parse_snippets_setting(raw)
+            .Some(raw) => hex.core.parse_snippets_setting(raw)
             .None => []
         }
         app.settings.login_available = host_login_item_available()

@@ -121,35 +121,6 @@ pub fn TokenVocab.len(v: TokenVocab) -> u64 {
     v.flags.len()
 }
 
-/// Rewinds `w` so `out[0..w]` never ends inside a truncated multi-byte UTF-8 sequence.
-@budget(max_heap_allocs: 0)
-priv fn clamp_utf8_tail(out: [u8], w: u64) -> u64 {
-    if w == 0 { return 0 }
-    // Walk back past up to 3 trailing continuation bytes (10xxxxxx).
-    let start = w - 1
-    let cont: u64 = 0
-    while cont < 3 && start > 0 && (out[start] & 0xC0u8) == 0x80u8 {
-        start -= 1
-        cont += 1
-    }
-    let lead = out[start]
-    if (lead & 0x80u8) == 0u8 {
-        return if cont > 0 { start + 1 } else { w }
-    }
-    let need: u64 = if (lead & 0xE0u8) == 0xC0u8 {
-        2
-    } else if (lead & 0xF0u8) == 0xE0u8 {
-        3
-    } else if (lead & 0xF8u8) == 0xF0u8 {
-        4
-    } else {
-        // Lone continuation or invalid lead byte at tail.
-        return start
-    }
-    let have = w - start
-    if have < need { start } else { w }
-}
-
 /// Decodes a SentencePiece token ID sequence into caller-owned UTF-8 `out` with **zero heap allocations**.
 /// Returns bytes written (`<= out.len`), always ending on a complete UTF-8 codepoint boundary.
 @budget(max_heap_allocs: 0)
@@ -210,7 +181,7 @@ pub fn TokenVocab.decode(
         }
         if truncated { break }
     }
-    if w > 0 { clamp_utf8_tail(out, w) } else { 0u64 }
+    if w > 0 { hex.core.clamp_utf8_tail(out, w) } else { 0 }
 }
 
 /// Exact arithmetic GPT-2 / Whisper / Qwen3-ASR `bytes_to_unicode()` forward map (0 allocs, no LUT).
@@ -320,5 +291,5 @@ pub fn TokenVocab.decode_gpt2(v: TokenVocab, tokens: [u32], mut out: [u8]) -> u6
         }
         if truncated { break }
     }
-    if w > 0 { clamp_utf8_tail(out, w) } else { 0u64 }
+    if w > 0 { hex.core.clamp_utf8_tail(out, w) } else { 0 }
 }

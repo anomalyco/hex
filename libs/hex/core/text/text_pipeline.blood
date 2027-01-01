@@ -1,9 +1,8 @@
-/// Pure transcript post-processing backed by shared zero-alloc `hex.dsp.text_*` primitives
-/// (single source of truth across Blood Hex, `libhex_dsp.dylib`, and Rust `hex-dsp`).
-namespace hex
+/// Transcript processing built on the same byte operations as the DSP C exports.
+namespace hex.core
 
 /// One user-configured word or phrase replacement (Unicode simple case-folded match on word bounds).
-priv struct Replacement {
+pub struct Replacement {
     find: str
     replace: str
     whole_word: bool = true
@@ -11,6 +10,7 @@ priv struct Replacement {
 
 /// Continuation context persisted across successful pastes (`activity_rev` bumps on user
 /// keystrokes, mouse clicks, or focused-window changes).
+@derive(Eq)
 pub struct ContinuationState {
     priv last_text: str = ""
     priv last_activity_rev: u64 = 0
@@ -40,11 +40,11 @@ priv fn slice_to_str_or(buf: [u8], len: u64, fallback: str) -> str {
 
 /// Trims leading/trailing whitespace and collapses runs of spaces/tabs to a single space,
 /// preserving explicit newlines.
-priv fn normalize_whitespace(input: str) -> str {
+pub fn normalize_whitespace(input: str) -> str {
     if input.len() == 0 { return "" }
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(input.len(), 0u8)
-        let n = hex.dsp.text_normalize_ws(input, mut out)
+        let out: [u8] = std.slice.new<u8>(input.len(), 0)
+        let n = text_normalize_ws(input, mut out)
         if n == 0 { "" } else { slice_to_str_or(out, n, input) }
     }
 }
@@ -125,7 +125,7 @@ priv fn next_rule_pair(raw: str, mut start: u64) -> Option<(str, str)> {
 }
 
 /// Prefix ~find=>replace disables whole-word boundary enforcement.
-priv fn parse_replacements_setting(raw: str) -> Vec<Replacement> {
+pub fn parse_replacements_setting(raw: str) -> Vec<Replacement> {
     let out: Vec<Replacement> = []
     let start: u64 = 0
     while next_rule_pair(raw, mut start) is .Some((lhs, rhs)) {
@@ -181,7 +181,7 @@ priv fn replacement_match_end(input: str, at: u64, find: str, whole: bool) -> Op
 
 /// Leftmost-longest on the original input. Equal lengths favor the first rule;
 /// replacement text never becomes input to a later rule.
-priv fn apply_replacements(input: str, rules: [Replacement]) -> str {
+pub fn apply_replacements(input: str, rules: [Replacement]) -> str {
     if rules.len() == 0 || input.len() == 0 { return input.clone() }
     // Fold each rule's first scalar once and index the ASCII ones in a 128-bit set.
     let firsts: Vec<u32> = Vec.with_capacity(rules.len())
@@ -242,8 +242,8 @@ priv fn apply_continuation(st: ContinuationState, text: str, activity_rev: u64, 
     }
     if cjk_no_space_pair(st.last_text, text) { return text.clone() }
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(text.len() + 1, 0u8)
-        let n = hex.dsp.text_continuation_join(st.last_text, text, mut out)
+        let out: [u8] = std.slice.new<u8>(text.len() + 1, 0)
+        let n = text_continuation_join(st.last_text, text, mut out)
         if n < 0 { text.clone() } else { slice_to_str_or(out, n.to_u64(), text) }
     }
 }
@@ -341,7 +341,7 @@ priv fn fix_sentence_caps_and_stutters(text: str) -> str {
 }
 
 /// Full text post-processing stage: whitespace normalize -> sentence caps & stutter dedupe -> replacements -> continuation.
-priv fn process_transcript(
+pub fn process_transcript(
     raw: str,
     rules: [Replacement],
     cont: ContinuationState,
@@ -360,7 +360,7 @@ priv fn process_transcript(
 }
 
 /// Serializes replacement rules into the canonical `settings` string (`find=>replace\n...`).
-priv fn serialize_replacements_setting(rules: [Replacement]) -> str {
+pub fn serialize_replacements_setting(rules: [Replacement]) -> str {
     let out = ""
     for r in rules {
         let f = escape_rule_field(r.find)
@@ -376,29 +376,29 @@ priv fn serialize_replacements_setting(rules: [Replacement]) -> str {
 }
 
 /// Collapses all whitespace (including newlines) into single ASCII spaces.
-priv fn flatten_single_line(input: str) -> str {
+pub fn flatten_single_line(input: str) -> str {
     if input.len() == 0 { return "" }
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(input.len(), 0u8)
-        let n = hex.dsp.text_flatten_line(input, mut out)
+        let out: [u8] = std.slice.new<u8>(input.len(), 0)
+        let n = text_flatten_line(input, mut out)
         if n == 0 { "" } else { slice_to_str_or(out, n, input) }
     }
 }
 
 /// Truncates an already-flattened UTF-8 string cleanly at or before `cut_bytes` (prefix budget),
 /// trims trailing space before the ellipsis, and appends a real `…` (U+2026).
-priv fn truncate_utf8_ellipsis(flat: str, cut_bytes: u64) -> str {
+pub fn truncate_utf8_ellipsis(flat: str, cut_bytes: u64) -> str {
     if cut_bytes >= flat.len() { return flat.clone() }
     let lim = cut_bytes + 3
     provide { Arena } {
-        let out: [u8] = std.slice.new<u8>(lim, 0u8)
-        let n = hex.dsp.text_truncate_ellipsis(flat, lim, mut out)
+        let out: [u8] = std.slice.new<u8>(lim, 0)
+        let n = text_truncate_ellipsis(flat, lim, mut out)
         slice_to_str_or(out, n, flat)
     }
 }
 
 /// Flattens whitespace and truncates cleanly within `max_bytes` (including `…` U+2026).
-priv fn format_single_line(input: str, max_bytes: u64) -> str {
+pub fn format_single_line(input: str, max_bytes: u64) -> str {
     let flat = flatten_single_line(input)
     if max_bytes < 4 || flat.len() <= max_bytes { return flat }
     truncate_utf8_ellipsis(flat, max_bytes - 3)
@@ -406,7 +406,7 @@ priv fn format_single_line(input: str, max_bytes: u64) -> str {
 
 /// Flattens live streaming words and keeps the newest tail within `max_bytes` with a leading `…`
 /// (U+2026, 3 bytes), advancing cleanly to a UTF-8 + word boundary so words never chop mid-character.
-priv fn format_live_line(input: str, max_bytes: u64) -> str {
+pub fn format_live_line(input: str, max_bytes: u64) -> str {
     let flat = flatten_single_line(input)
     if max_bytes < 6 || flat.len() <= max_bytes { return flat }
     let keep = max_bytes - 3

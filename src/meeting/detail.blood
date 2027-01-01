@@ -465,7 +465,7 @@ priv fn draw_meeting_meta_strip(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     let avail = hex.dsp.f32_max(right_limit - mx, 0.0)
     if avail > 12.0 {
         if meeting_split_active(st) && st.meetings.detail_scroll_y > MEETING_TITLE_LH + 4.0 && !st.meetings.renaming {
-            let title = flatten_single_line(meeting_display_title(m.manifest))
+            let title = hex.core.flatten_single_line(meeting_display_title(m.manifest))
             let now_u = if now_ms > 0 { now_ms.to_u64() } else { 0u64 }
             let dur_s = " · ${meeting_format_length(meeting_elapsed(m, now_u))}"
             let title_w = approx_text_w(title, DS_FONT_SUB) * 1.08

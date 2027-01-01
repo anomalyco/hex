@@ -230,10 +230,10 @@ priv fn ctl_set_setting(
     } else if key == "live_words_rim" {
         if LiveWordsRim.from_slug(canon) is .Some(r) { apply_live_words_rim(mut app, r, false, mut db) }
     } else if key == "snippets" {
-        app.settings.snippets = parse_snippets_setting(canon)
-        app.history.snippets = parse_snippets_setting(canon)
+        app.settings.snippets = hex.core.parse_snippets_setting(canon)
+        app.history.snippets = hex.core.parse_snippets_setting(canon)
     } else if key == "replacements" {
-        app.history.rules = parse_replacements_setting(canon)
+        app.history.rules = hex.core.parse_replacements_setting(canon)
         reload_rules = true
     } else if key == "appearance" {
         if ThemeMode.from_slug(canon) is .Some(tm) { apply_live_theme_mode(mut app, tm, false, mut db) }
@@ -410,8 +410,8 @@ priv fn ctl_import_hex(
 }
 
 priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Database) -> str needs { std.sys.Fs } {
-    let parsed = parse_snippets_setting(raw)
-    let enc = serialize_snippets_setting(parsed.view_of())
+    let parsed = hex.core.parse_snippets_setting(raw)
+    let enc = hex.core.serialize_snippets_setting(parsed.view_of())
     let saved: Result<(), str> = try {
         history_set_setting(mut db, "snippets", enc)?
         .Ok(())
@@ -420,7 +420,7 @@ priv fn ctl_set_snippets(mut app: LiveRuntime, raw: str, mut db: bsqlite.Databas
         .Err(msg) => "err sqlite: ${msg}\n"
         .Ok(()) => {
             let count = parsed.len()
-            app.history.snippets = parse_snippets_setting(enc)
+            app.history.snippets = hex.core.parse_snippets_setting(enc)
             app.history.dirty = true
             app.settings.snippets = move parsed
             "ok snippets=${count}\n"

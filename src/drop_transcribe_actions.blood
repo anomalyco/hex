@@ -212,7 +212,7 @@ priv fn enqueue_live_audio_file(mut app: LiveRuntime, path: str) {
     match drop_enqueue_path(mut app.drop, path) {
         .Ok(added) => {
             if added {
-                let name = format_single_line(path_basename(path.trim()), 36)
+                let name = hex.core.format_single_line(path_basename(path.trim()), 36)
                 app.history.status_note = if app.drop.phase is .Idle {
                     "Queued ${name} for transcription…"
                 } else {
@@ -254,7 +254,7 @@ priv fn on_drop_transcribe_asr_result(mut app: LiveRuntime, job_id: u64, ok: boo
             match saved {
                 .Some((out_path, in_downloads)) => {
                     app.drop.last_out_path = out_path.clone()
-                    let out_name = format_single_line(path_basename(out_path), 44)
+                    let out_name = hex.core.format_single_line(path_basename(out_path), 44)
                     let loc = if in_downloads { " in Downloads" } else { "" }
                     let msg = if joined.len() == 0 {
                         "Saved empty transcript ${out_name}${loc} (no speech detected)"
@@ -280,7 +280,7 @@ priv fn dta_sync_chunk_cap(mut st: DropTranscribeState, max_audio_ms: u64) {
 }
 
 priv fn dta_finish_decode(mut app: LiveRuntime, dec_state: DropPrefetchState) needs { std.sys.Fs } {
-    let name = format_single_line(app.drop.active_name, 36)
+    let name = hex.core.format_single_line(app.drop.active_name, 36)
     if !(dec_state is .Ready) {
         dta_reset_active(mut app.drop)
         dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, dec_state))
@@ -361,7 +361,7 @@ priv fn dta_advance_idle(mut app: LiveRuntime, gate: DropModelGate, dec_busy_in:
             continue
         }
         if dec_busy { break }
-        let name = format_single_line(path_basename(next_path), 36)
+        let name = hex.core.format_single_line(path_basename(next_path), 36)
         let sdir = dta_scratch_dir(app)
         if sdir.len() == 0 {
             let _ = dta_pop_front(mut app.drop.queue)
@@ -425,13 +425,13 @@ priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGat
     }
     let want = end - start
     let .Ok(chunk) = wav_read_mono_f32_range(app.drop.temp_wav, hdr, start, want) else {
-        let name = format_single_line(app.drop.active_name, 36)
+        let name = hex.core.format_single_line(app.drop.active_name, 36)
         dta_reset_active(mut app.drop)
         dta_record_batch_finish(mut app, false, "Could not read decoded audio for ${name}")
         return
     }
     if chunk.len() != want {
-        let name = format_single_line(app.drop.active_name, 36)
+        let name = hex.core.format_single_line(app.drop.active_name, 36)
         dta_reset_active(mut app.drop)
         dta_record_batch_finish(mut app, false, "Could not read decoded audio for ${name}")
         return
@@ -449,7 +449,7 @@ priv fn dta_submit_next_chunk(mut app: LiveRuntime, asr: u64, gate: DropModelGat
     } else {
         app.drop.submit_fails += 1
         if app.drop.submit_fails >= dta_max_submit_fails {
-            let name = format_single_line(app.drop.active_name, 36)
+            let name = hex.core.format_single_line(app.drop.active_name, 36)
             dta_reset_active(mut app.drop)
             dta_record_batch_finish(mut app, false, "Speech worker rejected ${name}")
         }
@@ -531,7 +531,7 @@ priv fn step_live_drop_transcribe(mut app: LiveRuntime, now_ns: u64)
             app.drop.chunk_started_ns = 0
         } else if now_ns >= app.drop.asr_deadline_ns {
             if asr != 0 { host_asr_cancel_all(asr, app.drop.asr_job_id) }
-            let name = format_single_line(app.drop.active_name, 36)
+            let name = hex.core.format_single_line(app.drop.active_name, 36)
             dta_reset_active(mut app.drop)
             dta_record_batch_finish(mut app, false, "Timed out transcribing ${name}")
         }
