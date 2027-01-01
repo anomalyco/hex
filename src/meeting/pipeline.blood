@@ -1,0 +1,302 @@
+/// Deterministic dual-track & single-file offline meeting transcription pipeline:
+/// chunk staging, bounded `read_at` WAV streaming, and `host_asr_offline` decoding.
+/// Calls `host_*` wrappers only; zero direct `hex.host.*` calls.
+namespace hex
+
+priv struct MeetingPipelineSpec {
+    meetings_root: str
+    export_dir: str
+    id: str
+    created_at_ms: u64
+    ended_at_ms: u64
+    title: Option<str> = Option<str>.None
+    app: Option<str> = Option<str>.None
+    imported: bool = false
+    descriptive_filenames: bool = true
+    tz_offset_secs: i64 = 0
+}
+
+/// Keep the full window for recognition and date the words by speech, so
+/// two quiet track heads do not put the answer before the question.
+priv fn meeting_speech_chunk(src: MeetingSource, origin_ms: u64, ch: MeetingChunk) -> Option<PendingMeetingChunk> {
+    let .Some(span) = speech_sample_span(ch.samples.view_of()) else { return .None }
+    if span.end <= ch.overlap_samples { return .None }
+    let start = std.num.max<u64>(span.start, ch.overlap_samples / 2)
+    .Some(PendingMeetingChunk {
+        source: src,
+        start_ms: origin_ms + meeting_samples_to_ms(ch.start_sample + start),
+        end_ms: origin_ms + meeting_samples_to_ms(ch.start_sample + span.end),
+        overlapped: ch.overlap_samples > 0,
+        samples: ch.samples.clone(),
+    })
+}
+
+priv struct StagedMeetingTracks {
+    meeting_dir: str
+    export_dir: str
+    imported: bool
+    descriptive_filenames: bool
+    tz_offset_secs: i64
+    manifest: MeetingManifest
+    env: EchoEnvelope
+    chunks: Vec<PendingMeetingChunk>
+}
+
+priv fn stage_dual_tracks_pipeline(
+    spec: MeetingPipelineSpec,
+    system_packets: [MeetingAudioPacket],
+    mic_packets: [MeetingAudioPacket],
+) -> Result<StagedMeetingTracks, str> needs { std.sys.Fs } {
+    let meeting_dir = "${spec.meetings_root}/${spec.id}"
+    try {
+        std.sys.Fs.make_dir_all(meeting_dir)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("could not create meeting directory ${meeting_dir}")
+    }
+
+    let manifest = meeting_build_initial_manifest(spec, .Starting)
+    let _ = write_meeting_manifest(meeting_dir, manifest)?
+    let _ = meeting_write_text_atomic("${meeting_dir}/${MEETING_FINAL_PENDING_FILE}", "")
+
+    let sys_acc = MeetingTrackAccumulator.new("system.wav")
+    let mic_acc = MeetingTrackAccumulator.new("microphone.wav")
+    for p in system_packets { let _ = meeting_track_push(mut sys_acc, p) }
+    for p in mic_packets { let _ = meeting_track_push(mut mic_acc, p) }
+
+    let sys_pcm = sys_acc.pcm.clone()
+    let mic_pcm = mic_acc.pcm.clone()
+    let tracks_res = flush_dual_meeting_tracks(meeting_dir, mut sys_acc, mut mic_acc)
+    meeting_apply_track_totals(mut manifest, tracks_res, spec)
+
+    if manifest.system.samples == 0 && manifest.microphone.samples == 0 {
+        let msg = tracks_res.error ?? "no meeting audio was captured"
+        manifest.status = .Failed
+        manifest.error = .Some(msg.clone())
+        let _ = write_meeting_manifest(meeting_dir, manifest)
+        return .Err(msg)
+    }
+
+    manifest.status = .Transcribing
+    let _ = write_meeting_manifest(meeting_dir, manifest)?
+
+    let first_arr: u64 = match (manifest.system.first_arrival_us, manifest.microphone.first_arrival_us) {
+        (.Some(a), .Some(b)) => if a <= b { a } else { b }
+        (.Some(a), .None) => a
+        (.None, .Some(b)) => b
+        (.None, .None) => 0
+    }
+    let sys_origin_ms = match manifest.system.first_arrival_us {
+        .Some(a) => if a > first_arr { (a - first_arr) / 1_000 } else { 0 }
+        .None => 0
+    }
+    let mic_origin_ms = match manifest.microphone.first_arrival_us {
+        .Some(b) => if b > first_arr { (b - first_arr) / 1_000 } else { 0 }
+        .None => 0
+    }
+
+    let env = EchoEnvelope.new()
+    if sys_pcm.len() > 0 {
+        env.push(.System, sys_origin_ms, sys_pcm.view_of(), MEETING_SAMPLE_RATE)
+    }
+    if mic_pcm.len() > 0 {
+        env.push(.Microphone, mic_origin_ms, mic_pcm.view_of(), MEETING_SAMPLE_RATE)
+    }
+
+    let staged_chunks: Vec<PendingMeetingChunk> = []
+    for side in 0..2u64 {
+        let src = if side == 0 { MeetingSource.System } else { MeetingSource.Microphone }
+        let origin_ms = if side == 0 { sys_origin_ms } else { mic_origin_ms }
+        let track_pcm = if side == 0 { sys_pcm.view_of() } else { mic_pcm.view_of() }
+        if track_pcm.len() > 0 {
+            let chunker = MeetingChunker.new()
+            let chunks = chunker.push(track_pcm)
+            if chunker.finish() is .Some(tail_ch) { chunks.push(tail_ch) }
+            for ch in chunks {
+                if meeting_speech_chunk(src, origin_ms, ch) is .Some(speech) { staged_chunks.push(speech) }
+            }
+        }
+    }
+
+    .Ok(StagedMeetingTracks {
+        meeting_dir,
+        export_dir: spec.export_dir.clone(),
+        imported: spec.imported,
+        descriptive_filenames: spec.descriptive_filenames,
+        tz_offset_secs: spec.tz_offset_secs,
+        manifest,
+        env,
+        chunks: move staged_chunks,
+    })
+}
+
+priv fn finish_staged_dual_tracks(
+    mut staged: StagedMeetingTracks,
+    decoded_texts: [str],
+    rules: [Replacement],
+) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
+    let raw_lines: Vec<MeetingLine> = []
+    let prev_sys = ""
+    let prev_mic = ""
+
+    for i in 0..staged.chunks.len() {
+        let ch = staged.chunks[i]
+        let raw_txt = if i < decoded_texts.len() { decoded_texts[i] } else { "" }
+        if meeting_clean_decoded_chunk(ch.source, ch.samples.view_of(), ch.overlapped, raw_txt, mut prev_sys, mut prev_mic, rules) is .Some(txt) {
+            raw_lines.push(MeetingLine.new(ch.source, ch.start_ms, ch.end_ms, txt))
+        }
+    }
+    meeting_publish_offline_lines(
+        staged.meeting_dir,
+        staged.export_dir,
+        MeetingPublishOptions { imported: staged.imported, descriptive_filenames: staged.descriptive_filenames, tz_offset_secs: staged.tz_offset_secs },
+        mut staged.manifest,
+        mut raw_lines,
+        staged.env,
+    )
+}
+
+/// Complete, pure-`Fs` dual-track meeting pipeline: writes `manifest.json`, `system.wav`,
+/// `microphone.wav`, `*.origin`, chunks both 16 kHz tracks, runs `decode_chunk`, repairs
+/// overlapped seams, suppresses speaker bleed via `EchoEnvelope` + `suppress_microphone_echo`,
+/// and atomically publishes `transcript.ndjson`, `transcript.md`, and exported Markdown.
+priv fn transcribe_dual_tracks_pipeline(
+    spec: MeetingPipelineSpec,
+    system_packets: [MeetingAudioPacket],
+    mic_packets: [MeetingAudioPacket],
+    rules: [Replacement],
+    decode_chunk: (MeetingSource, u64, u64, [f32]) -> Result<str, str>,
+) -> Result<LoadedMeeting, str> needs { std.sys.Fs } {
+    let staged = stage_dual_tracks_pipeline(spec, system_packets, mic_packets)?
+    let texts: Vec<str> = Vec.with_capacity(staged.chunks.len())
+    for i in 0..staged.chunks.len() {
+        let ch = staged.chunks[i]
+        match decode_chunk(ch.source, ch.start_ms, ch.end_ms, ch.samples.view_of()) {
+            .Ok(t) => texts.push(t.clone())
+            .Err(err) => {
+                let owned = err.clone()
+                staged.manifest.status = .Failed
+                staged.manifest.error = .Some(owned.clone())
+                let _ = write_meeting_manifest(staged.meeting_dir, staged.manifest)
+                return .Err(owned)
+            }
+        }
+    }
+    finish_staged_dual_tracks(mut staged, texts.view_of(), rules)
+}
+
+priv fn decode_offline_meeting_chunk(asr: u64, ch: PendingMeetingChunk) -> Result<str, str>
+    needs { hex.host.AsrHost }
+{
+    if asr == 0 {
+        let tag = if ch.source is .Microphone { "Local speech" } else { "Remote speech" }
+        return .Ok("${tag} (${format_meeting_duration(ch.start_ms)}-${format_meeting_duration(ch.end_ms)}).")
+    }
+    provide { Arena } {
+        let total = offline_padded_len(ch.samples.len())
+        let padded: [f32] = std.slice.new<f32>(total, 0.0)
+        for k in 0..ch.samples.len() { padded[k] = ch.samples[k] }
+        host_asr_offline(asr, padded)
+    }
+}
+
+priv fn decode_streamed_chunks(
+    asr: u64,
+    chunks: [PendingMeetingChunk],
+    rules: [Replacement],
+    mut prev_sys: str,
+    mut prev_mic: str,
+    mut raw_lines: Vec<MeetingLine>,
+    mut skipped: u64,
+    mut last_err: str,
+) needs { hex.host.AsrHost } {
+    for ch in chunks {
+        match decode_offline_meeting_chunk(asr, ch) {
+            .Ok(raw_txt) => {
+                if meeting_clean_decoded_chunk(ch.source, ch.samples.view_of(), ch.overlapped, raw_txt, mut prev_sys, mut prev_mic, rules) is .Some(txt) {
+                    raw_lines.push(MeetingLine.new(ch.source, ch.start_ms, ch.end_ms, txt))
+                }
+            }
+            .Err(err) => {
+                skipped += 1
+                last_err = err
+            }
+        }
+    }
+}
+
+/// Streaming offline WAV-to-meeting helper using bounded `read_at` windows and `host_asr_offline`
+/// (or deterministic synthetic span tags when `asr == 0`) so multi-hour WAVs stay small in RAM.
+priv fn transcribe_meeting_wav_files(
+    spec: MeetingPipelineSpec,
+    system_wav: Option<str>,
+    mic_wav: Option<str>,
+    asr: u64,
+    rules: [Replacement],
+) -> Result<LoadedMeeting, str> needs { std.sys.Fs, hex.host.AsrHost } {
+    let sys_stream = match MeetingWavTrackStream.open(.System, "system.wav", system_wav) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e.message)
+    }
+    let mic_stream = match MeetingWavTrackStream.open(.Microphone, "microphone.wav", mic_wav) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e.message)
+    }
+    let meeting_dir = "${spec.meetings_root}/${spec.id}"
+    let writer = match reserve_meeting_dir(meeting_dir) {
+        .Ok(fd) => fd
+        .Err(e) => return .Err(e)
+    }
+    defer std.sys.close_quiet(move writer)
+
+    let manifest = meeting_build_initial_manifest(spec, .Transcribing)
+    let _ = write_meeting_manifest(meeting_dir, manifest)?
+    let _ = meeting_write_text_atomic("${meeting_dir}/${MEETING_FINAL_PENDING_FILE}", "")
+
+    let env = EchoEnvelope.new()
+    let raw_lines: Vec<MeetingLine> = []
+    let prev_sys = ""
+    let prev_mic = ""
+    let skipped: u64 = 0
+    let last_err = ""
+    while !sys_stream.done || !mic_stream.done {
+        let sys_chunks = match sys_stream.next_chunks(meeting_dir, mut env, 0) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e.message)
+        }
+        decode_streamed_chunks(asr, sys_chunks.view_of(), rules, mut prev_sys, mut prev_mic, mut raw_lines, mut skipped, mut last_err)
+        let mic_chunks = match mic_stream.next_chunks(meeting_dir, mut env, 0) {
+            .Ok(c) => c
+            .Err(e) => return .Err(e.message)
+        }
+        decode_streamed_chunks(asr, mic_chunks.view_of(), rules, mut prev_sys, mut prev_mic, mut raw_lines, mut skipped, mut last_err)
+    }
+
+    let tracks_res = flush_dual_meeting_tracks(meeting_dir, mut sys_stream.acc, mut mic_stream.acc)
+    meeting_apply_track_totals(mut manifest, tracks_res, spec)
+    if manifest.system.samples == 0 && manifest.microphone.samples == 0 {
+        let msg = tracks_res.error ?? "no meeting audio was captured"
+        manifest.status = .Failed
+        manifest.error = .Some(msg.clone())
+        let _ = write_meeting_manifest(meeting_dir, manifest)
+        return .Err(msg)
+    }
+    if skipped > 0 {
+        let note = meeting_skipped_note(skipped, last_err)
+        if raw_lines.len() == 0 {
+            manifest.status = .Failed
+            manifest.error = .Some(last_err.clone())
+            let _ = write_meeting_manifest(meeting_dir, manifest)
+            return .Err(last_err)
+        }
+        manifest.live_transcription_error = .Some(note.clone())
+        let _ = meeting_write_text_atomic("${meeting_dir}/${MEETING_ERROR_FILE}", note)
+    }
+    meeting_publish_offline_lines(
+        meeting_dir,
+        spec.export_dir,
+        MeetingPublishOptions { imported: spec.imported, descriptive_filenames: spec.descriptive_filenames, tz_offset_secs: spec.tz_offset_secs },
+        mut manifest,
+        mut raw_lines,
+        env,
+    )
+}
