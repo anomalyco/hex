@@ -306,7 +306,7 @@ pub const KNOWN_MEETING_PROVIDERS: [(&str, &str); 8] = [
 ];
 
 /// The other call services Hex names and offers, by the same provider keys.
-pub const MORE_MEETING_PROVIDERS: [(&str, &str); 41] = [
+pub const MORE_MEETING_PROVIDERS: [(&str, &str); 42] = [
     ("org.whispersystems.signal-desktop", "Signal"),
     ("ru.keepcoder.Telegram", "Telegram"),
     ("com.tencent.xinWeChat", "WeChat"),
@@ -336,6 +336,7 @@ pub const MORE_MEETING_PROVIDERS: [(&str, &str); 41] = [
     ("com.kakao.KakaoTalkMac", "KakaoTalk"),
     ("com.vng.zalo", "Zalo"),
     ("inc.wonder.roam", "Roam"),
+    ("chat.inline.InlineMac", "Inline"),
     ("whereby.com", "Whereby"),
     ("meet.jit.si", "Jitsi Meet"),
     ("app.cal.com", "Cal.com Video"),

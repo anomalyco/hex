@@ -95,6 +95,7 @@ pub enum MeetingSource {
     Gong,
     CoderPad,
     Karat,
+    Inline,
 }
 
 impl MeetingSource {
@@ -153,6 +154,7 @@ impl MeetingSource {
             Self::Gong => "Gong",
             Self::CoderPad => "CoderPad",
             Self::Karat => "Karat",
+            Self::Inline => "Inline",
         }
     }
 
@@ -219,6 +221,7 @@ pub(super) fn requires_long_stability(source: MeetingSource, site: Option<&str>)
             | MeetingSource::Zalo
             | MeetingSource::Roam
             | MeetingSource::GoogleChat
+            | MeetingSource::Inline
     )
 }
 
@@ -258,6 +261,7 @@ pub(super) fn desktop_call_app(canonical_bundle: &str) -> Option<(MeetingSource,
         "com.kakao.KakaoTalkMac" => (MeetingSource::KakaoTalk, "KakaoTalk call"),
         "com.vng.zalo" => (MeetingSource::Zalo, "Zalo call"),
         "inc.wonder.roam" => (MeetingSource::Roam, "Roam call"),
+        "chat.inline.InlineMac" => (MeetingSource::Inline, "Inline call"),
         _ => return None,
     })
 }
@@ -1144,6 +1148,14 @@ mod tests {
                 "inc.wonder.roam",
                 "Roam",
                 "Roam call",
+                BROWSER_STABLE_FOR,
+            ),
+            (
+                "chat.inline.InlineMac",
+                MeetingSource::Inline,
+                "chat.inline.InlineMac",
+                "Inline",
+                "Inline call",
                 BROWSER_STABLE_FOR,
             ),
         ] {
