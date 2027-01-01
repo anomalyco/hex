@@ -61,3 +61,40 @@ test "DotScope.motion_pose Hidden exit matches hud_motion_exit_dur across all pr
     let half_ag = crt.motion_pose().afterglow
     assert std.f32.abs(half_ag - 0.5) < 0.000_1
 }
+
+test "HudMotionPreset descriptor table keeps order, slugs, aliases, and springs aligned" {
+    assert HUD_MOTION_COUNT == 12
+    for i in 0..HUD_MOTION_COUNT {
+        let p = hud_motion_at(i)
+        assert p.index() == i
+        assert HudMotionPreset.from_slug(p.slug()) == .Some(p)
+        assert HudMotionPreset.from_slug("${i}") == .Some(p)
+        if hud_motion_is_glass_timed(p) {
+            assert hud_motion_is_timed_exit(p)
+        }
+    }
+    assert hud_motion_at(99) == .Quiet
+    assert HudMotionPreset.from_slug("  CAUSTIC ") == .Some(.GlassSonar)
+    assert HudMotionPreset.from_slug("zip-shut") == .Some(.GlassMelt)
+    assert HudMotionPreset.from_slug("edge-fade") == .Some(.GlassTuck)
+    assert HudMotionPreset.from_slug("mercury") == .Some(.Orb)
+    assert HudMotionPreset.from_slug("keycap") == .Some(.Heartbeat)
+    assert HudMotionPreset.from_slug("crt") == .Some(.Cathode)
+    assert HudMotionPreset.from_slug("ripple") == .Some(.Sonar)
+    assert HudMotionPreset.from_slug("iris") == .Some(.Aperture)
+    assert HudMotionPreset.from_slug("unknown-preset") is .None
+
+    assert hud_motion_proc_width(.Orb, 76.0, 28.0) == 28.0
+    assert hud_motion_proc_width(.GlassTuck, 76.0, 28.0) == 68.0
+    assert hud_motion_proc_width(.Comet, 76.0, 28.0) == 76.0
+    assert hud_motion_enter_width(.GlassMelt, 112.0, 26.0) == 38.0
+    assert hud_motion_enter_width(.Pendulum, 112.0, 26.0) == 70.0
+    assert hud_motion_enter_width(.Orb, 112.0, 26.0) == 26.0
+    assert hud_motion_enter_width(.Quiet, 112.0, 26.0) == 112.0
+    assert hud_motion_width_spring(.Heartbeat, true) == (36.0, 0.54)
+    assert hud_motion_width_spring(.Heartbeat, false) == (28.0, 0.68)
+    assert hud_motion_exit_dur(.GlassSonar, false) == 0.140
+    assert hud_motion_exit_dur(.GlassSonar, true) == 0.165
+    assert hud_motion_exit_dur(.Orb, false) == 0.145
+    assert hud_motion_exit_dur(.Orb, true) == 0.230
+}
