@@ -746,6 +746,7 @@ static void test_sni_mode_mapping_and_dbus(void) {
         }
     }
     assert(new_icon == 2 && new_title == 3);
+    test_sni_live_title_and_icon(obs, dest, tray, conn_rw, conn_pop, is_sig, msg_unref, &new_icon, &new_title);
 
     assert(hex_mac_status_close(tray) == 1u);
     conn_close(obs);
@@ -776,6 +777,7 @@ static void test_wayland_output_index_headless(void) {
 int main(void) {
     test_clocks_and_anchor();
     test_wayland_output_index_headless();
+    test_wayland_roundtrip_bounded();
     test_kde_active_window_headless();
     test_audio_join_or_detach();
     test_keycodes();
@@ -784,6 +786,8 @@ int main(void) {
     test_ring_buffer();
     test_asr_hotkey_tray_and_headless_x11();
     test_evdev_per_device_mods_and_hotplug();
+    test_evdev_empty_startup_hotplug();
+    test_sni_title_and_icon_setters();
     test_sni_mode_mapping_and_dbus();
     test_spawn_write_stdin_and_mic_apps();
     printf("ok: all Linux C host unit tests passed\n");

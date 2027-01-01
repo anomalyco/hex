@@ -1,47 +1,162 @@
-// Optional libwayland-client dlopen bridge for mapping a compositor connector name
-// (e.g. "DP-1") to its 0-based wl_registry wl_output index (matching pkg/ui's
-// wayland_linux.c global order for wl_output version >= 2).
+// Shared libwayland-client.so.0 dlopen loader + bounded poll()-based roundtrip,
+// plus connector-name (e.g. "DP-1") to 0-based wl_registry wl_output index mapping
+// (matching pkg/ui's wayland_linux.c global order for wl_output version >= 2).
 // Zero hard link dependency and zero compile-time wayland-client.h requirement.
 #include "linux_util.h"
+#include "wayland_linux.h"
 #include <dlfcn.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-#define HX_WL_MAX_OUTPUTS          32u
-#define HX_WL_NAME_CAP             128u
-#define HX_WL_DISPLAY_GET_REGISTRY 1u
-#define HX_WL_REGISTRY_BIND        0u
-#define HX_WL_OUTPUT_RELEASE       0u
-#define HX_WL_MARSHAL_FLAG_DESTROY (1u << 0)
+#define HX_WL_MAX_OUTPUTS        32u
+#define HX_WL_NAME_CAP           128u
+#define HX_WL_OUTPUT_RELEASE     0u
+#define HX_WL_OUTPUT_DEADLINE_NS (200uLL * 1000000uLL)
 
-typedef void *(*HxWlConnectFn)(const char *name);
-typedef void (*HxWlDisconnectFn)(void *display);
-typedef int (*HxWlRoundtripFn)(void *display);
-typedef void *(*HxWlMarshalFlagsFn)(void *proxy, uint32_t opcode,
-                                    const void *interface, uint32_t version,
-                                    uint32_t flags, ...);
-typedef uint32_t (*HxWlGetVersionFn)(void *proxy);
-typedef int (*HxWlAddListenerFn)(void *proxy, void (**impl)(void), void *data);
-typedef void (*HxWlProxyDestroyFn)(void *proxy);
+static bool hx_wl_load_sym(void *lib, const char *name, void *out, size_t sz) {
+    _Static_assert(sizeof(void *) == sizeof(void (*)(void)), "POSIX dlsym pointer width");
+    void *p = dlsym(lib, name);
+    if (!p || sz != sizeof(p)) return false;
+    memcpy(out, &p, sizeof(p));
+    return true;
+}
+
+void *hx_wl_open(HxWlApi *api) {
+    if (!api) return NULL;
+    memset(api, 0, sizeof(*api));
+    void *lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
+    if (!lib) return NULL;
+#define HX_WL_BIND(f, n) hx_wl_load_sym(lib, (n), &api->f, sizeof(api->f))
+    bool ok =
+        HX_WL_BIND(connect,          "wl_display_connect") &&
+        HX_WL_BIND(disconnect,       "wl_display_disconnect") &&
+        HX_WL_BIND(get_fd,           "wl_display_get_fd") &&
+        HX_WL_BIND(flush,            "wl_display_flush") &&
+        HX_WL_BIND(prepare_read,     "wl_display_prepare_read") &&
+        HX_WL_BIND(cancel_read,      "wl_display_cancel_read") &&
+        HX_WL_BIND(read_events,      "wl_display_read_events") &&
+        HX_WL_BIND(dispatch_pending, "wl_display_dispatch_pending") &&
+        HX_WL_BIND(marshal_flags,    "wl_proxy_marshal_flags") &&
+        HX_WL_BIND(get_version,      "wl_proxy_get_version") &&
+        HX_WL_BIND(add_listener,     "wl_proxy_add_listener") &&
+        HX_WL_BIND(proxy_destroy,    "wl_proxy_destroy") &&
+        HX_WL_BIND(registry_iface,   "wl_registry_interface") &&
+        HX_WL_BIND(callback_iface,   "wl_callback_interface") &&
+        HX_WL_BIND(output_iface,     "wl_output_interface");
+#undef HX_WL_BIND
+    if (!ok) {
+        dlclose(lib);
+        memset(api, 0, sizeof(*api));
+        return NULL;
+    }
+    return lib;
+}
+
+uint64_t hx_wl_mono_ns(void) {
+    struct timespec ts = { 0, 0 };
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000uLL + (uint64_t)ts.tv_nsec;
+}
+
+static int hx_wl_rem_ms(uint64_t deadline_ns) {
+    uint64_t now = hx_wl_mono_ns();
+    if (now >= deadline_ns) return 0;
+    uint64_t ms = (deadline_ns - now + 999999uLL) / 1000000uLL;
+    return ms > 1000uLL ? 1000 : (int)ms;
+}
 
 typedef struct {
-    HxWlConnectFn      connect;
-    HxWlDisconnectFn   disconnect;
-    HxWlRoundtripFn    roundtrip;
-    HxWlMarshalFlagsFn marshal_flags;
-    HxWlGetVersionFn   get_version;
-    HxWlAddListenerFn  add_listener;
-    HxWlProxyDestroyFn proxy_destroy;
-    const void        *registry_iface;
-    const void        *output_iface;
-} HxWlApi;
+    void (*done)(void *data, void *callback, uint32_t callback_data);
+} HxWlCbListener;
 
-typedef struct {
-    void (*global)(void *data, void *registry, uint32_t name,
-                   const char *interface, uint32_t version);
-    void (*global_remove)(void *data, void *registry, uint32_t name);
-} HxWlRegistryListener;
+static void hx_wl_cb_done(void *data, void *cb, uint32_t serial) {
+    (void)cb; (void)serial;
+    if (data) *(bool *)data = true;
+}
+
+static const HxWlCbListener k_hx_wl_cb_listener = {
+    .done = hx_wl_cb_done,
+};
+
+bool hx_wl_roundtrip_until(const HxWlApi *api, void *dpy, uint64_t deadline_ns) {
+    if (!api || !dpy) return false;
+    int fd = api->get_fd(dpy);
+    if (fd < 0) return false;
+    void *cb = api->marshal_flags(dpy, HX_WL_DISPLAY_SYNC, api->callback_iface, 1u, 0u, NULL);
+    if (!cb) return false;
+    bool done = false;
+    if (api->add_listener(cb, (void (**)(void))(uintptr_t)&k_hx_wl_cb_listener, &done) != 0) {
+        api->proxy_destroy(cb);
+        return false;
+    }
+
+    while (!done) {
+        while (api->prepare_read(dpy) != 0) {
+            if (api->dispatch_pending(dpy) < 0) {
+                api->proxy_destroy(cb);
+                return false;
+            }
+            if (done) {
+                api->proxy_destroy(cb);
+                return true;
+            }
+        }
+
+        while (api->flush(dpy) < 0) {
+            if (errno != EAGAIN) {
+                api->cancel_read(dpy);
+                api->proxy_destroy(cb);
+                return false;
+            }
+            int rem_ms = hx_wl_rem_ms(deadline_ns);
+            if (rem_ms <= 0) {
+                api->cancel_read(dpy);
+                api->proxy_destroy(cb);
+                return false;
+            }
+            struct pollfd wpfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+            int pr = poll(&wpfd, 1, rem_ms);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0 || (wpfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                api->cancel_read(dpy);
+                api->proxy_destroy(cb);
+                return false;
+            }
+        }
+
+        for (;;) {
+            int rem_ms = hx_wl_rem_ms(deadline_ns);
+            if (rem_ms <= 0) {
+                api->cancel_read(dpy);
+                api->proxy_destroy(cb);
+                return false;
+            }
+            struct pollfd rpfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+            int pr = poll(&rpfd, 1, rem_ms);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0 || (rpfd.revents & (POLLERR | POLLNVAL))) {
+                api->cancel_read(dpy);
+                api->proxy_destroy(cb);
+                return false;
+            }
+            break;
+        }
+
+        if (api->read_events(dpy) < 0 || api->dispatch_pending(dpy) < 0) {
+            api->proxy_destroy(cb);
+            return false;
+        }
+    }
+
+    api->proxy_destroy(cb);
+    return true;
+}
+
+// ---- wl_output connector-name lookup ----
 
 typedef struct {
     void (*geometry)(void *data, void *output, int32_t x, int32_t y,
@@ -130,21 +245,6 @@ static const HxWlRegistryListener k_hx_wl_reg_listener = {
     .global_remove = hx_wl_reg_remove,
 };
 
-static bool hx_wl_load_api(void *lib, HxWlApi *api) {
-    api->connect        = dlsym(lib, "wl_display_connect");
-    api->disconnect     = dlsym(lib, "wl_display_disconnect");
-    api->roundtrip      = dlsym(lib, "wl_display_roundtrip");
-    api->marshal_flags  = dlsym(lib, "wl_proxy_marshal_flags");
-    api->get_version    = dlsym(lib, "wl_proxy_get_version");
-    api->add_listener   = dlsym(lib, "wl_proxy_add_listener");
-    api->proxy_destroy  = dlsym(lib, "wl_proxy_destroy");
-    api->registry_iface = dlsym(lib, "wl_registry_interface");
-    api->output_iface   = dlsym(lib, "wl_output_interface");
-    return api->connect && api->disconnect && api->roundtrip && api->marshal_flags
-        && api->get_version && api->add_listener && api->proxy_destroy
-        && api->registry_iface && api->output_iface;
-}
-
 uint64_t hex_mac_linux_wayland_output_index(const uint8_t *name, uint64_t name_len) {
     if (!name || name_len == 0) return (uint64_t)UINT32_MAX;
     char want[HX_WL_NAME_CAP];
@@ -154,16 +254,10 @@ uint64_t hex_mac_linux_wayland_output_index(const uint8_t *name, uint64_t name_l
     const char *wd = getenv("WAYLAND_DISPLAY");
     if (!wd || wd[0] == '\0') return (uint64_t)UINT32_MAX;
 
-    void *lib = dlopen("libwayland-client.so.0", RTLD_LAZY | RTLD_LOCAL);
-    if (!lib) return (uint64_t)UINT32_MAX;
-
     HxWlScan st;
     memset(&st, 0, sizeof(st));
-    uint32_t found = UINT32_MAX;
-    if (!hx_wl_load_api(lib, &st.api)) {
-        dlclose(lib);
-        return (uint64_t)UINT32_MAX;
-    }
+    void *lib = hx_wl_open(&st.api);
+    if (!lib) return (uint64_t)UINT32_MAX;
 
     void *dpy = st.api.connect(NULL);
     if (!dpy) {
@@ -171,15 +265,14 @@ uint64_t hex_mac_linux_wayland_output_index(const uint8_t *name, uint64_t name_l
         return (uint64_t)UINT32_MAX;
     }
 
+    uint32_t found = UINT32_MAX;
+    uint64_t deadline_ns = hx_wl_mono_ns() + HX_WL_OUTPUT_DEADLINE_NS;
     void *reg = st.api.marshal_flags(dpy, HX_WL_DISPLAY_GET_REGISTRY, st.api.registry_iface,
                                      st.api.get_version(dpy), 0u, NULL);
     bool ok = false;
     if (reg && st.api.add_listener(reg, (void (**)(void))(uintptr_t)&k_hx_wl_reg_listener, &st) == 0) {
-        if (st.api.roundtrip(dpy) >= 0) {
-            ok = true;
-            if (st.count > 0u) {
-                ok = st.api.roundtrip(dpy) >= 0;
-            }
+        if (hx_wl_roundtrip_until(&st.api, dpy, deadline_ns)) {
+            ok = st.count == 0u || hx_wl_roundtrip_until(&st.api, dpy, deadline_ns);
         }
     }
     if (ok) {

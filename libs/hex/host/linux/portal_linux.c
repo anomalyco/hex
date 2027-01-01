@@ -32,27 +32,6 @@ static struct timespec hx_portal_ns_to_ts(uint64_t ns) {
     };
 }
 
-// ---- Lazy libdbus-1.so.3 loader (kept resident via RTLD_NODELETE) ----
-
-static pthread_once_t g_dbus_once = PTHREAD_ONCE_INIT;
-static HxPortalDbus   g_dbus;
-static bool           g_dbus_ok = false;
-
-static void hx_portal_dbus_init_once(void) {
-    void *lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
-    if (!lib) return;
-    if (hx_portal_dbus_bind(lib, &g_dbus)) {
-        g_dbus_ok = true;
-    } else {
-        dlclose(lib);
-    }
-}
-
-static const HxPortalDbus *hx_portal_dbus(void) {
-    (void)pthread_once(&g_dbus_once, hx_portal_dbus_init_once);
-    return g_dbus_ok ? &g_dbus : NULL;
-}
-
 static bool hx_portal_env_ready(void) {
     if (!hx_is_wayland()) return false;
     const char *wd = getenv("WAYLAND_DISPLAY");
@@ -61,7 +40,7 @@ static bool hx_portal_env_ready(void) {
                                      getenv("XDG_RUNTIME_DIR"));
 }
 
-static void hx_portal_copy_err(const HxPortalDbus *db, const HxPortalDbusErr *err,
+static void hx_portal_copy_err(const HxDbusApi *db, const HxDbusErr *err,
                                const char *fallback, char *out, size_t cap) {
     const char *name = (db->err_is_set(err) && err->name && err->name[0]) ? err->name : fallback;
     hx_strlcpy(out, name, cap);
@@ -91,7 +70,7 @@ static bool hx_portal_in_cooldown(uint64_t now_ns) {
 // ---- RemoteDesktop session (owned exclusively by the worker thread) ----
 
 typedef struct {
-    const HxPortalDbus *db;
+    const HxDbusApi *db;
     void               *conn;
     char                sender[HX_PORTAL_SENDER_CAP];
     char                handle[HX_PORTAL_OBJPATH_CAP];
@@ -108,11 +87,11 @@ static void hx_portal_next_token(HxPortalSession *s, char *out, size_t cap) {
     (void)snprintf(out, cap, "hex%ld_%u", (long)getpid(), s->next_tok);
 }
 
-static void hx_portal_close_handle(const HxPortalDbus *db, void *conn, const char *handle) {
+static void hx_portal_close_handle(const HxDbusApi *db, void *conn, const char *handle) {
     if (!db || !conn || !handle[0] || !db->conn_is_connected(conn)) return;
     void *msg = db->msg_new_call(HX_PORTAL_BUS_NAME, handle, HX_PORTAL_SESS_IFACE, "Close");
     if (!msg) return;
-    HxPortalDbusErr err;
+    HxDbusErr err;
     db->err_init(&err);
     void *reply = db->conn_send_block(conn, msg, HX_PORTAL_CLOSE_TIMEOUT_MS, &err);
     db->msg_unref(msg);
@@ -180,7 +159,7 @@ static bool hx_portal_request(HxPortalSession *s, const char *method, void *msg,
         fprintf(stderr, "blood-hex: portal: step=%s err=build_failed\n", method);
         return false;
     }
-    const HxPortalDbus *db = s->db;
+    const HxDbusApi *db = s->db;
     char predicted[HX_PORTAL_OBJPATH_CAP];
     char rule1[HX_PORTAL_OBJPATH_CAP + 160u];
     char rule2[HX_PORTAL_OBJPATH_CAP + 160u];
@@ -193,7 +172,7 @@ static bool hx_portal_request(HxPortalSession *s, const char *method, void *msg,
         return false;
     }
     // Subscribe synchronously before sending so a fast Response cannot be missed.
-    HxPortalDbusErr err;
+    HxDbusErr err;
     db->err_init(&err);
     db->bus_add_match(s->conn, rule1, &err);
     bool sub_ok = !db->err_is_set(&err);
@@ -216,7 +195,7 @@ static bool hx_portal_request(HxPortalSession *s, const char *method, void *msg,
     char expected[HX_PORTAL_OBJPATH_CAP];
     bool ok = false;
     if (reply) {
-        HxPortalDbusIter it;
+        HxDbusIter it;
         const char *ret_path = NULL;
         if (db->iter_init(reply, &it) && db->iter_arg_type(&it) == HX_DBUS_TYPE_OBJPATH) {
             db->iter_get_basic(&it, &ret_path);
@@ -293,7 +272,7 @@ typedef enum {
 
 static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
                                            const char *tok_path, const char *restore_tok) {
-    const HxPortalDbus *db = s->db;
+    const HxDbusApi *db = s->db;
     char htok[64], stok[64], sess[HX_PORTAL_OBJPATH_CAP];
     HxPortalResponse resp;
     uint64_t began_ns = hx_portal_mono_ns();
@@ -409,7 +388,7 @@ static HxOpenStatus hx_portal_open_attempt(HxPortalSession *s, uint32_t version,
 
 static bool hx_portal_session_open(HxPortalSession *s) {
     if (hx_portal_in_cooldown(hx_portal_mono_ns())) return false;
-    const HxPortalDbus *db = hx_portal_dbus();
+    const HxDbusApi *db = hx_dbus_get();
     if (!db) { hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS); return false; }
     s->db = db;
     s->conn = hx_portal_open_bus(db);
@@ -423,7 +402,7 @@ static bool hx_portal_session_open(HxPortalSession *s) {
         hx_portal_set_cooldown(HX_PORTAL_ERR_COOLDOWN_NS);
         return false;
     }
-    HxPortalDbusErr err;
+    HxDbusErr err;
     db->err_init(&err);
     db->bus_add_match(s->conn,
                       "type='signal',sender='" HX_PORTAL_BUS_NAME "',"
@@ -474,17 +453,17 @@ typedef struct {
 
 static bool hx_portal_notify_cb(void *ud, int32_t key, uint32_t state, bool is_recovery) {
     HxPortalNotifyCtx *ctx = (HxPortalNotifyCtx *)ud;
-    const HxPortalDbus *db = ctx->s->db;
+    const HxDbusApi *db = ctx->s->db;
     void *msg = hx_portal_build_rd_call(db, ctx->method, ctx->s->handle, NULL, NULL, 0);
     if (!msg) return false;
-    HxPortalDbusIter it;
+    HxDbusIter it;
     db->iter_init_append(msg, &it);
     if (!db->iter_append_basic(&it, HX_DBUS_TYPE_INT32, &key) ||
         !db->iter_append_basic(&it, HX_DBUS_TYPE_UINT32, &state)) {
         db->msg_unref(msg);
         return false;
     }
-    HxPortalDbusErr err;
+    HxDbusErr err;
     db->err_init(&err);
     int tmo = is_recovery ? HX_PORTAL_REL_TIMEOUT_MS : HX_PORTAL_KEY_TIMEOUT_MS;
     void *reply = db->conn_send_block(ctx->s->conn, msg, tmo, &err);
@@ -658,7 +637,7 @@ uint64_t hex_mac_linux_portal_paste_available(void) {
     bool ok = false;
     uint64_t ttl_ns = HX_PORTAL_PROBE_TTL_NS;
     char diag[160] = "available=0 reason=no_libdbus";
-    const HxPortalDbus *db = hx_portal_dbus();
+    const HxDbusApi *db = hx_dbus_get();
     if (db) {
         ttl_ns = HX_PORTAL_PROBE_RETRY_NS;
         hx_strlcpy(diag, "available=0 reason=no_bus", sizeof(diag));

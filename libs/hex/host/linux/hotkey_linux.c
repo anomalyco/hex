@@ -1,9 +1,8 @@
 // Linux global hotkey listener: X11 XRecord via dlopen (with XQueryKeymap fallback) and
 // Linux evdev (/dev/input/event*) fallback for Wayland sessions with input-group access.
 // Emits canonical macOS ANSI keycodes and side-aware modifier bits matching src/hotkey.blood.
-#include "linux_util.h"
+#include "hotkey_linux.h"
 #include <dirent.h>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -42,7 +41,7 @@ int hx_evdev_middle_mouse_phase(int value) {
     return -1;
 }
 
-static int hx_middle_check_drag(HxMiddlePress *st) {
+int hx_middle_check_drag(HxMiddlePress *st) {
     // Guard |dx|/|dy| >= 4 before squaring so extreme deltas cannot overflow int64_t.
     if (st->dx >= 4 || st->dx <= -4 || st->dy >= 4 || st->dy <= -4 ||
         st->dx * st->dx + st->dy * st->dy >= HX_MIDDLE_DRAG_DIST_SQ) {
@@ -77,37 +76,6 @@ int hx_evdev_middle_mouse_event(HxMiddlePress *st, bool enabled, uint16_t type, 
         else st->dy += (int64_t)value;
         return hx_middle_check_drag(st);
     }
-    return -1;
-}
-
-// Tracks X11 wire xEvent middle-button (button 2) ButtonPress (4), ButtonRelease (5), and
-// MotionNotify (6) using rootX/rootY (INT16 at bytes 20..23). Reuses hx_evdev_middle_mouse_event
-// for press/release state and hx_middle_check_drag for the shared HX_MIDDLE_DRAG_DIST_SQ threshold.
-// data_bytes is in bytes (XRecordInterceptData.data_len is in 4-byte units).
-int hx_x11_middle_mouse_event(HxMiddlePress *st, bool enabled, const uint8_t *data, size_t data_bytes) {
-    if (!st || !data || data_bytes < 2u) return -1;
-    uint8_t type = data[0] & 0x7Fu;
-    if (type == 6u) {
-        if (!st->down || st->dragged || !st->x11_has_pos || data_bytes < 24u) return -1;
-        int16_t rx = 0, ry = 0;
-        memcpy(&rx, data + 20, sizeof(rx));
-        memcpy(&ry, data + 22, sizeof(ry));
-        st->dx = (int64_t)rx - (int64_t)st->x11_x;
-        st->dy = (int64_t)ry - (int64_t)st->x11_y;
-        return hx_middle_check_drag(st);
-    }
-    if (data[1] != 2u) return -1;
-    if (type == 4u) {
-        if (data_bytes < 24u) return -1;
-        int phase = hx_evdev_middle_mouse_event(st, enabled, EV_KEY, BTN_MIDDLE, 1);
-        if (phase == 0) {
-            memcpy(&st->x11_x, data + 20, sizeof(st->x11_x));
-            memcpy(&st->x11_y, data + 22, sizeof(st->x11_y));
-            st->x11_has_pos = true;
-        }
-        return phase;
-    }
-    if (type == 5u) return hx_evdev_middle_mouse_event(st, enabled, EV_KEY, BTN_MIDDLE, 0);
     return -1;
 }
 
@@ -157,6 +125,7 @@ int hx_evdev_to_ansi_keycode(uint32_t code) {
 }
 
 typedef struct { uint64_t kind, key_code, mods, t_ns; } HkEvent;
+typedef int (*HxEvdevOpenFn)(const char *name, void *ud);
 
 typedef struct HexHotkey {
     pthread_t            thread;
@@ -164,6 +133,9 @@ typedef struct HexHotkey {
     int                  stop_pipe[2];
     int                  injected_fds[HK_MAX_EVDEV];
     size_t               injected_n;
+    int                  injected_ino_fd;
+    HxEvdevOpenFn        injected_open;
+    void                *injected_open_ud;
     pthread_mutex_t      init_mu;
     pthread_cond_t       init_cv;
     atomic_bool          stop, active_tap, session_active, overflow;
@@ -177,6 +149,7 @@ typedef struct HexHotkey {
 
 static atomic_uintptr_t g_picker_intercept = 0;
 static atomic_bool      g_evdev_perm_warned = false;
+static atomic_bool      g_evdev_empty_warned = false;
 
 bool hx_evdev_should_warn_perm(size_t opened, size_t seen, size_t perm_denied) {
     return opened == 0 && seen > 0 && perm_denied > 0;
@@ -290,144 +263,26 @@ static void handle_evdev_rel(HexHotkey *h, uint16_t code, int32_t value) {
     }
 }
 
-// ---- X11 XRecord (dlopen) with XQueryKeymap fallback ----
-
-typedef struct { unsigned char first, last; } HxXRecRange8;
-typedef struct { unsigned short first, last; } HxXRecRange16;
-typedef struct { HxXRecRange8 ext_major; HxXRecRange16 ext_minor; } HxXRecExtRange;
-typedef struct {
-    HxXRecRange8 core_requests, core_replies;
-    HxXRecExtRange ext_requests, ext_replies;
-    HxXRecRange8 delivered_events, device_events, errors;
-    int client_started, client_died;
-} HxXRecRange;
-typedef struct {
-    unsigned long id_base, server_time, client_seq;
-    int category, client_swapped;
-    unsigned char *data;
-    unsigned long data_len;
-} HxXRecData;
-typedef void (*HxXRecCb)(char *, HxXRecData *);
-
-static void (*g_xrec_free_data)(HxXRecData *) = NULL;
-
-static void on_xrecord(char *priv, HxXRecData *d) {
-    if (!d) return;
-    HexHotkey *h = (HexHotkey *)(void *)priv;
-    if (d->category == 0 && d->data && d->data_len >= 1) {
-        // XRecordInterceptData.data_len is in 4-byte units (a 32-byte xEvent is 8).
-        size_t data_bytes = d->data_len <= (SIZE_MAX / 4u) ? (size_t)d->data_len * 4u : SIZE_MAX;
-        unsigned char type = d->data[0] & 0x7Fu;
-        unsigned char detail = d->data[1];
-        // Ignore pointer motion (6) in O(1) unless the middle button is held and not yet dragged.
-        if ((type == 6 && h->middle.down && !h->middle.dragged) ||
-            ((type == 4 || type == 5) && detail == 2)) {
-            bool mid_on = atomic_load_explicit(&h->middle_mouse_enabled, memory_order_acquire);
-            int phase = hx_x11_middle_mouse_event(&h->middle, mid_on, d->data, data_bytes);
-            if (phase >= 0) push_event(h, 9u, (uint64_t)phase, atomic_load_explicit(&h->live_mods, memory_order_relaxed));
-        } else if ((type == 2 || type == 3) && detail >= 8) {
-            handle_evdev_key(h, (uint32_t)(detail - 8), type == 2 ? 1 : 0);
-        } else if ((type == 4 || type == 5) && (detail == 1 || detail == 3)) {
-            handle_evdev_key(h, detail == 1 ? BTN_LEFT : BTN_RIGHT, type == 4 ? 1 : 0);
-        }
-    }
-    if (g_xrec_free_data) g_xrec_free_data(d);
+static void hk_x11_signal_ready(void *ctx, bool active) { hk_signal_ready((HexHotkey *)ctx, active); }
+static void hk_x11_on_key(void *ctx, uint32_t code, int value) { handle_evdev_key((HexHotkey *)ctx, code, value); }
+static void hk_x11_push_event(void *ctx, uint64_t kind, uint64_t kc, uint64_t mods) {
+    push_event((HexHotkey *)ctx, kind, kc, mods);
 }
 
 static bool run_x11_loop(HexHotkey *h) {
-    if (!hx_is_x11()) return false;
-    void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-    if (!x11) return false;
-    void *(*xopen)(const char *) = dlsym(x11, "XOpenDisplay");
-    int (*xclose)(void *) = dlsym(x11, "XCloseDisplay");
-    int (*xconn)(void *) = dlsym(x11, "XConnectionNumber");
-    int (*xsync)(void *, int) = dlsym(x11, "XSync");
-    int (*xqkm)(void *, char[32]) = dlsym(x11, "XQueryKeymap");
-    if (!xopen || !xclose || !xconn) { dlclose(x11); return false; }
-
-    void *ctrl = xopen(NULL);
-    if (!ctrl) { dlclose(x11); return false; }
-
-    void *xtst = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
-    if (xtst) {
-        int (*qver)(void *, int *, int *) = dlsym(xtst, "XRecordQueryVersion");
-        HxXRecRange *(*alloc_r)(void) = dlsym(xtst, "XRecordAllocRange");
-        unsigned long (*create_ctx)(void *, int, unsigned long *, int, HxXRecRange **, int) = dlsym(xtst, "XRecordCreateContext");
-        int (*enable_async)(void *, unsigned long, HxXRecCb, char *) = dlsym(xtst, "XRecordEnableContextAsync");
-        void (*proc_rep)(void *) = dlsym(xtst, "XRecordProcessReplies");
-        int (*disable_ctx)(void *, unsigned long) = dlsym(xtst, "XRecordDisableContext");
-        int (*free_ctx)(void *, unsigned long) = dlsym(xtst, "XRecordFreeContext");
-        int (*xfree)(void *) = dlsym(x11, "XFree");
-        g_xrec_free_data = dlsym(xtst, "XRecordFreeData");
-
-        int maj = 0, min = 0;
-        if (qver && alloc_r && create_ctx && enable_async && proc_rep && disable_ctx && free_ctx &&
-            qver(ctrl, &maj, &min)) {
-            void *data = xopen(NULL);
-            HxXRecRange *rng = data ? alloc_r() : NULL;
-            if (data && rng) {
-                rng->device_events.first = 2; // KeyPress
-                rng->device_events.last  = 6; // MotionNotify
-                unsigned long spec = 3;       // XRecordAllClients
-                unsigned long ctx = create_ctx(ctrl, 0, &spec, 1, &rng, 1);
-                if (xfree) xfree(rng);
-                if (xsync) xsync(ctrl, 0);
-                if (ctx && enable_async(data, ctx, on_xrecord, (char *)(void *)h)) {
-                    int dfd = xconn(data);
-                    hk_signal_ready(h, true);
-                    while (!atomic_load_explicit(&h->stop, memory_order_acquire)) {
-                        struct pollfd fds[2] = {
-                            { .fd = h->stop_pipe[0], .events = POLLIN },
-                            { .fd = dfd, .events = POLLIN },
-                        };
-                        int pr = poll(fds, 2, -1);
-                        if (pr < 0) { if (errno == EINTR) continue; break; }
-                        if (fds[0].revents & POLLIN) break;
-                        if (fds[1].revents & POLLIN) proc_rep(data);
-                        else if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
-                    }
-                    atomic_store_explicit(&h->active_tap, false, memory_order_release);
-                    disable_ctx(ctrl, ctx);
-                    if (xsync) xsync(ctrl, 0);
-                    free_ctx(ctrl, ctx);
-                    xclose(data);
-                    xclose(ctrl);
-                    dlclose(xtst);
-                    dlclose(x11);
-                    return true;
-                }
-                if (ctx) free_ctx(ctrl, ctx);
-            }
-            if (data) xclose(data);
-        }
-        dlclose(xtst);
-    }
-
-    // Fallback: 10 ms XQueryKeymap diff when XRecord extension is unavailable.
-    if (xqkm) {
-        char prev[32] = { 0 }, cur[32] = { 0 };
-        xqkm(ctrl, prev);
-        hk_signal_ready(h, true);
-        while (!atomic_load_explicit(&h->stop, memory_order_acquire)) {
-            struct pollfd pf = { .fd = h->stop_pipe[0], .events = POLLIN };
-            int pr = poll(&pf, 1, 10);
-            if (pr > 0) break;
-            xqkm(ctrl, cur);
-            for (int kc = 8; kc < 256; kc++) {
-                int was = (prev[kc >> 3] >> (kc & 7)) & 1;
-                int now = (cur[kc >> 3] >> (kc & 7)) & 1;
-                if (was != now) handle_evdev_key(h, (uint32_t)(kc - 8), now);
-            }
-            memcpy(prev, cur, sizeof(prev));
-        }
-        atomic_store_explicit(&h->active_tap, false, memory_order_release);
-        xclose(ctrl);
-        dlclose(x11);
-        return true;
-    }
-    xclose(ctrl);
-    dlclose(x11);
-    return false;
+    HxHotkeyX11Sink sink = {
+        .ctx                  = h,
+        .stop_fd              = h->stop_pipe[0],
+        .stop                 = &h->stop,
+        .active_tap           = &h->active_tap,
+        .middle_mouse_enabled = &h->middle_mouse_enabled,
+        .live_mods            = &h->live_mods,
+        .middle               = &h->middle,
+        .signal_ready         = hk_x11_signal_ready,
+        .on_key               = hk_x11_on_key,
+        .push_event           = hk_x11_push_event,
+    };
+    return hx_hotkey_run_x11(&sink);
 }
 
 // ---- Linux evdev fallback (/dev/input/event*) ----
@@ -458,11 +313,20 @@ int hx_evdev_watch_open(const char *dir) {
 }
 
 static bool evdev_try_add(const char *name, int *fds, dev_t *rdevs, uint32_t *dev_mods,
-                          struct pollfd *pfds, HxEvdevScan *scan) {
+                          struct pollfd *pfds, HxEvdevScan *scan,
+                          HxEvdevOpenFn open_fn, void *open_ud) {
     if (strncmp(name, "event", 5) != 0 || strchr(name, '/')) return false;
     size_t slot = 0;
     while (slot < HK_MAX_EVDEV && fds[slot] >= 0) slot++;
     if (slot == HK_MAX_EVDEV) return false;
+    if (open_fn) {
+        int fd = open_fn(name, open_ud);
+        if (fd < 0) return false;
+        fds[slot] = fd; rdevs[slot] = 0;
+        if (dev_mods) dev_mods[slot] = 0;
+        if (pfds) pfds[slot + 2] = (struct pollfd){ fd, POLLIN, 0 };
+        return true;
+    }
     char path[64];
     if (HX_EVDEV_DIR[0] == '\0' || snprintf(path, sizeof(path), "%s/%s", HX_EVDEV_DIR, name) >= (int)sizeof(path)) return false;
     if (scan) scan->seen++;
@@ -497,13 +361,14 @@ static size_t scan_evdev_dir(int *fds, dev_t *rdevs, uint32_t *dev_mods,
     }
     size_t added = 0;
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) added += evdev_try_add(ent->d_name, fds, rdevs, dev_mods, pfds, scan);
+    while ((ent = readdir(d)) != NULL) added += evdev_try_add(ent->d_name, fds, rdevs, dev_mods, pfds, scan, NULL, NULL);
     closedir(d);
     return added;
 }
 
 static bool evdev_drain_inotify(int ino_fd, int *fds, dev_t *rdevs, uint32_t *dev_mods,
-                                struct pollfd *pfds, size_t *alive) {
+                                struct pollfd *pfds, size_t *alive,
+                                HxEvdevOpenFn open_fn, void *open_ud) {
     _Alignas(struct inotify_event) char buf[1024];
     for (;;) {
         ssize_t rd = read(ino_fd, buf, sizeof(buf));
@@ -518,7 +383,7 @@ static bool evdev_drain_inotify(int ino_fd, int *fds, dev_t *rdevs, uint32_t *de
             if (ie->mask & IN_Q_OVERFLOW) *alive += scan_evdev_dir(fds, rdevs, dev_mods, pfds, NULL);
             else if ((ie->mask & (IN_CREATE | IN_ATTRIB)) && !(ie->mask & IN_ISDIR) &&
                      ie->len > 0 && ie->name[ie->len - 1] == '\0')
-                *alive += evdev_try_add(ie->name, fds, rdevs, dev_mods, pfds, NULL);
+                *alive += evdev_try_add(ie->name, fds, rdevs, dev_mods, pfds, NULL, open_fn, open_ud);
         }
     }
 }
@@ -557,12 +422,12 @@ static void run_evdev_fds(HexHotkey *h, int fds[HK_MAX_EVDEV], dev_t rdevs[HK_MA
         pfds[i + 2] = (struct pollfd){ fds[i], POLLIN, 0 };
         if (fds[i] >= 0) alive++;
     }
-    if (alive == 0) { if (ino_fd >= 0) close(ino_fd); return; }
-    hk_signal_ready(h, true);
+    if (alive == 0 && ino_fd < 0) return;
+    hk_signal_ready(h, alive > 0);
     while ((alive > 0 || ino_fd >= 0) && !atomic_load_explicit(&h->stop, memory_order_acquire)) {
         int pr = poll(pfds, (nfds_t)(HK_MAX_EVDEV + 2), -1);
         if (pr < 0) { if (errno == EINTR) continue; break; }
-        if (pfds[0].revents & POLLIN) break;
+        if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) break;
         for (size_t i = 0; i < HK_MAX_EVDEV; i++) {
             short rev = pfds[i + 2].revents;
             if (pfds[i + 2].fd < 0 || rev == 0) continue;
@@ -595,7 +460,7 @@ static void run_evdev_fds(HexHotkey *h, int fds[HK_MAX_EVDEV], dev_t rdevs[HK_MA
         }
         if (ino_fd >= 0 && pfds[1].revents != 0) {
             bool ok = !(pfds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) &&
-                      evdev_drain_inotify(ino_fd, fds, rdevs, dev_mods, pfds, &alive);
+                      evdev_drain_inotify(ino_fd, fds, rdevs, dev_mods, pfds, &alive, h->injected_open, h->injected_open_ud);
             if (!ok) { close(ino_fd); ino_fd = -1; pfds[1].fd = -1; }
             else if (alive > 0) atomic_store_explicit(&h->active_tap, true, memory_order_release);
         }
@@ -613,26 +478,32 @@ static void run_evdev_loop(HexHotkey *h) {
     HxEvdevScan scan = { 0, 0 };
     size_t n = scan_evdev_dir(fds, rdevs, NULL, NULL, &scan);
     if (n == 0) {
-        if (ino_fd >= 0) close(ino_fd);
-        if (hx_evdev_should_warn_perm(n, scan.seen, scan.perm_denied) &&
-            !atomic_exchange_explicit(&g_evdev_perm_warned, true, memory_order_acq_rel)) {
+        if (hx_evdev_should_warn_perm(n, scan.seen, scan.perm_denied)) {
+            if (!atomic_exchange_explicit(&g_evdev_perm_warned, true, memory_order_acq_rel)) {
+                fprintf(stderr,
+                        "blood-hex: warning: cannot open /dev/input/event* (permission denied); "
+                        "global hotkeys are disabled on Wayland unless your user is in the 'input' group\n");
+            }
+        } else if (ino_fd >= 0 &&
+                   !atomic_exchange_explicit(&g_evdev_empty_warned, true, memory_order_acq_rel)) {
             fprintf(stderr,
-                    "blood-hex: warning: cannot open /dev/input/event* (permission denied); "
-                    "global hotkeys are disabled on Wayland unless your user is in the 'input' group\n");
+                    "blood-hex: warning: no usable /dev/input/event* devices found; watching for hotplug\n");
         }
-        return;
+        if (ino_fd < 0) return;
     }
     run_evdev_fds(h, fds, rdevs, ino_fd);
 }
 
 static void *hotkey_main(void *arg) {
     HexHotkey *h = (HexHotkey *)arg;
-    if (h->injected_n > 0) {
+    if (h->injected_n > 0 || h->injected_ino_fd >= 0) {
         int fds[HK_MAX_EVDEV];
         dev_t rdevs[HK_MAX_EVDEV] = { 0 };
         for (size_t i = 0; i < HK_MAX_EVDEV; i++) fds[i] = i < h->injected_n ? h->injected_fds[i] : -1;
+        int ino_fd = h->injected_ino_fd;
         h->injected_n = 0;
-        run_evdev_fds(h, fds, rdevs, -1);
+        h->injected_ino_fd = -1;
+        run_evdev_fds(h, fds, rdevs, ino_fd);
     } else if (!(!hx_is_wayland() && run_x11_loop(h))) {
         // Prefer evdev on pure Wayland; on X11 prefer XRecord (no input-group requirement).
         run_evdev_loop(h);
@@ -658,11 +529,15 @@ uint64_t hex_mac_hotkey_is_active(uint64_t handle) {
     return (h && atomic_load_explicit(&h->active_tap, memory_order_acquire)) ? 1u : 0u;
 }
 
-static uint64_t hotkey_start_impl(const int *inj, size_t inj_n) {
+static uint64_t hotkey_start_impl(const int *inj, size_t inj_n, int ino_fd,
+                                  HxEvdevOpenFn open_fn, void *open_ud) {
     HexHotkey *h = (HexHotkey *)calloc(1, sizeof(*h));
     if (!h) goto fail_fds;
     for (size_t i = 0; i < inj_n; i++) h->injected_fds[i] = inj[i];
     h->injected_n = inj_n;
+    h->injected_ino_fd = ino_fd;
+    h->injected_open = open_fn;
+    h->injected_open_ud = open_ud;
     if (pipe2(h->stop_pipe, O_NONBLOCK | O_CLOEXEC) != 0) goto fail_h;
     if (pthread_mutex_init(&h->init_mu, NULL) != 0) goto fail_pipe;
     pthread_condattr_t cattr;
@@ -699,15 +574,21 @@ fail_mu:   pthread_mutex_destroy(&h->init_mu);
 fail_pipe: close(h->stop_pipe[0]); close(h->stop_pipe[1]);
 fail_h:    free(h);
 fail_fds:  for (size_t i = 0; i < inj_n; i++) { if (inj[i] >= 0) close(inj[i]); }
+    if (ino_fd >= 0) close(ino_fd);
     return 0;
 }
 
-uint64_t hex_mac_hotkey_start(void) { return hotkey_start_impl(NULL, 0); }
+uint64_t hex_mac_hotkey_start(void) { return hotkey_start_impl(NULL, 0, -1, NULL, NULL); }
 
 uint64_t hx_hotkey_start_with_fds(const int *fds, size_t n) {
     if (!fds || n == 0 || n > HK_MAX_EVDEV) return 0;
     for (size_t i = 0; i < n; i++) { if (fds[i] < 0) return 0; }
-    return hotkey_start_impl(fds, n);
+    return hotkey_start_impl(fds, n, -1, NULL, NULL);
+}
+
+uint64_t hx_hotkey_start_with_watch(int ino_fd, HxEvdevOpenFn open_fn, void *open_ud) {
+    if (ino_fd < 0) return 0;
+    return hotkey_start_impl(NULL, 0, ino_fd, open_fn, open_ud);
 }
 
 uint64_t hx_hotkey_start_with_fd(int fd) { return hx_hotkey_start_with_fds(&fd, 1u); }

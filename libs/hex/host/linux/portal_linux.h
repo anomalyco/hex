@@ -1,9 +1,9 @@
-// Internal declarations, libdbus-1 dlopen ABI, and a{sv} helpers for
-// libs/hex/host/linux/portal_linux.c (and its unit tests).
-// Zero compile-time dbus/dbus.h requirement and zero hard link dependency.
+// Internal declarations and a{sv} helpers for libs/hex/host/linux/portal_linux.c
+// (and its unit tests). Shared libdbus-1 dlopen ABI lives in dbus_linux.h.
 #ifndef HEX_LINUX_PORTAL_H
 #define HEX_LINUX_PORTAL_H
 
+#include "dbus_linux.h"
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -57,65 +57,6 @@
 #define HX_PORTAL_FOCUS_SETTLE_NS     (250uLL * 1000000uLL)
 #define HX_PORTAL_DIALOG_THRESHOLD_NS (500uLL * 1000000uLL)
 
-#define HX_DBUS_BUS_SESSION 0
-#define HX_DBUS_TYPE_INVALID 0
-#define HX_DBUS_TYPE_INT32   ((int)'i')
-#define HX_DBUS_TYPE_UINT32  ((int)'u')
-#define HX_DBUS_TYPE_STRING  ((int)'s')
-#define HX_DBUS_TYPE_OBJPATH ((int)'o')
-#define HX_DBUS_TYPE_ARRAY   ((int)'a')
-#define HX_DBUS_TYPE_VARIANT ((int)'v')
-#define HX_DBUS_TYPE_DICT    ((int)'e')
-
-// Oversized, pointer-aligned mirrors of libdbus-1's DBusError and DBusMessageIter
-// (matching runtime_linux.c; DBusMessageIter is 72 bytes on LP64).
-typedef struct {
-    const char *name;
-    const char *message;
-    unsigned    flags;
-    void       *pad[5];
-} HxPortalDbusErr;
-
-typedef struct {
-    void    *d1;
-    void    *d2;
-    uint32_t d3;
-    int      d4[9];
-    void    *pad[4];
-} HxPortalDbusIter;
-
-typedef struct {
-    void        (*err_init)(HxPortalDbusErr *);
-    uint32_t    (*err_is_set)(const HxPortalDbusErr *);
-    void        (*err_free)(HxPortalDbusErr *);
-    void       *(*bus_get_private)(int, HxPortalDbusErr *);
-    const char *(*bus_unique_name)(void *);
-    void        (*bus_add_match)(void *, const char *, HxPortalDbusErr *);
-    void        (*bus_remove_match)(void *, const char *, HxPortalDbusErr *);
-    void        (*conn_set_exit)(void *, uint32_t);
-    uint32_t    (*conn_is_connected)(void *);
-    void       *(*conn_send_block)(void *, void *, int, HxPortalDbusErr *);
-    void        (*conn_flush)(void *);
-    uint32_t    (*conn_rw)(void *, int);
-    void       *(*conn_pop)(void *);
-    void        (*conn_close)(void *);
-    void        (*conn_unref)(void *);
-    void       *(*msg_new_call)(const char *, const char *, const char *, const char *);
-    uint32_t    (*msg_is_signal)(void *, const char *, const char *);
-    const char *(*msg_get_path)(void *);
-    void        (*msg_unref)(void *);
-    uint32_t    (*iter_init)(void *, HxPortalDbusIter *);
-    int         (*iter_arg_type)(HxPortalDbusIter *);
-    uint32_t    (*iter_next)(HxPortalDbusIter *);
-    void        (*iter_recurse)(HxPortalDbusIter *, HxPortalDbusIter *);
-    void        (*iter_get_basic)(HxPortalDbusIter *, void *);
-    void        (*iter_init_append)(void *, HxPortalDbusIter *);
-    uint32_t    (*iter_append_basic)(HxPortalDbusIter *, int, const void *);
-    uint32_t    (*iter_open)(HxPortalDbusIter *, int, const char *, HxPortalDbusIter *);
-    uint32_t    (*iter_close)(HxPortalDbusIter *, HxPortalDbusIter *);
-    void        (*iter_abandon)(HxPortalDbusIter *, HxPortalDbusIter *);
-} HxPortalDbus;
-
 typedef struct {
     uint32_t code;
     bool     has_session_handle;
@@ -135,59 +76,10 @@ typedef struct {
 
 typedef bool (*HxPortalNotifyFn)(void *ud, int32_t key, uint32_t state, bool is_recovery);
 
-static inline bool hx_portal_load_sym(void *lib, const char *name, void *out, size_t sz) {
-    _Static_assert(sizeof(void *) == sizeof(void (*)(void)), "POSIX dlsym pointer width");
-    void *p = dlsym(lib, name);
-    if (!p || sz != sizeof(p)) return false;
-    memcpy(out, &p, sizeof(p));
-    return true;
-}
-
-static inline bool hx_portal_dbus_bind(void *lib, HxPortalDbus *db) {
-    memset(db, 0, sizeof(*db));
-    uint32_t (*threads_init)(void) = NULL;
-    if (hx_portal_load_sym(lib, "dbus_threads_init_default", &threads_init, sizeof(threads_init))) {
-        (void)threads_init();
-    }
-#define HX_P_BIND(f, n) hx_portal_load_sym(lib, (n), &db->f, sizeof(db->f))
-    bool ok =
-        HX_P_BIND(err_init,          "dbus_error_init") &&
-        HX_P_BIND(err_is_set,        "dbus_error_is_set") &&
-        HX_P_BIND(err_free,          "dbus_error_free") &&
-        HX_P_BIND(bus_get_private,   "dbus_bus_get_private") &&
-        HX_P_BIND(bus_unique_name,   "dbus_bus_get_unique_name") &&
-        HX_P_BIND(bus_add_match,     "dbus_bus_add_match") &&
-        HX_P_BIND(bus_remove_match,  "dbus_bus_remove_match") &&
-        HX_P_BIND(conn_set_exit,     "dbus_connection_set_exit_on_disconnect") &&
-        HX_P_BIND(conn_is_connected, "dbus_connection_get_is_connected") &&
-        HX_P_BIND(conn_send_block,   "dbus_connection_send_with_reply_and_block") &&
-        HX_P_BIND(conn_flush,        "dbus_connection_flush") &&
-        HX_P_BIND(conn_rw,           "dbus_connection_read_write") &&
-        HX_P_BIND(conn_pop,          "dbus_connection_pop_message") &&
-        HX_P_BIND(conn_close,        "dbus_connection_close") &&
-        HX_P_BIND(conn_unref,        "dbus_connection_unref") &&
-        HX_P_BIND(msg_new_call,      "dbus_message_new_method_call") &&
-        HX_P_BIND(msg_is_signal,     "dbus_message_is_signal") &&
-        HX_P_BIND(msg_get_path,      "dbus_message_get_path") &&
-        HX_P_BIND(msg_unref,         "dbus_message_unref") &&
-        HX_P_BIND(iter_init,         "dbus_message_iter_init") &&
-        HX_P_BIND(iter_arg_type,     "dbus_message_iter_get_arg_type") &&
-        HX_P_BIND(iter_next,         "dbus_message_iter_next") &&
-        HX_P_BIND(iter_recurse,      "dbus_message_iter_recurse") &&
-        HX_P_BIND(iter_get_basic,    "dbus_message_iter_get_basic") &&
-        HX_P_BIND(iter_init_append,  "dbus_message_iter_init_append") &&
-        HX_P_BIND(iter_append_basic, "dbus_message_iter_append_basic") &&
-        HX_P_BIND(iter_open,         "dbus_message_iter_open_container") &&
-        HX_P_BIND(iter_close,        "dbus_message_iter_close_container") &&
-        HX_P_BIND(iter_abandon,      "dbus_message_iter_abandon_container");
-#undef HX_P_BIND
-    return ok;
-}
-
-static inline bool hx_portal_dict_put_basic(const HxPortalDbus *db, HxPortalDbusIter *dict,
+static inline bool hx_portal_dict_put_basic(const HxDbusApi *db, HxDbusIter *dict,
                                             const char *key, const char *sig, int type,
                                             const void *val) {
-    HxPortalDbusIter entry, var;
+    HxDbusIter entry, var;
     if (!db->iter_open(dict, HX_DBUS_TYPE_DICT, NULL, &entry)) return false;
     if (!db->iter_append_basic(&entry, HX_DBUS_TYPE_STRING, &key)) {
         db->iter_abandon(dict, &entry);
@@ -209,18 +101,18 @@ static inline bool hx_portal_dict_put_basic(const HxPortalDbus *db, HxPortalDbus
     return db->iter_close(dict, &entry) != 0;
 }
 
-static inline bool hx_portal_dict_put_str(const HxPortalDbus *db, HxPortalDbusIter *dict,
+static inline bool hx_portal_dict_put_str(const HxDbusApi *db, HxDbusIter *dict,
                                           const char *key, const char *val) {
     return hx_portal_dict_put_basic(db, dict, key, "s", HX_DBUS_TYPE_STRING, &val);
 }
 
-static inline bool hx_portal_dict_put_u32(const HxPortalDbus *db, HxPortalDbusIter *dict,
+static inline bool hx_portal_dict_put_u32(const HxDbusApi *db, HxDbusIter *dict,
                                           const char *key, uint32_t val) {
     return hx_portal_dict_put_basic(db, dict, key, "u", HX_DBUS_TYPE_UINT32, &val);
 }
 
-static inline bool hx_portal_parse_variant_u32(const HxPortalDbus *db, void *msg, uint32_t *out) {
-    HxPortalDbusIter it, var;
+static inline bool hx_portal_parse_variant_u32(const HxDbusApi *db, void *msg, uint32_t *out) {
+    HxDbusIter it, var;
     if (!db || !msg || !out || !db->iter_init(msg, &it)) return false;
     if (db->iter_arg_type(&it) != HX_DBUS_TYPE_VARIANT) return false;
     db->iter_recurse(&it, &var);
@@ -229,18 +121,18 @@ static inline bool hx_portal_parse_variant_u32(const HxPortalDbus *db, void *msg
     return true;
 }
 
-static inline bool hx_portal_parse_response(const HxPortalDbus *db, void *msg,
+static inline bool hx_portal_parse_response(const HxDbusApi *db, void *msg,
                                             HxPortalResponse *out) {
     if (!db || !msg || !out) return false;
     memset(out, 0, sizeof(*out));
-    HxPortalDbusIter it, arr;
+    HxDbusIter it, arr;
     if (!db->iter_init(msg, &it)) return false;
     if (db->iter_arg_type(&it) != HX_DBUS_TYPE_UINT32) return false;
     db->iter_get_basic(&it, &out->code);
     if (!db->iter_next(&it) || db->iter_arg_type(&it) != HX_DBUS_TYPE_ARRAY) return false;
     db->iter_recurse(&it, &arr);
     while (db->iter_arg_type(&arr) == HX_DBUS_TYPE_DICT) {
-        HxPortalDbusIter entry, var;
+        HxDbusIter entry, var;
         db->iter_recurse(&arr, &entry);
         if (db->iter_arg_type(&entry) == HX_DBUS_TYPE_STRING) {
             const char *k = NULL;
@@ -277,8 +169,8 @@ static inline bool hx_portal_parse_response(const HxPortalDbus *db, void *msg,
     return db->iter_arg_type(&arr) == HX_DBUS_TYPE_INVALID;
 }
 
-static inline void *hx_portal_open_bus(const HxPortalDbus *db) {
-    HxPortalDbusErr err;
+static inline void *hx_portal_open_bus(const HxDbusApi *db) {
+    HxDbusErr err;
     db->err_init(&err);
     void *conn = db->bus_get_private(HX_DBUS_BUS_SESSION, &err);
     db->err_free(&err);
@@ -287,14 +179,14 @@ static inline void *hx_portal_open_bus(const HxPortalDbus *db) {
     return conn;
 }
 
-static inline bool hx_portal_get_u32_prop(const HxPortalDbus *db, void *conn,
+static inline bool hx_portal_get_u32_prop(const HxDbusApi *db, void *conn,
                                           const char *prop, int timeout_ms, uint32_t *out,
                                           char *err_out, size_t err_cap) {
     if (err_out && err_cap > 0) err_out[0] = '\0';
     void *msg = db->msg_new_call(HX_PORTAL_BUS_NAME, HX_PORTAL_OBJ_PATH,
                                  HX_PORTAL_PROPS_IFACE, "Get");
     if (!msg) return false;
-    HxPortalDbusIter it;
+    HxDbusIter it;
     db->iter_init_append(msg, &it);
     const char *iface = HX_PORTAL_RD_IFACE;
     if (!db->iter_append_basic(&it, HX_DBUS_TYPE_STRING, &iface) ||
@@ -302,7 +194,7 @@ static inline bool hx_portal_get_u32_prop(const HxPortalDbus *db, void *conn,
         db->msg_unref(msg);
         return false;
     }
-    HxPortalDbusErr err;
+    HxDbusErr err;
     db->err_init(&err);
     void *reply = db->conn_send_block(conn, msg, timeout_ms, &err);
     db->msg_unref(msg);
@@ -326,13 +218,13 @@ typedef struct {
     bool        is_u32;
 } HxPortalOpt;
 
-static inline void *hx_portal_build_rd_call(const HxPortalDbus *db, const char *method,
+static inline void *hx_portal_build_rd_call(const HxDbusApi *db, const char *method,
                                      const char *sess, const char *parent_win,
                                      const HxPortalOpt *opts, size_t nopts) {
     void *msg = db->msg_new_call(HX_PORTAL_BUS_NAME, HX_PORTAL_OBJ_PATH,
                                  HX_PORTAL_RD_IFACE, method);
     if (!msg) return NULL;
-    HxPortalDbusIter root, dict;
+    HxDbusIter root, dict;
     db->iter_init_append(msg, &root);
     if ((sess && !db->iter_append_basic(&root, HX_DBUS_TYPE_OBJPATH, &sess)) ||
         (parent_win && !db->iter_append_basic(&root, HX_DBUS_TYPE_STRING, &parent_win)) ||

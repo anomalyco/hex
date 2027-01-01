@@ -218,10 +218,12 @@ Package {
         linux: Link {
             c_sources: [
                 "linux/util_linux.c",
+                "linux/dbus_linux.c",
                 "linux/runtime_linux.c",
                 "linux/updater_linux.c",
                 "linux/audio_linux.c",
                 "linux/hotkey_linux.c",
+                "linux/hotkey_x11_linux.c",
                 "linux/wayland_linux.c",
                 "linux/kde_linux.c",
                 "linux/portal_util_linux.c",
