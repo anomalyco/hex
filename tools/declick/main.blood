@@ -2,6 +2,37 @@
 /// header and quantization outside the edits, including both PCM extrema.
 namespace declick
 
+priv struct CliOptions {
+    priv in_path: str,
+    priv out_path: str,
+    priv mode: str,
+    priv strength: hex.dsp.DeclickStrength,
+}
+
+@derive(Eq, Show)
+priv struct CliError {
+    priv message: str,
+}
+
+priv fn parse_cli(args: [str]) -> CliOptions fails { CliError } {
+    if args.len() != 3 || args[0] == args[1] {
+        fail CliError { message: "usage: declick IN.wav OUT.wav gentle|balanced|strong" }
+    }
+    let mode = args[2]
+    let strength: hex.dsp.DeclickStrength = match mode {
+        "gentle" => .Gentle
+        "balanced" => .Balanced
+        "strong" => .Strong
+        _ => fail CliError { message: "expected gentle, balanced or strong" }
+    }
+    CliOptions {
+        in_path: args[0].clone(),
+        out_path: args[1].clone(),
+        mode: mode.clone(),
+        strength,
+    }
+}
+
 priv fn valid_header(b: [u8]) -> bool {
     b.len() >= 44 && b.len() % 2 == 0
         && b[0..4].eq(b"RIFF") && b[8..16].eq(b"WAVEfmt ")
@@ -13,25 +44,43 @@ priv fn valid_header(b: [u8]) -> bool {
         && std.bytes.load_u32_le(b, 40).to_u64() == b.len() - 44
 }
 
+priv fn decode_pcm16(b: [u8], mut pcm: [f32]) {
+    for i in 0..pcm.len() {
+        let j = 44 + 2 * i
+        let raw = b[j].to_i32() | (b[j + 1].to_i32() << 8)
+        let s = if raw >= 32768 { raw - 65536 } else { raw }
+        pcm[i] = s.to_f32() / 32768.0
+    }
+}
+
+priv fn encode_pcm16_in_place(mut b: Vec<u8>, pcm: [f32]) -> u64 {
+    let changed: u64 = 0
+    for i in 0..pcm.len() {
+        let j = 44 + 2 * i
+        let q = std.f32.round(hex.dsp.f32_clamp(pcm[i] * 32768.0, -32768.0, 32767.0)).to_i32()
+        let u = if q < 0 { q + 65536 } else { q }
+        let lo = (u & 255).to_u8()
+        let hi = (u >> 8).to_u8()
+        if b[j] != lo || b[j + 1] != hi {
+            b[j] = lo
+            b[j + 1] = hi
+            changed += 1
+        }
+    }
+    changed
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Argv, Arena } {
         let args = std.os.args()
-        if args.len() != 3 || args[0] == args[1] {
-            std.sys.Stdio.eprintln("usage: declick IN.wav OUT.wav gentle|balanced|strong")
-            return 2
-        }
-        let mode = args[2]
-        let strength: hex.dsp.DeclickStrength = match mode {
-            "gentle" => .Gentle
-            "balanced" => .Balanced
-            "strong" => .Strong
-            _ => {
-                std.sys.Stdio.eprintln("expected gentle, balanced or strong")
+        let opts = parse_cli(args.view_of()) catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln(message)
                 return 2
             }
         }
         let exists = try {
-            let _ = std.sys.Fs.stat(args[1])?
+            let _ = std.sys.Fs.stat(opts.out_path)?
             true
         } catch {
             std.sys.IoError { .. } => false
@@ -40,7 +89,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("choose a new output path")
             return 2
         }
-        let b = try { std.sys.Fs.read(args[0])? } catch {
+        let b = try { std.sys.Fs.read(opts.in_path)? } catch {
             std.sys.IoError { .. } => {
                 std.sys.Stdio.eprintln("could not read WAV")
                 return 1
@@ -53,38 +102,143 @@ pub fn main() -> u8 {
         let rate = std.bytes.load_u32_le(b, 24)
         let n = (b.len() - 44) / 2
         let pcm: [f32] = std.slice.new<f32>(n, 0.0)
-        for i in 0..n {
-            let j = 44 + 2 * i
-            let raw = b[j].to_i32() | (b[j + 1].to_i32() << 8)
-            let s = if raw >= 32768 { raw - 65536 } else { raw }
-            pcm[i] = s.to_f32() / 32768.0
-        }
+        decode_pcm16(b, mut pcm)
         let start = std.perf.now_ns()
-        let .Some(count) = hex.dsp.declick(mut pcm, rate, strength) else {
+        let .Some(count) = hex.dsp.declick(mut pcm, rate, opts.strength) else {
             std.sys.Stdio.eprintln("expected 16 or 48 kHz")
             return 1
         }
         let us = (std.perf.now_ns() - start) / 1000
-        let changed: u64 = 0
-        for i in 0..n {
-            let j = 44 + 2 * i
-            let q = std.f32.round(hex.dsp.f32_clamp(pcm[i] * 32768.0, -32768.0, 32767.0)).to_i32()
-            let u = if q < 0 { q + 65536 } else { q }
-            let lo = (u & 255).to_u8()
-            let hi = (u >> 8).to_u8()
-            if b[j] != lo || b[j + 1] != hi {
-                b[j] = lo
-                b[j + 1] = hi
-                changed += 1
-            }
-        }
-        try { std.sys.Fs.write_atomic(args[1], b)? } catch {
+        let changed = encode_pcm16_in_place(mut b, pcm)
+        try { std.sys.Fs.write_atomic(opts.out_path, b)? } catch {
             std.sys.IoError { .. } => {
                 std.sys.Stdio.eprintln("could not write WAV")
                 return 1
             }
         }
-        std.sys.Stdio.eprintln("${mode}: events=${count} changed=${changed}/${n} dsp_us=${us}")
+        std.sys.Stdio.eprintln("${opts.mode}: events=${count} changed=${changed}/${n} dsp_us=${us}")
         0
+    }
+}
+
+priv fn make_test_wav(rate: u32, samples: [i32]) -> Vec<u8> {
+    let data_len = (samples.len() * 2).to_u32()
+    let out = std.bytes.Bytes.with_capacity(44 + samples.len() * 2)
+    out.push_str("RIFF")
+    out.push_u32_le(36 + data_len)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(rate)
+    out.push_u32_le(rate * 2)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(data_len)
+    for s in samples {
+        let u = if s < 0 { s + 65536 } else { s }
+        out.push_u16_le(u.to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "valid_header accepts canonical mono PCM16 WAV and rejects malformed headers" {
+    let empty = make_test_wav(16_000, [])
+    assert valid_header(empty)
+    let wav = make_test_wav(48_000, [0, -32768, 32767])
+    assert valid_header(wav)
+
+    assert !valid_header(empty.slice(0, 43))
+    let odd = wav.clone()
+    odd.push(0)
+    assert !valid_header(odd)
+
+    let bad_riff = wav.clone()
+    bad_riff[0] = 'X'
+    assert !valid_header(bad_riff)
+
+    let bad_riff_size = wav.clone()
+    bad_riff_size[4] = bad_riff_size[4] + 2
+    assert !valid_header(bad_riff_size)
+
+    let bad_wave = wav.clone()
+    bad_wave[8] = 'X'
+    assert !valid_header(bad_wave)
+
+    let bad_fmt_size = wav.clone()
+    bad_fmt_size[16] = 18
+    assert !valid_header(bad_fmt_size)
+
+    let float_fmt = wav.clone()
+    float_fmt[20] = 3
+    assert !valid_header(float_fmt)
+
+    let stereo = wav.clone()
+    stereo[22] = 2
+    assert !valid_header(stereo)
+
+    let bad_bits = wav.clone()
+    bad_bits[34] = 24
+    assert !valid_header(bad_bits)
+
+    let bad_data_tag = wav.clone()
+    bad_data_tag[36] = 'X'
+    assert !valid_header(bad_data_tag)
+
+    let bad_data_size = wav.clone()
+    bad_data_size[40] = bad_data_size[40] + 2
+    assert !valid_header(bad_data_size)
+}
+
+test "parse_cli validates arity, distinct paths, and strength" {
+    let g = parse_cli(["in.wav", "out.wav", "gentle"])?
+    assert g.in_path == "in.wav" && g.out_path == "out.wav" && g.mode == "gentle" && g.strength is .Gentle
+    let b = parse_cli(["in.wav", "out.wav", "balanced"])?
+    assert b.strength is .Balanced
+    let s = parse_cli(["in.wav", "out.wav", "strong"])?
+    assert s.strength is .Strong
+
+    let bad_arity = try {
+        let _ = parse_cli(["in.wav", "out.wav"])?
+        false
+    } catch {
+        CliError { .. } => true
+    }
+    assert bad_arity
+    let same_path = try {
+        let _ = parse_cli(["same.wav", "same.wav", "gentle"])?
+        false
+    } catch {
+        CliError { .. } => true
+    }
+    assert same_path
+    let bad_mode = try {
+        let _ = parse_cli(["in.wav", "out.wav", "max"])?
+        ""
+    } catch {
+        CliError { message } => message
+    }
+    assert bad_mode == "expected gentle, balanced or strong"
+}
+
+test "decode_pcm16 and encode_pcm16_in_place preserve extrema and clamp edits" {
+    provide { Arena } {
+        let samples: Vec<i32> = [0, 1, -1, -32768, 32767, 12345, -12345]
+        let orig = make_test_wav(16_000, samples.view_of())
+        let buf = orig.clone()
+        let pcm: [f32] = std.slice.new<f32>(samples.len(), 0.0)
+        decode_pcm16(buf, mut pcm)
+        assert encode_pcm16_in_place(mut buf, pcm) == 0
+        assert buf == orig
+
+        pcm[0] = -2.0
+        pcm[1] = 2.0
+        let changed = encode_pcm16_in_place(mut buf, pcm)
+        assert changed == 2
+        assert buf.slice(0, 44) == orig.slice(0, 44)
+        assert buf[44] == 0x00 && buf[45] == 0x80
+        assert buf[46] == 0xff && buf[47] == 0x7f
+        assert buf.slice(48, buf.len()) == orig.slice(48, orig.len())
     }
 }

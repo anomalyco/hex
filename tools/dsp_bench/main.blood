@@ -36,17 +36,76 @@ priv fn push_u32_le(mut b: Vec<u8>, v: u32) {
     b.push(((v >> 24) & 0xff).to_u8())
 }
 
+priv const USAGE: str = "usage: dsp-bench [dump 16000|80000 OUT]"
+
+@derive(Eq, Show)
+priv enum Command {
+    Bench,
+    Help,
+    Dump { samples: u64, out_path: str },
+}
+
+@derive(Eq, Show)
+priv struct CliError {
+    priv message: str,
+}
+
+priv fn help_text() -> str {
+    let lines: Vec<str> = [
+        USAGE,
+        "",
+        "Benchmarks hex.dsp log-Mel, argmax_f32, Whisper, and Kaldi Fbank kernels.",
+        "  dump 16000|80000 OUT   Write Parakeet 128-bin log-Mel output as raw f32 LE",
+        "  -h, --help             Show this help and exit",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// Parses user CLI arguments from `std.os.args()` (which omits the program name
+/// under both `blood run` and compiled binaries).
+priv fn parse_cli(args: [str]) -> Command fails { CliError } {
+    if args.len() == 0 {
+        return .Bench
+    }
+    if args[0] == "--help" || args[0] == "-h" {
+        if args.len() != 1 {
+            fail CliError { message: USAGE }
+        }
+        return .Help
+    }
+    if args[0] == "dump" {
+        if args.len() != 3 {
+            fail CliError { message: USAGE }
+        }
+        let samples: u64 = match args[1] {
+            "16000" => 16_000
+            "80000" => 80_000
+            _ => fail CliError { message: "expected sample count 16000 or 80000" }
+        }
+        return .Dump { samples, out_path: args[2].clone() }
+    }
+    fail CliError { message: "unknown argument: ${args[0]}\n${USAGE}" }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Argv, Arena } {
         let args = std.os.args()
-        let cfg = hex.dsp.MelConfig.parakeet()
-        let .Some(fe) = hex.dsp.MelFrontend.new(cfg) else {
+        let cmd = parse_cli(args.view_of()) catch {
+            CliError { message } => {
+                std.sys.Stdio.eprintln("dsp_bench: ${message}")
+                return 2
+            }
+        }
+        if cmd is .Help {
+            out_line(help_text())
+            return 0
+        }
+        let config = hex.dsp.MelConfig.parakeet()
+        let .Some(fe) = hex.dsp.MelFrontend.new(config) else {
             out_line("failed to build MelFrontend")
             return 1
         }
-        let base: u64 = if args.len() >= 1 && args[0] == "dump" { 0 } else { 1 }
-        if args.len() >= base + 3 && args[base] == "dump" {
-            let n: u64 = if args[base + 1] == "80000" { 80_000 } else { 16_000 }
+        if cmd is .Dump { samples: n, out_path } {
             let pcm = make_signal(n)
             let sc = hex.dsp.MelScratch.new(n, 512)
             let nf = fe.out_frames_for(n)
@@ -63,7 +122,7 @@ pub fn main() -> u8 {
                 push_u32_le(mut bytes, std.f32.to_bits(out[i]))
             }
             let wrote: bool = try {
-                std.sys.Fs.write(args[base + 2], bytes)?
+                std.sys.Fs.write(out_path, bytes)?
                 true
             } catch {
                 std.sys.IoError { .. } => false
@@ -190,4 +249,58 @@ pub fn main() -> u8 {
         out_line("blood hex.dsp Kaldi Fbank SenseVoice (MT) 30s (${knf}x${kf.d_input}): ${km_x10 / 10}.${km_x10 % 10} us  chk_i=${kpchk.to_i64()}")
         0
     }
+}
+
+priv fn parse_cli_err(args: [str]) -> str {
+    try {
+        let _ = parse_cli(args)?
+        ""
+    } catch {
+        CliError { message } => message
+    }
+}
+
+test "parse_cli handles bench, help, dump, and invalid arguments" {
+    assert parse_cli([])? == .Bench
+    assert parse_cli(["--help"])? == .Help
+    assert parse_cli(["-h"])? == .Help
+    assert parse_cli(["dump", "16000", "out.bin"])? == .Dump { samples: 16_000, out_path: "out.bin" }
+    assert parse_cli(["dump", "80000", "five.bin"])? == .Dump { samples: 80_000, out_path: "five.bin" }
+
+    let missing = parse_cli_err(["dump", "16000"])
+    assert missing == USAGE
+    let extra = parse_cli_err(["dump", "16000", "a", "b"])
+    assert extra == USAGE
+    let bad_help = parse_cli_err(["--help", "extra"])
+    assert bad_help == USAGE
+    let bad_n = parse_cli_err(["dump", "32000", "out.bin"])
+    assert bad_n.contains("16000 or 80000")
+    let unknown = parse_cli_err(["--nope"])
+    assert unknown.contains("unknown argument: --nope") && unknown.contains(USAGE)
+
+    let help = help_text()
+    assert help.contains(USAGE) && help.contains("dump 16000|80000 OUT") && help.contains("--help")
+}
+
+test "make_signal is deterministic, bounded, and handles zero length" {
+    assert make_signal(0).is_empty()
+    let a = make_signal(160)
+    let b = make_signal(160)
+    assert a.len() == 160 && b.len() == 160
+    let nonzero = false
+    for i in 0..a.len() {
+        assert a[i] == b[i]
+        assert a[i] >= -1.0 && a[i] <= 1.0
+        if a[i] != 0.0 { nonzero = true }
+    }
+    assert nonzero
+}
+
+test "push_u32_le writes little-endian bytes" {
+    let out: Vec<u8> = []
+    push_u32_le(mut out, 0)
+    push_u32_le(mut out, 0x1234_5678)
+    push_u32_le(mut out, 0xffff_ffff)
+    let want: Vec<u8> = [0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12, 0xff, 0xff, 0xff, 0xff]
+    assert out == want
 }
