@@ -1,11 +1,9 @@
-// Included exclusively by annot_capsule_win.h.
 // Direct2D/DirectWrite drawing for the Windows 11 Annotate island (all 6 modes, dark + light).
 // Mirrors mac/annot_capsule_draw.h and the paint half of mac/annot_capsule_view.h.
-#ifndef HEX_ANNOT_CAPSULE_DRAW_WIN_H
-#define HEX_ANNOT_CAPSULE_DRAW_WIN_H
+#include "annot_capsule_win.h"
 
 // ---- Drawing primitives ----
-static inline void ac_draw_glow_disc(HgGfx *g, float cx, float cy, float rad, uint32_t hex, float a) {
+static void ac_draw_glow_disc(HgGfx *g, float cx, float cy, float rad, uint32_t hex, float a) {
     if (a <= 0.003f || rad <= 0.5f) return;
     HgStop st[3] = { { 0.0f, hg_rgba(hex, a) }, { 0.45f, hg_rgba(hex, a * 0.38f) }, { 1.0f, hg_rgba(hex, 0.0f) } };
     HgCom *sc = NULL, *br = NULL;
@@ -19,7 +17,7 @@ static inline void ac_draw_glow_disc(HgGfx *g, float cx, float cy, float rad, ui
         hg_rel(&sc);
     }
 }
-static inline void ac_draw_check(HgGfx *g, float cx, float cy, float pt, float t, HgColor c) {
+static void ac_draw_check(HgGfx *g, float cx, float cy, float pt, float t, HgColor c) {
     t = hg_clampf(t, 0.0f, 1.0f);
     if (t <= 0.01f || c.a <= 0.003f) return;
     HgPt p0 = { cx - 0.38f * pt, cy + 0.02f * pt };
@@ -35,7 +33,7 @@ static inline void ac_draw_check(HgGfx *g, float cx, float cy, float pt, float t
         hg_draw_path(g, pts, 3, false, lw, c);
     }
 }
-static inline void ac_draw_arc(HgGfx *g, float cx, float cy, double turns, bool dark, float alpha) {
+static void ac_draw_arc(HgGfx *g, float cx, float cy, double turns, bool dark, float alpha) {
     HgEllipse el = { { cx, cy }, AC_ARC_R, AC_ARC_R };
     HG_CALL(g->rt, 20, void, (HgCom *, const HgEllipse *, HgCom *, float, HgCom *))(
         g->rt, &el, hg_col(g, ac_ink(dark, 0.14f * alpha)), AC_ARC_W, NULL);
@@ -50,7 +48,7 @@ static inline void ac_draw_arc(HgGfx *g, float cx, float cy, double turns, bool 
                      AC_ARC_W, ac_ink(dark, op), i + 1 == segs);
     }
 }
-static inline void ac_draw_warn(HgGfx *g, float cx, float cy, bool dark, float alpha) {
+static void ac_draw_warn(HgGfx *g, float cx, float cy, bool dark, float alpha) {
     HgColor tri = hg_rgba(dark ? HG_AMBER : 0xE59A00u, alpha);
     HgPt p[3] = { { cx, cy - 6.8f }, { cx + 7.2f, cy + 5.8f }, { cx - 7.2f, cy + 5.8f } };
     hg_draw_path(g, p, 3, true, 0, tri);
@@ -60,7 +58,7 @@ static inline void ac_draw_warn(HgGfx *g, float cx, float cy, bool dark, float a
     hg_draw_line(g, (HgPt){ cx, cy - 2.6f }, (HgPt){ cx, cy + 1.4f }, 1.6f, bang, true);
     hg_fill_ellipse(g, cx, cy + 4.1f, 0.95f, 0.95f, bang);
 }
-static inline void ac_draw_undo_ring(HgGfx *g, float cx, float cy, double left, bool dark, float alpha) {
+static void ac_draw_undo_ring(HgGfx *g, float cx, float cy, double left, bool dark, float alpha) {
     const float r = 8.0f;
     HgEllipse el = { { cx, cy }, r, r };
     HG_CALL(g->rt, 20, void, (HgCom *, const HgEllipse *, HgCom *, float, HgCom *))(
@@ -76,7 +74,7 @@ static inline void ac_draw_undo_ring(HgGfx *g, float cx, float cy, double left, 
     }
     hg_draw_icon(g, 0xE7A7, hg_rc(cx - 6.0f, cy - 6.0f, 12.0f, 12.0f), 8.0f, ac_ink(dark, 0.92f * alpha));
 }
-static inline void ac_draw_text_tail(HgGfx *g, const wchar_t *s, HgRect r, HgColor c) {
+static void ac_draw_text_tail(HgGfx *g, const wchar_t *s, HgRect r, HgColor c) {
     float mw = hg_rw(r);
     if (!s || !s[0] || mw < 4.0f || c.a <= 0.003f) return;
     if (ac_text_w(g, s, 13.0f, 400u, 0) <= mw + 0.5f) {
@@ -100,7 +98,7 @@ static inline void ac_draw_text_tail(HgGfx *g, const wchar_t *s, HgRect r, HgCol
         hg_draw_text(g, s, r, 13.0f, 400u, c, 0, 2, HG_TF_ELLIPSIS | HG_TF_CLIP, 0);
     }
 }
-static inline HgCom *ac_nested_geom(HgGfx *g, HgRect r, float tl, float tr, float br, float bl) {
+static HgCom *ac_nested_geom(HgGfx *g, HgRect r, float tl, float tr, float br, float bl) {
     HgCom *pg = NULL, *sk = NULL;
     if (FAILED(HG_CALL(g->d2d, 10, HRESULT, (HgCom *, HgCom **))(g->d2d, &pg))) return NULL;
     if (SUCCEEDED(HG_CALL(pg, 17, HRESULT, (HgCom *, HgCom **))(pg, &sk))) {
@@ -123,7 +121,7 @@ static inline HgCom *ac_nested_geom(HgGfx *g, HgRect r, float tl, float tr, floa
     }
     return pg;
 }
-static inline void ac_draw_thumb(const AcView *cv, HgGfx *g, HgRect r, float hov, float hair, float alpha) {
+static void ac_draw_thumb(const AcView *cv, HgGfx *g, HgRect r, float hov, float hair, float alpha) {
     float foot = AC_THUMB_R + (AC_CHIP_R - AC_THUMB_R) * (float)hg_unit(1.0 - (cv->stage.h.x - AC_H) / 60.0);
     HgCom *gm = ac_nested_geom(g, r, AC_CHIP_R, AC_THUMB_R, AC_THUMB_R, foot);
     if (!gm) return;
@@ -146,7 +144,7 @@ static inline void ac_draw_thumb(const AcView *cv, HgGfx *g, HgRect r, float hov
 }
 // A key in the glass. At rest it is as quiet as its neighbours. Shift sinks it into a quiet frosted well,
 // pen mode leaves it latched partway down, and the laser adds a soft crimson wash inside the chip.
-static inline void ac_draw_pen_btn(HgGfx *g, HgRect r, const AcPen *pen, float hov, float prs, bool dark, float alpha) {
+void hx_ac_draw_pen_btn(HgGfx *g, HgRect r, const AcPen *pen, float hov, float prs, bool dark, float alpha) {
     float on = (float)hg_unit(pen->on.x), deep = (float)hg_unit(pen->depth.x), hot = (float)hg_unit(pen->laser.x);
     float cx = (r.l + r.r) * 0.5f, cy = (r.t + r.b) * 0.5f;
     ac_draw_control(g, r, AC_CHIP_R, AC_CTL_QUIET, hov, prs, on, dark, alpha);
@@ -167,7 +165,7 @@ static inline void ac_draw_pen_btn(HgGfx *g, HgRect r, const AcPen *pen, float h
     HgColor ic = ac_ink(dark, (0.88f + 0.12f * fmaxf(on, hov)) * alpha);
     hg_draw_icon(g, 0xE70F, hg_rc(r.l, r.t + 0.5f * deep, hg_rw(r), hg_rh(r)), 13.5f, ic);
 }
-static inline void ac_draw_send(const AcView *cv, HgGfx *g, HgMat base, const AcElem *e, const AcElem *c,
+static void ac_draw_send(const AcView *cv, HgGfx *g, HgMat base, const AcElem *e, const AcElem *c,
                                 HgRect r, float hair, float alpha) {
     bool dark = cv->dark;
     float cy = (r.t + r.b) * 0.5f, seam = r.r, open = 0.6f * (float)hg_unit(cv->picker.turn.x);
@@ -206,7 +204,7 @@ static inline void ac_draw_send(const AcView *cv, HgGfx *g, HgMat base, const Ac
     hg_draw_path(g, cp, 3, false, 1.5f, cc);
     hg_set_transform(g, &base);
 }
-static inline void ac_draw_elem(const AcView *cv, HgGfx *g, const AcGroup *gr, const AcElem *e,
+static void ac_draw_elem(const AcView *cv, HgGfx *g, const AcGroup *gr, const AcElem *e,
                                 HgMat base, float hair, float alpha) {
     HgRect r = hg_rc((float)e->x.x, AC_INSET, (float)e->w.x, AC_BTN_H);
     if (e->el == AC_HIT_CHEVRON) return;
@@ -267,7 +265,7 @@ static inline void ac_draw_elem(const AcView *cv, HgGfx *g, const AcGroup *gr, c
     case AC_EL_DETAIL:
         hg_draw_text(g, e->label, hg_rc(r.l, r.t, (float)e->w.to + 1, AC_BTN_H), 11.5f, 400u, ac_ink(dark, HG_INK_2 * alpha), 0, 2, HG_TF_ELLIPSIS | HG_TF_CLIP, 0);
         break;
-    case AC_HIT_PEN: ac_draw_pen_btn(g, r, &cv->pen, hov, prs, dark, alpha); break;
+    case AC_HIT_PEN: hx_ac_draw_pen_btn(g, r, &cv->pen, hov, prs, dark, alpha); break;
     case AC_HIT_STOP:
         ac_draw_control(g, r, AC_CHIP_R, AC_CTL_STOP, hov, prs, 0, dark, alpha);
         hg_fill_rrect(g, hg_rc(cx - 5.0f, cy - 5.0f, 10.0f, 10.0f), 2.2f, hg_rgba(0xFFFFFFu, alpha));
@@ -337,7 +335,7 @@ static inline void ac_draw_elem(const AcView *cv, HgGfx *g, const AcGroup *gr, c
     if (fabsf(sk - 1.0f) > 1e-4f) hg_set_transform(g, &base);
 }
 
-static inline void ac_draw_always_row(HgGfx *g, HgRect r, float ox, int glyph, const wchar_t *label,
+static void ac_draw_always_row(HgGfx *g, HgRect r, float ox, int glyph, const wchar_t *label,
                                       const wchar_t *detail, bool on, bool hov, bool prs, bool dark, float a) {
     ac_draw_control(g, r, AC_ALWAYS_ROW_R, AC_CTL_QUIET, (hov && !on) ? 1.0f : 0.0f, prs ? 1.0f : 0.0f, on ? 0.82f : 0.0f, dark, a);
     if (on) hg_stroke_rrect(g, hg_inset(r, 0.25f, 0.25f), hg_inner_r(AC_ALWAYS_ROW_R, 0.25f), 0.5f, ac_ink(dark, 0.09f * a));
@@ -356,7 +354,7 @@ static inline void ac_draw_always_row(HgGfx *g, HgRect r, float ox, int glyph, c
     }
     if (on) ac_draw_check(g, r.r - 18.0f, mid, 11.0f, 1.0f, ac_ink(dark, HG_INK * a));
 }
-static inline void ac_draw_always_popover(HgGfx *g, const AcAlwaysPop *ap, float ox, float oy, float w, float h,
+static void ac_draw_always_popover(HgGfx *g, const AcAlwaysPop *ap, float ox, float oy, float w, float h,
                                           int hover, int pressed, bool dark, float hair, float alpha) {
     if (alpha <= 0.004f) return;
     float slip = h - ap->cached_h, foot = ap->foot_line_y + slip, span = fmaxf(20.0f, w - 2.0f * AC_SPINE);
@@ -412,7 +410,7 @@ static inline void ac_draw_always_popover(HgGfx *g, const AcAlwaysPop *ap, float
 }
 
 // Production draw shared by live UpdateLayeredWindow and headless PNG tests.
-static inline void ac_view_draw(const AcView *cv, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
+void hx_ac_view_draw(const AcView *cv, HgGfx *g, float win_w, float win_h, float dpi, bool shadow) {
     float sa = (float)hg_unit(cv->stage.alpha.x);
     HgRect sr = ac_shell_rect(cv, win_w);
     if (sa <= 0.004f || hg_rw(sr) < 2.0f || hg_rh(sr) < 2.0f) return;
@@ -461,4 +459,3 @@ static inline void ac_view_draw(const AcView *cv, HgGfx *g, float win_w, float w
     hg_draw_glass_rim(g, sr, rad, cv->dark, hair);
     if (outer) hg_pop_layer(g);
 }
-#endif

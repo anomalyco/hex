@@ -226,7 +226,7 @@ elif hex_is_windows; then
   "$WIN_TEST_DIR/test_overlays_t1_win.exe"
 
   "$CC" "${WIN_CFLAGS[@]}" \
-    "$WIN_HOST/tests/test_overlays_t2_win.c" \
+    "$WIN_HOST/tests/test_overlays_t2_win.c" "$WIN_HOST/thumb_stack_win_helpers.c" \
     -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lwindowscodecs -ldwmapi -ld2d1 -ldwrite \
     -o "$WIN_TEST_DIR/test_overlays_t2_win.exe"
   "$WIN_TEST_DIR/test_overlays_t2_win.exe"
@@ -238,8 +238,10 @@ elif hex_is_windows; then
     -o "$WIN_TEST_DIR/test_overlays_rec_win.exe"
   "$WIN_TEST_DIR/test_overlays_rec_win.exe"
 
-  "$CC" "${WIN_CFLAGS[@]}" \
+  "$CC" "${WIN_CFLAGS[@]}" -DHEX_WIN_OVERLAY_TEST=1 \
     "$WIN_HOST/tests/test_annot_win.c" \
+    "$WIN_HOST/annot_media_batch_win.c" "$WIN_HOST/annot_capsule_draw_win.c" \
+    "$WIN_HOST/annot_overlay_input_win.c" "$WIN_HOST/annot_overlay_ctrl_win.c" \
     -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lwindowscodecs -ldwmapi -ld2d1 -ldwrite \
     -lmfplat -lmfreadwrite -lmfuuid \
     -o "$WIN_TEST_DIR/test_annot_win.exe"

@@ -1,10 +1,13 @@
-// Included exclusively by annot_media_win.c.
 // Async native-resolution batch exporter: single IMFSourceReader per job, duplicate-time dedup,
 // crop-before-downscale, D2D1 stroke/badge compositing, atomic PNG writes, and in-memory sheet.
 // Mirrors mac/annot_media_batch.h.
-#ifndef HEX_ANNOT_MEDIA_BATCH_WIN_H
-#define HEX_ANNOT_MEDIA_BATCH_WIN_H
-
+#include "annot_media_win.h"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+#include <ctype.h>
+#include <errno.h>
 
 // Internal-linkage Media Foundation GUIDs (never INITGUID).
 static const GUID kAm_GUID_NULL = { 0x00000000, 0x0000, 0x0000, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } };
@@ -148,13 +151,13 @@ static bool am_write_batch_sheet(IWICImagingFactory *fac, HgGfx *g, HgSurface *s
     }
     uint32_t swi = (uint32_t)llround(sw), shi = (uint32_t)llround(sh);
     if (!swi || !shi || !hg_surf_ensure(sf, (int)swi, (int)shi) || !hg_gfx_begin(g, sf, 96.0f)) return false;
-    am_begin_sheet(g, swi, shi, hh >= 36.0 ? job->title_w : NULL);
+    hx_am_begin_sheet(g, swi, shi, hh >= 36.0 ? job->title_w : NULL);
     size_t pos = 0;
     for (size_t i = 0; i < job->count; i++) {
         if (!job->ok[i]) continue;
         size_t col = pos % cols, row = pos / cols;
         float x = (float)(pad + col * (cw + pad)), y = (float)(hh + pad + row * (ch + pad));
-        am_draw_sheet_cell(fac, g, job->frames[i].label, hg_rc(x, y, (float)cw, (float)ch),
+        hx_am_draw_sheet_cell(fac, g, job->frames[i].label, hg_rc(x, y, (float)cw, (float)ch),
                            job->thumbs[i].px ? &job->thumbs[i] : NULL);
         pos++;
     }
@@ -162,7 +165,7 @@ static bool am_write_batch_sheet(IWICImagingFactory *fac, HgGfx *g, HgSurface *s
     GdiFlush();
     if (atomic_load_explicit(&job->cancelled, memory_order_acquire)) return false;
     AwImg out = { sf->bits, swi, shi };
-    return aw_write_png(fac, &out, true, job->sheet_w, (const uint8_t *)job->sheet_u8, job->sheet_u8_len, &g_am_tmp_seq);
+    return aw_write_png(fac, &out, true, job->sheet_w, (const uint8_t *)job->sheet_u8, job->sheet_u8_len, &hx_am_tmp_seq);
 }
 static bool am_read_video_frame(IMFSourceReader *rd, uint64_t seek_ms, bool need_seek,
                                 _Atomic bool *cancelled, uint64_t deadline_ms, AwImg *out) {
@@ -263,11 +266,11 @@ static void am_batch_exec(AmBatchJob *job) {
             if (atomic_load_explicit(&job->cancelled, memory_order_acquire)) break;
             AmFrameSpec *fs = &job->frames[fi];
             AwImg rendered = { 0 };
-            if (am_render_img(fac, &g, &sf, &raw, job->max_edge, true,
+            if (hx_am_render_img(fac, &g, &sf, &raw, job->max_edge, true,
                               fs->cx0, fs->cy0, fs->cx1, fs->cy1,
                               fs->strokes.buf, fs->strokes.len, fs->badges.buf, fs->badges.len, &rendered) &&
                 !atomic_load_explicit(&job->cancelled, memory_order_acquire) &&
-                aw_write_png(fac, &rendered, true, fs->out_w, (const uint8_t *)fs->out_u8, fs->out_u8_len, &g_am_tmp_seq) &&
+                aw_write_png(fac, &rendered, true, fs->out_w, (const uint8_t *)fs->out_u8, fs->out_u8_len, &hx_am_tmp_seq) &&
                 !atomic_load_explicit(&job->cancelled, memory_order_acquire)) {
                 job->ok[fi] = 1u;
                 if (want_sheet) (void)am_make_thumb(fac, &rendered, job->cell_w, job->cell_h, &job->thumbs[fi]);
@@ -340,13 +343,13 @@ uint64_t hex_mac_annot_batch_submit(const uint8_t *video_path, uint64_t vp_len,
     size_t fcap = 0;
     const char *cur = (const char *)spec_tsv, *end = cur + spec_len;
     AmSlice line;
-    while (am_next_line(&cur, end, &line)) {
+    while (hx_am_next_line(&cur, end, &line)) {
         if (line.n < 2 || line.p[1] != '\t') continue;
         char tag = line.p[0];
         AmSlice rest = { line.p + 2, line.n - 2 };
         if (tag == 'H') {
             AmSlice f[5];
-            if (am_split_tabs(rest, f, 5, false, NULL) < 5 ||
+            if (hx_am_split_tabs(rest, f, 5, false, NULL) < 5 ||
                 !am_parse_u64(f[0], &job->max_edge) || !am_parse_u64(f[1], &job->cell_w) ||
                 !am_parse_u64(f[2], &job->cell_h) || !am_parse_u64(f[3], &job->pad) ||
                 !am_parse_u64(f[4], &job->header_h) ||
@@ -357,7 +360,7 @@ uint64_t hex_mac_annot_batch_submit(const uint8_t *video_path, uint64_t vp_len,
         } else if (tag == 'F') {
             AmSlice f[7]; bool ov = false; uint64_t seek_ms = 0;
             if (job->count >= AM_BATCH_MAX_FRAMES ||
-                am_split_tabs(rest, f, 7, false, &ov) != 7 || ov ||
+                hx_am_split_tabs(rest, f, 7, false, &ov) != 7 || ov ||
                 !am_parse_u64(f[1], &seek_ms) || seek_ms > (uint64_t)INT64_MAX ||
                 !f[6].n || f[6].n > AW_MAX_PATH ||
                 f[6].p[f[6].n - 1] == '/' || f[6].p[f[6].n - 1] == '\\') {
@@ -372,7 +375,7 @@ uint64_t hex_mac_annot_batch_submit(const uint8_t *video_path, uint64_t vp_len,
             AmFrameSpec *fs = &job->frames[job->count];
             memset(fs, 0, sizeof(*fs));
             job->count++;
-            AmSlice ls = am_trim(f[0]);
+            AmSlice ls = hx_am_trim(f[0]);
             fs->label = aw_text_wide((const uint8_t *)ls.p, ls.n, 8u);
             if (!fs->label || !fs->label[0]) {
                 free(fs->label);
@@ -384,8 +387,8 @@ uint64_t hex_mac_annot_batch_submit(const uint8_t *video_path, uint64_t vp_len,
             fs->out_u8_len = f[6].n;
             if (!fs->label || !fs->out_w || !fs->out_u8) { am_job_free(job); return 0; }
             fs->seek_ms = seek_ms;
-            fs->cx0 = am_parse_f64(f[2]); fs->cy0 = am_parse_f64(f[3]);
-            fs->cx1 = am_parse_f64(f[4]); fs->cy1 = am_parse_f64(f[5]);
+            fs->cx0 = hx_am_parse_f64(f[2]); fs->cy0 = hx_am_parse_f64(f[3]);
+            fs->cx1 = hx_am_parse_f64(f[4]); fs->cy1 = hx_am_parse_f64(f[5]);
         } else if (tag == 'S' && job->count > 0) {
             if (!am_buf_push_line(&job->frames[job->count - 1].strokes, rest)) { am_job_free(job); return 0; }
         } else if (tag == 'B' && job->count > 0) {
@@ -476,5 +479,3 @@ uint64_t hex_mac_annot_batch_cancel(uint64_t token, uint64_t mode) {
     if (drop) am_job_free(job);
     return 1u;
 }
-
-#endif
