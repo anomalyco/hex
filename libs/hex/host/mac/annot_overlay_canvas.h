@@ -532,7 +532,9 @@ static NSCursor *annot_pen_cursor(void) {
     return cur;
 }
 
-@interface HexAnnotCanvasView : NSView
+@interface HexAnnotCanvasView : NSView {
+    NSTrackingArea *track;
+}
 @property (nonatomic, weak) HexAnnotController *ctrl;
 @end
 
@@ -553,6 +555,45 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
     return inside && (held || hypot(at.x - rest.x, at.y - rest.y) > 2.0);
 }
 
+// Show the pen cursor only while mouse drawing is active over the capture rect and no window covers it.
+static BOOL annot_wants_pen_cursor(BOOL mouseDrawing, BOOL inTarget, BOOL covered) {
+    return mouseDrawing && inTarget && !covered;
+}
+
+// True when another visible, mouse-accepting window sits above `canvasWin` at screen point `loc`.
+// `orderedWinNums` (front-to-back) resolves same-level ties and windows owned by other apps.
+static BOOL annot_canvas_covered(NSWindow *canvasWin, NSPoint loc, NSArray<NSWindow *> *appWindows,
+                                 NSInteger hitWinNum, NSArray<NSNumber *> *orderedWinNums) {
+    if (!canvasWin) return NO;
+    NSInteger canvasNum = canvasWin.windowNumber;
+    for (NSWindow *w in appWindows) {
+        if (w == canvasWin || !w.isVisible || w.ignoresMouseEvents || w.alphaValue <= 0.0) continue;
+        if (!NSPointInRect(loc, w.frame)) continue;
+        if (w.level > canvasWin.level) return YES;
+        if (w.level == canvasWin.level && orderedWinNums && canvasNum > 0 && w.windowNumber > 0) {
+            NSUInteger wi = [orderedWinNums indexOfObject:@(w.windowNumber)];
+            NSUInteger ci = [orderedWinNums indexOfObject:@(canvasNum)];
+            if (wi != NSNotFound && ci != NSNotFound && wi < ci) return YES;
+        }
+    }
+    if (orderedWinNums && canvasNum > 0 && hitWinNum > 0 && hitWinNum != canvasNum) {
+        NSUInteger hi = [orderedWinNums indexOfObject:@(hitWinNum)];
+        NSUInteger ci = [orderedWinNums indexOfObject:@(canvasNum)];
+        if (hi != NSNotFound && ci != NSNotFound && hi < ci) return YES;
+    }
+    return NO;
+}
+static BOOL annot_canvas_covered_at(NSWindow *canvasWin, NSPoint loc) {
+    NSArray<NSWindow *> *wins = NSApp.windows;
+    if (annot_canvas_covered(canvasWin, loc, wins, 0, nil)) return YES;
+    NSInteger canvasNum = canvasWin ? canvasWin.windowNumber : 0;
+    if (canvasNum <= 0) return NO;
+    NSInteger hit = [NSWindow windowNumberAtPoint:loc belowWindowWithWindowNumber:0];
+    if (hit <= 0 || hit == canvasNum) return NO;
+    NSArray<NSNumber *> *order = [NSWindow windowNumbersWithOptions:NSWindowNumberListAllApplications];
+    return annot_canvas_covered(canvasWin, loc, wins, hit, order);
+}
+
 // The display link retains its target; this keeps it from retaining the controller.
 @interface HexAnnotLink : NSObject
 @property (nonatomic, weak) HexAnnotController *ctrl;
@@ -563,7 +604,7 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 @public
     uint64_t openSeq, capStart, openedAt;
     BOOL recActive, canvasOnly, passthrough, hideFromRec, penToggle, holdDraw, waitShiftUp, stopRequested;
-    BOOL ptrArmed, ptrLaser, ptrIn, ptrHasAnchor, activeFromPtr, haveElapsed;
+    BOOL ptrArmed, ptrLaser, ptrIn, ptrHasAnchor, activeFromPtr, haveElapsed, penCursorSet;
     BOOL held, localProcessing, dismissing, dropRoom, thumbGone;
     NSPoint ptrAnchor, ptrPos, restAt;
     NSScreen *screen;
@@ -599,6 +640,10 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 - (void)removeEscMonitors;
 - (BOOL)handleEvent:(NSEvent *)e global:(BOOL)global;
 - (BOOL)handleEsc;
+- (NSPoint)pointerLocation;
+- (void)setPenCursor:(BOOL)on force:(BOOL)force;
+- (void)syncCursorAt:(NSPoint)p covered:(BOOL)covered force:(BOOL)force;
+- (void)syncCursor:(BOOL)force;
 - (void)applyMouseMode;
 - (void)setPen:(BOOL)on notify:(BOOL)notify;
 - (void)setHoldDraw:(BOOL)on;
@@ -649,10 +694,21 @@ static BOOL annot_holds(BOOL inside, BOOL held, NSPoint rest, NSPoint at) {
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (BOOL)needsPanelToBecomeKey { return NO; }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (track) [self removeTrackingArea:track];
+    NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
+        NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    track = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:opts owner:self userInfo:nil];
+    [self addTrackingArea:track];
+}
 - (void)resetCursorRects {
     HexAnnotController *c = self.ctrl;
     if (c && [c mouseDrawing]) [self addCursorRect:c->targetRect cursor:annot_pen_cursor()];
 }
+- (void)mouseEntered:(NSEvent *)e { (void)e; [self.ctrl syncCursor:YES]; }
+- (void)mouseMoved:(NSEvent *)e { (void)e; [self.ctrl syncCursor:NO]; }
+- (void)mouseExited:(NSEvent *)e { (void)e; [self.ctrl setPenCursor:NO force:NO]; }
 - (void)mouseDown:(NSEvent *)e {
     BOOL laser = (e.modifierFlags & NSEventModifierFlagOption) != 0;
     [self.ctrl canvasDown:[self convertPoint:e.locationInWindow fromView:nil] laser:laser];

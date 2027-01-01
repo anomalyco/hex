@@ -333,6 +333,7 @@ static AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFloat pill
     BOOL over = !down && [self overCapsule];  // a drag from elsewhere only passes across it
     if (over != mine) p.ignoresMouseEvents = !over;
     [capView hoverAt:[self capsulePoint] over:over];
+    [self syncCursor:(over != mine)];
 }
 - (void)capsulePointer:(BOOL)inside {
     NSPoint at = NSEvent.mouseLocation;
@@ -554,6 +555,7 @@ static AcPlace annot_place(NSRect area, CGFloat midX, CGFloat topY, CGFloat pill
     BOOL lit = ink.isVisible && (strokes.count > 0 || glows);
     if (lit) [canvas displayIfNeeded]; // it fades as it is now, so nothing may be left to draw after this
     recActive = ptrArmed = ptrLaser = penToggle = holdDraw = NO;
+    [self setPenCursor:NO force:NO];
     [self removeRecordingMonitors];
     canvas.ctrl = nil;
     canvasPanel = nil;
