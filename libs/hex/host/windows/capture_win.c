@@ -330,7 +330,8 @@ static bool hx_mkdirs_parent(const wchar_t *path) {
 static bool hx_write_atomic(const wchar_t *dst_w, const uint8_t *dst_u8, uint64_t dst_len,
                             const uint8_t *data, size_t len) {
     DWORD a = GetFileAttributesW(dst_w);
-    if (a != INVALID_FILE_ATTRIBUTES && (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
+    if (a != INVALID_FILE_ATTRIBUTES &&
+        (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) return false;
     if (hex_mac_win_is_reparse(dst_u8, dst_len) || !hx_mkdirs_parent(dst_w)) return false;
     size_t cap = wcslen(dst_w) + 64u;
     wchar_t *tw = (wchar_t *)malloc(cap * sizeof(wchar_t));

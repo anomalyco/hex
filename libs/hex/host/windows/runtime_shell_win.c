@@ -305,7 +305,8 @@ uint64_t hex_mac_win_chmod_private(const uint8_t *path, uint64_t path_len) {
     wchar_t *wpath = path_arg_to_wide(path, path_len);
     if (!wpath) return 0;
     DWORD attrs = GetFileAttributesW(wpath);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) != 0) {
         free(wpath);
         return 0;
     }

@@ -635,7 +635,8 @@ uint64_t hex_mac_screen_rec_start(uint64_t mode, uint64_t display_or_wid, double
     wchar_t *fw = hx_utf8_to_wide(out_path, out_len);
     if (!fw || !fw[0]) { free(fw); hx_set_err("Recording output path is not valid UTF-8", true); return 0u; }
     DWORD a = GetFileAttributesW(fw);
-    if ((a != INVALID_FILE_ATTRIBUTES && (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) ||
+    if ((a != INVALID_FILE_ATTRIBUTES &&
+         (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) ||
         hex_mac_win_is_reparse(out_path, out_len)) {
         free(fw); hx_set_err("Recording output path is a directory or symlink", true); return 0u;
     }

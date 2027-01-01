@@ -86,7 +86,7 @@ static uint8_t *pin_decode_file(const wchar_t *wpath, uint32_t *ow_out, uint32_t
     if (hf == INVALID_HANDLE_VALUE) return NULL;
     BY_HANDLE_FILE_INFORMATION fi;
     if (GetFileType(hf) != FILE_TYPE_DISK || !GetFileInformationByHandle(hf, &fi) ||
-        (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE))) {
         CloseHandle(hf); return NULL;
     }
     uint64_t fsz = ((uint64_t)fi.nFileSizeHigh << 32) | fi.nFileSizeLow;
