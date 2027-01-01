@@ -194,6 +194,9 @@ priv fn updater_handle_event(mut app: LiveRuntime, ev: UpdaterEvent) needs { std
             std.sys.Stdio.eprintln("[blood-hex] updater applied version=${version}")
             app.updater.staged = false
             app.updater.applying = false
+            app.settings.updater.phase = .UpToDate
+            app.settings.updater.available_version = ""
+            app.settings.updater.error_msg = ""
             if app.settings.updater.pending_restart {
                 app.settings.updater.pending_restart = false
                 app.updater.relaunch_on_exit = true
@@ -232,6 +235,27 @@ priv fn updater_drain_lines(mut app: LiveRuntime) -> bool needs { std.sys.Stdio 
         }
     }
     saw_event
+}
+
+/// True when a helper exit left an active operation unfinished or dropped a staged bundle
+/// before `APPLY` completed. Every terminal `UpdaterEvent` clears both conditions first.
+@budget(max_heap_allocs: 0)
+priv fn updater_should_fail_on_exit(phase: UpdaterPhase, staged: bool) -> bool {
+    phase is .Checking || phase is .Downloading || phase is .Applying || staged
+}
+
+/// Drains any remaining helper stdout on exit and records an error only when no terminal
+/// event settled the current operation (regardless of which poll tick consumed it).
+priv fn updater_finish_child_exit(mut app: LiveRuntime, tail_stdout: str) needs { std.sys.Stdio } {
+    if tail_stdout.len() > 0 {
+        app.updater.out_buf.push(tail_stdout)
+    }
+    let _ = updater_drain_lines(mut app)
+    app.updater.child_mode = UPD_CHILD_NONE
+    if updater_should_fail_on_exit(app.settings.updater.phase, app.updater.staged) {
+        updater_set_error(mut app, "Update check failed")
+    }
+    app.updater.manual_check = false
 }
 
 priv fn updater_spawn(
@@ -326,17 +350,8 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
             let exited = try { ch.try_wait()? } catch { std.sys.IoError { .. } => .None }
             if exited is .Some {
                 let tail: Option<std.sys.Output> = try { .Some(ch.close()?) } catch { std.sys.IoError { .. } => .None }
-                if tail is .Some(o) && o.stdout.len() > 0 {
-                    app.updater.out_buf.push(o.stdout)
-                }
-                let saw = updater_drain_lines(mut app)
-                app.updater.child_mode = UPD_CHILD_NONE
-                if !saw && (app.settings.updater.phase is .Checking || app.settings.updater.phase is .Downloading || app.settings.updater.phase is .Applying || app.updater.staged) {
-                    updater_set_error(mut app, "Update check failed")
-                } else if app.updater.staged {
-                    app.updater.staged = false
-                }
-                app.updater.manual_check = false
+                let tail_out = if tail is .Some(o) { o.stdout } else { "" }
+                updater_finish_child_exit(mut app, tail_out)
                 .None
             } else {
                 .Some(ch)
@@ -397,6 +412,8 @@ priv fn step_updater(mut app: LiveRuntime, move child_in: Option<std.sys.IoChild
 
     // 4. Periodic silent check when idle and no helper is active.
     let can_auto = app.updater.child_mode == UPD_CHILD_NONE
+        && !app.quit_requested
+        && !app.updater.relaunch_on_exit
         && now_ns >= app.updater.next_check_ns
         && updater_is_idle_for_apply(app)
         && (app.settings.updater.phase is .Idle || app.settings.updater.phase is .UpToDate || app.settings.updater.phase is .Error)
