@@ -253,7 +253,7 @@ priv fn csa_popup_kind(r: CsaRow) -> CsvPopupKind {
         CsaRow.Corner => CsvPopupKind.Corner
         CsaRow.StackOrder => CsvPopupKind.StackOrder
         CsaRow.HistoryDays => CsvPopupKind.HistoryDays
-        _ => CsvPopupKind.None
+        _ => CsvPopupKind.Closed
     }
 }
 
@@ -448,7 +448,7 @@ priv fn csa_click_row(row: ui.Rect, r: CsaRow, data: CaptureSettingsPanelData, x
         return csa_click_confirm(row, "Shorten", CaptureSettingAction.CancelHistoryDays, CaptureSettingAction.ConfirmHistoryDays, x, y)
     }
     let kind = csa_popup_kind(r)
-    if kind != CsvPopupKind.None {
+    if kind != CsvPopupKind.Closed {
         if csa_hit(csa_popup_rect(row, kind, data.cfg), x, y) { return .Some(CaptureSettingAction.OpenPopup { kind }) }
         return .None
     }
@@ -502,7 +502,7 @@ priv fn csv_click_after_card(card: ui.Rect, data: CaptureSettingsPanelData, x: f
 
 /// Popup button rect for `kind`, or `.None` when this card has no visible row for it.
 priv fn csv_after_popup_anchor(card: ui.Rect, data: CaptureSettingsPanelData, kind: CsvPopupKind) -> Option<ui.Rect> {
-    if kind == CsvPopupKind.None { return .None }
+    if kind == CsvPopupKind.Closed { return .None }
     let y = card.y
     for r in csa_rows(data) {
         let row = csa_row_rect(card, y, r)

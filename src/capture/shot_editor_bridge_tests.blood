@@ -10,14 +10,14 @@ test "shot_editor_config_flags packs SE_CFG bits and defaults are zeroed" {
     assert br.sessions.is_empty()
     assert br.pending_send_path.is_empty() && br.pending_send_title.is_empty()
 
-    assert shot_editor_config_flags(false, false, false) == 0
-    assert shot_editor_config_flags(true, false, false) == SE_CFG_COPY_CLOSES
-    assert shot_editor_config_flags(false, true, false) == SE_CFG_CONFIRM_DELETE
-    assert shot_editor_config_flags(false, false, true) == SE_CFG_NARRATE_AVAIL
-    assert shot_editor_config_flags(true, true, false) == (SE_CFG_COPY_CLOSES | SE_CFG_CONFIRM_DELETE)
-    assert shot_editor_config_flags(true, false, true) == (SE_CFG_COPY_CLOSES | SE_CFG_NARRATE_AVAIL)
-    assert shot_editor_config_flags(false, true, true) == (SE_CFG_CONFIRM_DELETE | SE_CFG_NARRATE_AVAIL)
-    assert shot_editor_config_flags(true, true, true) == (SE_CFG_COPY_CLOSES | SE_CFG_CONFIRM_DELETE | SE_CFG_NARRATE_AVAIL)
+    assert shot_editor_config_flags(ShotEditorFlags {}) == 0
+    assert shot_editor_config_flags(ShotEditorFlags { copy_closes: true }) == SE_CFG_COPY_CLOSES
+    assert shot_editor_config_flags(ShotEditorFlags { confirm_delete: true }) == SE_CFG_CONFIRM_DELETE
+    assert shot_editor_config_flags(ShotEditorFlags { narrate_avail: true }) == SE_CFG_NARRATE_AVAIL
+    assert shot_editor_config_flags(ShotEditorFlags { copy_closes: true, confirm_delete: true }) == (SE_CFG_COPY_CLOSES | SE_CFG_CONFIRM_DELETE)
+    assert shot_editor_config_flags(ShotEditorFlags { copy_closes: true, narrate_avail: true }) == (SE_CFG_COPY_CLOSES | SE_CFG_NARRATE_AVAIL)
+    assert shot_editor_config_flags(ShotEditorFlags { confirm_delete: true, narrate_avail: true }) == (SE_CFG_CONFIRM_DELETE | SE_CFG_NARRATE_AVAIL)
+    assert shot_editor_config_flags(ShotEditorFlags { copy_closes: true, confirm_delete: true, narrate_avail: true }) == (SE_CFG_COPY_CLOSES | SE_CFG_CONFIRM_DELETE | SE_CFG_NARRATE_AVAIL)
 }
 
 test "shot_send_format_sessions_tsv formats rows and sanitizes tabs and newlines" {

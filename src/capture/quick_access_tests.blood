@@ -104,17 +104,17 @@ test "qa thumb editor tracking marks, replaces, isolates slots, and clears on cl
     assert rt.thumb_open_shot_path == "/data/screenshots/b.png"
 
     // While the still editor stays open the recording hold clears independently.
-    let (s_open, r_closed) = qa_step_thumb_editor_open(mut rt, true, false)
+    let (s_open, r_closed) = qa_step_thumb_editor_open(mut rt, QaEditorsOpen { shot: true })
     assert s_open == "" && r_closed == "/data/screen-recordings/r.mp4"
     assert rt.thumb_open_shot_path == "/data/screenshots/b.png" && rt.thumb_open_rec_path == ""
 
     // Closing the still editor releases its hold too.
-    let (s_closed, r_none) = qa_step_thumb_editor_open(mut rt, false, false)
+    let (s_closed, r_none) = qa_step_thumb_editor_open(mut rt, QaEditorsOpen {})
     assert s_closed == "/data/screenshots/b.png" && r_none == ""
     assert rt.thumb_open_shot_path == "" && rt.thumb_open_rec_path == ""
 
     // Nothing tracked is a no-op.
-    let (again_s, again_r) = qa_step_thumb_editor_open(mut rt, false, false)
+    let (again_s, again_r) = qa_step_thumb_editor_open(mut rt, QaEditorsOpen {})
     assert again_s == "" && again_r == ""
 }
 

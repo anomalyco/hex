@@ -95,19 +95,18 @@ priv fn csv_shortcut_reset_w() -> f32 {
 /// matching its `DS_SEG_H` height so the row stays still when cleared or changed (#4100).
 priv fn csv_shortcut_reset_rect_for(
     row: ui.Rect, slot: ShortcutSlot, binding: Option<HotkeyBinding>,
-    label: str, has_binding: bool, is_macos: bool,
+    label: str, is_macos: bool,
 ) -> Option<ui.Rect> {
     if !csv_shortcut_can_reset_for(slot, binding, is_macos) { return .None }
-    let br = csv_shortcut_button_rect(row, label, has_binding)
+    let br = csv_shortcut_button_rect(row, label, binding is .Some)
     let rw = csv_shortcut_reset_w()
     .Some(ui.Rect.new(br.x - DS_SPACE_2 - rw, br.y, rw, DS_SEG_H))
 }
 
 priv fn csv_shortcut_reset_rect(
-    row: ui.Rect, slot: ShortcutSlot, binding: Option<HotkeyBinding>,
-    label: str, has_binding: bool,
+    row: ui.Rect, slot: ShortcutSlot, binding: Option<HotkeyBinding>, label: str,
 ) -> Option<ui.Rect> {
-    csv_shortcut_reset_rect_for(row, slot, binding, label, has_binding, std.os.macos())
+    csv_shortcut_reset_rect_for(row, slot, binding, label, std.os.macos())
 }
 
 priv fn csv_draw_shortcut_reset_tooltip(
@@ -160,7 +159,7 @@ priv fn csv_sc_draw_slot_row(
     let has = binding is .Some
     let label = csv_shortcut_label(recording_hotkey, recording_slot, binding, slot)
     let br = csv_shortcut_button_rect(row, label, has)
-    let reset_r = csv_shortcut_reset_rect(row, slot, binding, label, has)
+    let reset_r = csv_shortcut_reset_rect(row, slot, binding, label)
     let left_ctrl_x = match reset_r {
         .Some(rr) => rr.x
         .None => br.x
@@ -189,7 +188,7 @@ priv fn csv_click_shortcut(
     if has && rect_contains(slop(csv_shortcut_clear_rect(row), 2.0), x, y) {
         return .Some(CaptureSettingAction.ClearShortcut { slot })
     }
-    if csv_shortcut_reset_rect(row, slot, binding, label, has) is .Some(rr) && rect_contains(slop(rr, 2.0), x, y) {
+    if csv_shortcut_reset_rect(row, slot, binding, label) is .Some(rr) && rect_contains(slop(rr, 2.0), x, y) {
         return .Some(CaptureSettingAction.ResetShortcut { slot })
     }
     let br = csv_shortcut_button_rect(row, label, has)
@@ -209,7 +208,7 @@ priv fn csv_sym_subtitle(data: CaptureSettingsPanelData) -> str {
     match data.sym_hotkeys_confirm {
         SymHotkeysConfirm.Replace => "Turns off macOS ⇧⌘3/4/5 system-wide, even after quit"
         SymHotkeysConfirm.Restore => "Restore previous Hex and macOS shortcuts?"
-        SymHotkeysConfirm.None => {
+        SymHotkeysConfirm.Hidden => {
             if data.sym_hotkeys_failed {
                 "Couldn’t change shortcuts. Check conflicts and System Settings."
             } else if data.sym_hotkeys_has_backup {
@@ -228,7 +227,7 @@ priv fn csv_draw_sym_hotkeys_row(
     let title = "Use macOS screenshot shortcuts"
     let sub = csv_sym_subtitle(data)
     match data.sym_hotkeys_confirm {
-        SymHotkeysConfirm.None => {
+        SymHotkeysConfirm.Hidden => {
             let lbl = if data.sym_hotkeys_has_backup { "Restore…" } else { "Set up…" }
             let br = csv_button_rect(row, "", lbl)
             let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - br.w, 40.0)
@@ -249,7 +248,7 @@ priv fn csv_draw_sym_hotkeys_row(
 
 priv fn csv_click_sym_hotkeys(row: ui.Rect, data: CaptureSettingsPanelData, x: f32, y: f32) -> Option<CaptureSettingAction> {
     match data.sym_hotkeys_confirm {
-        SymHotkeysConfirm.None => {
+        SymHotkeysConfirm.Hidden => {
             let restore = data.sym_hotkeys_has_backup
             let lbl = if restore { "Restore…" } else { "Set up…" }
             if csv_sc_button_hit(row, lbl, x, y) {

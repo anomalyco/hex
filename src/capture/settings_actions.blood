@@ -6,7 +6,7 @@ namespace hex
 /// Recomputes inline shortcut conflicts from the cached macOS shortcut backup state.
 priv fn csact_sync_conflicts(mut app: LiveRuntime) {
     let backup = app.history.captures.settings_data.sym_hotkeys_has_backup
-    let conflicts = csv_compute_conflicts(app, app.capture.sym_hotkeys_available, backup)
+    let conflicts = csv_compute_conflicts(app, SymHotkeysStatus { available: app.capture.sym_hotkeys_available, has_backup: backup })
     app.history.captures.settings_data.conflicts = conflicts
 }
 
@@ -70,7 +70,7 @@ priv fn csact_toggle_still_output(mut app: LiveRuntime, act: CaptureSettingActio
         next.copy_file = true
         next.save_file = false
         next.quick_access = false
-        next.destination = ScreenshotDestination.None
+        next.destination = ScreenshotDestination.Off
         next.copy_only = false
     }
     match act {
@@ -78,7 +78,7 @@ priv fn csact_toggle_still_output(mut app: LiveRuntime, act: CaptureSettingActio
         CaptureSettingAction.ToggleSaveFile => { next.save_file = !next.save_file }
         CaptureSettingAction.ToggleQuickAccess => { next.quick_access = !next.quick_access }
         CaptureSettingAction.ToggleDestination { dest } => {
-            next.destination = if next.destination == dest { ScreenshotDestination.None } else { dest }
+            next.destination = if next.destination == dest { ScreenshotDestination.Off } else { dest }
         }
         _ => ()
     }
@@ -148,7 +148,7 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             }
             app.capture.settings.jpeg_quality = q
             app.history.captures.settings_data.ui.drag_jpeg_quality = .None
-            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.None
+            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.Idle
             save_cap = true
         }
         CaptureSettingAction.ToggleScale1x => {
@@ -250,7 +250,7 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             }
             app.capture.settings.window_padding = p
             app.history.captures.settings_data.ui.drag_window_padding = .None
-            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.None
+            app.history.captures.settings_data.ui.dragging_slider = CsvSliderKind.Idle
             save_cap = true
         }
         CaptureSettingAction.ToggleWindowShadow => {
@@ -371,12 +371,12 @@ priv fn apply_capture_setting_action(mut app: LiveRuntime, act: CaptureSettingAc
             app.capture.sym_hotkeys_failed = false
         }
         CaptureSettingAction.CancelSymHotkeys => {
-            app.capture.sym_hotkeys_confirm = .None
+            app.capture.sym_hotkeys_confirm = .Hidden
         }
         CaptureSettingAction.ConfirmSymHotkeys { restore } => {
             let expected = if restore { SymHotkeysConfirm.Restore } else { SymHotkeysConfirm.Replace }
             if app.capture.sym_hotkeys_confirm != expected { return }
-            app.capture.sym_hotkeys_confirm = .None
+            app.capture.sym_hotkeys_confirm = .Hidden
             let ok = if restore {
                 sym_hotkeys_apply_restore(mut app, mut db)
             } else {

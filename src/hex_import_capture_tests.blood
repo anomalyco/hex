@@ -178,7 +178,7 @@ test "hex import: screenshots.* clamps jpeg_quality and maps enum variants and m
     let defaults = parse_hex_settings_json("{\"screenshots\":{\"copy_only\":false,\"image_1x\":false,\"destination\":\"none\",\"record_open_editor\":false,\"export_size\":\"original\",\"export_folder\":null}}")
     assert defaults.capture.copy_only == .Some(false)
     assert defaults.capture.image_1x == .Some(false)
-    assert defaults.capture.destination == .Some(ScreenshotDestination.None)
+    assert defaults.capture.destination == .Some(ScreenshotDestination.Off)
     assert defaults.capture.record_open_editor == .Some(false)
     assert defaults.capture.export_size == .Some(ExportSize.Original)
     assert defaults.capture.export_folder == HexImportedFolder.Default

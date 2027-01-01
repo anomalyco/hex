@@ -271,7 +271,7 @@ priv fn csv_main_row_popup(r: CsvMainRow) -> CsvPopupKind {
         CsvMainRow.Mic => CsvPopupKind.Microphone
         CsvMainRow.MaxRes => CsvPopupKind.MaxRes
         CsvMainRow.Fps => CsvPopupKind.Fps
-        _ => CsvPopupKind.None
+        _ => CsvPopupKind.Closed
     }
 }
 
@@ -313,7 +313,7 @@ priv fn csv_main_row_slider(r: CsvMainRow) -> CsvSliderKind {
     match r {
         CsvMainRow.JpegQuality => CsvSliderKind.JpegQuality
         CsvMainRow.WindowPadding => CsvSliderKind.WindowPadding
-        _ => CsvSliderKind.None
+        _ => CsvSliderKind.Idle
     }
 }
 
@@ -365,7 +365,7 @@ priv fn csv_slider_action(kind: CsvSliderKind, v: u64, commit: bool) -> Option<C
     match kind {
         CsvSliderKind.JpegQuality => .Some(.SetJpegQuality { quality: val, commit })
         CsvSliderKind.WindowPadding => .Some(.SetWindowPadding { padding: val, commit })
-        CsvSliderKind.None => .None
+        CsvSliderKind.Idle => .None
     }
 }
 
@@ -560,26 +560,26 @@ priv fn csv_slider_row_rect(width: f32, top_y: f32, data: CaptureSettingsPanelDa
     match kind {
         CsvSliderKind.JpegQuality => csv_shot_row_rect(card, data, CsvMainRow.JpegQuality)
         CsvSliderKind.WindowPadding => csv_shot_row_rect(card, data, CsvMainRow.WindowPadding)
-        CsvSliderKind.None => .None
+        CsvSliderKind.Idle => .None
     }
 }
 
 priv fn capture_settings_slider_hit(width: f32, top_y: f32, data: CaptureSettingsPanelData, x: f32, y: f32) -> CsvSliderKind {
     let lay = csv_layout_data(width, top_y, data)
-    let .Some(card) = lay.screenshots else { return CsvSliderKind.None }
+    let .Some(card) = lay.screenshots else { return CsvSliderKind.Idle }
     let top = card.y
     for r in csv_shot_rows(data) {
         let h = csv_main_row_h(r, data.cfg.format)
         let kind = csv_main_row_slider(r)
-        if !(kind is CsvSliderKind.None) && csv_slider_track_hit(ui.Rect.new(card.x, top, card.w, h), x, y) { return kind }
+        if !(kind is CsvSliderKind.Idle) && csv_slider_track_hit(ui.Rect.new(card.x, top, card.w, h), x, y) { return kind }
         top += h
     }
-    CsvSliderKind.None
+    CsvSliderKind.Idle
 }
 
 priv fn capture_settings_panel_drag(width: f32, top_y: f32, mut data: CaptureSettingsPanelData, x: f32) -> Option<CaptureSettingAction> {
     let kind = data.ui.dragging_slider
-    if kind is CsvSliderKind.None { return .None }
+    if kind is CsvSliderKind.Idle { return .None }
     let .Some(row) = csv_slider_row_rect(width, top_y, data, kind) else { return .None }
     let v = csv_slider_value_at(kind, row, x)
     if kind is CsvSliderKind.JpegQuality { data.ui.drag_jpeg_quality = .Some(v) } else { data.ui.drag_window_padding = .Some(v) }
@@ -589,9 +589,9 @@ priv fn capture_settings_panel_drag(width: f32, top_y: f32, mut data: CaptureSet
 /// Ends the active drag and commits its value. A drag that never recorded a value commits nothing.
 priv fn capture_settings_panel_drag_end(mut data: CaptureSettingsPanelData) -> Option<CaptureSettingAction> {
     let kind = data.ui.dragging_slider
-    if kind is CsvSliderKind.None { return .None }
+    if kind is CsvSliderKind.Idle { return .None }
     let dragged: Option<u64> = if kind is CsvSliderKind.JpegQuality { data.ui.drag_jpeg_quality } else { data.ui.drag_window_padding }
-    data.ui.dragging_slider = CsvSliderKind.None
+    data.ui.dragging_slider = CsvSliderKind.Idle
     data.ui.drag_jpeg_quality = .None
     data.ui.drag_window_padding = .None
     let .Some(v) = dragged else { return .None }
@@ -614,7 +614,7 @@ priv fn csv_rec_anchor(card: Option<ui.Rect>, data: CaptureSettingsPanelData, r:
 priv fn csv_popup_anchor(width: f32, top_y: f32, data: CaptureSettingsPanelData, kind: CsvPopupKind) -> Option<ui.Rect> {
     let lay = csv_layout_data(width, top_y, data)
     match kind {
-        CsvPopupKind.None => .None
+        CsvPopupKind.Closed => .None
         CsvPopupKind.Corner | CsvPopupKind.StackOrder | CsvPopupKind.HistoryDays => {
             let .Some(card) = lay.after else { return .None }
             csv_after_popup_anchor(card, data, kind)
@@ -632,6 +632,6 @@ priv fn capture_settings_panel_key(data: CaptureSettingsPanelData, code: i32, ha
     if has_cmd || code != 27i32 { return .None }
     if data.ui.pending_history_days is .Some { return .Some(CaptureSettingAction.CancelHistoryDays) }
     if data.clear_private_confirm { return .Some(CaptureSettingAction.CancelClearPrivate) }
-    if !(data.sym_hotkeys_confirm is SymHotkeysConfirm.None) { return .Some(CaptureSettingAction.CancelSymHotkeys) }
+    if !(data.sym_hotkeys_confirm is SymHotkeysConfirm.Hidden) { return .Some(CaptureSettingAction.CancelSymHotkeys) }
     .None
 }
