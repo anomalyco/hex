@@ -1,0 +1,137 @@
+/// Unit tests for `parse_cli_args`, `CliCommand` dispatch precedence, shared subcommand
+/// `--db` hoisting, and invalid/conflicting flag errors.
+namespace hex
+
+priv fn must_parse_cli(args: Vec<str>) -> CliOptions {
+    match parse_cli_args(args) {
+        .Ok(parsed) => parsed
+        .Err(_) => {
+            assert false
+            CliOptions {}
+        }
+    }
+}
+
+test "cli_parse: defaults to LiveApp and ignores legacy macOS psn flag" {
+    let empty = must_parse_cli([])
+    assert empty.command == .LiveApp
+    assert empty.use_gpu && !empty.verbose && !empty.no_model && !empty.open_settings
+
+    let psn = must_parse_cli(["-psn_0_12345", "--open-settings", "--cpu", "-v"])
+    assert psn.command == .LiveApp
+    assert psn.open_settings && !psn.use_gpu && psn.verbose
+}
+
+test "cli_parse: help and version short-circuit remaining args" {
+    assert must_parse_cli(["--help", "--unknown-flag"]).command == .Help
+    assert must_parse_cli(["-h"]).command == .Help
+    assert must_parse_cli(["--version", "--unknown-flag"]).command == .Version
+    assert must_parse_cli(["-V"]).command == .Version
+    assert must_parse_cli(["--transcribe-wav", "a.wav", "--help"]).command == .Help
+    assert must_parse_cli(["--voice-pcm", "focus", "--version"]).command == .Version
+}
+
+test "cli_parse: subcommands hoist --db and preserve trailing args" {
+    let v = must_parse_cli(["vocab", "add", "Rune", "--db", "/tmp/v.sqlite", "--json"])
+    assert v.command == .Vocab { kind: .Vocab, args: ["add", "Rune", "--json"] }
+    assert v.explicit_db == .Some("/tmp/v.sqlite")
+
+    let m = must_parse_cli(["modes", "list"])
+    assert m.command == .Vocab { kind: .Modes, args: ["list"] }
+
+    let api = must_parse_cli(["api", "status", "--db", "/tmp/a.sqlite"])
+    assert api.command == .Vocab { kind: .Api, args: ["status"] }
+    assert api.explicit_db == .Some("/tmp/a.sqlite")
+
+    let r = must_parse_cli(["router", "--db", "/tmp/r.sqlite", "test", "hi"])
+    assert r.command == .Router(["test", "hi"])
+    assert r.explicit_db == .Some("/tmp/r.sqlite")
+    assert must_parse_cli(["--router", "list"]).command == .Router(["list"])
+
+    let an = must_parse_cli(["annotate", "open", "--db", "/tmp/an.sqlite"])
+    assert an.command == .Annotate(["open"])
+    assert an.explicit_db == .Some("/tmp/an.sqlite")
+    assert must_parse_cli(["--annotate", "close"]).command == .Annotate(["close"])
+
+    let cmds = must_parse_cli(["--commands", "list", "--db", "/tmp/c.sqlite"])
+    assert cmds.command == .Commands(["list"])
+    assert cmds.explicit_db == .Some("/tmp/c.sqlite")
+
+    // Trailing bare --db without a value stays forwarded to the subcommand unchanged.
+    let bare_db = must_parse_cli(["vocab", "list", "--db"])
+    assert bare_db.command == .Vocab { kind: .Vocab, args: ["list", "--db"] }
+    assert bare_db.explicit_db is .None
+
+    let mt = must_parse_cli(["--meetings", "list", "--db", "/tmp/m.sqlite", "--model", "/tmp/m.gguf", "--cpu", "--no-model", "--json"])
+    assert mt.command == .Meetings(["list", "--json"])
+    assert mt.explicit_db == .Some("/tmp/m.sqlite")
+    assert mt.model_path == .Some("/tmp/m.gguf")
+    assert !mt.use_gpu && mt.no_model
+
+    let mcp = must_parse_cli(["mcp", "--meetings-dir", "/tmp/mt", "--db", "/tmp/mcp.sqlite"])
+    assert mcp.command == .Mcp { meetings_dir: .Some("/tmp/mt") }
+    assert mcp.explicit_db == .Some("/tmp/mcp.sqlite")
+    assert must_parse_cli(["--mcp"]).command == .Mcp { meetings_dir: .None }
+
+    let uc = must_parse_cli(["--internal-update-check", "--channel", "stable"])
+    assert uc.command == .Updater { kind: .Check, args: ["--channel", "stable"] }
+    let us = must_parse_cli(["--internal-update-stage", "/tmp/pkg.zip"])
+    assert us.command == .Updater { kind: .Stage, args: ["/tmp/pkg.zip"] }
+}
+
+test "cli_parse: history, setting, and import-hex optional values and merging" {
+    assert must_parse_cli(["--history"]).command == .History { query: "", delete_id: .None }
+    assert must_parse_cli(["--history", "hello"]).command == .History { query: "hello", delete_id: .None }
+    assert must_parse_cli(["--history", "--db", "/tmp/h.sqlite"]).command == .History { query: "", delete_id: .None }
+    assert must_parse_cli(["--history", "hello", "--delete", "7"]).command == .History { query: "hello", delete_id: .Some(7) }
+    assert must_parse_cli(["--delete", "7", "--history", "hello"]).command == .History { query: "hello", delete_id: .Some(7) }
+    assert must_parse_cli(["--history", "keep", "--history"]).command == .History { query: "keep", delete_id: .None }
+
+    assert must_parse_cli(["--setting", "theme"]).command == .Setting { key: "theme", value: .None }
+    assert must_parse_cli(["--setting", "theme", "dark"]).command == .Setting { key: "theme", value: .Some("dark") }
+    assert must_parse_cli(["--setting", "theme", "--db", "/tmp/s.sqlite"]).command == .Setting { key: "theme", value: .None }
+
+    assert must_parse_cli(["--import-hex"]).command == .ImportHex { dir: .None }
+    assert must_parse_cli(["--import-hex", "/tmp/old"]).command == .ImportHex { dir: .Some("/tmp/old") }
+    assert must_parse_cli(["--import-hex", "--db", "/tmp/i.sqlite"]).command == .ImportHex { dir: .None }
+}
+
+test "cli_parse: preserves command precedence across conflicting mode flags" {
+    // Earlier or later higher-precedence flag wins; repeated same flag keeps the latest value.
+    assert must_parse_cli(["--headless-render", "a.png", "--transcribe-wav", "b.wav"]).command == .TranscribeWav("b.wav")
+    assert must_parse_cli(["--transcribe-wav", "b.wav", "--headless-render", "a.png"]).command == .TranscribeWav("b.wav")
+    assert must_parse_cli(["--transcribe-wav", "first.wav", "--transcribe-wav", "second.wav"]).command == .TranscribeWav("second.wav")
+    assert must_parse_cli(["--transcribe-wav", "a.wav", "--voice-pcm", "board"]).command == .VoicePcm(.Fixed(.Board))
+    assert must_parse_cli(["--headless-record", "/tmp/r", "--headless-render", "a.png"]).command == .HeadlessRender("a.png")
+    assert must_parse_cli(["--headless-daemon", "--headless-record", "/tmp/r"]).command == .HeadlessRecord("/tmp/r")
+    assert must_parse_cli(["--history", "q", "--headless-daemon"]).command == .HeadlessDaemon
+    assert must_parse_cli(["--headless-daemon", "--history", "q"]).command == .HeadlessDaemon
+    assert must_parse_cli(["--headless-daemon", "vocab", "list"]).command == .HeadlessDaemon
+    assert must_parse_cli(["--history", "q", "--import-hex"]).command == .ImportHex { dir: .None }
+    assert must_parse_cli(["--import-hex", "--setting", "k", "v"]).command == .Setting { key: "k", value: .Some("v") }
+    assert must_parse_cli(["--setting", "k", "v", "--history", "q"]).command == .Setting { key: "k", value: .Some("v") }
+    assert must_parse_cli(["--transcribe-wav", "a.wav", "--internal-update-check"]).command == .Updater { kind: .Check, args: [] }
+    assert must_parse_cli(["--transcribe-wav", "a.wav", "dictation", "toggle"]).command is .Compat
+}
+
+test "cli_parse: rejects invalid values, missing args, and duplicate voice-pcm" {
+    assert parse_cli_args(["--voice-pcm", "focus", "--voice-pcm", "board"]) is .Err
+    assert parse_cli_args(["--voice-pcm", "invalid"]) is .Err
+    assert parse_cli_args(["mcp", "--bogus"]) is .Err
+    assert parse_cli_args(["mcp", "--meetings-dir"]) is .Err
+    assert parse_cli_args(["mcp", "--db"]) is .Err
+    assert parse_cli_args(["--frames", "0"]) is .Err
+    assert parse_cli_args(["--frames", "3601"]) is .Err
+    assert parse_cli_args(["--fps", "0"]) is .Err
+    assert parse_cli_args(["--fps", "241"]) is .Err
+    assert parse_cli_args(["--delete", "0"]) is .Err
+    assert parse_cli_args(["--delete", "-3"]) is .Err
+    assert parse_cli_args(["--mode", "nope"]) is .Err
+    assert parse_cli_args(["--level", "nan-ish"]) is .Err
+    assert parse_cli_args(["--pointer", "bad"]) is .Err
+    assert parse_cli_args(["--setting"]) is .Err
+    assert parse_cli_args(["--transcribe-wav"]) is .Err
+    assert parse_cli_args(["--headless-render"]) is .Err
+    assert parse_cli_args(["--headless-record"]) is .Err
+    assert parse_cli_args(["--nope"]) is .Err
+}

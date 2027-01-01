@@ -138,10 +138,45 @@ priv fn path_basename(path: str) -> str {
     try { std.path.file_name_in(std.path.host_flavor(), path)? } catch { NotFound => path.clone() }
 }
 
+@derive(Copy, Eq, Show)
+priv enum UpdaterCliKind {
+    Check
+    Stage
+}
+
+@derive(Copy, Eq, Show)
+priv enum VocabCliKind {
+    Vocab
+    Modes
+    Api
+}
+
+/// Mutually exclusive top-level CLI entry mode, ordered by `cli_command_rank`.
+@derive(Eq, Show)
+priv enum CliCommand {
+    LiveApp
+    Help
+    Version
+    Updater { kind: UpdaterCliKind, args: Vec<str> }
+    Compat(CompatCommand)
+    VoicePcm(ListenSource)
+    TranscribeWav(str)
+    HeadlessRender(str)
+    HeadlessRecord(str)
+    HeadlessDaemon
+    Annotate(Vec<str>)
+    Router(Vec<str>)
+    Vocab { kind: VocabCliKind, args: Vec<str> }
+    Mcp { meetings_dir: Option<str> }
+    Commands(Vec<str>)
+    Meetings(Vec<str>)
+    Setting { key: str, value: Option<str> }
+    ImportHex { dir: Option<str> }
+    History { query: str, delete_id: Option<i64> }
+}
+
 priv struct CliOptions {
-    listen: Option<ListenSource> = Option<ListenSource>.None
-    show_help: bool = false
-    show_version: bool = false
+    command: CliCommand = CliCommand.LiveApp
     verbose: bool = false
     use_stream: bool = false
     use_gpu: bool = true
@@ -153,44 +188,62 @@ priv struct CliOptions {
     demo: CompanionDemo = CompanionDemo {}
     open_settings: bool = false
     cli_scope: Option<ScopeStyle> = Option<ScopeStyle>.None
-    daemon: bool = false
-    show_history: bool = false
     model_path: Option<str> = Option<str>.None
     explicit_db: Option<str> = Option<str>.None
-    wav_path: Option<str> = Option<str>.None
     lang: str = ""
-    render_png: Option<str> = Option<str>.None
-    record_dir: Option<str> = Option<str>.None
     record_scene: str = ""
     record_frames: u64 = 0
     record_fps: u64 = 60
     sock_path: Option<str> = Option<str>.None
-    hist_query: str = ""
-    delete_id: Option<i64> = Option<i64>.None
-    setting_key: Option<str> = Option<str>.None
-    setting_val: Option<str> = Option<str>.None
     mode: HudMode = HudMode.Listening
     level: f32 = 0.68
     live_text: str = ""
     cli_hotkey: Option<HotkeyBinding> = Option<HotkeyBinding>.None
     roundtrip_wav: Option<str> = Option<str>.None
-    meetings_args: Vec<str> = []
-    run_meetings_cli: bool = false
-    run_commands_cli: bool = false
-    commands_args: Vec<str> = []
-    import_hex: bool = false
-    import_hex_dir: Option<str> = Option<str>.None
-    run_mcp: bool = false
-    mcp_meetings_dir: Option<str> = Option<str>.None
-    run_annotate_cli: bool = false
-    annotate_args: Vec<str> = []
-    run_router_cli: bool = false
-    router_args: Vec<str> = []
-    run_vocab_cli: u8 = 0
-    vocab_args: Vec<str> = []
-    run_updater_cli: u8 = 0
-    updater_args: Vec<str> = []
-    compat_cmd: Option<CompatCommand> = Option<CompatCommand>.None
+}
+
+/// Lower rank wins when multiple mode flags appear in one invocation; ties keep the latest flag.
+priv fn cli_command_rank(command: CliCommand) -> u8 {
+    match command {
+        .Help => 1
+        .Version => 2
+        .Updater { .. } => 3
+        .Compat(_) => 4
+        .VoicePcm(_) => 5
+        .TranscribeWav(_) => 6
+        .HeadlessRender(_) => 7
+        .HeadlessRecord(_) => 8
+        .HeadlessDaemon => 9
+        .Annotate(_) => 10
+        .Router(_) => 11
+        .Vocab { .. } => 12
+        .Mcp { .. } => 13
+        .Commands(_) => 14
+        .Meetings(_) => 15
+        .Setting { .. } => 16
+        .ImportHex { .. } => 17
+        .History { .. } => 18
+        .LiveApp => 19
+    }
+}
+
+priv fn set_cli_command(mut current: CliCommand, move next: CliCommand) {
+    if cli_command_rank(next) <= cli_command_rank(current) {
+        current = move next
+    }
+}
+
+priv fn merge_history_command(mut current: CliCommand, query: Option<str>, delete_id: Option<i64>) {
+    if cli_command_rank(current) < 18 { return }
+    let next_query = ""
+    let next_delete: Option<i64> = .None
+    if current is .History { query: prev_q, delete_id: prev_d } {
+        next_query = prev_q.clone()
+        next_delete = prev_d
+    }
+    if query is .Some(q) { next_query = q.clone() }
+    if delete_id is .Some(id) { next_delete = .Some(id) }
+    current = .History { query: next_query, delete_id: next_delete }
 }
 
 priv fn need_arg(args: Vec<str>, mut i: u64, flag: str) -> Result<str, str> {
@@ -201,264 +254,271 @@ priv fn need_arg(args: Vec<str>, mut i: u64, flag: str) -> Result<str, str> {
     .Ok(args[i].clone())
 }
 
+priv fn take_optional_value(args: Vec<str>, mut i: u64) -> Option<str> {
+    if i + 1 < args.len() && !args[i + 1].starts_with("--") {
+        i += 1
+        return .Some(args[i].clone())
+    }
+    .None
+}
+
+/// Collects trailing subcommand arguments while hoisting `--db PATH` into `explicit_db`.
+priv fn collect_subcmd_args(args: Vec<str>, start: u64, mut explicit_db: Option<str>) -> Vec<str> {
+    let rest: Vec<str> = []
+    let k = start
+    while k < args.len() {
+        if args[k] == "--db" && k + 1 < args.len() {
+            k += 1
+            explicit_db = .Some(args[k].clone())
+        } else {
+            rest.push(args[k].clone())
+        }
+        k += 1
+    }
+    rest
+}
+
+/// Parses an early-returning subcommand starting at `args[i]`; returns `.Ok(true)` when consumed.
+priv fn parse_cli_subcommand(args: Vec<str>, i: u64, mut parsed: CliOptions) -> Result<bool, str> {
+    let a = args[i]
+    if a == "mcp" || a == "--mcp" {
+        let meetings_dir: Option<str> = .None
+        let k = i + 1
+        while k < args.len() {
+            let ma = args[k]
+            if ma == "--meetings-dir" {
+                meetings_dir = .Some(need_arg(args, mut k, ma)?)
+            } else if ma == "--db" {
+                parsed.explicit_db = .Some(need_arg(args, mut k, ma)?)
+            } else {
+                return .Err("unknown mcp argument '${ma}' (expected --meetings-dir PATH | --db PATH)")
+            }
+            k += 1
+        }
+        set_cli_command(mut parsed.command, .Mcp { meetings_dir })
+        return .Ok(true)
+    }
+    if a == "vocab" || a == "modes" || a == "api" {
+        let kind: VocabCliKind = if a == "api" { .Api } else if a == "modes" { .Modes } else { .Vocab }
+        let rest = collect_subcmd_args(args, i + 1, mut parsed.explicit_db)
+        set_cli_command(mut parsed.command, .Vocab { kind, args: rest })
+        return .Ok(true)
+    }
+    if a == "router" || a == "--router" {
+        let rest = collect_subcmd_args(args, i + 1, mut parsed.explicit_db)
+        set_cli_command(mut parsed.command, .Router(rest))
+        return .Ok(true)
+    }
+    if a == "annotate" || a == "--annotate" {
+        let rest = collect_subcmd_args(args, i + 1, mut parsed.explicit_db)
+        set_cli_command(mut parsed.command, .Annotate(rest))
+        return .Ok(true)
+    }
+    if a == "--commands" {
+        let rest = collect_subcmd_args(args, i + 1, mut parsed.explicit_db)
+        set_cli_command(mut parsed.command, .Commands(rest))
+        return .Ok(true)
+    }
+    if a == "dictation" {
+        let compat = parse_dictation_cli(args, i + 1, parsed.sock_path)?
+        set_cli_command(mut parsed.command, .Compat(compat))
+        return .Ok(true)
+    }
+    if a == "meetings" && (i + 1 >= args.len() || !is_meetings_offline_subcmd(args[i + 1])) {
+        let compat = parse_meetings_compat_cli(args, i + 1, parsed.sock_path)?
+        set_cli_command(mut parsed.command, .Compat(compat))
+        return .Ok(true)
+    }
+    if a == "--meetings" || a == "meetings" {
+        let rest: Vec<str> = []
+        let k = i + 1
+        while k < args.len() {
+            let ma = args[k]
+            if ma == "--db" && k + 1 < args.len() {
+                k += 1
+                parsed.explicit_db = .Some(args[k].clone())
+            } else if ma == "--model" && k + 1 < args.len() {
+                k += 1
+                parsed.model_path = .Some(args[k].clone())
+            } else if ma == "--cpu" {
+                parsed.use_gpu = false
+            } else if ma == "--no-model" {
+                parsed.no_model = true
+            } else {
+                rest.push(ma.clone())
+            }
+            k += 1
+        }
+        set_cli_command(mut parsed.command, .Meetings(rest))
+        return .Ok(true)
+    }
+    if a == "--internal-update-check" || a == "--internal-update-stage" {
+        let kind: UpdaterCliKind = if a == "--internal-update-stage" { .Stage } else { .Check }
+        let rest: Vec<str> = []
+        for k in (i + 1)..args.len() {
+            rest.push(args[k].clone())
+        }
+        set_cli_command(mut parsed.command, .Updater { kind, args: rest })
+        return .Ok(true)
+    }
+    .Ok(false)
+}
+
 /// Strictly parses CLI arguments; fails fast with a clear message on unknown flags or bad values.
 priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
-    let o = CliOptions {}
+    let parsed = CliOptions {}
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
         if a == "--help" || a == "-h" {
-            o.show_help = true
-            return .Ok(o)
+            parsed.command = .Help
+            return .Ok(parsed)
         } else if a == "--version" || a == "-V" {
-            o.show_version = true
-            return .Ok(o)
+            parsed.command = .Version
+            return .Ok(parsed)
+        } else if parse_cli_subcommand(args, i, mut parsed)? {
+            return .Ok(parsed)
         } else if a == "--verbose" || a == "-v" {
-            o.verbose = true
+            parsed.verbose = true
         } else if a == "--voice-pcm" {
             let name = need_arg(args, mut i, a)?
-            if o.listen is .Some { return .Err("--voice-pcm specified twice") }
+            if parsed.command is .VoicePcm { return .Err("--voice-pcm specified twice") }
             if name == "focus" {
-                o.listen = .Some(.Focus)
+                set_cli_command(mut parsed.command, .VoicePcm(.Focus))
             } else {
                 let .Some(mode) = listen_mode(name) else {
                     return .Err("--voice-pcm expects standby, board, dictation, opencode or focus")
                 }
-                o.listen = .Some(.Fixed(mode))
+                set_cli_command(mut parsed.command, .VoicePcm(.Fixed(mode)))
             }
         } else if a == "--stream" {
-            o.use_stream = true
+            parsed.use_stream = true
         } else if a == "--cpu" {
-            o.use_gpu = false
+            parsed.use_gpu = false
         } else if a == "--no-model" {
-            o.no_model = true
+            parsed.no_model = true
         } else if a == "--preload" {
-            o.preload = true
+            parsed.preload = true
         } else if a == "--showcase" {
-            o.showcase = true
+            parsed.showcase = true
         } else if a == "--scope-options" {
-            o.scope_options = true
+            parsed.scope_options = true
         } else if a == "--scope" {
             let v = need_arg(args, mut i, a)?
             match ScopeStyle.from_str(v) {
-                .Some(st) => o.cli_scope = .Some(st)
+                .Some(st) => parsed.cli_scope = .Some(st)
                 .None => return .Err("invalid --scope '${v}' (expected hex-pearl|hex-ember|ghost-matrix|silk-braid|horizon-line)")
             }
         } else if a == "--history-view" {
-            o.companion_pane = .Some(WindowTab.History)
+            parsed.companion_pane = .Some(WindowTab.History)
         } else if a == "--settings-view" {
-            o.companion_pane = .Some(WindowTab.General)
-        } else if a == "--oscilloscope-view" {
-            o.companion_pane = .Some(WindowTab.AppIcon)
-        } else if a == "--icon-view" {
-            o.companion_pane = .Some(WindowTab.AppIcon)
+            parsed.companion_pane = .Some(WindowTab.General)
+        } else if a == "--oscilloscope-view" || a == "--icon-view" {
+            parsed.companion_pane = .Some(WindowTab.AppIcon)
         } else if a == "--vocabulary-view" {
-            o.companion_pane = .Some(WindowTab.Vocabulary)
+            parsed.companion_pane = .Some(WindowTab.Vocabulary)
         } else if a == "--meetings-view" {
-            o.companion_pane = .Some(WindowTab.Meetings)
+            parsed.companion_pane = .Some(WindowTab.Meetings)
         } else if a == "--captures-view" {
-            o.companion_pane = .Some(WindowTab.Captures)
-        } else if a == "--modes" { o.companion_pane = .Some(WindowTab.Modes)
-        } else if a == "--labs-view" { o.companion_pane = .Some(WindowTab.Labs)
-        } else if a == "mcp" || a == "--mcp" {
-            o.run_mcp = true
-            let k = i + 1
-            while k < args.len() {
-                let ma = args[k]
-                if ma == "--meetings-dir" {
-                    let v = need_arg(args, mut k, ma)?
-                    o.mcp_meetings_dir = .Some(v)
-                } else if ma == "--db" {
-                    let v = need_arg(args, mut k, ma)?
-                    o.explicit_db = .Some(v)
-                } else {
-                    return .Err("unknown mcp argument '${ma}' (expected --meetings-dir PATH | --db PATH)")
-                }
-                k += 1
-            }
-            return .Ok(o)
-        } else if a == "vocab" || a == "modes" || a == "api" {
-            o.run_vocab_cli = if a == "api" { 3u8 } else if a == "modes" { 2u8 } else { 1u8 }
-            let k = i + 1
-            while k < args.len() {
-                if args[k] == "--db" && k + 1 < args.len() {
-                    k += 1
-                    o.explicit_db = .Some(args[k].clone())
-                } else { o.vocab_args.push(args[k].clone()) }
-                k += 1
-            }
-            return .Ok(o)
-        } else if a == "router" || a == "--router" {
-            o.run_router_cli = true
-            let k = i + 1
-            while k < args.len() {
-                if args[k] == "--db" && k + 1 < args.len() {
-                    k += 1
-                    o.explicit_db = .Some(args[k].clone())
-                } else { o.router_args.push(args[k].clone()) }
-                k += 1
-            }
-            return .Ok(o)
-        } else if a == "annotate" || a == "--annotate" {
-            o.run_annotate_cli = true
-            let k = i + 1
-            while k < args.len() {
-                if args[k] == "--db" && k + 1 < args.len() {
-                    k += 1
-                    o.explicit_db = .Some(args[k].clone())
-                } else { o.annotate_args.push(args[k].clone()) }
-                k += 1
-            }
-            return .Ok(o)
-        } else if a == "--commands" {
-            o.run_commands_cli = true
-            let k = i + 1
-            while k < args.len() {
-                if args[k] == "--db" && k + 1 < args.len() {
-                    k += 1
-                    o.explicit_db = .Some(args[k].clone())
-                } else {
-                    o.commands_args.push(args[k].clone())
-                }
-                k += 1
-            }
-            return .Ok(o)
-        } else if a == "dictation" {
-            o.compat_cmd = .Some(parse_dictation_cli(args, i + 1, o.sock_path)?)
-            return .Ok(o)
-        } else if a == "meetings" && (i + 1 >= args.len() || !is_meetings_offline_subcmd(args[i + 1])) {
-            o.compat_cmd = .Some(parse_meetings_compat_cli(args, i + 1, o.sock_path)?)
-            return .Ok(o)
-        } else if a == "--meetings" || a == "meetings" {
-            o.run_meetings_cli = true
-            let k = i + 1
-            while k < args.len() {
-                let ma = args[k]
-                if ma == "--db" && k + 1 < args.len() {
-                    k += 1
-                    o.explicit_db = .Some(args[k].clone())
-                } else if ma == "--model" && k + 1 < args.len() {
-                    k += 1
-                    o.model_path = .Some(args[k].clone())
-                } else if ma == "--cpu" {
-                    o.use_gpu = false
-                } else if ma == "--no-model" {
-                    o.no_model = true
-                } else {
-                    o.meetings_args.push(ma.clone())
-                }
-                k += 1
-            }
-            return .Ok(o)
+            parsed.companion_pane = .Some(WindowTab.Captures)
+        } else if a == "--modes" {
+            parsed.companion_pane = .Some(WindowTab.Modes)
+        } else if a == "--labs-view" {
+            parsed.companion_pane = .Some(WindowTab.Labs)
         } else if a == "--demo" {
-            let pointer = o.demo.pointer
-            o.demo = match CompanionDemo.parse(need_arg(args, mut i, a)?) {
+            let pointer = parsed.demo.pointer
+            parsed.demo = match CompanionDemo.parse(need_arg(args, mut i, a)?) {
                 .Ok(d) => d
                 .Err(e) => return .Err(e.message)
             }
-            o.demo.pointer = pointer
+            parsed.demo.pointer = pointer
         } else if a == "--pointer" {
             let v = need_arg(args, mut i, a)?
             match parse_pointer_arg(v) {
-                .Some(p) => o.demo.pointer = p
+                .Some(p) => parsed.demo.pointer = p
                 .None => return .Err("invalid --pointer '${v}' (expected X,Y in points)")
             }
         } else if a == "--open-settings" {
-            o.open_settings = true
+            parsed.open_settings = true
         } else if a == "--headless-daemon" {
-            o.daemon = true
+            set_cli_command(mut parsed.command, .HeadlessDaemon)
         } else if a == "--transcribe-wav" {
-            o.wav_path = .Some(need_arg(args, mut i, a)?)
+            let wp = need_arg(args, mut i, a)?
+            set_cli_command(mut parsed.command, .TranscribeWav(wp))
         } else if a == "--lang" {
             let v = need_arg(args, mut i, a)?
             if v.trim().len() == 0 || v.starts_with("--") {
                 return .Err("flag --lang requires a language code")
             }
-            o.lang = v
+            parsed.lang = v
         } else if a == "--model" {
-            o.model_path = .Some(need_arg(args, mut i, a)?)
+            parsed.model_path = .Some(need_arg(args, mut i, a)?)
         } else if a == "--db" {
-            o.explicit_db = .Some(need_arg(args, mut i, a)?)
+            parsed.explicit_db = .Some(need_arg(args, mut i, a)?)
         } else if a == "--headless-render" {
-            o.render_png = .Some(need_arg(args, mut i, a)?)
+            let pp = need_arg(args, mut i, a)?
+            set_cli_command(mut parsed.command, .HeadlessRender(pp))
         } else if a == "--headless-record" {
-            o.record_dir = .Some(need_arg(args, mut i, a)?)
+            let rd = need_arg(args, mut i, a)?
+            set_cli_command(mut parsed.command, .HeadlessRecord(rd))
         } else if a == "--scene" {
-            o.record_scene = need_arg(args, mut i, a)?
+            parsed.record_scene = need_arg(args, mut i, a)?
         } else if a == "--frames" {
             let v = need_arg(args, mut i, a)?
             match parse_u64_opt(v) {
-                .Some(n) => if n > 0 && n <= 3600 { o.record_frames = n } else { return .Err("invalid --frames '${v}' (expected 1..3600)") }
+                .Some(n) => if n > 0 && n <= 3600 { parsed.record_frames = n } else { return .Err("invalid --frames '${v}' (expected 1..3600)") }
                 .None => return .Err("invalid --frames '${v}' (expected 1..3600)")
             }
         } else if a == "--fps" {
             let v = need_arg(args, mut i, a)?
             match parse_u64_opt(v) {
-                .Some(n) => if n > 0 && n <= 240 { o.record_fps = n } else { return .Err("invalid --fps '${v}' (expected 1..240)") }
+                .Some(n) => if n > 0 && n <= 240 { parsed.record_fps = n } else { return .Err("invalid --fps '${v}' (expected 1..240)") }
                 .None => return .Err("invalid --fps '${v}' (expected 1..240)")
             }
         } else if a == "--socket" {
-            o.sock_path = .Some(need_arg(args, mut i, a)?)
+            parsed.sock_path = .Some(need_arg(args, mut i, a)?)
         } else if a == "--text" {
-            o.live_text = need_arg(args, mut i, a)?
+            parsed.live_text = need_arg(args, mut i, a)?
         } else if a == "--save-wav" {
-            o.roundtrip_wav = .Some(need_arg(args, mut i, a)?)
+            parsed.roundtrip_wav = .Some(need_arg(args, mut i, a)?)
         } else if a == "--mode" {
             let v = need_arg(args, mut i, a)?
             match parse_hud_mode(v) {
-                .Some(m) => o.mode = m
+                .Some(m) => parsed.mode = m
                 .None => return .Err("invalid --mode '${v}' (expected hidden|listening|processing|error)")
             }
         } else if a == "--level" {
             let v = need_arg(args, mut i, a)?
             match parse_f32_checked(v) {
-                .Some(f) => o.level = hex.dsp.f32_clamp(f, 0.0, 1.0)
+                .Some(f) => parsed.level = hex.dsp.f32_clamp(f, 0.0, 1.0)
                 .None => return .Err("invalid --level '${v}' (expected float 0.0..1.0)")
             }
         } else if a == "--hotkey" {
             let v = need_arg(args, mut i, a)?
             match HotkeyBinding.from_preset(v) {
-                .Some(b) => o.cli_hotkey = .Some(b)
+                .Some(b) => parsed.cli_hotkey = .Some(b)
                 .None => return .Err("invalid --hotkey '${v}' (expected option-auto|option|right-option|both-options|cmd-shift|fn or -tap/-auto/-2x)")
             }
         } else if a == "--delete" {
             let v = need_arg(args, mut i, a)?
             match parse_i64_checked(v) {
                 .Some(id) => if id > 0 {
-                    o.show_history = true
-                    o.delete_id = .Some(id)
+                    merge_history_command(mut parsed.command, .None, .Some(id))
                 } else {
                     return .Err("invalid --delete id '${v}' (expected positive integer)")
                 }
                 .None => return .Err("invalid --delete id '${v}' (expected positive integer)")
             }
         } else if a == "--setting" {
-            let k = need_arg(args, mut i, a)?
-            o.setting_key = .Some(k)
-            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
-                i += 1
-                o.setting_val = .Some(args[i].clone())
-            }
+            let key = need_arg(args, mut i, a)?
+            let value = take_optional_value(args, mut i)
+            set_cli_command(mut parsed.command, .Setting { key, value })
         } else if a == "--import-hex" {
-            o.import_hex = true
-            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
-                i += 1
-                o.import_hex_dir = .Some(args[i].clone())
-            }
+            let dir = take_optional_value(args, mut i)
+            set_cli_command(mut parsed.command, .ImportHex { dir })
         } else if a == "--history" {
-            o.show_history = true
-            if i + 1 < args.len() && !args[i + 1].starts_with("--") {
-                i += 1
-                o.hist_query = args[i].clone()
-            }
-        } else if a == "--internal-update-check" || a == "--internal-update-stage" {
-            o.run_updater_cli = if a == "--internal-update-stage" { 2u8 } else { 1u8 }
-            let k = i + 1
-            while k < args.len() {
-                o.updater_args.push(args[k].clone())
-                k += 1
-            }
-            return .Ok(o)
+            let query = take_optional_value(args, mut i)
+            merge_history_command(mut parsed.command, query, .None)
         } else if a.starts_with("-psn_") {
             // macOS LaunchServices legacy process serial number argument — ignore safely.
             ()
@@ -467,7 +527,7 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
         }
         i += 1
     }
-    .Ok(o)
+    .Ok(parsed)
 }
 
 pub fn run_main() -> u8
@@ -478,141 +538,146 @@ pub fn run_main() -> u8
         hex.net.Ctl, hex.net.LocalApi, hex.net.LoopbackHttp, hex.net.ServiceDiscovery,
     }
 {
-    let opts = match parse_cli_args(std.os.args()) {
-        .Ok(o) => o
+    let parsed = match parse_cli_args(std.os.args()) {
+        .Ok(p) => p
         .Err(msg) => {
             eprintln("error: ${msg}")
             return 2u8
         }
     }
-    if opts.show_help {
-        print_help(host_app_version())
-        return 0u8
-    }
-    if opts.show_version {
-        println("blood-hex ${host_app_version()}")
-        return 0u8
-    }
-    if opts.run_updater_cli > 0 {
-        if std.os.target_os() == 1u8 {
-            return cmd_updater_internal(opts.run_updater_cli == 2u8, opts.updater_args.view_of())
+    match parsed.command {
+        .Help => {
+            print_help(host_app_version())
+            return 0u8
         }
-        if std.os.windows() || std.os.linux() {
-            return cmd_updater_internal_pkg(opts.run_updater_cli == 2u8, opts.updater_args.view_of())
+        .Version => {
+            println("blood-hex ${host_app_version()}")
+            return 0u8
         }
-        write_upd_line("ERROR\tIn-app updater is not supported on this platform")
-        return 1u8
-    }
-
-    if opts.compat_cmd is .Some(cc) {
-        let sp = match resolve_ctl_socket_path(cc.sock_path, opts.explicit_db) {
-            .Ok(p) => p
-            .Err(msg) => {
-                eprintln("error: ${msg}")
-                return 1u8
+        .Updater { kind, args } => {
+            let is_stage = kind is .Stage
+            if std.os.target_os() == 1u8 {
+                return cmd_updater_internal(is_stage, args.view_of())
             }
+            if std.os.windows() || std.os.linux() {
+                return cmd_updater_internal_pkg(is_stage, args.view_of())
+            }
+            write_upd_line("ERROR\tIn-app updater is not supported on this platform")
+            return 1u8
         }
-        return cmd_cli_compat(cc, sp)
+        .Compat(cc) => {
+            let sp = match resolve_ctl_socket_path(cc.sock_path, parsed.explicit_db) {
+                .Ok(p) => p
+                .Err(msg) => {
+                    eprintln("error: ${msg}")
+                    return 1u8
+                }
+            }
+            return cmd_cli_compat(cc, sp)
+        }
+        _ => ()
     }
 
-    let model_pinned = opts.model_path is .Some || env_or("BLOOD_HEX_MODEL", "").len() > 0
-    let model_path = match opts.model_path {
+    let model_pinned = parsed.model_path is .Some || env_or("BLOOD_HEX_MODEL", "").len() > 0
+    let model_path = match parsed.model_path {
         .Some(mp) => mp
         .None => default_model_path()
     }
-    host_asr_init_logging(opts.verbose)
+    host_asr_init_logging(parsed.verbose)
     defer { host_asr_shutdown() }
 
-    if opts.listen is .Some(source) { return cmd_voice_pcm(source, model_path, opts.use_gpu) }
-    if opts.wav_path is .Some(wp) {
-        return cmd_transcribe_wav(wp, model_path, TranscribeFlags { use_stream: opts.use_stream, use_gpu: opts.use_gpu }, opts.lang, opts.explicit_db, opts.roundtrip_wav)
-    }
-    if opts.render_png is .Some(pp) {
-        let hk = opts.cli_hotkey ?? HotkeyBinding.default()
-        let st = match opts.cli_scope {
-            .Some(s) => s
-            .None => ScopeStyle.HexPearl
+    match parsed.command {
+        .VoicePcm(source) => return cmd_voice_pcm(source, model_path, parsed.use_gpu)
+        .TranscribeWav(wp) => {
+            return cmd_transcribe_wav(wp, model_path, TranscribeFlags { use_stream: parsed.use_stream, use_gpu: parsed.use_gpu }, parsed.lang, parsed.explicit_db, parsed.roundtrip_wav)
         }
-        let render = HeadlessRenderOptions {
-            showcase: opts.showcase,
-            scope_options: opts.scope_options,
-            companion_pane: opts.companion_pane,
-            scope_style: st,
-            mode: opts.mode,
-            level: opts.level,
-            hotkey: hk,
+        .HeadlessRender(pp) => {
+            let hk = parsed.cli_hotkey ?? HotkeyBinding.default()
+            let st = parsed.cli_scope ?? ScopeStyle.HexPearl
+            let render = HeadlessRenderOptions {
+                showcase: parsed.showcase,
+                scope_options: parsed.scope_options,
+                companion_pane: parsed.companion_pane,
+                scope_style: st,
+                mode: parsed.mode,
+                level: parsed.level,
+                hotkey: hk,
+            }
+            return cmd_headless_render(pp, render, parsed.live_text, parsed.explicit_db, model_path, parsed.demo)
         }
-        return cmd_headless_render(pp, render, opts.live_text, opts.explicit_db, model_path, opts.demo)
-    }
-    if opts.record_dir is .Some(rd) {
-        if opts.record_scene.len() == 0 {
-            eprintln("error: --headless-record requires --scene NAME (try --scene list)")
-            return 2u8
+        .HeadlessRecord(rd) => {
+            if parsed.record_scene.len() == 0 {
+                eprintln("error: --headless-record requires --scene NAME (try --scene list)")
+                return 2u8
+            }
+            let hk = parsed.cli_hotkey ?? HotkeyBinding.default()
+            let st = parsed.cli_scope ?? ScopeStyle.HexPearl
+            return cmd_headless_record(rd, parsed.record_scene, parsed.record_frames, parsed.record_fps, st, model_path, hk, parsed.demo)
         }
-        let hk = opts.cli_hotkey ?? HotkeyBinding.default()
-        let st = opts.cli_scope ?? ScopeStyle.HexPearl
-        return cmd_headless_record(rd, opts.record_scene, opts.record_frames, opts.record_fps, st, model_path, hk, opts.demo)
+        _ => ()
     }
 
-    let db_path = match resolve_db_path(opts.explicit_db) {
+    let db_path = match resolve_db_path(parsed.explicit_db) {
         .Ok(p) => p
         .Err(msg) => {
             eprintln("error: ${msg}")
             return 1u8
         }
     }
-    if opts.daemon {
-        let sp = match opts.sock_path {
-            .Some(s) => s
-            .None => {
-                eprintln("error: --headless-daemon requires --socket PATH")
-                return 2u8
+    match parsed.command {
+        .HeadlessDaemon => {
+            let sp = match parsed.sock_path {
+                .Some(s) => s
+                .None => {
+                    eprintln("error: --headless-daemon requires --socket PATH")
+                    return 2u8
+                }
             }
+            cmd_headless_daemon(sp, model_path, db_path, HeadlessDaemonFlags { preload_model: parsed.preload, use_gpu: parsed.use_gpu })
         }
-        cmd_headless_daemon(sp, model_path, db_path, HeadlessDaemonFlags { preload_model: opts.preload, use_gpu: opts.use_gpu })
-    } else if opts.run_annotate_cli {
-        cmd_annotate_cli(opts.annotate_args.view_of(), db_path)
-    } else if opts.run_router_cli {
-        cmd_router_cli(opts.router_args.view_of(), db_path)
-    } else if opts.run_vocab_cli == 3u8 {
-        cmd_api_cli(opts.vocab_args.view_of(), db_path)
-    } else if opts.run_vocab_cli > 0 {
-        cmd_vocab_modes_cli(opts.vocab_args.view_of(), db_path, opts.run_vocab_cli == 2u8)
-    } else if opts.run_mcp {
-        let mroot = opts.mcp_meetings_dir ?? default_meetings_root_for_db(db_path)
-        cmd_meeting_mcp_stdio(mroot)
-    } else if opts.run_commands_cli {
-        cmd_commands_cli(opts.commands_args.view_of(), db_path, std.sys.home_dir() ?? "", env_or("HEX_CONFIG_DIR", ""))
-    } else if opts.run_meetings_cli {
-        cmd_meetings_cli(opts.meetings_args.view_of(), db_path, model_path, MeetingCliFlags { use_gpu: opts.use_gpu, no_model: opts.no_model })
-    } else if opts.setting_key is .Some(sk) {
-        cmd_setting(db_path, sk, opts.setting_val)
-    } else if opts.import_hex {
-        let import_dir: Option<str> = match opts.import_hex_dir {
-            .Some(d) => .Some(d)
-            .None => {
-                let env_dir = shared_hex_data_dir_env()
-                if env_dir.len() > 0 { .Some(env_dir) } else { .None }
+        .Annotate(args) => cmd_annotate_cli(args.view_of(), db_path)
+        .Router(args) => cmd_router_cli(args.view_of(), db_path)
+        .Vocab { kind, args } => match kind {
+            .Api => cmd_api_cli(args.view_of(), db_path)
+            .Vocab => cmd_vocab_modes_cli(args.view_of(), db_path, false)
+            .Modes => cmd_vocab_modes_cli(args.view_of(), db_path, true)
+        }
+        .Mcp { meetings_dir } => {
+            let mroot = meetings_dir ?? default_meetings_root_for_db(db_path)
+            cmd_meeting_mcp_stdio(mroot)
+        }
+        .Commands(args) => cmd_commands_cli(args.view_of(), db_path, std.sys.home_dir() ?? "", env_or("HEX_CONFIG_DIR", ""))
+        .Meetings(args) => cmd_meetings_cli(args.view_of(), db_path, model_path, MeetingCliFlags { use_gpu: parsed.use_gpu, no_model: parsed.no_model })
+        .Setting { key, value } => cmd_setting(db_path, key, value)
+        .ImportHex { dir } => {
+            let import_dir: Option<str> = match dir {
+                .Some(d) => .Some(d)
+                .None => {
+                    let env_dir = shared_hex_data_dir_env()
+                    if env_dir.len() > 0 { .Some(env_dir) } else { .None }
+                }
             }
+            cmd_import_hex(db_path, std.sys.home_dir() ?? "", import_dir)
         }
-        cmd_import_hex(db_path, std.sys.home_dir() ?? "", import_dir)
-    } else if opts.show_history {
-        cmd_history(db_path, opts.hist_query, opts.delete_id)
-    } else {
-        let default_sock: Option<str> = match opts.sock_path {
-            .Some(s) => .Some(s)
-            .None => .Some(path_join(path_dirname(db_path), "ctl.sock"))
+        .History { query, delete_id } => cmd_history(db_path, query, delete_id)
+        .LiveApp => {
+            let default_sock: Option<str> = match parsed.sock_path {
+                .Some(s) => .Some(s)
+                .None => .Some(path_join(path_dirname(db_path), "ctl.sock"))
+            }
+            run_live_app(LiveLaunchOptions {
+                model_pinned,
+                home_dir: std.sys.home_dir() ?? "",
+                model_path,
+                db_path,
+                sock_path: default_sock,
+                no_model: parsed.no_model,
+                cli_hotkey: parsed.cli_hotkey,
+                cli_scope: parsed.cli_scope,
+                open_settings: parsed.open_settings,
+            })
         }
-        run_live_app(LiveLaunchOptions {
-            model_pinned,
-            home_dir: std.sys.home_dir() ?? "",
-            model_path,
-            db_path,
-            sock_path: default_sock,
-            no_model: opts.no_model,
-            cli_hotkey: opts.cli_hotkey,
-            cli_scope: opts.cli_scope,
-            open_settings: opts.open_settings,
-        })
+        .Help | .Version | .Updater { .. } | .Compat(_)
+            | .VoicePcm(_) | .TranscribeWav(_) | .HeadlessRender(_) | .HeadlessRecord(_) => 0u8
     }
 }

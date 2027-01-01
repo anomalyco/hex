@@ -33,14 +33,22 @@ priv enum DropModelGate {
     Missing
 }
 
+@derive(Copy, Eq, Show)
+priv enum DropPrefetchState {
+    Idle
+    Decoding
+    Ready
+    Failed
+    TooLarge
+}
+
 /// At most one queued file decoded ahead to a temporary 16 kHz WAV on disk.
 /// Both the active and prefetched WAVs stay on disk and stream one chunk at a time.
 priv struct DropPrefetch {
     path: str = ""
     temp_wav: str = ""
     job_id: u64 = 0
-    /// 0 = none, 1 = decoding, 2 = ok, 3 = err, 4 = too_large.
-    state: u64 = 0
+    state: DropPrefetchState = DropPrefetchState.Idle
 }
 
 @derive(Eq, Show)
@@ -162,7 +170,7 @@ priv fn drop_has_work(st: DropTranscribeState) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn drop_should_poll_decode(st: DropTranscribeState) -> bool {
-    st.phase is .Decoding || st.prefetch.state == 1 || (st.queue.len() > 0 && st.wait_reason is .Clear)
+    st.phase is .Decoding || st.prefetch.state is .Decoding || (st.queue.len() > 0 && st.wait_reason is .Clear)
 }
 
 /// True only when the drop pipeline needs 64 ms background polling.
@@ -171,9 +179,9 @@ priv fn drop_should_poll_decode(st: DropTranscribeState) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn drop_needs_bg_poll(st: DropTranscribeState) -> bool {
     if !(st.wait_reason is .Clear) { return false }
-    if st.phase is .Decoding || st.prefetch.state == 1 { return true }
+    if st.phase is .Decoding || st.prefetch.state is .Decoding { return true }
     if st.phase is .Transcribing {
-        return st.asr_job_id == 0 || (st.queue.len() > 0 && st.prefetch.state == 0)
+        return st.asr_job_id == 0 || (st.queue.len() > 0 && st.prefetch.state is .Idle)
     }
     st.queue.len() > 0
 }
@@ -188,30 +196,40 @@ priv fn drop_next_deadline_ns(st: DropTranscribeState) -> Option<u64> {
 
 @budget(max_heap_allocs: 0)
 priv fn drop_should_prefetch(st: DropTranscribeState, gate: DropModelGate, dec_busy: bool) -> bool {
-    st.phase is .Transcribing && gate is .Ready && !dec_busy && st.prefetch.state == 0 && st.queue.len() > 0
+    st.phase is .Transcribing && gate is .Ready && !dec_busy && st.prefetch.state is .Idle && st.queue.len() > 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn drop_decode_done_state(dec_st: u64) -> Option<DropPrefetchState> {
+    match dec_st {
+        2 => .Some(.Ready)
+        3 => .Some(.Failed)
+        4 => .Some(.TooLarge)
+        _ => .None
+    }
 }
 
 /// Routes a completed `host_audio_decode_poll` result to either the active file
-/// (returning `.Some(dec_st)`) or the single decode-ahead prefetch slot.
+/// (returning `.Some(state)`) or the single decode-ahead prefetch slot.
 @budget(max_heap_allocs: 0)
-priv fn drop_record_decode_poll(mut st: DropTranscribeState, dec_st: u64, dec_job: u64) -> Option<u64> {
-    if dec_st != 2 && dec_st != 3 && dec_st != 4 { return .None }
-    if st.phase is .Decoding && dec_job == st.decode_job_id { return .Some(dec_st) }
-    if st.prefetch.state == 1 && dec_job == st.prefetch.job_id {
-        st.prefetch.state = dec_st
+priv fn drop_record_decode_poll(mut st: DropTranscribeState, dec_st: u64, dec_job: u64) -> Option<DropPrefetchState> {
+    let .Some(done) = drop_decode_done_state(dec_st) else { return .None }
+    if st.phase is .Decoding && dec_job == st.decode_job_id { return .Some(done) }
+    if st.prefetch.state is .Decoding && dec_job == st.prefetch.job_id {
+        st.prefetch.state = done
         st.prefetch.job_id = 0
     }
     .None
 }
 
 priv fn drop_take_prefetch_for(mut st: DropTranscribeState, path: str) -> Option<DropPrefetch> {
-    if st.prefetch.state == 0 || st.prefetch.path != path { return .None }
+    if st.prefetch.state is .Idle || st.prefetch.path != path { return .None }
     let pf = std.mem.replace(mut st.prefetch, DropPrefetch {})
     .Some(pf)
 }
 
-priv fn drop_decode_error_msg(name: str, dec_st: u64) -> str {
-    if dec_st == 4 {
+priv fn drop_decode_error_msg(name: str, state: DropPrefetchState) -> str {
+    if state is .TooLarge {
         "${name} is too long for file transcription (max 4 hours)"
     } else {
         "Could not decode audio file ${name}"
@@ -254,7 +272,7 @@ priv fn drop_reset_active_state(mut st: DropTranscribeState) -> str {
 
 /// Clears active work, the prefetch slot, queued files, and batch counters in one step.
 priv fn drop_clear_state(mut st: DropTranscribeState) -> DropClearReceipt {
-    let had_work = drop_has_work(st) || st.prefetch.state != 0
+    let had_work = drop_has_work(st) || !(st.prefetch.state is .Idle)
     let waiting_only = st.phase is .Idle && st.queue.len() > 0 && st.batch_ok == 0 && st.batch_err == 0
     let asr_job = st.asr_job_id
     let active_wav = drop_reset_active_state(mut st)
@@ -392,9 +410,13 @@ priv fn drop_is_supported_audio_path(path: str) -> bool {
         }
     }
     if dot == 0 || dot + 1 >= base.len() { return false }
-    let ext = std.text.lower(base[(dot + 1)..base.len()])
-    ext == "wav" || ext == "mp3" || ext == "m4a" || ext == "aac" || ext == "flac"
-        || ext == "caf" || ext == "aiff" || ext == "aif" || ext == "mp4" || ext == "mov"
+    let ext = base[(dot + 1)..base.len()]
+    for allowed in DROP_AUDIO_EXTS_CSV.split(",") {
+        if allowed.len() > 0 && std.text.eq_ignore_ascii_case(ext, allowed) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn drop_file_stem(path: str) -> str {

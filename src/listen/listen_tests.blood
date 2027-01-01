@@ -42,11 +42,11 @@ test "the gap in left to right does not commit an arrow; sustained speech cannot
 test "explicit voice entry rejects invalid modes instead of starting dictation" {
     assert parse_cli_args(["--voice-pcm", "anything"]) is .Err
     assert parse_cli_args(["--voice-pcm", "board", "--voice-pcm", "focus"]) is .Err
-    let .Ok(opts) = parse_cli_args(["--voice-pcm", "focus"]) else {
+    let .Ok(parsed) = parse_cli_args(["--voice-pcm", "focus"]) else {
         assert false
         return
     }
-    assert opts.listen is .Some(.Focus)
+    assert parsed.command is .VoicePcm(.Focus)
     assert pcm16_sample(0, 128) == -1.0
     assert pcm16_sample(255, 127) < 1.0 && pcm16_sample(255, 127) > 0.99
 }
@@ -142,11 +142,11 @@ test "captions stream plain text on their own clock and never gain command autho
     assert listen_surface('v') is .Some(.Captions)
     assert listen_mode("captions") is .None
     assert parse_cli_args(["--voice-pcm", "captions"]) is .Err
-    let .Ok(opts) = parse_cli_args(["--voice-pcm", "focus"]) else {
+    let .Ok(parsed) = parse_cli_args(["--voice-pcm", "focus"]) else {
         assert false
         return
     }
-    assert opts.listen is .Some(.Focus)
+    assert parsed.command is .VoicePcm(.Focus)
     assert listen_intent(.Captions, "Game mode.") == .Ignore
     assert listen_intent(.Captions, "Right.") == .Ignore
     assert listen_intent(.Captions, "All right, submit.") == .Ignore

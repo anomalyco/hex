@@ -103,10 +103,10 @@ priv fn dta_reset_active(mut st: DropTranscribeState) needs { std.sys.Fs } {
 }
 
 priv fn dta_clear_stale_prefetch(mut st: DropTranscribeState) needs { hex.host.StatusHost, std.sys.Fs } {
-    if st.prefetch.state == 0 { return }
+    if st.prefetch.state is .Idle { return }
     if st.queue.len() > 0 && st.prefetch.path == st.queue[0] { return }
     let pf = std.mem.replace(mut st.prefetch, DropPrefetch {})
-    if pf.state == 1 && !(st.phase is .Decoding) {
+    if pf.state is .Decoding && !(st.phase is .Decoding) {
         host_audio_decode_cancel()
     }
     dta_remove_quiet(pf.temp_wav)
@@ -279,11 +279,11 @@ priv fn dta_sync_chunk_cap(mut st: DropTranscribeState, max_audio_ms: u64) {
     st.chunk_total = if st.chunk_idx > std.u64.MAX - rem_chunks { std.u64.MAX } else { st.chunk_idx + rem_chunks }
 }
 
-priv fn dta_finish_decode(mut app: LiveRuntime, dec_st: u64) needs { std.sys.Fs } {
+priv fn dta_finish_decode(mut app: LiveRuntime, dec_state: DropPrefetchState) needs { std.sys.Fs } {
     let name = format_single_line(app.drop.active_name, 36)
-    if dec_st != 2 {
+    if !(dec_state is .Ready) {
         dta_reset_active(mut app.drop)
-        dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, dec_st))
+        dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, dec_state))
         return
     }
     // Keep `app.drop.temp_wav` on disk while streaming chunks; every exit path unlinks it via
@@ -291,7 +291,7 @@ priv fn dta_finish_decode(mut app: LiveRuntime, dec_st: u64) needs { std.sys.Fs 
     match wav_inspect_file(app.drop.temp_wav, DROP_MAX_DECODED_WAV_BYTES) {
         .Err(.TooLarge) => {
             dta_reset_active(mut app.drop)
-            dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, 4))
+            dta_record_batch_finish(mut app, false, drop_decode_error_msg(name, .TooLarge))
         }
         .Err(_) => {
             dta_reset_active(mut app.drop)
@@ -351,7 +351,7 @@ priv fn dta_advance_idle(mut app: LiveRuntime, gate: DropModelGate, dec_busy_in:
             app.drop.active_path = pf.path.clone()
             app.drop.active_name = path_basename(pf.path)
             app.drop.temp_wav = pf.temp_wav.clone()
-            if pf_state == 1 {
+            if pf_state is .Decoding {
                 app.drop.decode_job_id = pf_job
                 app.drop.phase = DropPhase.Decoding
                 break
@@ -395,9 +395,9 @@ priv fn dta_start_prefetch(mut app: LiveRuntime) needs { hex.host.StatusHost, st
     let next_path = app.drop.queue[0].clone()
     let (rc, jid, tmp_w) = dta_spawn_decode(mut app, sdir, next_path)
     if rc == 1 {
-        app.drop.prefetch = DropPrefetch { path: next_path, temp_wav: tmp_w, job_id: jid, state: 1 }
+        app.drop.prefetch = DropPrefetch { path: next_path, temp_wav: tmp_w, job_id: jid, state: .Decoding }
     } else if rc == 0 {
-        app.drop.prefetch = DropPrefetch { path: next_path, temp_wav: "", job_id: 0, state: 3 }
+        app.drop.prefetch = DropPrefetch { path: next_path, temp_wav: "", job_id: 0, state: .Failed }
     }
 }
 

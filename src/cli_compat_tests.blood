@@ -4,9 +4,9 @@ namespace hex
 
 priv fn expect_compat(args: Vec<str>) -> CompatCommand {
     match parse_cli_args(args) {
-        .Ok(o) => match o.compat_cmd {
-            .Some(c) => c
-            .None => {
+        .Ok(parsed) => match parsed.command {
+            .Compat(c) => c
+            _ => {
                 assert false
                 CompatCommand { action: .DictationToggle }
             }
@@ -60,13 +60,11 @@ test "cli_compat: parses all four Hex 3 control commands and flags" {
 }
 
 test "cli_compat: forwards offline meetings subcommands and rejects invalid usage" {
-    let .Ok(list_opts) = parse_cli_args(["meetings", "list", "--json"]) else {
+    let .Ok(list_parsed) = parse_cli_args(["meetings", "list", "--json"]) else {
         assert false
         return
     }
-    assert list_opts.compat_cmd is .None
-    assert list_opts.run_meetings_cli
-    assert list_opts.meetings_args == ["list", "--json"]
+    assert list_parsed.command == .Meetings(["list", "--json"])
 
     assert parse_cli_args(["dictation"]) is .Err
     assert parse_cli_args(["dictation", "bogus"]) is .Err
