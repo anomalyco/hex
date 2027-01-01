@@ -7,32 +7,17 @@ priv fn mdv_test_center(r: ui.Rect) -> (f32, f32) {
 
 priv fn mdv_test_mode_card(width: f32, scroll_y: f32, i: u64) -> ui.Rect {
     let lay = modes_add_layout(width)
-    let y = lay.list_top - scroll_y + i.to_f32() * (84.0 + DS_SPACE_3)
-    ui.Rect.new(pane_content_x(width), y, pane_content_w(width), 84.0)
+    mdv_mode_card_rect(pane_content_x(width), pane_content_w(width), lay.list_top - scroll_y, i)
 }
 
 priv fn mdv_test_mode_trash(card: ui.Rect) -> ui.Rect {
-    ui.Rect.new(card.x + card.w - DS_ROW_PX - 19.0, card.y + (DS_ROW_H - DS_ICON_HIT) * 0.5, DS_ICON_HIT, DS_ICON_HIT)
+    mdv_mode_trash_rect(card)
 }
 
 priv fn mdv_test_style_click(card: ui.Rect, idx: u64) -> (f32, f32) {
-    let w0 = segment_w("Verbatim")
-    let w1 = segment_w("Polished")
-    let w2 = segment_w("Casual")
-    let w3 = segment_w("Notes")
-    let sx = card.x + DS_ROW_PX
-    let sy = card.y + DS_ROW_H + (DS_ROW_H - DS_SEG_H) * 0.5
-    let cy = sy + DS_SEG_H * 0.5
-    let x = if idx == 0u64 {
-        sx + w0 * 0.5
-    } else if idx == 1u64 {
-        sx + w0 + w1 * 0.5
-    } else if idx == 2u64 {
-        sx + w0 + w1 + w2 * 0.5
-    } else {
-        sx + w0 + w1 + w2 + w3 * 0.5
-    }
-    (x, cy)
+    let seg = mdv_mode_seg_rect(card)
+    let labels = mdv_style_labels()
+    (segment_x(seg, labels, idx) + segment_w(labels[idx]) * 0.5, seg.y + seg.h * 0.5)
 }
 
 priv fn mdv_test_toggle_click(card: ui.Rect, which: u64) -> (f32, f32) {
@@ -75,7 +60,7 @@ test "modes scope summary reports global, unscoped, apps and hosts, language and
     assert modes_scope_summary(rich) == "Slack, Notes, docs.example.com · en-US · 2 rules"
     let one_rep: Vec<Replacement> = []
     one_rep.push(Replacement { find: "x", replace: "y", whole_word: true })
-    assert modes_scope_summary(DictationMode { id: "m", name: "M", replacements: one_rep }) == "No apps or sites yet · 1 rules"
+    assert modes_scope_summary(DictationMode { id: "m", name: "M", replacements: one_rep }) == "No apps or sites yet · 1 rule"
 }
 
 test "modes add layout matches the vocabulary bar geometry with two equal fields" {
@@ -100,14 +85,15 @@ test "modes add layout matches the vocabulary bar geometry with two equal fields
 
 test "modes content bottom tracks card heights, spacing, and subtab content" {
     let top = modes_add_layout(DS_WINDOW_W).list_top
+    let ch = mdv_mode_card_h()
     let ms = ModesUiState {}
     assert modes_content_bottom(ms) == top + 84.0
     ms.modes.push(DictationMode { id: "global", name: "Global", is_global: true })
-    assert modes_content_bottom(ms) == top + 84.0
+    assert modes_content_bottom(ms) == top + MDV_SECTION_HDR_H + ch
     ms.modes.push(DictationMode { id: "slack", name: "Slack", apps: ["Slack"] })
-    assert modes_content_bottom(ms) == top + 2.0 * 84.0 + DS_SPACE_3
+    assert modes_content_bottom(ms) == top + MDV_SECTION_HDR_H + 2.0 * ch + DS_SECTION_GAP
     ms.modes.push(DictationMode { id: "docs", name: "Docs", hosts: ["docs.example.com"] })
-    assert modes_content_bottom(ms) == top + 3.0 * 84.0 + 2.0 * DS_SPACE_3
+    assert modes_content_bottom(ms) == top + MDV_SECTION_HDR_H + 3.0 * ch + 2.0 * DS_SECTION_GAP
     ms.subtab = ModesSubTab.Commands
     assert modes_content_bottom(ms) == top + 84.0
     ms.commands.push(PersonalTextCommand { id: "sig", trigger: "Sign off", replacement: "Best", enabled: true })
@@ -120,8 +106,7 @@ test "modes pane clicks switch subtabs, add entries, and clip list clicks to the
     let w = DS_WINDOW_W
     let h = DS_WINDOW_H
     let ms = ModesUiState {}
-    let hdr_w = segment_w("Modes") + segment_w("Commands")
-    let hdr = pane_header_accessory_rect(w, hdr_w, DS_SEG_H)
+    let hdr = mdv_header_seg_rect(w)
     let hy = hdr.y + DS_SEG_H * 0.5
     let x_cmd = hdr.x + segment_w("Modes") + segment_w("Commands") * 0.5
     let x_modes = hdr.x + segment_w("Modes") * 0.5
@@ -185,7 +170,7 @@ test "modes card clicks set style, toggle options, delete custom modes, and guar
     let tb: Vec<u8> = []
     draw_modes_pane(mut fb, mut tb, w, h, 0.0, true, ui.FieldBlink {}, Pointer {}, "", ms, ui.Rect.new(0.0, 0.0, w, h), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
-    assert drawn.contains("Clean up") == cleanup_model_download_supported()
+    assert drawn.contains("Clean up speech") == cleanup_model_download_supported()
 }
 
 test "command clicks toggle enabled, delete rows, and ignore empty rows" {
