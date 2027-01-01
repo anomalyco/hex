@@ -12,12 +12,15 @@ use crate::dictation::numbers::numbers_only;
 use crate::dictation::text_replacements::ReplacementSet;
 use crate::dictation::vocabulary::VocabularyEntry;
 
+mod dropped_rewrite;
 mod generation;
 mod processed;
+mod prompt;
 mod short_rewrite;
 mod voice_prompt;
 
 pub use self::processed::{Processed, ProcessingObservation};
+use self::prompt::{prompt, vocabulary_lines};
 use self::voice_prompt::voice_prompt_processed;
 #[cfg(test)]
 use self::voice_prompt::{voice_prompt_answer, voice_prompt_fallback, voice_prompt_request};
@@ -75,6 +78,9 @@ struct DictationLabs {
     /// Labs › Paste short dictations fast: a mode's word cutoff
     /// applies.
     skip_short_rewrites: bool,
+    /// Labs › Keep long dictations whole: a rewrite that lost most of a
+    /// long dictation gives way to the corrected transcript.
+    keep_long_dictations: bool,
     /// Labs › Tech terms: spoken letters and listed tech words take their
     /// standard spelling in English dictations.
     tech_words: bool,
@@ -91,6 +97,7 @@ impl DictationLabs {
             clean_up_what_i_say: crate::app_settings::clean_up_what_i_say(),
             dictation_style: crate::labs::dictation_style(),
             skip_short_rewrites: crate::labs::skip_short_rewrites(),
+            keep_long_dictations: crate::labs::keep_long_dictations(),
             tech_words: crate::labs::tech_words(),
         }
     }
@@ -781,7 +788,7 @@ impl Profiles {
             ),
             source,
         );
-        let (text, observation) = generate_observed(
+        let (mut text, mut observation) = generate_observed(
             &prompt,
             profile.model.as_ref(),
             profile.deadline,
@@ -789,6 +796,18 @@ impl Profiles {
             &profile.name,
             Instant::now(),
         );
+        if let Some(reason) = text.as_deref().and_then(|rewritten| {
+            dropped_rewrite::rejection(
+                labs.keep_long_dictations,
+                source,
+                &profile.prompt,
+                &corrected,
+                rewritten,
+            )
+        }) {
+            text = None;
+            observation.fallback = Some(reason.to_owned());
+        }
         let model = model_label(&observation);
         match &observation.fallback {
             None => tracing::info!(
@@ -1318,46 +1337,6 @@ fn prepare_transcript(
         labs.dictation_style == Some(DictationStyle::Verbatim),
     )
     .unwrap_or(unfilled)
-}
-
-fn prompt(
-    profile: &Profile,
-    transcript: &str,
-    context: &ContextSnapshot,
-    vocabulary: &[VocabularyEntry],
-    source: Source,
-) -> String {
-    let application = context.application.as_deref().unwrap_or("unknown");
-    let host = context.browser_host().unwrap_or("none");
-    let caret = crate::dictation::caret_prompt::for_source(context, source)
-        .map(crate::dictation::caret_prompt::section)
-        .unwrap_or_default();
-    format!(
-        "{PROTOCOL_PROMPT}\n\nProfile instructions:\n{}\n\n{}Foreground application: {application}\nBrowser host: {host}\n\n{caret}Raw transcript:\n<transcript>\n{transcript}\n</transcript>",
-        profile.prompt,
-        vocabulary_lines(vocabulary)
-    )
-}
-
-/// The vocabulary as prompt lines, so a rewrite spells its terms right;
-/// nothing when it is empty (or its experiment is off).
-fn vocabulary_lines(vocabulary: &[VocabularyEntry]) -> String {
-    if vocabulary.is_empty() {
-        return String::new();
-    }
-    let terms = vocabulary
-        .iter()
-        .map(|entry| match entry.sounds_like.as_slice() {
-            [] => entry.term.clone(),
-            spellings => format!(
-                "{} (may be transcribed as {})",
-                entry.term,
-                spellings.join(", ")
-            ),
-        })
-        .collect::<Vec<_>>()
-        .join("; ");
-    format!("Vocabulary (spell these exactly when the speaker means them): {terms}\n\n")
 }
 
 #[cfg(test)]
@@ -2125,6 +2104,7 @@ mod tests {
             clean_up_what_i_say: false,
             dictation_style: None,
             skip_short_rewrites: false,
+            keep_long_dictations: false,
             tech_words: false,
         };
         let heard = "le prix de euh de la maison";
@@ -2152,6 +2132,7 @@ mod tests {
             clean_up_what_i_say: false,
             dictation_style: None,
             skip_short_rewrites: false,
+            keep_long_dictations: false,
             tech_words: true,
         };
         let speech = "um first new line done comma thanks";

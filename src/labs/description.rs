@@ -237,6 +237,9 @@ impl Feature {
             Self::ModesEditor => {
                 "Edit each mode's apps and websites, corrections, OpenCode rewrite (on or off, and its model), and transformations in a Modes pane; Output stays the read-only view"
             }
+            Self::KeepLongDictations => {
+                "When the OpenCode rewrite drops most of a dictation of 60 words or more, paste the corrected transcript instead; History says why. Words taken back with \"scratch that\" may go, and only modes using Hex's starting prompt are checked"
+            }
             Self::SkipShortRewrites => {
                 "Paste dictations shorter than a word count you choose for each mode in the Modes pane right away, with your corrections but without the OpenCode rewrite; longer dictations rewrite as before, and a mode left at Off always rewrites"
             }

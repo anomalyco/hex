@@ -985,6 +985,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // The Modes editor's card carries its pane.
     rows.push(row(Feature::ModesEditor, Some(Pane::Modes.icon())));
     rows.push(row(Feature::SkipShortRewrites, Some(&TIMER)));
+    rows.push(row(Feature::KeepLongDictations, None));
     rows.push(row(Feature::VoicePrompt, None));
     // macOS's Accessibility reads the text element's caret and nearby text.
     if caps.os == super::platform::Os::Macos {

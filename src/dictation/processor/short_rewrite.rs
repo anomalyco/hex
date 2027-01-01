@@ -21,7 +21,7 @@ fn skips(text: &str, under_words: u32) -> bool {
 /// spaces, count each ideograph or kana as one, so a long Chinese dictation is
 /// never one "word"; a token with no letter or digit, such as a lone dash,
 /// counts as none.
-fn words(text: &str) -> usize {
+pub(super) fn words(text: &str) -> usize {
     text.split_whitespace()
         .map(|token| {
             let unspaced = token.chars().filter(|c| unspaced_script(*c)).count();

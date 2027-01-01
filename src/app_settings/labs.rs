@@ -227,6 +227,9 @@ pub struct LabsSettings {
     /// A dictation shorter than its mode's word cutoff pastes without the
     /// OpenCode rewrite (Labs › Paste short dictations fast).
     pub skip_short_rewrites: bool,
+    /// A rewrite that lost most of a long dictation gives way to the
+    /// corrected transcript (issue 5071).
+    pub keep_long_dictations: bool,
     /// `second_dictation_hotkey` dictates like the dictation shortcut (issue 627).
     pub second_dictation_shortcut: bool,
     /// Up to four more dictation shortcuts, each with its own activation
@@ -832,6 +835,7 @@ impl Default for LabsSettings {
             neutral_voice: false,
             prompt_rewrite: false,
             skip_short_rewrites: false,
+            keep_long_dictations: false,
             second_dictation_shortcut: false,
             more_dictation_shortcuts: false,
             shortcut_picks_mode: false,
