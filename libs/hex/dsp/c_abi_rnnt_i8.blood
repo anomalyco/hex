@@ -66,13 +66,13 @@ pub fn c_rnnt_i8_reset(handle: u64) {
     std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
 }
 
-/// Prepares a slot for `(model_key, cfg)`. Returns `1` on cache hit, `0` on miss (caller
+/// Prepares a slot for `(model_key, config)`. Returns `1` on cache hit, `0` on miss (caller
 /// must call `set_layer` for each layer and `set_joint`), `-1` on bad handle, `-3` on bad input.
 @export("hex_dsp_rnnt_i8_prepare")
-pub fn c_rnnt_i8_prepare(handle: u64, model_key: u64, cfg: hex.dsp.RnntConfig) -> i32 {
+pub fn c_rnnt_i8_prepare(handle: u64, model_key: u64, config: hex.dsp.RnntConfig) -> i32 {
     if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return -1i32 }
     let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
-    let r = d.prepare(model_key, cfg)
+    let r = d.prepare(model_key, config)
     std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)
     r
 }
@@ -105,7 +105,7 @@ pub fn c_rnnt_i8_set_joint(
 /// Returns emitted token count (`>= 0`), `-1` (bad handle), `-2` (buffer), or `-3` (input).
 @export("hex_dsp_rnnt_i8_decode_proj")
 pub fn c_rnnt_i8_decode_proj(
-    handle: u64, model_key: u64, cfg: hex.dsp.RnntConfig,
+    handle: u64, model_key: u64, config: hex.dsp.RnntConfig,
     embed_w: [f32], tdt_durations: [i32], enc_proj: [f32], t_enc: u64,
     streaming: u32, compute_conf: u32, frame_offset: i32,
     mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
@@ -113,13 +113,14 @@ pub fn c_rnnt_i8_decode_proj(
 ) -> i64 {
     if !handle_valid<hex.dsp.RnntI8Decoder>(handle) { return ERR_HANDLE }
     let d = std.hot.box_take<hex.dsp.RnntI8Decoder>(handle)
-    let opts = hex.dsp.RnntI8Options {
+    let input = hex.dsp.RnntI8Input { embed_w, tdt_durations, enc_proj, t_enc }
+    let options = hex.dsp.RnntI8Options {
         streaming: streaming != 0u32,
         compute_conf: compute_conf != 0u32,
         frame_offset,
     }
     let res = d.decode_from_enc_proj(
-        model_key, cfg, embed_w, tdt_durations, enc_proj, t_enc, opts,
+        model_key, config, input, options,
         mut io_h, mut io_c, mut io_last_token, mut out_tokens,
     )
     std.hot.box_put<hex.dsp.RnntI8Decoder>(handle, move d)

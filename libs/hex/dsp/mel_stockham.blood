@@ -331,23 +331,21 @@ priv fn stockham_stage_4x_f32(
 @budget(max_heap_allocs: 0)
 priv fn frame_power_rfft_mixed_4x_f32(
     m: u64,
-    b0: u64,
-    b1: u64,
-    b2: u64,
-    b3: u64,
+    bases: [u64; 4],
     padded: [f32],
-    win_f32: [f32],
     factors: [u64],
-    tw_re: [f32],
-    tw_im: [f32],
-    rtw_re: [f32],
-    rtw_im: [f32],
+    tables: RfftTables,
     mut re: [simd<f32, 4>],
     mut im: [simd<f32, 4>],
     mut tre: [simd<f32, 4>],
     mut tim: [simd<f32, 4>],
     mut power: [simd<f32, 4>],
 ) {
+    let b0 = bases[0]
+    let b1 = bases[1]
+    let b2 = bases[2]
+    let b3 = bases[3]
+    let win_f32 = tables.win_f32
     for k in 0..m {
         let p = k << 1
         re[k] = std.simd.f32x4.from_array([padded[b0 + p], padded[b1 + p], padded[b2 + p], padded[b3 + p]]) * std.simd.f32x4.splat(win_f32[p])
@@ -360,16 +358,16 @@ priv fn frame_power_rfft_mixed_4x_f32(
         let r = factors[fi]
         n_rem /= r
         if in_a {
-            stockham_stage_4x_f32(m, r, l, n_rem, tw_re, tw_im, re, im, mut tre, mut tim)
+            stockham_stage_4x_f32(m, r, l, n_rem, tables.tw_re, tables.tw_im, re, im, mut tre, mut tim)
         } else {
-            stockham_stage_4x_f32(m, r, l, n_rem, tw_re, tw_im, tre, tim, mut re, mut im)
+            stockham_stage_4x_f32(m, r, l, n_rem, tables.tw_re, tables.tw_im, tre, tim, mut re, mut im)
         }
         l *= r
         in_a = !in_a
     }
     if in_a {
-        rfft_4x_f32_unpack(m, rtw_re, rtw_im, re, im, mut power)
+        rfft_4x_f32_unpack(m, tables.rtw_re, tables.rtw_im, re, im, mut power)
     } else {
-        rfft_4x_f32_unpack(m, rtw_re, rtw_im, tre, tim, mut power)
+        rfft_4x_f32_unpack(m, tables.rtw_re, tables.rtw_im, tre, tim, mut power)
     }
 }

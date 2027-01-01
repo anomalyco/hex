@@ -35,27 +35,49 @@ priv fn fast_ln_unchecked_f32(x: f32) -> f32 {
     e * LN2_F32 + 2.0f32 * s * (1.0f32 + z * poly)
 }
 
+/// STFT boundary padding strategy shared by 1T and tiled parallel Mel paths.
+@derive(Copy, Eq)
+priv enum MelPadMode {
+    Reflect
+    Constant
+    Unpadded
+}
+
+/// Log-compression mode applied to each Mel filterbank energy bin.
+@derive(Copy)
+priv enum MelLogMode {
+    Decibel { floor: f32 }
+    Log10
+    ClampedLn { min: f32 }
+    NaturalEps
+}
+
+/// Borrowed window and twiddle tables for 4-frame lockstep RFFT kernels.
+priv struct RfftTables {
+    win_f32: [f32]
+    tw_re: [f32]
+    tw_im: [f32]
+    rtw_re: [f32]
+    rtw_im: [f32]
+}
+
 @inline
 @budget(max_heap_allocs: 0)
-priv fn mel_log_scalar_f32(
-    energy: f32,
-    is_db: bool,
-    log10_mode: bool,
-    clamp_ln: bool,
-    db_floor: f32,
-    log_clamp_min: f32,
-) -> f32 {
-    if is_db {
-        let clamped = if energy > db_floor { energy } else { db_floor }
-        10.0f32 * fast_ln_unchecked_f32(clamped) * INV_LN10_F32
-    } else if log10_mode {
-        let clamped = if energy > MEL_WHISPER_FLOOR_F32 { energy } else { MEL_WHISPER_FLOOR_F32 }
-        fast_ln_unchecked_f32(clamped) * INV_LN10_F32
-    } else if clamp_ln {
-        let clamped = if energy > log_clamp_min { energy } else { log_clamp_min }
-        fast_ln_unchecked_f32(clamped)
-    } else {
-        fast_ln_unchecked_f32(energy + MEL_LOG_EPS_F32)
+priv fn mel_log_scalar_f32(energy: f32, mode: MelLogMode) -> f32 {
+    match mode {
+        .Decibel { floor } => {
+            let clamped = if energy > floor { energy } else { floor }
+            10.0f32 * fast_ln_unchecked_f32(clamped) * INV_LN10_F32
+        }
+        .Log10 => {
+            let clamped = if energy > MEL_WHISPER_FLOOR_F32 { energy } else { MEL_WHISPER_FLOOR_F32 }
+            fast_ln_unchecked_f32(clamped) * INV_LN10_F32
+        }
+        .ClampedLn { min } => {
+            let clamped = if energy > min { energy } else { min }
+            fast_ln_unchecked_f32(clamped)
+        }
+        .NaturalEps => fast_ln_unchecked_f32(energy + MEL_LOG_EPS_F32)
     }
 }
 
@@ -67,14 +89,15 @@ priv fn fill_tile_padded_f32(
     pcm: [f32],
     alpha: f32,
     pad: u64,
-    use_reflect: bool,
-    no_pad: bool,
+    pad_mode: MelPadMode,
     g_start: u64,
     need: u64,
     mut local_padded: [f32],
 ) {
     let n = pcm.len()
     let has_alpha = alpha != 0.0f32
+    let no_pad = pad_mode is .Unpadded
+    let use_reflect = pad_mode is .Reflect
     // Fast interior path: entire span `[g_start .. g_start + need)` lies strictly inside `pcm[1 .. n)`!
     if !no_pad && g_start >= pad + 1 && g_start + need <= pad + n {
         let p0 = g_start - pad
@@ -387,24 +410,17 @@ priv fn rfft_4x_f32_unpack(
 @budget(max_heap_allocs: 0)
 priv fn frame_power_rfft_4x_f32(
     m: u64,
-    b0: u64,
-    b1: u64,
-    b2: u64,
-    b3: u64,
+    bases: [u64; 4],
     padded: [f32],
-    win_f32: [f32],
     bitrev: [u64],
-    tw_re: [f32],
-    tw_im: [f32],
-    rtw_re: [f32],
-    rtw_im: [f32],
+    tables: RfftTables,
     mut re: [simd<f32, 4>],
     mut im: [simd<f32, 4>],
     mut power: [simd<f32, 4>],
 ) {
-    rfft_4x_f32_load_r4(m, b0, b1, b2, b3, padded, win_f32, bitrev, mut re, mut im)
-    rfft_4x_f32_stages(m, tw_re, tw_im, mut re, mut im)
-    rfft_4x_f32_unpack(m, rtw_re, rtw_im, re, im, mut power)
+    rfft_4x_f32_load_r4(m, bases[0], bases[1], bases[2], bases[3], padded, tables.win_f32, bitrev, mut re, mut im)
+    rfft_4x_f32_stages(m, tables.tw_re, tables.tw_im, mut re, mut im)
+    rfft_4x_f32_unpack(m, tables.rtw_re, tables.rtw_im, re, im, mut power)
 }
 
 /// Accumulates the sparse CSR Mel filterbank dot product for row `m` across 4 lockstep frames.
@@ -474,11 +490,7 @@ priv fn mel_dot_general_tile_4x_f32(
     lt: u64,
     tlen: u64,
     n_valid: u64,
-    is_db: bool,
-    log10_mode: bool,
-    clamp_ln: bool,
-    db_floor: f32,
-    log_clamp_min: f32,
+    log_mode: MelLogMode,
     pwr4: [simd<f32, 4>],
     fb_lo_v: [u64],
     fb_hi_v: [u64],
@@ -490,10 +502,10 @@ priv fn mel_dot_general_tile_4x_f32(
     if n_valid == 4 {
         for m in 0..n_mels {
             let sums = std.simd.f32x4.to_array(mel_dot_row_4x(m, pwr4, fb_lo_v, fb_hi_v, fb_off_v, fb_w_f32))
-            let vf0 = mel_log_scalar_f32(sums[0], is_db, log10_mode, clamp_ln, db_floor, log_clamp_min)
-            let vf1 = mel_log_scalar_f32(sums[1], is_db, log10_mode, clamp_ln, db_floor, log_clamp_min)
-            let vf2 = mel_log_scalar_f32(sums[2], is_db, log10_mode, clamp_ln, db_floor, log_clamp_min)
-            let vf3 = mel_log_scalar_f32(sums[3], is_db, log10_mode, clamp_ln, db_floor, log_clamp_min)
+            let vf0 = mel_log_scalar_f32(sums[0], log_mode)
+            let vf1 = mel_log_scalar_f32(sums[1], log_mode)
+            let vf2 = mel_log_scalar_f32(sums[2], log_mode)
+            let vf3 = mel_log_scalar_f32(sums[3], log_mode)
             std.simd.f32x4.store_slice(std.simd.f32x4.from_array([vf0, vf1, vf2, vf3]), mut tile_dst, row_off)
             row_off += tlen
         }
@@ -502,7 +514,7 @@ priv fn mel_dot_general_tile_4x_f32(
     for m in 0..n_mels {
         let sums = std.simd.f32x4.to_array(mel_dot_row_4x(m, pwr4, fb_lo_v, fb_hi_v, fb_off_v, fb_w_f32))
         for lane in 0..n_valid {
-            tile_dst[row_off + lane] = mel_log_scalar_f32(sums[lane], is_db, log10_mode, clamp_ln, db_floor, log_clamp_min)
+            tile_dst[row_off + lane] = mel_log_scalar_f32(sums[lane], log_mode)
         }
         row_off += tlen
     }

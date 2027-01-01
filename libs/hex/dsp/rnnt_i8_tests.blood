@@ -143,7 +143,7 @@ test "matvec_i8_sdot and gemm_i8_sdot_batch4: exact integer dot across widths an
     }
 }
 
-test "lstm_gates_step_fast_f32: < 1e-6 vs f64, edge values, and NaN propagation" {
+test "lstm_gates_step_f32: < 1e-6 vs f64, edge values, and NaN propagation" {
     let hs: [u64; 2] = [19, 64]
     let inf = 1.0f32 / 0.0f32
     let nan = 0.0f32 / 0.0f32
@@ -166,7 +166,7 @@ test "lstm_gates_step_fast_f32: < 1e-6 vs f64, edge values, and NaN propagation"
         g[2 * h + 4] = -50.0f32
         g[2 * h + 5] = inf
         g[2 * h + 6] = -inf
-        assert lstm_gates_step_fast_f32(g.view_of(), cp.view_of(), h, mut std.buf.slice_mut<f32>(mut ho.items, 0, h), mut std.buf.slice_mut<f32>(mut co.items, 0, h))
+        assert lstm_gates_step_f32(g.view_of(), cp.view_of(), h, mut std.buf.slice_mut<f32>(mut ho.items, 0, h), mut std.buf.slice_mut<f32>(mut co.items, 0, h))
         for i in 0..h {
             let vi = sigmoid_f32(g[i]).to_f64()
             let vf = sigmoid_f32(g[h + i]).to_f64()
@@ -178,7 +178,7 @@ test "lstm_gates_step_fast_f32: < 1e-6 vs f64, edge values, and NaN propagation"
             assert i8_abs_f32(ho[i] - rh) < 1.0e-6f32
         }
         g[0] = nan
-        assert lstm_gates_step_fast_f32(g.view_of(), cp.view_of(), h, mut std.buf.slice_mut<f32>(mut ho.items, 0, h), mut std.buf.slice_mut<f32>(mut co.items, 0, h))
+        assert lstm_gates_step_f32(g.view_of(), cp.view_of(), h, mut std.buf.slice_mut<f32>(mut ho.items, 0, h), mut std.buf.slice_mut<f32>(mut co.items, 0, h))
         assert !(co[0] == co[0]) && !(ho[0] == ho[0])
     }
 }
@@ -239,8 +239,9 @@ test "RnntI8Decoder: Wx[0] set-0 collision, SOS cache, streaming parity, and res
     let sh1: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
     let sc1: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
     let lt1: Vec<i32> = [-1i32]
+    let full_in = RnntI8Input { embed_w: embed.view_of(), tdt_durations: empty_i.view_of(), enc_proj: enc_proj.view_of(), t_enc }
     let n1 = dec.decode_from_enc_proj(
-        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of(), t_enc,
+        key, cfg, full_in,
         RnntI8Options { streaming: false, compute_conf: false, frame_offset: 0i32 },
         mut std.buf.slice_mut<f32>(mut sh1.items, 0, 0),
         mut std.buf.slice_mut<f32>(mut sc1.items, 0, 0),
@@ -248,7 +249,7 @@ test "RnntI8Decoder: Wx[0] set-0 collision, SOS cache, streaming parity, and res
         mut std.buf.slice_mut<RnntToken>(mut t1.items, 0, 16),
     )
     let n2 = dec.decode_from_enc_proj(
-        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of(), t_enc,
+        key, cfg, full_in,
         RnntI8Options { streaming: false, compute_conf: false, frame_offset: 0i32 },
         mut std.buf.slice_mut<f32>(mut sh1.items, 0, 0),
         mut std.buf.slice_mut<f32>(mut sc1.items, 0, 0),
@@ -265,23 +266,25 @@ test "RnntI8Decoder: Wx[0] set-0 collision, SOS cache, streaming parity, and res
     let sc2: Vec<f32> = Vec.filled(l_cnt * h, 0.0f32)
     let lt2: Vec<i32> = [-1i32]
     let ns = dec.decode_from_enc_proj(
-        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of(), t_enc,
+        key, cfg, full_in,
         RnntI8Options { streaming: true, compute_conf: false, frame_offset: 0i32 },
         mut std.buf.slice_mut<f32>(mut sh1.items, 0, l_cnt * h),
         mut std.buf.slice_mut<f32>(mut sc1.items, 0, l_cnt * h),
         mut std.buf.slice_mut<i32>(mut lt1.items, 0, 1),
         mut std.buf.slice_mut<RnntToken>(mut t1.items, 0, 16),
     )
+    let in_a = RnntI8Input { embed_w: embed.view_of(), tdt_durations: empty_i.view_of(), enc_proj: enc_proj.view_of()[0..3 * jh], t_enc: 3 }
     let na = dec.decode_from_enc_proj(
-        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of()[0..3 * jh], 3,
+        key, cfg, in_a,
         RnntI8Options { streaming: true, compute_conf: false, frame_offset: 0i32 },
         mut std.buf.slice_mut<f32>(mut sh2.items, 0, l_cnt * h),
         mut std.buf.slice_mut<f32>(mut sc2.items, 0, l_cnt * h),
         mut std.buf.slice_mut<i32>(mut lt2.items, 0, 1),
         mut std.buf.slice_mut<RnntToken>(mut t2.items, 0, 16),
     )
+    let in_b = RnntI8Input { embed_w: embed.view_of(), tdt_durations: empty_i.view_of(), enc_proj: enc_proj.view_of()[3 * jh..6 * jh], t_enc: 3 }
     let nb = dec.decode_from_enc_proj(
-        key, cfg, embed.view_of(), empty_i.view_of(), enc_proj.view_of()[3 * jh..6 * jh], 3,
+        key, cfg, in_b,
         RnntI8Options { streaming: true, compute_conf: false, frame_offset: 3i32 },
         mut std.buf.slice_mut<f32>(mut sh2.items, 0, l_cnt * h),
         mut std.buf.slice_mut<f32>(mut sc2.items, 0, l_cnt * h),
@@ -307,9 +310,9 @@ priv fn i8_small_tdt_cfg() -> RnntConfig {
 }
 
 test "rnnt_i8: prepare rejects oversized dimensions and preserves handle" {
-    assert rnnt_i8_dims_ok(RnntConfig.parakeet_tdt_v2())
+    assert rnnt_i8_dims_ok(RnntConfig.parakeet_tdt_en())
     assert rnnt_i8_dims_ok(RnntConfig.parakeet_tdt_v3())
-    let rnnt_v2 = RnntConfig.parakeet_tdt_v2()
+    let rnnt_v2 = RnntConfig.parakeet_tdt_en()
     rnnt_v2.head_kind = RNNT_HEAD_RNNT
     rnnt_v2.joint_n = 1025u32
     rnnt_v2.n_durations = 0u32

@@ -192,7 +192,7 @@ pub fn c_mel_open_from_gguf(buf: [u8]) -> u64 {
     let .Some(sp) = hex.dsp.gguf_read_mel_spec(buf) else { return 0 }
     let empty: Vec<f32> = []
     let .Some(fe) = hex.dsp.MelFrontend.new_with_options(
-        sp.cfg, sp.global_log_mel_max, sp.log_clamp_min, sp.top_db, empty.view_of(), empty.view_of(),
+        sp.config, sp.global_log_mel_max, sp.log_clamp_min, sp.top_db, empty.view_of(), empty.view_of(),
     ) else { return 0 }
     let scratch = hex.dsp.MelScratch.for_frontend_capped(fe, 480_000, hex.dsp.MEL_SCRATCH_INIT_MAX_TILE_ELEMS)
     std.hot.box_new_shared<MelHandle>(MelHandle { fe, scratch })
@@ -644,7 +644,7 @@ pub fn c_joint_activate_add(enc_proj: [f32], pred_proj: [f32], dim: u64, activat
 /// Returns emitted token count (`>= 0`), `-2` (`ERR_BUFFER`), or `-3` (`ERR_INPUT`).
 @export("hex_dsp_rnnt_decode_flat")
 pub fn c_rnnt_decode_flat(
-    cfg: hex.dsp.RnntConfig,
+    config: hex.dsp.RnntConfig,
     embed_w: [f32], lstm_wx: [f32], lstm_wh: [f32], lstm_b: [f32],
     enc_w: [f32], enc_b: [f32], pred_w: [f32], pred_b: [f32], out_w: [f32], out_b: [f32],
     tdt_durations: [i32], enc_out: [f32], t_enc: u64,
@@ -652,11 +652,13 @@ pub fn c_rnnt_decode_flat(
     mut io_h: [f32], mut io_c: [f32], mut io_last_token: [i32],
     mut out_tokens: [hex.dsp.RnntToken],
 ) -> i64 {
-    if !cfg.is_valid() { return ERR_INPUT }
+    if !config.is_valid() { return ERR_INPUT }
     let sc = hex.dsp.RnntScratch.new()
+    let weights = hex.dsp.RnntWeights {
+        embed_w, lstm_wx, lstm_wh, lstm_b, enc_w, enc_b, pred_w, pred_b, out_w, out_b, tdt_durations,
+    }
     hex.dsp.rnnt_decode_greedy(
-        cfg, embed_w, lstm_wx, lstm_wh, lstm_b, enc_w, enc_b, pred_w, pred_b, out_w, out_b,
-        tdt_durations, enc_out, t_enc, streaming != 0u32, frame_offset,
+        config, weights, enc_out, t_enc, streaming != 0u32, frame_offset,
         mut io_h, mut io_c, mut io_last_token, mut sc, mut out_tokens,
     )
 }

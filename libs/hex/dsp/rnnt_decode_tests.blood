@@ -165,10 +165,13 @@ test "RNNT greedy decode: start-state zeros vs embed[blank], emit/commit, max_sy
         let ec: [f32] = std.slice.new<f32>(0, 0.0f32)
         let ei: [i32] = std.slice.new<i32>(0, 0i32)
         let off_toks: [RnntToken] = std.slice.new<RnntToken>(16, ztok)
+        let weights = RnntWeights {
+            embed_w: embed_w.view_of(), lstm_wx: lstm_wx.view_of(), lstm_wh: lstm_wh.view_of(), lstm_b: lstm_b.view_of(),
+            enc_w: enc_w.view_of(), enc_b: enc_b.view_of(), pred_w: pred_w.view_of(), pred_b: pred_b.view_of(),
+            out_w: out_w.view_of(), out_b: out_b.view_of(), tdt_durations: empty_dur.view_of(),
+        }
         let n_off = rnnt_decode_greedy(
-            cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            empty_dur.view_of(), enc_out.view_of(), 9, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut off_toks,
+            cfg, weights, enc_out.view_of(), 9, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut off_toks,
         )
         assert n_off == 5
         let ids_ok = off_toks[0].id == 1i32 && off_toks[0].step_at_emit == 0i32
@@ -183,9 +186,7 @@ test "RNNT greedy decode: start-state zeros vs embed[blank], emit/commit, max_sy
         let io_lt2: [i32] = std.slice.new<i32>(1, -1i32)
         let st2_toks: [RnntToken] = std.slice.new<RnntToken>(16, ztok)
         let n_c1 = rnnt_decode_greedy(
-            cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            empty_dur.view_of(), enc_out.view_of()[0..16], 4, true, 0i32,
+            cfg, weights, enc_out.view_of()[0..16], 4, true, 0i32,
             mut io_h2, mut io_c2, mut io_lt2, mut sc, mut st2_toks,
         )
         let n_c2 = hex.dsp.c.c_rnnt_decode_flat(
@@ -202,21 +203,15 @@ test "RNNT greedy decode: start-state zeros vs embed[blank], emit/commit, max_sy
         let io_lt3: [i32] = std.slice.new<i32>(1, -1i32)
         let st3_toks: [RnntToken] = std.slice.new<RnntToken>(16, ztok)
         let m1 = rnnt_decode_greedy(
-            cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            empty_dur.view_of(), enc_out.view_of()[0..8], 2, true, 0i32,
+            cfg, weights, enc_out.view_of()[0..8], 2, true, 0i32,
             mut io_h3, mut io_c3, mut io_lt3, mut sc, mut st3_toks,
         )
         let m2 = rnnt_decode_greedy(
-            cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            empty_dur.view_of(), enc_out.view_of()[8..20], 3, true, 2i32,
+            cfg, weights, enc_out.view_of()[8..20], 3, true, 2i32,
             mut io_h3, mut io_c3, mut io_lt3, mut sc, mut st3_toks[m1.to_u64()..16],
         )
         let m3 = rnnt_decode_greedy(
-            cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            empty_dur.view_of(), enc_out.view_of()[20..36], 4, true, 5i32,
+            cfg, weights, enc_out.view_of()[20..36], 4, true, 5i32,
             mut io_h3, mut io_c3, mut io_lt3, mut sc, mut st3_toks[(m1 + m2).to_u64()..16],
         )
         assert m1 + m2 + m3 == 5
@@ -246,15 +241,16 @@ test "RNNT greedy decode: start-state zeros vs embed[blank], emit/commit, max_sy
         let ec: [f32] = std.slice.new<f32>(0, 0.0f32)
         let ei: [i32] = std.slice.new<i32>(0, 0i32)
         let toks: [RnntToken] = std.slice.new<RnntToken>(8, ztok)
+        let stuck_w = RnntWeights {
+            embed_w: embed_w.view_of(), lstm_wx: lstm_wx.view_of(), lstm_wh: lstm_wh.view_of(), lstm_b: lstm_b.view_of(),
+            enc_w: enc_w.view_of(), enc_b: enc_b.view_of(), pred_w: zero_pw.view_of(), pred_b: pred_b.view_of(),
+            out_w: out_w.view_of(), out_b: stuck_ob.view_of(), tdt_durations: empty_dur.view_of(),
+        }
         let n = rnnt_decode_greedy(
-            stuck_cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), zero_pw.view_of(), pred_b.view_of(), out_w.view_of(), stuck_ob.view_of(),
-            empty_dur.view_of(), stuck_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
+            stuck_cfg, stuck_w, stuck_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
         )
         let err_buf = rnnt_decode_greedy(
-            stuck_cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), zero_pw.view_of(), pred_b.view_of(), out_w.view_of(), stuck_ob.view_of(),
-            empty_dur.view_of(), stuck_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks[0..4],
+            stuck_cfg, stuck_w, stuck_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks[0..4],
         )
         n == 6 && err_buf == RNNT_ERR_BUFFER
             && toks[0].step_at_emit == 0i32 && toks[2].step_at_emit == 0i32
@@ -303,17 +299,18 @@ test "TDT greedy decode: duration jumps, blank+dur==0 fast-forward, global_budge
         let ec: [f32] = std.slice.new<f32>(0, 0.0f32)
         let ei: [i32] = std.slice.new<i32>(0, 0i32)
         let toks: [RnntToken] = std.slice.new<RnntToken>(8, ztok)
+        let tdt_w = RnntWeights {
+            embed_w: embed_w.view_of(), lstm_wx: lstm_wx.view_of(), lstm_wh: lstm_wh.view_of(), lstm_b: lstm_b.view_of(),
+            enc_w: enc_w.view_of(), enc_b: enc_b.view_of(), pred_w: pred_w.view_of(), pred_b: pred_b.view_of(),
+            out_w: out_w.view_of(), out_b: out_b.view_of(), tdt_durations: durs.view_of(),
+        }
         let n = rnnt_decode_greedy(
-            cfg, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            durs.view_of(), enc_out.view_of(), 6, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
+            cfg, tdt_w, enc_out.view_of(), 6, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
         )
         let no_cap = cfg
         no_cap.tdt_max_symbols = 0u32
         let n_runaway = rnnt_decode_greedy(
-            no_cap, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), pred_w.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            durs.view_of(), enc_out.view_of(), 6, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
+            no_cap, tdt_w, enc_out.view_of(), 6, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
         )
         n == 3 && n_runaway == RNNT_ERR_INPUT
             && toks[0].id == 0i32 && toks[0].step_at_emit == 0i32 && toks[0].duration_frames == 0i32
@@ -334,25 +331,24 @@ test "TDT greedy decode: duration jumps, blank+dur==0 fast-forward, global_budge
         gb.tdt_max_symbols = 2u32
         gb.tdt_global_budget = 1u32
 
+        let gb_w = RnntWeights {
+            embed_w: embed_w.view_of(), lstm_wx: lstm_wx.view_of(), lstm_wh: lstm_wh.view_of(), lstm_b: lstm_b.view_of(),
+            enc_w: enc_w.view_of(), enc_b: enc_b.view_of(), pred_w: zero_pw.view_of(), pred_b: pred_b.view_of(),
+            out_w: out_w.view_of(), out_b: out_b.view_of(), tdt_durations: durs.view_of(),
+        }
         gb.activation = RNNT_ACT_RELU
         let n0 = rnnt_decode_greedy(
-            gb, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), zero_pw.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            durs.view_of(), gb_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
+            gb, gb_w, gb_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
         )
         let p0 = toks[0].p
         gb.activation = RNNT_ACT_TANH
         let n1 = rnnt_decode_greedy(
-            gb, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), zero_pw.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            durs.view_of(), gb_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
+            gb, gb_w, gb_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
         )
         let p1 = toks[0].p
         gb.activation = RNNT_ACT_SIGMOID
         let n2 = rnnt_decode_greedy(
-            gb, embed_w.view_of(), lstm_wx.view_of(), lstm_wh.view_of(), lstm_b.view_of(),
-            enc_w.view_of(), enc_b.view_of(), zero_pw.view_of(), pred_b.view_of(), out_w.view_of(), out_b.view_of(),
-            durs.view_of(), gb_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
+            gb, gb_w, gb_enc.view_of(), 2, false, 0i32, mut eh, mut ec, mut ei, mut sc, mut toks,
         )
         let p2 = toks[0].p
 
