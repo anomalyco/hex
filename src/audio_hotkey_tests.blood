@@ -162,7 +162,7 @@ test "HUD: the glass opens around the orb and pins the end under the pointer as 
         for _ in 0..60 { let _ = c.step(0.008333, orb, true, .Hold, 260.0, 82.0) }
         let x = 260.0 + side * 34.0
         let action = if side < 0.0 { HudPillAction.Cancel } else { HudPillAction.LockHandsFree }
-        assert c.target(260.0, 82.0) is .None && c.target(x, 82.0) == action
+        assert c.target(260.0, 82.0) is .Idle && c.target(x, 82.0) == action
         for i in 0..96 {
             cap.capsule_w = 40.0 + 4.0 * i.to_f32()
             let pill = hud_hover_body(cap, true, 520.0, 82.0, u, HudMotionPose {})
@@ -175,7 +175,7 @@ test "HUD: the glass opens around the orb and pins the end under the pointer as 
         let wide = hud_hover_body(cap, true, 520.0, 82.0, u, HudMotionPose {})
         assert c.lane(wide).w >= 131.0
         for _ in 0..100 { let _ = c.step(0.008333, wide, true, .Hold, 12.0, 6.0) }
-        assert c.glass == wide && c.target(x, 82.0) is .None
+        assert c.glass == wide && c.target(x, 82.0) is .Idle
     }
 }
 
@@ -184,7 +184,7 @@ test "HUD: full width wings stay inside the panel and the caption remains click-
     let pill = ui.Rect.new((HUD_WIN_W.to_f32() - 492.0) * 0.5, 19.0, 492.0, 38.0)
     for _ in 0..60 { let _ = c.step(0.008333, pill, true, .Hold, pill.x + 8.0, 38.0) }
     assert c.glass.x >= 14.0 && c.glass.x + c.glass.w <= HUD_WIN_W.to_f32() - 14.0
-    assert c.target(pill.x + 8.0, 38.0) is .None
+    assert c.target(pill.x + 8.0, 38.0) is .Idle
     assert c.target(c.glass.x + 19.0, 38.0) is .Cancel
     for _ in 0..40 { let _ = c.step(0.008333, pill, true, .HandsFree, -1.0, -1.0) }
     assert c.target(c.glass.x + c.glass.w - 19.0, 38.0) is .StopLocked
@@ -198,18 +198,18 @@ test "HUD: quick lock survives key lift; release off cancel and stale events do 
     let right = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, a: 4704, b: 1312, ..zero_host_event() }
     let left = ui.engine.HostEvent { a: 3616, ..right }
     let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, ..right }
-    assert c.pointer(right, 6) is .None
-    assert c.pointer(left, 5) is .None && c.pointer(up, 5) is .None
-    assert c.pointer(right, 5) is .LockHandsFree && c.pointer(up, 5) is .None
+    assert c.pointer(right, 6) is .Idle
+    assert c.pointer(left, 5) is .Idle && c.pointer(up, 5) is .Idle
+    assert c.pointer(right, 5) is .LockHandsFree && c.pointer(up, 5) is .Idle
     let hm = HotkeyMatcher.new(HotkeyBinding { cmd: .Any, shift: .Any })
     assert hm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 1 }, false) is HotkeyAction.Start
     hm.lock_hands_free()
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2 }, true) is HotkeyAction.None
     assert hm.locked_hands_free && !hm.chord_held
-    assert c.pointer(right, 5) is .None && c.pointer(up, 5) is .None
+    assert c.pointer(right, 5) is .Idle && c.pointer(up, 5) is .Idle
     for _ in 0..60 { let _ = c.step(0.008333, ui.Rect.new(241.0, 63.0, 38.0, 38.0), true, .HandsFree, -1.0, -1.0) }
-    assert c.pointer(right, 5) is .None && c.pointer(up, 5) is .StopLocked
-    assert c.pointer(left, 5) is .None
+    assert c.pointer(right, 5) is .Idle && c.pointer(up, 5) is .StopLocked
+    assert c.pointer(left, 5) is .Idle
     assert c.pointer(ui.engine.HostEvent { kind: ui.engine.EV_UP, ..left }, 5) is .Cancel
 }
 

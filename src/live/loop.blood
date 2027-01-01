@@ -353,7 +353,7 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
 {
     let .Some(dm) = hud.display_at_pointer() else {
         hs.screen_follow.defer_poll(now_ns)
-        return .None
+        return .Unchanged
     }
     let f = std.simd.f32x4.to_array(dm.frame)
     let hd = ui_display_to_hex(dm, f[1] + f[3])
@@ -370,7 +370,7 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
     }
     if !should_move {
         if immediate { hs.screen_follow.note_placed(hd.display_id, pl.origin.x, panel_y, pl.scale, now_ns) }
-        return .None
+        return .Unchanged
     }
     let can_move = hud.caps.has(ui.CAP_PANEL_ORIGIN)
     let mask = hs.visible && can_move && (!same_id || scale_changed || flip_cap)
@@ -379,13 +379,13 @@ priv fn sync_hud_to_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns: u6
     if can_move && !placed {
         if mask { host_hud_set_alpha(restore_alpha) }
         hs.screen_follow.defer_poll(now_ns)
-        return .None
+        return .Unchanged
     }
     hs.caption_above = pl.caption_above
     hs.pill_bottom_inset_pt = pl.pill_bottom_inset_pt
     hs.scale = pl.scale
     hs.screen_follow.note_placed(hd.display_id, pl.origin.x, panel_y, pl.scale, now_ns)
-    if mask { .Masked } else if placed || scale_changed || flip_cap || inset_changed { .SameLayout } else { .None }
+    if mask { .Masked } else if placed || scale_changed || flip_cap || inset_changed { .SameLayout } else { .Unchanged }
 }
 
 /// Steps HUD animations, live caption ribbon, hover controls, and paints/reveals/hides the overlay pill.
@@ -408,14 +408,14 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     st.preview_was = preview_now
     let eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_now, app.history.appearance.state, app.settings.live_preview)
     let reveal_now = !(eff_mode is .Hidden) && !app.hud.visible
-    let mv = if app.hud.visible { app.hud.pending_move } else { HudMove.None }
-    app.hud.pending_move = .None
+    let mv = if app.hud.visible { app.hud.pending_move } else { HudMove.Unchanged }
+    app.hud.pending_move = .Unchanged
     if reveal_now && !app.hud.positioned_for_show {
         position_hud_on_pointer(mut app.panel, mut app.hud, now_ns)
-    } else if app.hud.visible && !(eff_mode is .Hidden) && (mv is .None) && app.hud.screen_follow.due(now_ns) {
+    } else if app.hud.visible && !(eff_mode is .Hidden) && (mv is .Unchanged) && app.hud.screen_follow.due(now_ns) {
         mv = sync_hud_to_pointer(mut app.panel, mut app.hud, now_ns, false, hud_window_alpha(st.scope.motion_pose()))
     }
-    let moved_screen = !(mv is .None)
+    let moved_screen = !(mv is .Unchanged)
     let mask_move = mv is .Masked
     app.hud.positioned_for_show = false
     app.settings.hud_hidden_since_ns = hud_track_hidden_since(app.settings.hud_hidden_since_ns, HudHideState { visible: app.hud.visible, hidden_mode: eff_mode is .Hidden }, now_ns)
@@ -424,7 +424,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
     }
     if !(app.hud.visible || reveal_now) { return }
     let fresh_vsync = hud_vsync && (hud_tick_ns == 0 || hud_tick_ns != st.last_hud_tick_ns)
-    let due_hud_paint = reveal_now || moved_screen || notice_expired || !(hud_action is .None)
+    let due_hud_paint = reveal_now || moved_screen || notice_expired || !(hud_action is .Idle)
         || !(eff_mode == st.last_hud_mode)
         || fresh_vsync
         || now_ns >= st.last_hud_paint_ns + 34_000_000
@@ -554,7 +554,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         app.hud.visible = false
         hud_notice_clear(mut app.hud)
         app.hud.screen_follow.reset()
-        app.hud.pending_move = .None
+        app.hud.pending_move = .Unchanged
         st.hud_anim_active = false
         st.last_hud_frame_ns = 0
         st.last_hud_tick_ns = 0

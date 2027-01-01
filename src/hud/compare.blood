@@ -330,7 +330,8 @@ priv fn paint_live_hud(
 ) -> bool needs { hex.host.StatusHost } {
     let dirty = paint_hud_content(mut fb, mut tb, hud, scope, pose, u, controls, cap, want_cap, bottom_cy)
     if controls.reveal.x > 0.005 {
-        draw_hud_pill_controls(mut fb, mut tb, controls, ui.Rect.new(0.0, 0.0, hud.w.to_f32(), hud.h.to_f32()), Palette.dark(), hud.has_word_glass(), hud.shader_ready)
+        let ctrl_surface = HudControlsSurface { word_glass: hud.has_word_glass(), shader_ready: hud.shader_ready }
+        draw_hud_pill_controls(mut fb, mut tb, controls, ui.Rect.new(0.0, 0.0, hud.w.to_f32(), hud.h.to_f32()), Palette.dark(), ctrl_surface)
     }
     dirty
 }
@@ -407,7 +408,10 @@ priv fn paint_hud_content(
     let native_words = pills_rc != 0u64
     let surface = if hud.caption_above { PillSurface.OverlayCaptionAbove } else { PillSurface.OverlayCaptionBelow }
     let err_txt: str = if hud.mode is .Error { hud.shown_text } else { "" }
-    build_single_pill_frame_ex(mut fb, mut tb, scope, hud.scope_style, w, h, hud.scale, surface, err_txt, native_words, extra, hud.pill_bottom_inset_pt)
+    build_single_pill_frame_ex(mut fb, mut tb, scope, hud.scope_style, err_txt, HudPillFrameSpec {
+        w_pt: w, h_pt: h, backing_scale: hud.scale, surface,
+        native_glass: native_words, extra_w: extra, bottom_inset_pt: hud.pill_bottom_inset_pt,
+    })
     if hud.shader_ready && native_words {
         fb.quads.push(glass_material_pulsed(pill, full, GLASS_OBSIDIAN_CLEAN, optic_v, optic_p, hud.pulse_phase, 1.0, pill_a, pal))
         if show_words {

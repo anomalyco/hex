@@ -187,9 +187,17 @@ priv fn draw_pill(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, 
 
 // --- Messages ---------------------------------------------------------------------------------
 
+/// Focus and reply-progress flags for a round's message or certificate card.
+@derive(Copy)
+priv struct OnbCardState {
+    targeted: bool
+    speaking: bool
+    done: bool = false
+}
+
 /// A message to answer, its reply field `lines` tall: empty until the first word is nearly there,
 /// lit up while it waits, and sent once the last one is in.
-priv fn draw_letter(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: OnbRound, letter: OnbLetter, lines: u64, targeted: bool, speaking: bool, done: bool) {
+priv fn draw_letter(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, r: OnbRound, letter: OnbLetter, lines: u64, st: OnbCardState) {
     let c = p.c
     let q = p.up(1)
     onb_sheet(mut fb, p, ui.Rect.new(0.0, 0.0, ONB_LETTER_W, r.height(lines)), 16.0)
@@ -210,9 +218,9 @@ priv fn draw_letter(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint
     }
     let fill = if c.dark { c.bg_deep } else { c.layer_01 }
     let field = ui.Rect.new(14.0, r.reply_y(), 376.0, 14.0 + ONB_FIELD.line * lines.to_f32())
-    onb_box(mut fb, q, field, 8.0, fill, 0.5, if targeted && !done { c.focus } else { c.hairline(fill, 0.102) })
-    if !speaking { onb_text(mut fb, mut tb, q, field.x + 14.5, field.y + 7.0, if letter.slack { "Reply in thread" } else { onb_chat_label() }, ONB_FIELD, c.faint) }
-    if done {
+    onb_box(mut fb, q, field, 8.0, fill, 0.5, if st.targeted && !st.done { c.focus } else { c.hairline(fill, 0.102) })
+    if !st.speaking { onb_text(mut fb, mut tb, q, field.x + 14.5, field.y + 7.0, if letter.slack { "Reply in thread" } else { onb_chat_label() }, ONB_FIELD, c.faint) }
+    if st.done {
         let y = field.y + field.h - 7.0
         let x = field.x + field.w - 12.0 - 22.0 - onb_text_w("Sent", ONB_NOTE)
         onb_icon(mut fb, q, .Check, x, y - 16.0, 16.0, c.success)
@@ -221,15 +229,15 @@ priv fn draw_letter(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint
 }
 
 /// The certificate, signed by saying your name.
-priv fn draw_certificate(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, brand: str, targeted: bool, signing: bool) {
+priv fn draw_certificate(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint, brand: str, st: OnbCardState) {
     let c = p.c
     let q = p.up(1)
     onb_sheet(mut fb, p, ui.Rect.new(0.0, 0.0, ONB_LETTER_W, ONB_CERT_H), 16.0)
     onb_text(mut fb, mut tb, q, 16.0, 14.0, brand, ONB_SMALL, c.muted)
     onb_text(mut fb, mut tb, q, 16.0, 28.0, "Certificate of completion", ONB_UI_MEDIUM, c.text)
     onb_text(mut fb, mut tb, q, 16.0, 50.0, "I hereby certify that I have completed ${brand} onboarding.", ONB_UI, c.text)
-    onb_fill(mut fb, q, ui.Rect.new(16.0, ONB_SIGN_Y + 32.0, ONB_LETTER_W - 32.0, 1.0), 0.0, if targeted { c.focus } else { c.hairline(c.sheet(), 0.102) })
-    if !signing { onb_text(mut fb, mut tb, q, 16.0, ONB_SIGN_Y + 6.0, "Sign by saying your name", ONB_UI, c.faint) }
+    onb_fill(mut fb, q, ui.Rect.new(16.0, ONB_SIGN_Y + 32.0, ONB_LETTER_W - 32.0, 1.0), 0.0, if st.targeted { c.focus } else { c.hairline(c.sheet(), 0.102) })
+    if !st.speaking { onb_text(mut fb, mut tb, q, 16.0, ONB_SIGN_Y + 6.0, "Sign by saying your name", ONB_UI, c.faint) }
 }
 
 /// Round `r` at `now`: its card drifting in, waiting, taking the words, struck and burning.
@@ -276,9 +284,10 @@ priv fn draw_round(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, p: OnbPaint,
         onb_box(mut fb, p.softly(), ring, 18.0, ui.Color.clear(), 1.0, onb_veil(c.bg_deep, ember, 0.75 * lit * breathe))
     }
     let body = onb_mark(fb)
+    let card_st = OnbCardState { targeted, speaking, done }
     match r.letter {
-        .Some(ix) => draw_letter(mut fb, mut tb, p, r, ONB_LETTERS[ix], lines, targeted, speaking, done)
-        .None => draw_certificate(mut fb, mut tb, p, brand, targeted, speaking)
+        .Some(ix) => draw_letter(mut fb, mut tb, p, r, ONB_LETTERS[ix], lines, card_st)
+        .None => draw_certificate(mut fb, mut tb, p, brand, card_st)
     }
     if !still {
         // It bobs until it is its turn.

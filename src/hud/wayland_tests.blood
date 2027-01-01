@@ -32,22 +32,22 @@ test "hud wayland: options anchor top or bottom with 12 pt margin and preserve o
 
 test "hud wayland: needs_reopen tracks anchor, output index, and fallback connector changes" {
     // Unchanged
-    assert !hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .Some(0u32), "DP-1")
-    assert !hud_wayland_needs_reopen(true, .None, "", true, .None, "")
+    assert !hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Bottom, .Some(0u32), "DP-1")
+    assert !hud_wayland_needs_reopen(.Top, .None, "", .Top, .None, "")
     // Anchor flip
-    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", true, .Some(0u32), "DP-1")
-    assert hud_wayland_needs_reopen(true, .None, "DP-1", false, .None, "DP-1")
+    assert hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Top, .Some(0u32), "DP-1")
+    assert hud_wayland_needs_reopen(.Top, .None, "DP-1", .Bottom, .None, "DP-1")
     // Output index change
-    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .Some(1u32), "DP-2")
-    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .Some(1u32), "DP-1")
-    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, .None, "")
-    assert hud_wayland_needs_reopen(false, .None, "", false, .Some(0u32), "DP-1")
+    assert hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Bottom, .Some(1u32), "DP-2")
+    assert hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Bottom, .Some(1u32), "DP-1")
+    assert hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Bottom, .None, "")
+    assert hud_wayland_needs_reopen(.Bottom, .None, "", .Bottom, .Some(0u32), "DP-1")
     // Connector change when wl_output v4 index is unavailable (.None)
-    assert hud_wayland_needs_reopen(false, .None, "DP-1", false, .None, "DP-2")
-    assert hud_wayland_needs_reopen(false, .None, "", false, .None, "DP-1")
+    assert hud_wayland_needs_reopen(.Bottom, .None, "DP-1", .Bottom, .None, "DP-2")
+    assert hud_wayland_needs_reopen(.Bottom, .None, "", .Bottom, .None, "DP-1")
     // Empty want_conn with same output does not force a reopen
-    assert !hud_wayland_needs_reopen(false, .None, "DP-1", false, .None, "")
-    assert !hud_wayland_needs_reopen(false, .Some(1u32), "DP-2", false, .Some(1u32), "")
+    assert !hud_wayland_needs_reopen(.Bottom, .None, "DP-1", .Bottom, .None, "")
+    assert !hud_wayland_needs_reopen(.Bottom, .Some(1u32), "DP-2", .Bottom, .Some(1u32), "")
 }
 
 test "hud wayland: resolve_target keeps pinned output on transient empty probe" {
@@ -55,9 +55,9 @@ test "hud wayland: resolve_target keeps pinned output on transient empty probe" 
     let (c0, o0) = hud_wayland_resolve_target("DP-1", .Some(0u32), "", .None)
     assert c0 == "DP-1"
     assert o0 == .Some(0u32)
-    assert !hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", false, o0, c0)
+    assert !hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Bottom, o0, c0)
     // An anchor flip during a transient empty probe still reopens, staying pinned to DP-1.
-    assert hud_wayland_needs_reopen(false, .Some(0u32), "DP-1", true, o0, c0)
+    assert hud_wayland_needs_reopen(.Bottom, .Some(0u32), "DP-1", .Top, o0, c0)
 
     // Real probe results (new output, index-only, or connector-only) replace the pin.
     let (c1, o1) = hud_wayland_resolve_target("DP-1", .Some(0u32), "DP-2", .Some(1u32))

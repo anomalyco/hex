@@ -65,18 +65,25 @@ priv fn hud_wayland_next_retry_ns(now_ns: u64) -> u64 {
     }
 }
 
+/// Vertical edge anchor for a Wayland layer-shell HUD surface.
+@derive(Copy, Eq, Show)
+priv enum HudWaylandEdge {
+    Top
+    Bottom
+}
+
 /// Returns `true` when the live Wayland layer surface must be recreated to match the desired edge
 /// anchor or focused output (including a connector change when `wl_output` v4 indexing is absent).
 @budget(max_heap_allocs: 0)
 priv fn hud_wayland_needs_reopen(
-    cur_top: bool,
+    cur_edge: HudWaylandEdge,
     cur_output: Option<u32>,
     cur_conn: str,
-    want_top: bool,
+    want_edge: HudWaylandEdge,
     want_output: Option<u32>,
     want_conn: str,
 ) -> bool {
-    cur_top != want_top
+    cur_edge != want_edge
         || cur_output != want_output
         || (want_conn.len() > 0 && cur_conn != want_conn)
 }
@@ -119,7 +126,9 @@ priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, reso
     } else {
         (app.hud.layer_conn.clone(), app.hud.layer_output)
     }
-    let reopen = hud_wayland_needs_reopen(app.hud.layer_top, app.hud.layer_output, app.hud.layer_conn, want_top, want_output, want_conn)
+    let cur_edge = if app.hud.layer_top { HudWaylandEdge.Top } else { HudWaylandEdge.Bottom }
+    let want_edge = if want_top { HudWaylandEdge.Top } else { HudWaylandEdge.Bottom }
+    let reopen = hud_wayland_needs_reopen(cur_edge, app.hud.layer_output, app.hud.layer_conn, want_edge, want_output, want_conn)
     if reopen {
         if !can_retry { return }
         // Open the replacement before closing the current panel so a failed open keeps the HUD alive
@@ -145,7 +154,7 @@ priv fn sync_hud_wayland_layer(mut app: LiveRuntime, mut st: LiveLoopState, reso
         app.hud.caption_above = !want_top
         app.hud.positioned_for_show = false
         app.hud.screen_follow.reset()
-        app.hud.pending_move = .None
+        app.hud.pending_move = .Unchanged
         st.pill_ctrls.reset()
         app.settings.hud_hovering_pill = false
     }

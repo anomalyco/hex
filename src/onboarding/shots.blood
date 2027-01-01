@@ -4,12 +4,12 @@ namespace hex
 
 /// What has happened on the page.
 @derive(Copy, Eq, Show)
-priv enum OnbTwist { None, Failed, Stalled, Denied, Asked, Stale, Granted, Here, Pick, Login, Play, Keep, Tap, Turn }
+priv enum OnbTwist { Plain, Failed, Stalled, Denied, Asked, Stale, Granted, Here, Pick, Login, Play, Keep, Tap, Turn }
 
 @derive(Copy)
 priv struct OnbShot {
     page: OnbPage = OnbPage.Setup
-    twist: OnbTwist = OnbTwist.None
+    twist: OnbTwist = OnbTwist.Plain
     /// Seconds into the page, or since what happened on it; below zero is once it has settled.
     at: f32 = -1.0
 }

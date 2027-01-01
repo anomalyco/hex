@@ -261,7 +261,7 @@ priv fn rec_run_hud_pill(
         let pose = sc.motion_pose()
         let base_cy = if is_error { h * 0.64 } else { h * 0.50 }
         let cy = base_cy + pose.dy * scale_mul
-        draw_hud_pill_ex(mut sh.core.fb, sc, style, pal, w * 0.5, cy, scale_mul, pose, 2.0, full, false, 0.0)
+        draw_hud_pill_live(mut sh.core.fb, sc, style, pal, w * 0.5, cy, scale_mul, pose, 2.0, full)
         if is_error && sc.caption_alpha * pose.op > 0.01 {
             let cap_a = ui.clamp01(sc.caption_alpha * pose.op)
             let u = sc.uniforms(2.0)
@@ -323,7 +323,7 @@ priv fn rec_run_hud_motion_grid(
             let q0 = sh.core.fb.quads.len()
             let s0 = sh.core.fb.strokes.len()
             let t0 = sh.core.fb.tris.len()
-            draw_hud_pill_ex(mut sh.core.fb, scopes[k], style, pal, tx + cw * 0.5, ty + ch * 0.43 + pose.dy * 1.18, 1.18, pose, 2.0, tile, false, 0.0)
+            draw_hud_pill_live(mut sh.core.fb, scopes[k], style, pal, tx + cw * 0.5, ty + ch * 0.43 + pose.dy * 1.18, 1.18, pose, 2.0, tile)
             scope_clip_emitted(mut sh.core.fb, q0, s0, t0, tile)
             let tag = if k == 0 { "glass-sonar · UI: Caustic" }
             else if k == 1 { "glass-melt · UI: Zip" }
@@ -367,7 +367,7 @@ priv fn rec_run_hud_heights(
             rec_step_scope_120(mut scopes[k], dt, mode, lvl)
             let cx = col_w * (k.to_f32() + 0.5)
             let pose = scopes[k].motion_pose()
-            draw_hud_pill_ex(mut sh.core.fb, scopes[k], style, pal, cx, h * 0.45 + pose.dy * 1.38, 1.38, pose, 2.0, full, false, 0.0)
+            draw_hud_pill_live(mut sh.core.fb, scopes[k], style, pal, cx, h * 0.45 + pose.dy * 1.38, 1.38, pose, 2.0, full)
             push_text(mut sh.core.fb, mut tb, ui.Rect.new(cx - 80.0, h - 30.0, 160.0, 14.0), full, labels[k], 8.8, ui.FACE_TABULAR_MONO, TEXT_ALIGN_CENTER, lbl_pal.ink_muted)
         }
         if !rec_save_frame(mut sh, tb.view_of(), dir, i) { return false }
@@ -533,7 +533,7 @@ priv fn rec_run_hud_words(
                 }
             }
             if controls.reveal.x > 0.005 {
-                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, true, shader_ready)
+                draw_hud_pill_controls(mut sh.core.fb, mut tb, controls, full, pal, HudControlsSurface { word_glass: true, shader_ready })
             }
         }
         if is_ctrl { rec_draw_cursor(mut sh.core.fb, full, px, py, pdown, palpha) }

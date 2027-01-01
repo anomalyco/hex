@@ -120,11 +120,11 @@ pub fn OnboardingState.apply(mut s: OnboardingState, act: OnboardingAction, env:
 priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env: OnboardingEnv, models: [InstalledModel]) -> OnboardingEffect {
     match act {
         .PickSlot { slot } => {
-            if slot >= MODEL_ONBOARDING_CATALOG_COUNT { return .None }
+            if slot >= MODEL_ONBOARDING_CATALOG_COUNT { return .Idle }
             s.selected_slot = slot
             s.pick("", env)
         }
-        .PickInstalled { path } => if path.len() > 0 { s.pick(path, env) } else { .None }
+        .PickInstalled { path } => if path.len() > 0 { s.pick(path, env) } else { .Idle }
         .Grant { pane } => {
             if pane is .Microphone { s.mic_asked = true }
             if pane is .Accessibility { s.ask_accessibility() }
@@ -133,29 +133,29 @@ priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env
         .FixGrant => {
             s.ask_accessibility()
             s.ax_reset = true
-            .None
+            .Idle
         }
         .RetryDownload => {
             // Asking for the model again also loads one that is here and wouldn't.
             s.staged_path = ""
-            if s.selected_path.len() > 0 || env.model_installed { .None } else { .StartDownload { slot: s.selected_slot } }
+            if s.selected_path.len() > 0 || env.model_installed { .Idle } else { .StartDownload { slot: s.selected_slot } }
         }
         .UseFile => .PickModelFile
         .WatchAnother => {
             if s.step is .ModelWait && !env.model_here() { s.stage.watch() }
-            .None
+            .Idle
         }
         .TryAgain => {
             s.enter(.TryIt)
-            .None
+            .Idle
         }
         .FinishPractice => {
             let scored = s.stage.finish_game()
-            if s.step is .TryIt && !scored { s.press(.Continue, env, models) } else { .None }
+            if s.step is .TryIt && !scored { s.press(.Continue, env, models) } else { .Idle }
         }
         .KeepPlaying => {
             s.stage.game.keep(s.stage.now())
-            .None
+            .Idle
         }
         .UseTap => {
             s.stage.game.taps = 0
@@ -171,7 +171,7 @@ priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env
                 s.choosing = true
                 s.enter(.Welcome)
             }
-            .None
+            .Idle
         }
         .Skip => {
             if s.step is .Demo || s.step is .TryIt {
@@ -181,12 +181,12 @@ priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env
                 s.ax_skipped = true
                 s.enter(if s.practised && env.perms.mic_ok { .Ready } else { s.needs(env) })
             }
-            .None
+            .Idle
         }
         .Continue => {
             match s.step {
                 .Welcome => {
-                    if !s.choosing { return .None }
+                    if !s.choosing { return .Idle }
                     s.choosing = false
                     s.listed = true
                     s.picked = true
@@ -198,7 +198,7 @@ priv fn OnboardingState.press(mut s: OnboardingState, act: OnboardingAction, env
                 .Ready => { return s.press(.Finish { open_settings: false }, env, models) }
                 .Microphone | .Accessibility | .ModelWait => ()
             }
-            .None
+            .Idle
         }
         .Finish { open_settings } => {
             s.active = false
@@ -225,7 +225,7 @@ priv fn OnboardingState.pick(mut s: OnboardingState, path: str, env: OnboardingE
     s.picked = true
     s.pace.clear()
     s.stalled = false
-    if env.download.is_speech_active() && (path.len() > 0 || env.download.slot != s.selected_slot) { .CancelDownload } else { .None }
+    if env.download.is_speech_active() && (path.len() > 0 || env.download.slot != s.selected_slot) { .CancelDownload } else { .Idle }
 }
 
 priv fn OnboardingState.ask_accessibility(mut s: OnboardingState) {

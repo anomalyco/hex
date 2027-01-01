@@ -67,7 +67,7 @@ pub struct LiveHudState {
     priv last_raw_asr: str = ""
     priv positioned_for_show: bool = false
     priv screen_follow: HudScreenFollow = HudScreenFollow {}
-    priv pending_move: HudMove = HudMove.None
+    priv pending_move: HudMove = HudMove.Unchanged
     priv trigger_ns: u64 = 0
     priv release_ns: u64 = 0
     priv tail_ms: u64 = 0
@@ -412,7 +412,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         }
 
         let events: Vec<Event> = []
-        let hud_action = HudPillAction.None
+        let hud_action = HudPillAction.Idle
         let hist_action = HistoryUiAction.None
         let reopen_requested = false
         let hud_vsync = false
@@ -513,7 +513,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                     hud_vsync = true
                     hud_tick_ns = hud_evs[i].t_ns
                 }
-                if hud_action is .None && app.machine.phase is .Recording {
+                if hud_action is .Idle && app.machine.phase is .Recording {
                     hud_action = loop_st.pill_ctrls.pointer(hud_evs[i], app.machine.gen)
                 }
             }

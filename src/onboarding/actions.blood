@@ -137,7 +137,7 @@ priv fn apply_onboarding_action(mut app: LiveRuntime, act: OnboardingAction, mut
         onboarding_save_step(mut db, app.history.onboarding.step)
     }
     match eff {
-        OnboardingEffect.None => ()
+        OnboardingEffect.Idle => ()
         OnboardingEffect.StartDownload { slot } => {
             apply_model_download_action(mut app, .Start { slot })
         }

@@ -707,36 +707,41 @@ priv fn capsule_perimeter_pt(u_in: f32, w: f32, h: f32, r_in: f32) -> (f32, f32)
     }
 }
 
+/// Centered rounded-capsule geometry for perimeter effects riding the SDF edge.
+@derive(Copy)
+priv struct HudCapsuleGeom {
+    cx: f32
+    cy: f32
+    w: f32
+    h: f32
+    r: f32
+}
+
 /// Draws a luminous 6-tap bead comet orbiting the exact rounded-capsule rim (strictly follows the SDF edge).
 priv fn draw_rim_comet(
     mut fb: ui.engine.FrameBuffers,
-    cx: f32,
-    cy: f32,
-    w: f32,
-    h: f32,
-    r: f32,
+    cap: HudCapsuleGeom,
     scale_mul: f32,
     phase: f32,
     alpha: f32,
-    core_col: ui.Color,
-    glow_col: ui.Color,
+    tone: HudScopeTone,
     clip: ui.Rect,
 ) {
     let a = hex.dsp.f32_clamp(alpha, 0.0, 1.0)
-    if a <= 0.01 || h < 6.0 { return }
+    if a <= 0.01 || cap.h < 6.0 { return }
     for tap in 0..10u64 {
         let k = tap.to_f32() / 9.0
         let tail_a = a * (1.0 - k) * (1.0 - k * 0.45)
-        let (px, py) = capsule_perimeter_pt(phase - k * 0.085, w, h, r)
-        let bx = cx + px
-        let by = cy + py
+        let (px, py) = capsule_perimeter_pt(phase - k * 0.085, cap.w, cap.h, cap.r)
+        let bx = cap.cx + px
+        let by = cap.cy + py
         let hr = (4.0 - 1.9 * k) * scale_mul
-        fb.quads.push(ui.engine.glow_quad(bx, by, hr, hr, clip, 0u32, glow_col, 0.44, tail_a * 0.42))
+        fb.quads.push(ui.engine.glow_quad(bx, by, hr, hr, clip, 0u32, tone.glow, 0.44, tail_a * 0.42))
         if tap == 0 {
             let dr = 1.05 * scale_mul
             fb.quads.push(ui.engine.quad(
                 ui.Rect.new(bx - dr, by - dr, dr * 2.0, dr * 2.0),
-                clip, ui.engine.QUAD_RECT, 0u32, dr, 0.0, core_col, ui.Color.clear(), 0.0, 0.0, 0.0, a * 0.92,
+                clip, ui.engine.QUAD_RECT, 0u32, dr, 0.0, tone.core, ui.Color.clear(), 0.0, 0.0, 0.0, a * 0.92,
             ))
         }
     }
