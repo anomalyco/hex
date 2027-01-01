@@ -235,9 +235,6 @@ priv fn j_num_u64(n: u64) -> std.json.Value {
     .Number { value: std.json.Number { text: "${n}" } }
 }
 
-priv fn j_num_f64(n: f64) -> std.json.Value {
-    .Number { value: std.json.Number { text: fmt_num(n) } }
-}
 
 priv fn j_list_val(move items: Vec<std.json.Value>) -> std.json.Value {
     let b = std.buf.new<std.json.Value>()

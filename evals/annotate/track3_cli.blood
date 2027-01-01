@@ -391,8 +391,8 @@ priv fn system_one_decide(
     let q_target = std.json.object()
     q_target.push("type", j_str_val("choice"))
     q_target.push("prompt", j_str_val("Which candidate session id does this annotation belong to?"))
-    let opts: Vec<std.json.Value> = [j_str_val(id) for id in req.candidate_ids]
-    q_target.push("options", j_list_val(move opts))
+    let options: Vec<std.json.Value> = [j_str_val(id) for id in req.candidate_ids]
+    q_target.push("options", j_list_val(move options))
 
     let q_fits = std.json.object()
     q_fits.push("type", j_str_val("noul"))
