@@ -9,7 +9,7 @@ priv fn rpa_suggest_for(rdir: str, ctx: RouteInput, sessions: [OpenCodeSession])
     match router_decide(cfg, ctx, sessions) {
         .Ask { suggested_session, suggested_title, reason } => (suggested_session, suggested_title, reason)
         .Deliver { session, title, reason, .. } => (session, title, reason)
-        .Disabled => ("", "", RouterMatchReason.None)
+        .Disabled => ("", "", RouterMatchReason.Unmatched)
     }
 }
 
@@ -102,7 +102,7 @@ priv fn open_router_picker_for_bundle(mut app: LiveRuntime, bundle_dir: str)
         RouteInput {}
     }
     let empty: Vec<OpenCodeSession> = []
-    present_router_ask(mut app, bundle_dir, ctx, "", "", RouterMatchReason.None, empty.view_of())
+    present_router_ask(mut app, bundle_dir, ctx, "", "", RouterMatchReason.Unmatched, empty.view_of())
     let rdir = router_dir_for_root(capture_root_dir(app.capture))
     match router_start_picker_refresh(mut app, rdir, bundle_dir, ctx) {
         .Ok(_) => app.history.status_note = "Checking OpenCode sessions…"
@@ -155,7 +155,7 @@ priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction
             }
             app.history.captures.router_ask.suggested_session = ""
             app.history.captures.router_ask.suggested_title = ""
-            app.history.captures.router_ask.reason = RouterMatchReason.None
+            app.history.captures.router_ask.reason = RouterMatchReason.Unmatched
             app.history.dirty = true
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }

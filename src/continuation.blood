@@ -57,11 +57,17 @@ priv fn should_preserve_initial_cap(text: str) -> bool {
     false
 }
 
-/// `text` with an optional leading space and, when `lower`, its leading ASCII letter lowercased.
-priv fn join_with_case(lead_space: bool, lower: bool, text: str) -> str {
+@derive(Copy, Eq)
+priv struct JoinCase {
+    lead_space: bool = false
+    lower: bool = false
+}
+
+/// `text` with an optional leading space and, when `join.lower`, its leading ASCII letter lowercased.
+priv fn join_with_case(join: JoinCase, text: str) -> str {
     let out = std.text.with_capacity(text.len() + 1)
-    if lead_space { out.push_byte(' ') }
-    let b0: u8 = if lower && text.len() > 0 { text.byte(0) } else { 0x80 }
+    if join.lead_space { out.push_byte(' ') }
+    let b0: u8 = if join.lower && text.len() > 0 { text.byte(0) } else { 0x80 }
     if b0 < 0x80 {
         out.push_byte(std.text.ascii_lower(b0))
         out.push(text[1..text.len()])
@@ -98,5 +104,5 @@ priv fn caret_continuation_join(caret_prefix: str, next: str) -> str {
 
     // Determine whether we are mid-sentence (neither sentence end nor open quote).
     let at_sentence_end = after_open || is_sentence_end_ascii(sem_last) || ends_with_cjk_sentence_end(trimmed)
-    join_with_case(need_space, !at_sentence_end && !should_preserve_initial_cap(next), next)
+    join_with_case(JoinCase { lead_space: need_space, lower: !at_sentence_end && !should_preserve_initial_cap(next) }, next)
 }

@@ -49,10 +49,16 @@ priv struct CompanionDemo {
     pointer: Pointer = Pointer {}
 }
 
+/// Why parsing a `--demo` state list failed.
+@derive(Eq, Show)
+pub struct DemoParseError {
+    pub message: str
+}
+
 /// Parses `--demo` tokens: model, mic, banner, recording, blood, custom, confirm, field, edit, empty, loading,
 /// shortcuts, find, find-hotkey, diff, the Appearance stage's waveform and processing, and the
 /// Captures › Settings states expanded, screenshots, after, off and popup.
-pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
+pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, DemoParseError> {
     let d = CompanionDemo {}
     let start: u64 = 0
     for i in 0..(spec.len() + 1) {
@@ -95,7 +101,7 @@ pub fn CompanionDemo.parse(spec: str) -> Result<CompanionDemo, str> {
             else if tok == "popup" { d.cap_popup = true }
             else if tok == "bottom" { d.scroll_end = true }
             else if tok == "processing" { d.preview_state = 1 }
-            else if tok.len() > 0 { return .Err("unknown --demo state '${tok}' (model|mic|mic-backup|mic-open|mic-menu|mic-missing|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|expanded|screenshots|after|off|popup|bottom|processing)") }
+            else if tok.len() > 0 { return .Err(DemoParseError { message: "unknown --demo state '${tok}' (model|mic|mic-backup|mic-open|mic-menu|mic-missing|banner|recording|blood|light|release|still|custom|confirm|field|edit|empty|loading|shortcuts|find|find-hotkey|diff|onboarding[-PAGE[-TWIST]][@SECONDS]|meeting-capsule-STATE|waveform|hud-off|no-stream|hex-import|shortcut-reset|labs-reset|expanded|screenshots|after|off|popup|bottom|processing)" }) }
             start = i + 1
         }
     }

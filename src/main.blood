@@ -352,7 +352,10 @@ priv fn parse_cli_args(args: Vec<str>) -> Result<CliOptions, str> {
             return .Ok(o)
         } else if a == "--demo" {
             let pointer = o.demo.pointer
-            o.demo = CompanionDemo.parse(need_arg(args, mut i, a)?)?
+            o.demo = match CompanionDemo.parse(need_arg(args, mut i, a)?) {
+                .Ok(d) => d
+                .Err(e) => return .Err(e.message)
+            }
             o.demo.pointer = pointer
         } else if a == "--pointer" {
             let v = need_arg(args, mut i, a)?
@@ -530,7 +533,16 @@ pub fn run_main() -> u8
             .Some(s) => s
             .None => ScopeStyle.HexPearl
         }
-        return cmd_headless_render(pp, opts.showcase, opts.scope_options, opts.companion_pane, st, opts.mode, opts.level, opts.live_text, opts.explicit_db, model_path, hk, opts.demo)
+        let render = HeadlessRenderOptions {
+            showcase: opts.showcase,
+            scope_options: opts.scope_options,
+            companion_pane: opts.companion_pane,
+            scope_style: st,
+            mode: opts.mode,
+            level: opts.level,
+            hotkey: hk,
+        }
+        return cmd_headless_render(pp, render, opts.live_text, opts.explicit_db, model_path, opts.demo)
     }
     if opts.record_dir is .Some(rd) {
         if opts.record_scene.len() == 0 {
@@ -557,7 +569,7 @@ pub fn run_main() -> u8
                 return 2u8
             }
         }
-        cmd_headless_daemon(sp, model_path, db_path, opts.preload, opts.use_gpu)
+        cmd_headless_daemon(sp, model_path, db_path, HeadlessDaemonFlags { preload_model: opts.preload, use_gpu: opts.use_gpu })
     } else if opts.run_annotate_cli {
         cmd_annotate_cli(opts.annotate_args.view_of(), db_path)
     } else if opts.run_router_cli {

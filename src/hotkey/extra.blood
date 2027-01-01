@@ -203,11 +203,11 @@ pub fn ExtraHotkeyBank.owner_extra_index(bank: ExtraHotkeyBank) -> Option<u64> {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn ehk_sync_flags(mut bank: ExtraHotkeyBank, cancel_any_mode: bool, escape_cancels: bool) {
+priv fn ehk_sync_flags(mut bank: ExtraHotkeyBank, flags: HotkeyCancelFlags) {
     for i in 0..bank.matchers.len() {
         let m = bank.matchers[i]
-        m.cancel_any_mode = cancel_any_mode
-        m.escape_cancels = escape_cancels
+        m.cancel_any_mode = flags.cancel_any_mode
+        m.escape_cancels = flags.escape_cancels
         bank.matchers[i] = m
     }
 }
@@ -233,8 +233,7 @@ priv fn ehk_set_bindings(
     mut bank: ExtraHotkeyBank,
     bindings: [HotkeyBinding],
     active: bool,
-    cancel_any_mode: bool,
-    escape_cancels: bool,
+    flags: HotkeyCancelFlags,
 ) {
     let prev_owner_binding: Option<HotkeyBinding> = if active {
         match bank.owner_extra_index() {
@@ -252,8 +251,8 @@ priv fn ehk_set_bindings(
         let is_owner = next_owner == HK_OWNER_NONE && prev_owner_binding is .Some(pb) && hotkey_chords_conflict(b, pb)
         if is_owner { next_owner = (i + HK_OWNER_EXTRA_BASE.to_u64()).to_u8() }
         let m = HotkeyMatcher.synced(b, is_owner)
-        m.cancel_any_mode = cancel_any_mode
-        m.escape_cancels = escape_cancels
+        m.cancel_any_mode = flags.cancel_any_mode
+        m.escape_cancels = flags.escape_cancels
         next.push(m)
     }
     bank.matchers = move next
@@ -572,19 +571,18 @@ priv fn hk_step_matchers(
     mut primary: HotkeyMatcher,
     mut bank: ExtraHotkeyBank,
     ev: RawKeyEvent,
-    step_active: bool,
-    session_active: bool,
+    state: HotkeyStepState,
 ) -> (HotkeyAction, HotkeyBinding) {
     if bank.is_empty() {
-        let act = primary.step(ev, step_active)
+        let act = primary.step(ev, state.step_active)
         if act is .Start { bank.owner = HK_OWNER_PRIMARY }
         else if act is .Stop || act is .Cancel { bank.owner = HK_OWNER_NONE }
         return (act, primary.binding)
     }
-    if !session_active && bank.owner != HK_OWNER_NONE {
+    if !state.session_active && bank.owner != HK_OWNER_NONE {
         bank.owner = HK_OWNER_NONE
     }
-    if bank.owner == HK_OWNER_NONE && !session_active {
+    if bank.owner == HK_OWNER_NONE && !state.session_active {
         let p_act = primary.step(ev, false)
         if p_act is .Start {
             bank.owner = HK_OWNER_PRIMARY
@@ -603,7 +601,7 @@ priv fn hk_step_matchers(
                 return (e_act, m.binding)
             }
         }
-        return (.None, primary.binding)
+        return (.Noop, primary.binding)
     }
     // Active capture: only the owning matcher drives stop/release/toggle/double-tap.
     // Sessions started externally (e.g. ctl/aux with owner == 0) fall back to primary.
@@ -618,24 +616,24 @@ priv fn hk_step_matchers(
     if bank.owner_extra_index() is .Some(idx) {
         let m = bank.matchers[idx]
         if hk_matches_non_owner_binding(primary.binding, bank, eff_owner, m.binding, ev) {
-            return (.None, m.binding)
+            return (.Noop, m.binding)
         }
-        let act = m.step(ev, step_active)
+        let act = m.step(ev, state.step_active)
         bank.matchers[idx] = m
         if act is .Stop || act is .Cancel { bank.owner = HK_OWNER_NONE }
         return (act, m.binding)
     }
     if hk_matches_non_owner_binding(primary.binding, bank, HK_OWNER_PRIMARY, primary.binding, ev) {
-        return (.None, primary.binding)
+        return (.Noop, primary.binding)
     }
-    let act = primary.step(ev, step_active)
+    let act = primary.step(ev, state.step_active)
     if act is .Stop || act is .Cancel { bank.owner = HK_OWNER_NONE }
     (act, primary.binding)
 }
 
 @budget(max_heap_allocs: 0)
-priv fn hk_step_bank(mut ls: LiveSettings, ev: RawKeyEvent, step_active: bool, session_active: bool) -> (HotkeyAction, HotkeyBinding) {
-    hk_step_matchers(mut ls.matcher, mut ls.extra_hotkeys, ev, step_active, session_active)
+priv fn hk_step_bank(mut ls: LiveSettings, ev: RawKeyEvent, state: HotkeyStepState) -> (HotkeyAction, HotkeyBinding) {
+    hk_step_matchers(mut ls.matcher, mut ls.extra_hotkeys, ev, state)
 }
 
 priv fn hk_dirty_idle_bare_extras(mut ls: LiveSettings, mod_mask: u32) {
@@ -740,7 +738,7 @@ priv fn hk_encode_extra_swallow_chords(bank: ExtraHotkeyBank, primary: HotkeyBin
 /// Applies and persists a new `extra_dictation_hotkeys` list on `app`.
 priv fn set_live_extra_hotkeys(mut app: LiveRuntime, bindings: [HotkeyBinding], mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     let active = app.machine.is_active()
-    ehk_set_bindings(mut app.settings.extra_hotkeys, bindings, active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+    ehk_set_bindings(mut app.settings.extra_hotkeys, bindings, active, HotkeyCancelFlags { cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape })
     app.settings.hk_wake.valid = false
     app.settings.hk_swallow.valid = false
     let enc = format_extra_hotkeys_setting(app.settings.extra_hotkeys.bindings().view_of())
@@ -753,7 +751,7 @@ priv fn prune_extra_hotkeys_for_primary(mut ls: LiveSettings, active: bool, mut 
     let cur = ls.extra_hotkeys.bindings()
     let kept = filter_extra_hotkeys_for_primary(cur.view_of(), ls.binding)
     if kept.len() == cur.len() { return false }
-    ehk_set_bindings(mut ls.extra_hotkeys, kept.view_of(), active, ls.labs.cancel_any_mode, ls.cancel_uses_escape)
+    ehk_set_bindings(mut ls.extra_hotkeys, kept.view_of(), active, HotkeyCancelFlags { cancel_any_mode: ls.labs.cancel_any_mode, escape_cancels: ls.cancel_uses_escape })
     ls.hk_wake.valid = false
     ls.hk_swallow.valid = false
     save_setting_quiet(mut db, "extra_dictation_hotkeys", format_extra_hotkeys_setting(kept.view_of()))

@@ -255,6 +255,10 @@ priv fn cmd_transcribe_wav(
         }
     }
 
+    let meta = TranscribeMeta {
+        backend_tag, use_stream, orig_sr, orig_ch, dur_ms,
+        peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms,
+    }
     let rules: Vec<Replacement> = []
     if explicit_db is .Some(dp) {
         try {
@@ -264,7 +268,7 @@ priv fn cmd_transcribe_wav(
             let cont = ContinuationState.new()
             let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
             let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw_text.clone(), final_text: final_text.clone(), app_bundle: "cli", model_name: path_basename(model_path), duration_ms: dur_ms.to_i64(), asr_ms: asr_ms.to_i64() })?
-            print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+            print_transcribe_summary(final_text, meta)
             return 0u8
         } catch {
             err => {
@@ -275,7 +279,7 @@ priv fn cmd_transcribe_wav(
 
     let cont = ContinuationState.new()
     let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
-    print_transcribe_summary(final_text, backend_tag, use_stream, orig_sr, orig_ch, dur_ms, peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms)
+    print_transcribe_summary(final_text, meta)
     0u8
 }
 
@@ -289,41 +293,29 @@ priv fn asr_backend_tag(code: u64) -> str {
     }
 }
 
-priv fn format_transcribe_meta(
-    backend_tag: str,
-    use_stream: bool,
-    orig_sr: u32,
-    orig_ch: u16,
-    dur_ms: u64,
-    peak_db: f32,
-    rms_db: f32,
-    mel_frames: u64,
-    wav_us: u64,
-    dsp_us: u64,
-    load_ms: u64,
-    asr_ms: u64,
-) -> str {
-    let mode_tag = if use_stream { "stream" } else { "offline" }
-    "meta: backend=${backend_tag} mode=${mode_tag} src=${orig_sr}Hz/${orig_ch}ch audio_ms=${dur_ms} peak_db=${peak_db} rms_db=${rms_db} mel_frames=${mel_frames} wav_us=${wav_us} dsp_us=${dsp_us} load_ms=${load_ms} asr_ms=${asr_ms}"
+priv struct TranscribeMeta {
+    backend_tag: str
+    use_stream: bool
+    orig_sr: u32
+    orig_ch: u16
+    dur_ms: u64
+    peak_db: f32
+    rms_db: f32
+    mel_frames: u64
+    wav_us: u64
+    dsp_us: u64
+    load_ms: u64
+    asr_ms: u64
 }
 
-priv fn print_transcribe_summary(
-    final_text: str,
-    backend_tag: str,
-    use_stream: bool,
-    orig_sr: u32,
-    orig_ch: u16,
-    dur_ms: u64,
-    peak_db: f32,
-    rms_db: f32,
-    mel_frames: u64,
-    wav_us: u64,
-    dsp_us: u64,
-    load_ms: u64,
-    asr_ms: u64,
-) needs { std.sys.Stdio } {
+priv fn format_transcribe_meta(meta: TranscribeMeta) -> str {
+    let mode_tag = if meta.use_stream { "stream" } else { "offline" }
+    "meta: backend=${meta.backend_tag} mode=${mode_tag} src=${meta.orig_sr}Hz/${meta.orig_ch}ch audio_ms=${meta.dur_ms} peak_db=${meta.peak_db} rms_db=${meta.rms_db} mel_frames=${meta.mel_frames} wav_us=${meta.wav_us} dsp_us=${meta.dsp_us} load_ms=${meta.load_ms} asr_ms=${meta.asr_ms}"
+}
+
+priv fn print_transcribe_summary(final_text: str, meta: TranscribeMeta) needs { std.sys.Stdio } {
     println("transcript: ${final_text}")
-    println(format_transcribe_meta(backend_tag, use_stream, orig_sr, orig_ch, dur_ms, peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms))
+    println(format_transcribe_meta(meta))
 }
 
 

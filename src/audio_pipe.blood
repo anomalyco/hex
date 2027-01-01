@@ -418,7 +418,7 @@ priv fn audio_ensure_open_io(mut ap: AudioPipeline, recording: bool, now_ns: u64
         })
         let do_reopen = act is .Reopen
         if !do_reopen {
-            match bt_silence_step(ap.bt_silence, ap.opened_is_bt, ap.device_uid.len() > 0, now_ns, ap.reopen_after_ns) {
+            match bt_silence_step(ap.bt_silence, BtSilenceRoute { is_bt: ap.opened_is_bt, pinned: ap.device_uid.len() > 0 }, now_ns, ap.reopen_after_ns) {
                 .Keep => {}
                 .Reopen => {
                     ap.bt_silence.reopens += 1u32
@@ -507,11 +507,20 @@ priv fn audio_ensure_open(mut ap: AudioPipeline) -> MicAuth needs { hex.host.Aud
     audio_ensure_open_at(mut ap, false, host_now_ns())
 }
 
+@derive(Copy, Eq)
+priv struct MicDemand {
+    keep_mic_open: bool = false
+    is_rec: bool = false
+    mtg_rec: bool = false
+    annot_rec: bool = false
+    cap_mic_rec: bool = false
+}
+
 /// Pure mic-open demand gate: stays open when `keep_mic_open` is enabled or any active capture
 /// (dictation/release tail, meeting, annotate, or screen recording with mic) needs input.
 @budget(max_heap_allocs: 0)
-priv fn audio_wants_mic(keep_mic_open: bool, is_rec: bool, mtg_rec: bool, annot_rec: bool, cap_mic_rec: bool) -> bool {
-    keep_mic_open || is_rec || mtg_rec || annot_rec || cap_mic_rec
+priv fn audio_wants_mic(d: MicDemand) -> bool {
+    d.keep_mic_open || d.is_rec || d.mtg_rec || d.annot_rec || d.cap_mic_rec
 }
 
 /// Releases the input handle while idle so the OS mic indicator turns off, clearing stale
@@ -744,7 +753,7 @@ priv fn audio_drain_tick(
         ap.last_rms = 0.0
     }
     if raw_got_any {
-        bt_silence_observe(mut ap.bt_silence, ap.opened_is_bt, raw_all_zero, now_ns)
+        bt_silence_observe(mut ap.bt_silence, BtSilenceSample { is_bt: ap.opened_is_bt, all_zero: raw_all_zero }, now_ns)
     }
     if !(ap.backup.state is .Idle) {
         return audio_backup_step_tick(mut ap, recording, now_ns, mut events)

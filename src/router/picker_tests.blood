@@ -492,7 +492,7 @@ test "port-qualified site matching, explicit rule save/remove, matched-rule sele
     assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .App) == .Some(RouterMatchedRule { kind: .App, pattern: "com.mitchellh.ghostty", target: "ses_b" })
     assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .Alias) is .None
     assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .LastPick) is .None
-    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .None) is .None
+    assert router_find_matched_rule(smart_with_app, ghostty_ctx, lv, .Unmatched) is .None
     let proj_cfg = RouterConfig {
         sites: [RouterRule { pattern: "github.com", session: "/Users/example/code/a" }],
     }

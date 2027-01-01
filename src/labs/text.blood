@@ -201,7 +201,7 @@ priv fn labs_strip_trailing_period(text: str) -> str {
     let last_word = std.text.lower(body[ws..body.len()])
     if last_word.len() == 1 || lt_is_abbrev(last_word) { return text.clone() }
     // Preserve leading space if the original text began with a continuation space.
-    join_with_case(text.byte(0) == ' ', false, body)
+    join_with_case(JoinCase { lead_space: text.byte(0) == ' ' }, body)
 }
 
 priv fn lt_has_two_words(s: str) -> bool {

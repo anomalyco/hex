@@ -712,7 +712,7 @@ priv fn draw_history_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: H
         draw_push_button(mut fb, mut tb, dis_r, full, "", "Dismiss", ButtonTone.Plain, st.pointer.on(dis_r), pal)
     }
     if n == 0 {
-        draw_history_empty_state(mut fb, mut tb, st, snap, split, show_controls, has_q, pal)
+        draw_history_empty_state(mut fb, mut tb, st, snap, HistoryEmptyLayout { split, show_controls, has_query: has_q }, pal)
     } else {
         // Grouped list card hugging its rows (capped at the viewport); rows clip to its interior.
         let content_h = n.to_f32() * DS_TALL_ROW_H

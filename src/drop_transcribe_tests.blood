@@ -137,20 +137,20 @@ test "drop chunk cap never exceeds nonzero model limit" {
 }
 
 test "drop model gate classifies ready, loading, downloading, reload-idle and missing" {
-    assert drop_model_gate(7, .Ready, false, false, false) == .Ready
-    assert drop_model_gate(7, .Ready, true, true, false) == .Ready
-    assert drop_model_gate(7, .Loading, false, false, false) == .Loading
-    assert drop_model_gate(0, .Failed, true, false, false) == .Loading
-    assert drop_model_gate(7, .Failed, true, false, false) == .Loading
-    assert drop_model_gate(0, .Failed, false, true, false) == .Downloading
-    assert drop_model_gate(7, .Failed, false, true, false) == .Downloading
-    assert drop_model_gate(0, .Failed, false, false, true) == .ReloadIdle
-    assert drop_model_gate(0, .Failed, false, true, true) == .ReloadIdle
-    assert drop_model_gate(7, .Failed, false, true, true) == .Downloading
-    assert drop_model_gate(0, .Failed, false, false, false) == .Missing
-    assert drop_model_gate(7, .Failed, false, false, false) == .Missing
-    assert drop_model_gate(7, .Failed, false, false, true) == .Missing
-    assert drop_wait_for_gate(.Ready) == .None
+    assert drop_model_gate(7, .Ready, DropModelFlags {}) == .Ready
+    assert drop_model_gate(7, .Ready, DropModelFlags { warming: true, speech_downloading: true }) == .Ready
+    assert drop_model_gate(7, .Loading, DropModelFlags {}) == .Loading
+    assert drop_model_gate(0, .Failed, DropModelFlags { warming: true }) == .Loading
+    assert drop_model_gate(7, .Failed, DropModelFlags { warming: true }) == .Loading
+    assert drop_model_gate(0, .Failed, DropModelFlags { speech_downloading: true }) == .Downloading
+    assert drop_model_gate(7, .Failed, DropModelFlags { speech_downloading: true }) == .Downloading
+    assert drop_model_gate(0, .Failed, DropModelFlags { unloaded_idle: true }) == .ReloadIdle
+    assert drop_model_gate(0, .Failed, DropModelFlags { speech_downloading: true, unloaded_idle: true }) == .ReloadIdle
+    assert drop_model_gate(7, .Failed, DropModelFlags { speech_downloading: true, unloaded_idle: true }) == .Downloading
+    assert drop_model_gate(0, .Failed, DropModelFlags {}) == .Missing
+    assert drop_model_gate(7, .Failed, DropModelFlags {}) == .Missing
+    assert drop_model_gate(7, .Failed, DropModelFlags { unloaded_idle: true }) == .Missing
+    assert drop_wait_for_gate(.Ready) == .Clear
     assert drop_wait_for_gate(.ReloadIdle) == .Loading
     assert drop_wait_for_gate(.Loading) == .Loading
     assert drop_wait_for_gate(.Downloading) == .Downloading
@@ -191,7 +191,7 @@ test "drop while model downloading or loading stays queued without spinning then
     assert drop_format_status(st) == "Queued one.wav for transcription…"
 
     // Speech model downloading: stays queued, clear label, no bg_poll spin, no prefetch.
-    let dl_gate = drop_model_gate(0, .Failed, false, true, false)
+    let dl_gate = drop_model_gate(0, .Failed, DropModelFlags { speech_downloading: true })
     assert drop_apply_wait(mut st, drop_wait_for_gate(dl_gate))
     assert !drop_apply_wait(mut st, drop_wait_for_gate(dl_gate))
     assert st.queue.len() == 1 && st.phase is .Idle
@@ -202,16 +202,16 @@ test "drop while model downloading or loading stays queued without spinning then
 
     // Second file dropped while download finishes and model starts warming.
     assert drop_enqueue_path(mut st, "/x/two.mp3") == .Ok(true)
-    let load_gate = drop_model_gate(0, .Failed, true, false, false)
+    let load_gate = drop_model_gate(0, .Failed, DropModelFlags { warming: true })
     assert drop_apply_wait(mut st, drop_wait_for_gate(load_gate))
     assert st.queue.len() == 2 && drop_pending_count(st) == 2
     assert drop_format_status(st) == "Waiting for model… (2 queued)"
     assert !drop_needs_bg_poll(st)
 
     // Model becomes ready: wait clears and queue is eligible to start immediately.
-    let ready_gate = drop_model_gate(42, .Ready, false, false, false)
+    let ready_gate = drop_model_gate(42, .Ready, DropModelFlags {})
     assert drop_apply_wait(mut st, drop_wait_for_gate(ready_gate))
-    assert st.wait_reason is .None
+    assert st.wait_reason is .Clear
     assert st.queue.len() == 2
     assert drop_needs_bg_poll(st)
     assert drop_should_poll_decode(st)
@@ -221,7 +221,7 @@ test "drop while model downloading or loading stays queued without spinning then
 test "drop with no model and no download shows clear status and does not spin" {
     let st = DropTranscribeState {}
     assert drop_enqueue_path(mut st, "/x/memo.m4a") == .Ok(true)
-    let gate = drop_model_gate(0, .Failed, false, false, false)
+    let gate = drop_model_gate(0, .Failed, DropModelFlags {})
     assert gate == .Missing
     assert drop_apply_wait(mut st, drop_wait_for_gate(gate))
     assert !drop_apply_wait(mut st, drop_wait_for_gate(gate))
@@ -250,7 +250,7 @@ test "drop clear resets waiting queue and active plus prefetch scratch files" {
     let r1 = drop_clear_state(mut st)
     assert r1.had_work && r1.waiting_only
     assert r1.active_wav == "" && r1.prefetch_wav == "" && r1.asr_job_id == 0
-    assert !drop_has_work(st) && st.wait_reason is .None && drop_format_status(st) == ""
+    assert !drop_has_work(st) && st.wait_reason is .Clear && drop_format_status(st) == ""
     assert !drop_needs_bg_poll(st)
 
     // Active transcription with an in-flight ASR job and a staged prefetch WAV.

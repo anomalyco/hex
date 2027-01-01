@@ -511,7 +511,7 @@ priv fn hotkey_from_recorded(mask: u32, key_code: Option<u16>, mode: HotkeyMode)
 
 @derive(Copy, Eq, Show)
 priv enum RecorderResult {
-    None
+    Unchanged
     Changed
     Cancelled
     ResetDefault
@@ -551,11 +551,11 @@ pub fn HotkeyRecorder.cancel(mut r: HotkeyRecorder) {
 
 @budget(max_heap_allocs: 0)
 pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderResult {
-    if !r.active { return .None }
+    if !r.active { return .Unchanged }
     match ev {
-        RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick | RawKeyEvent.KeyUp => .None
+        RawKeyEvent.PointerDown | RawKeyEvent.PointerDrag | RawKeyEvent.PointerClick | RawKeyEvent.KeyUp => .Unchanged
         RawKeyEvent.KeyDown { code, mask, is_repeat, .. } => {
-            if is_repeat || code == CHORD_BREAKER_KEY_CODE || code == KEY_GLOBE { return .None }
+            if is_repeat || code == CHORD_BREAKER_KEY_CODE || code == KEY_GLOBE { return .Unchanged }
             if code == KEY_ESCAPE {
                 r.cancel()
                 return .Cancelled
@@ -570,7 +570,7 @@ pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderRe
                     r.cancel()
                     .Committed { binding: b }
                 }
-                .None => .None
+                .None => .Unchanged
             }
         }
         RawKeyEvent.ModifiersChanged { mask, .. } => {
@@ -588,7 +588,7 @@ pub fn HotkeyRecorder.step(mut r: HotkeyRecorder, ev: RawKeyEvent) -> RecorderRe
             } else if mask != prev_held {
                 .Changed
             } else {
-                .None
+                .Unchanged
             }
         }
     }

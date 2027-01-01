@@ -4,29 +4,29 @@ namespace hex
 
 test "Paste Last gesture distinguishes tap from hold, fires picker once, and resets on cancel" {
     let g = PasteLastGesture {}
-    assert g.on_tick(10) == .None
-    assert g.on_up() == .None
-    assert g.on_down(1_000_000_000) == .None
-    assert g.on_tick(1_199_999_999) == .None
+    assert g.on_tick(10) == .Noop
+    assert g.on_up() == .Noop
+    assert g.on_down(1_000_000_000) == .Noop
+    assert g.on_tick(1_199_999_999) == .Noop
     assert g.on_up() == .PasteLatest
-    assert g.on_up() == .None
+    assert g.on_up() == .Noop
 
-    assert g.on_down(2_000_000_000) == .None
+    assert g.on_down(2_000_000_000) == .Noop
     assert g.on_tick(2_200_000_000) == .OpenPicker
-    assert g.on_tick(2_300_000_000) == .None
-    assert g.on_up() == .None
+    assert g.on_tick(2_300_000_000) == .Noop
+    assert g.on_up() == .Noop
 
-    assert g.on_down(3_000_000_000) == .None
+    assert g.on_down(3_000_000_000) == .Noop
     assert g.on_tick(3_400_000_000) == .OpenPicker
     g.cancel()
-    assert g.on_tick(3_500_000_000) == .None
-    assert g.on_up() == .None
+    assert g.on_tick(3_500_000_000) == .Noop
+    assert g.on_up() == .Noop
 
-    assert g.on_down(4_000_000_000) == .None
+    assert g.on_down(4_000_000_000) == .Noop
     g.cancel()
-    assert g.on_tick(4_300_000_000) == .None
-    assert g.on_up() == .None
-    assert g.on_down(5_000_000_000) == .None
+    assert g.on_tick(4_300_000_000) == .Noop
+    assert g.on_up() == .Noop
+    assert g.on_down(5_000_000_000) == .Noop
     assert g.on_up() == .PasteLatest
 }
 

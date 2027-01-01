@@ -17,7 +17,7 @@ priv struct RouterPickerState {
     cwd: str = ""
     suggested_session: str = ""
     suggested_title: str = ""
-    reason: RouterMatchReason = RouterMatchReason.None
+    reason: RouterMatchReason = RouterMatchReason.Unmatched
     sessions: Vec<OpenCodeSession> = []
     remember: bool = false
 }

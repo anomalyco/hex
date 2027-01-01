@@ -364,7 +364,7 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
     let slot = app.settings.recording_slot
     if slot is ShortcutSlot.Extra { index } {
         match r {
-            RecorderResult.None => ()
+            RecorderResult.Unchanged => ()
             RecorderResult.Changed => app.history.dirty = true
             RecorderResult.Cancelled => cancel_hotkey_recording(mut app)
             RecorderResult.ResetDefault => {
@@ -387,7 +387,7 @@ priv fn apply_slot_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut 
         return
     }
     match r {
-        RecorderResult.None => ()
+        RecorderResult.Unchanged => ()
         RecorderResult.Changed => app.history.dirty = true
         RecorderResult.Cancelled => cancel_hotkey_recording(mut app)
         RecorderResult.ResetDefault => {

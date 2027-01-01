@@ -118,7 +118,7 @@ test "router_decide full ladder" {
     let last_rules = RouterConfig { auto_send: RouterAutoSend.Rules, last_session: "ses_last", last_title: "Last Target", last_host: "github.com" }
     rtst_want_ask(last_rules, last_ctx, lv, "ses_last", "Last Target", RouterMatchReason.LastPick)
     let refused_cfg = RouterConfig { sites: [rtst_rule("github.com", "ses_site", "")], refused_rules: [rtst_rule("github.com", "ses_site", "")] }
-    rtst_want_ask(refused_cfg, last_ctx, lv, "", "", RouterMatchReason.None)
+    rtst_want_ask(refused_cfg, last_ctx, lv, "", "", RouterMatchReason.Unmatched)
     let never_cfg = RouterConfig { auto_send: RouterAutoSend.Never, sites: [rtst_rule("github.com", "ses_site", "Site Target")] }
     rtst_want_ask(never_cfg, last_ctx, lv, "ses_site", "Site Target", RouterMatchReason.Site)
 }

@@ -18,7 +18,7 @@ priv enum DropPhase {
 
 @derive(Copy, Eq, Show)
 priv enum DropModelWait {
-    None
+    Clear
     Loading
     Downloading
     Missing
@@ -62,7 +62,7 @@ priv struct DropClearReceipt {
 priv struct DropTranscribeState {
     queue: Vec<str> = []
     phase: DropPhase = DropPhase.Idle
-    wait_reason: DropModelWait = DropModelWait.None
+    wait_reason: DropModelWait = DropModelWait.Clear
     active_path: str = ""
     active_name: str = ""
     temp_wav: str = ""
@@ -89,19 +89,24 @@ priv struct DropTranscribeState {
     reload_failed_path: str = ""
 }
 
+@derive(Copy, Eq)
+priv struct DropModelFlags {
+    warming: bool = false
+    speech_downloading: bool = false
+    unloaded_idle: bool = false
+}
+
 @budget(max_heap_allocs: 0)
 priv fn drop_model_gate(
     active_handle: u64,
     active_state: AsrReadyState,
-    warming: bool,
-    speech_downloading: bool,
-    unloaded_idle: bool,
+    flags: DropModelFlags,
 ) -> DropModelGate {
     if active_handle != 0 && active_state is .Ready { return .Ready }
     if active_handle != 0 && active_state is .Loading { return .Loading }
-    if warming { return .Loading }
-    if active_handle == 0 && unloaded_idle { return .ReloadIdle }
-    if speech_downloading { return .Downloading }
+    if flags.warming { return .Loading }
+    if active_handle == 0 && flags.unloaded_idle { return .ReloadIdle }
+    if flags.speech_downloading { return .Downloading }
     .Missing
 }
 
@@ -130,7 +135,7 @@ priv fn drop_clear_reload_backoff(mut st: DropTranscribeState) {
 @budget(max_heap_allocs: 0)
 priv fn drop_wait_for_gate(gate: DropModelGate) -> DropModelWait {
     match gate {
-        DropModelGate.Ready => .None
+        DropModelGate.Ready => .Clear
         DropModelGate.ReloadIdle | DropModelGate.Loading => .Loading
         DropModelGate.Downloading => .Downloading
         DropModelGate.Missing => .Missing
@@ -157,7 +162,7 @@ priv fn drop_has_work(st: DropTranscribeState) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn drop_should_poll_decode(st: DropTranscribeState) -> bool {
-    st.phase is .Decoding || st.prefetch.state == 1 || (st.queue.len() > 0 && st.wait_reason is .None)
+    st.phase is .Decoding || st.prefetch.state == 1 || (st.queue.len() > 0 && st.wait_reason is .Clear)
 }
 
 /// True only when the drop pipeline needs 64 ms background polling.
@@ -165,7 +170,7 @@ priv fn drop_should_poll_decode(st: DropTranscribeState) -> bool {
 /// (or the normal idle tick) resume the queue once a model becomes ready.
 @budget(max_heap_allocs: 0)
 priv fn drop_needs_bg_poll(st: DropTranscribeState) -> bool {
-    if !(st.wait_reason is .None) { return false }
+    if !(st.wait_reason is .Clear) { return false }
     if st.phase is .Decoding || st.prefetch.state == 1 { return true }
     if st.phase is .Transcribing {
         return st.asr_job_id == 0 || (st.queue.len() > 0 && st.prefetch.state == 0)
@@ -243,7 +248,7 @@ priv fn drop_reset_active_state(mut st: DropTranscribeState) -> str {
     st.chunk_idx = 0
     st.chunk_total = 0
     st.parts = []
-    if st.queue.len() == 0 { st.wait_reason = DropModelWait.None }
+    if st.queue.len() == 0 { st.wait_reason = DropModelWait.Clear }
     wav
 }
 
@@ -255,7 +260,7 @@ priv fn drop_clear_state(mut st: DropTranscribeState) -> DropClearReceipt {
     let active_wav = drop_reset_active_state(mut st)
     let pf = std.mem.replace(mut st.prefetch, DropPrefetch {})
     st.queue = []
-    st.wait_reason = DropModelWait.None
+    st.wait_reason = DropModelWait.Clear
     st.batch_ok = 0
     st.batch_err = 0
     st.last_error = ""
@@ -496,14 +501,14 @@ priv fn drop_enqueue_path(mut st: DropTranscribeState, path: str) -> Result<bool
 }
 
 priv fn drop_format_status(st: DropTranscribeState) -> str {
-    if !(st.wait_reason is .None) && drop_has_work(st) {
+    if !(st.wait_reason is .Clear) && drop_has_work(st) {
         let n = drop_pending_count(st)
         let note = " (${n} queued)"
         return match st.wait_reason {
             DropModelWait.Downloading => "Waiting for model download…${note}"
             DropModelWait.Loading => "Waiting for model…${note}"
             DropModelWait.Missing => "No speech model — select or download one${note}"
-            DropModelWait.None => ""
+            DropModelWait.Clear => ""
         }
     }
     let q = st.queue.len()

@@ -24,17 +24,17 @@ test "the gap in left to right does not commit an arrow; sustained speech cannot
     let g = ListenGate.new()
     let voiced: [f32; 8] = [0.0, 0.04, -0.11, 0.04, 0.0, -0.08, 0.12, 0.0]
     let zero: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    assert g.push(zero[0..8], .Board) == .None
+    assert g.push(zero[0..8], .Board) == .Steady
     assert g.push(voiced[0..8], .Board) == .Start
-    for _ in 1..400 { assert g.push(voiced[0..8], .Board) == .None }
-    for _ in 0..320 { assert g.push(zero[0..8], .Board) == .None }
-    for _ in 0..550 { assert g.push(voiced[0..8], .Board) == .None }
-    for _ in 0..359 { assert g.push(zero[0..8], .Board) == .None }
+    for _ in 1..400 { assert g.push(voiced[0..8], .Board) == .Steady }
+    for _ in 0..320 { assert g.push(zero[0..8], .Board) == .Steady }
+    for _ in 0..550 { assert g.push(voiced[0..8], .Board) == .Steady }
+    for _ in 0..359 { assert g.push(zero[0..8], .Board) == .Steady }
     assert g.push(zero[0..8], .Board) == .Decode
     assert g.take.len() == LISTEN_PRE + 8 * (400 + 320 + 550 + 360)
     assert g.push(voiced[0..8], .Board) == .Start
-    for _ in 1..25_000 { assert g.push(voiced[0..8], .Board) == .None }
-    for _ in 0..359 { assert g.push(zero[0..8], .Board) == .None }
+    for _ in 1..25_000 { assert g.push(voiced[0..8], .Board) == .Steady }
+    for _ in 0..359 { assert g.push(zero[0..8], .Board) == .Steady }
     assert g.push(zero[0..8], .Board) == .Discard
     assert g.take.len() <= LISTEN_MAX
 }
@@ -172,8 +172,8 @@ test "the captions clock ends on 180 ms and a cut-over keeps long speech" {
     let voiced: [f32; 8] = [0.0, 0.04, -0.11, 0.04, 0.0, -0.08, 0.12, 0.0]
     let zero: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     assert g.push(voiced[0..8], .Captions) == .Start
-    for _ in 1..80 { assert g.push(voiced[0..8], .Captions) == .None }
-    for _ in 0..359 { assert g.push(zero[0..8], .Captions) == .None }
+    for _ in 1..80 { assert g.push(voiced[0..8], .Captions) == .Steady }
+    for _ in 0..359 { assert g.push(zero[0..8], .Captions) == .Steady }
     assert g.push(zero[0..8], .Captions) == .Decode
     assert !caption_cut_due(0)
     assert !caption_cut_due(LISTEN_MAX - LISTEN_FRAME)
@@ -182,7 +182,7 @@ test "the captions clock ends on 180 ms and a cut-over keeps long speech" {
     assert gate2.push(voiced[0..8], .Captions) == .Start
     for _ in 0..30_000 {
         if caption_cut_due(gate2.take.len()) { gate2.take.clear() }
-        assert gate2.push(voiced[0..8], .Captions) == .None
+        assert gate2.push(voiced[0..8], .Captions) == .Steady
     }
     assert !gate2.overflow
     assert gate2.take.len() <= LISTEN_MAX

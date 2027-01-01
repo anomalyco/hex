@@ -127,14 +127,23 @@ pub fn MediaPolicy.from_slug(s: str) -> Option<MediaPolicy> {
     else { .None }
 }
 
+/// Maximum bounded retries kept when an idempotent output restore (volume/mute) fails.
+priv const MEDIA_RESTORE_MAX_RETRIES: u8 = 2u8
+
 @derive(Copy, Eq, Show)
 priv enum MediaAction {
-    None
+    Noop
     SetVolume(f32)
     SetMuted(bool)
     SendPlayPause
     StartMuffle
     StopMuffle
+}
+
+@derive(Copy, Eq, Show)
+priv enum MediaPhase {
+    Start
+    Restore
 }
 
 /// Pure state machine tracking what `MediaGuard` changed on dictation start so stop reverses only that.
@@ -147,6 +156,7 @@ pub struct MediaGuard {
     priv did_mute: bool = false
     priv did_pause: bool = false
     priv did_muffle: bool = false
+    priv restore_retries: u8 = 0
     priv ramp_done_ns: u64 = 0
 }
 
@@ -160,7 +170,7 @@ pub fn MediaGuard.is_engaged(mg: MediaGuard) -> bool {
     mg.applied_volume >= 0.0f32 || mg.did_mute || mg.did_pause || mg.did_muffle
 }
 
-/// Clears tracked engagement when a start-time host action fails so stop never restores phantom state.
+/// Clears tracked engagement when a start-time host action fails or a restore finishes.
 @budget(max_heap_allocs: 0)
 priv fn MediaGuard.rollback(mut mg: MediaGuard) {
     mg.active_policy = MediaPolicy.DoNothing
@@ -170,7 +180,25 @@ priv fn MediaGuard.rollback(mut mg: MediaGuard) {
     mg.did_mute = false
     mg.did_pause = false
     mg.did_muffle = false
+    mg.restore_retries = 0
     mg.ramp_done_ns = 0
+}
+
+/// Retains `prev` for a bounded retry when an idempotent volume or mute restore fails.
+/// `SendPlayPause` is never retained because toggle hosts return `false` when output is already
+/// playing, and retrying a toggle later could pause unrelated audio.
+@budget(max_heap_allocs: 0)
+priv fn media_guard_note_restore_failure(mut mg: MediaGuard, prev: MediaGuard, act: MediaAction) -> bool {
+    let retryable = match act {
+        MediaAction.SetVolume(_) | MediaAction.SetMuted(_) => true
+        MediaAction.Noop | MediaAction.SendPlayPause | MediaAction.StartMuffle | MediaAction.StopMuffle => false
+    }
+    if retryable && prev.restore_retries < MEDIA_RESTORE_MAX_RETRIES {
+        mg = prev
+        mg.restore_retries = prev.restore_retries + 1u8
+        return true
+    }
+    false
 }
 
 /// Computes the action to apply when dictation starts and records restoration state.
@@ -182,31 +210,26 @@ pub fn MediaGuard.begin(
     cur_muted: Option<bool>,
     is_running_somewhere: bool,
 ) -> MediaAction {
-    // Idempotent if already engaged (e.g. re-entered before stop).
-    if mg.is_engaged() { return .None }
+    // Idempotent if already engaged (e.g. re-entered before stop or awaiting restore retry).
+    if mg.is_engaged() { return .Noop }
+    mg.rollback()
     mg.active_policy = policy
-    mg.saved_volume = -1.0f32
-    mg.applied_volume = -1.0f32
-    mg.saved_muted = false
-    mg.did_mute = false
-    mg.did_pause = false
-    mg.did_muffle = false
 
     match policy {
-        MediaPolicy.DoNothing => .None
+        MediaPolicy.DoNothing => .Noop
         MediaPolicy.DuckOutput => match cur_volume {
             .Some(v) => {
-                if !is_running_somewhere || v <= 0.03f32 { return .None }
+                if !is_running_somewhere || v <= 0.03f32 { return .Noop }
                 let target = v * MEDIA_DUCK_RATIO
                 mg.saved_volume = v
                 mg.applied_volume = target
                 .SetVolume(target)
             }
-            .None => .None
+            .None => .Noop
         }
         MediaPolicy.MuteOutput => match cur_muted {
             .Some(already_muted) => {
-                if already_muted { return .None }
+                if already_muted { return .Noop }
                 mg.saved_muted = false
                 mg.did_mute = true
                 .SetMuted(true)
@@ -214,21 +237,21 @@ pub fn MediaGuard.begin(
             // Devices without a hardware mute switch (some USB/BT/display outputs) mute via VirtualMainVolume = 0.
             .None => match cur_volume {
                 .Some(v) => {
-                    if v <= 0.005f32 { return .None }
+                    if v <= 0.005f32 { return .Noop }
                     mg.saved_volume = v
                     mg.applied_volume = 0.0f32
                     .SetVolume(0.0f32)
                 }
-                .None => .None
+                .None => .Noop
             }
         }
         MediaPolicy.MuffleOutput => {
-            if !is_running_somewhere { return .None }
+            if !is_running_somewhere { return .Noop }
             mg.did_muffle = true
             .StartMuffle
         }
         MediaPolicy.PauseMedia => {
-            if !is_running_somewhere { return .None }
+            if !is_running_somewhere { return .Noop }
             mg.did_pause = true
             .SendPlayPause
         }
@@ -245,7 +268,7 @@ pub fn MediaGuard.end_at(
     cur_muted: Option<bool>,
     now_ns: u64,
 ) -> MediaAction {
-    if !mg.is_engaged() { return .None }
+    if !mg.is_engaged() { return .Noop }
     let act: MediaAction = if mg.applied_volume >= 0.0f32 {
         if mg.ramp_done_ns > 0 && now_ns < mg.ramp_done_ns {
             .SetVolume(mg.saved_volume)
@@ -254,7 +277,7 @@ pub fn MediaGuard.end_at(
                 .Some(now_v) => {
                     let d = now_v - mg.applied_volume
                     let ad = if d < 0.0f32 { 0.0f32 - d } else { d }
-                    if ad <= MEDIA_VOL_EPS { .SetVolume(mg.saved_volume) } else { .None }
+                    if ad <= MEDIA_VOL_EPS { .SetVolume(mg.saved_volume) } else { .Noop }
                 }
                 // A failed read isn't evidence of a manual adjustment.
                 .None => .SetVolume(mg.saved_volume)
@@ -262,7 +285,7 @@ pub fn MediaGuard.end_at(
         }
     } else if mg.did_mute {
         match cur_muted {
-            .Some(still_muted) => if still_muted { .SetMuted(mg.saved_muted) } else { .None }
+            .Some(still_muted) => if still_muted { .SetMuted(mg.saved_muted) } else { .Noop }
             .None => .SetMuted(mg.saved_muted)
         }
     } else if mg.did_muffle {
@@ -270,27 +293,23 @@ pub fn MediaGuard.end_at(
     } else if mg.did_pause {
         .SendPlayPause
     } else {
-        .None
+        .Noop
     }
-    mg.active_policy = MediaPolicy.DoNothing
-    mg.saved_volume = -1.0f32
-    mg.applied_volume = -1.0f32
-    mg.saved_muted = false
-    mg.did_mute = false
-    mg.did_pause = false
-    mg.did_muffle = false
-    mg.ramp_done_ns = 0
+    mg.rollback()
     act
 }
 
 /// Applies a `MediaAction` through the thin host shim unless `silent_gate` is true.
-priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool, is_start: bool) -> bool needs { hex.host.AudioHost } {
+priv fn media_guard_apply_host(act: MediaAction, ramp_ms: u64, silent_gate: bool, phase: MediaPhase) -> bool needs { hex.host.AudioHost } {
     if silent_gate { return false }
     match act {
-        MediaAction.None => false
+        MediaAction.Noop => false
         MediaAction.SetVolume(v) => host_output_ramp_volume(v, ramp_ms)
         MediaAction.SetMuted(m) => host_output_set_muted(m)
-        MediaAction.SendPlayPause => if is_start { host_media_pause() } else { host_media_resume() }
+        MediaAction.SendPlayPause => match phase {
+            MediaPhase.Start => host_media_pause()
+            MediaPhase.Restore => host_media_resume()
+        }
         MediaAction.StartMuffle => host_muffle_start()
         MediaAction.StopMuffle => {
             host_muffle_stop()
@@ -327,17 +346,17 @@ priv fn media_guard_on_start_with_running(mut mg: MediaGuard, policy: MediaPolic
     let muted: Option<bool> = if policy is .MuteOutput { host_output_get_muted() } else { .None }
     let act = mg.begin(policy, vol, muted, running)
     if act is .SetVolume(_) { mg.ramp_done_ns = now_ns + MEDIA_RAMP_SETTLE_NS }
-    let ok = media_guard_apply_host(act, 120u64, false, true)
+    let ok = media_guard_apply_host(act, 120u64, false, .Start)
     if !ok {
         match act {
-            MediaAction.None => ()
+            MediaAction.Noop => ()
             MediaAction.StartMuffle => {
                 mg.rollback()
                 let fb = mg.begin(.DuckOutput, host_output_get_volume(), muted, running)
                 if fb is .SetVolume(_) { mg.ramp_done_ns = now_ns + MEDIA_RAMP_SETTLE_NS }
                 match fb {
-                    MediaAction.None => ()
-                    _ => { if !media_guard_apply_host(fb, 120u64, false, true) { mg.rollback() } }
+                    MediaAction.Noop => ()
+                    _ => { if !media_guard_apply_host(fb, 120u64, false, .Start) { mg.rollback() } }
                 }
             }
             _ => mg.rollback()
@@ -345,11 +364,22 @@ priv fn media_guard_on_start_with_running(mut mg: MediaGuard, policy: MediaPolic
     }
 }
 
-priv fn media_guard_on_stop(mut mg: MediaGuard, silent_gate: bool, now_ns: u64) needs { hex.host.AudioHost } {
+priv fn media_guard_on_stop(mut mg: MediaGuard, silent_gate: bool, now_ns: u64) needs { hex.host.AudioHost, std.sys.Stdio } {
     if !mg.is_engaged() { return }
+    let prev = mg
     let vol: Option<f32> = if mg.applied_volume >= 0.0f32 { host_output_get_volume() } else { .None }
     let muted: Option<bool> = if mg.did_mute { host_output_get_muted() } else { .None }
     let act = mg.end_at(vol, muted, now_ns)
+    if silent_gate || act is .Noop { return }
     // Each host's media_resume resumes only what Hex paused (toggle hosts guard on active output).
-    let _ = media_guard_apply_host(act, 180u64, silent_gate, false)
+    if media_guard_apply_host(act, 180u64, false, .Restore) { return }
+    if media_guard_note_restore_failure(mut mg, prev, act) {
+        std.sys.Stdio.eprintln("[blood-hex] warning: failed to restore output (${act}); keeping pending retry (${mg.restore_retries}/${MEDIA_RESTORE_MAX_RETRIES})")
+    } else if act is .SendPlayPause {
+        if !host_output_is_running_somewhere() {
+            std.sys.Stdio.eprintln("[blood-hex] warning: failed to resume paused media")
+        }
+    } else {
+        std.sys.Stdio.eprintln("[blood-hex] warning: failed to restore output (${act}) after ${MEDIA_RESTORE_MAX_RETRIES} retries; giving up")
+    }
 }

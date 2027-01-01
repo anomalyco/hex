@@ -167,7 +167,7 @@ priv fn ctl_set_setting(
         }
     } else if key == "extra_dictation_hotkeys" {
         let parsed = parse_extra_hotkeys_setting(canon)
-        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, app.settings.labs.cancel_any_mode, app.settings.cancel_uses_escape)
+        ehk_set_bindings(mut app.settings.extra_hotkeys, parsed.view_of(), active, HotkeyCancelFlags { cancel_any_mode: app.settings.labs.cancel_any_mode, escape_cancels: app.settings.cancel_uses_escape })
         app.settings.hk_wake.valid = false
         app.settings.hk_swallow.valid = false
     } else if key == "paste_last_hotkey" {

@@ -161,8 +161,10 @@ priv fn himp_sync_live_extra_hotkeys(mut app: LiveRuntime, applied: HexImportApp
         mut app.settings.extra_hotkeys,
         applied.extra_hotkeys.view_of(),
         active,
-        app.settings.labs.cancel_any_mode,
-        app.settings.cancel_uses_escape,
+        HotkeyCancelFlags {
+            cancel_any_mode: app.settings.labs.cancel_any_mode,
+            escape_cancels: app.settings.cancel_uses_escape,
+        },
     )
     app.settings.hk_wake.valid = false
     app.settings.hk_swallow.valid = false

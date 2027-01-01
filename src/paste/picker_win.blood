@@ -88,7 +88,7 @@ priv fn paste_picker_hit_at(lay: PastePickerLayout, x: f32, y: f32) -> PastePick
         if rect_contains(lay.raw_r, x, y) { return .Raw }
     }
     if lay.has_pic && rect_contains(lay.pic_r, x, y) { return .Preview }
-    .None
+    .Miss
 }
 
 /// Returns the filtered row index under `(x, y)`, or `-1`. Blocks click-through on a pinned day header.
@@ -114,7 +114,7 @@ priv fn paste_picker_cursor(st: PastePickerView, card: ui.Rect, plat: KeycapPlat
     let lay = paste_picker_layout(st, card, plat)
     let x = st.pointer.hover_x
     let y = st.pointer.hover_y
-    if !(paste_picker_hit_at(lay, x, y) is .None) { return .Pointer }
+    if !(paste_picker_hit_at(lay, x, y) is .Miss) { return .Pointer }
     if rect_contains(lay.search_hit_r, x, y) { return .Text }
     .Default
 }
@@ -129,17 +129,17 @@ priv fn paste_picker_layout_field(mut st: PastePickerView, host: u64, card: ui.R
 
 priv fn ppw_trigger_hit(mut st: PastePickerView, hit: PastePickerHit, now_ns: u64) -> PastePickerAction {
     match hit {
-        .None => .None
+        .Miss => .Noop
         .Clear => {
             st.clear_search()
-            .None
+            .Noop
         }
         .Chip { scope } => {
             if scope != st.scope {
                 st.scope = scope
                 st.refilter(.None, true)
             }
-            .None
+            .Noop
         }
         .Clean => {
             if st.show_raw {
@@ -147,7 +147,7 @@ priv fn ppw_trigger_hit(mut st: PastePickerView, hit: PastePickerHit, now_ns: u6
                 st.insp_scroll = 0.0
                 st.dirty = true
             }
-            .None
+            .Noop
         }
         .Raw => {
             if !st.show_raw {
@@ -155,15 +155,15 @@ priv fn ppw_trigger_hit(mut st: PastePickerView, hit: PastePickerHit, now_ns: u6
                 st.insp_scroll = 0.0
                 st.dirty = true
             }
-            .None
+            .Noop
         }
         .Paste => {
-            let .Some(ii) = st.cur_item_idx() else { return .None }
+            let .Some(ii) = st.cur_item_idx() else { return .Noop }
             let it = st.items[ii]
             .Paste { orig_idx: it.orig_idx, raw: it.has_raw && st.show_raw }
         }
         .Copy => {
-            let .Some(ii) = st.cur_item_idx() else { return .None }
+            let .Some(ii) = st.cur_item_idx() else { return .Noop }
             let it = st.items[ii]
             let base = if now_ns > 0 { now_ns } else { 1u64 }
             st.copied_until_ns = if base > std.u64.MAX - PP_COPY_FLASH_NS { std.u64.MAX } else { base + PP_COPY_FLASH_NS }
@@ -171,9 +171,9 @@ priv fn ppw_trigger_hit(mut st: PastePickerView, hit: PastePickerHit, now_ns: u6
             .Copy { orig_idx: it.orig_idx, raw: it.has_raw && st.show_raw }
         }
         .Open | .Preview => {
-            let .Some(ii) = st.cur_item_idx() else { return .None }
+            let .Some(ii) = st.cur_item_idx() else { return .Noop }
             let it = st.items[ii]
-            if it.kind == 0 { .None } else { .Open { orig_idx: it.orig_idx } }
+            if it.kind == 0 { .Noop } else { .Open { orig_idx: it.orig_idx } }
         }
     }
 }
@@ -205,8 +205,8 @@ priv fn ppw_refresh_hover(mut st: PastePickerView, card: ui.Rect, lay: PastePick
     let x = st.pointer.hover_x
     let y = st.pointer.hover_y
     let inside = st.pointer.pointer_inside && rect_contains(card, x, y)
-    let nh: PastePickerHit = if inside { paste_picker_hit_at(lay, x, y) } else { .None }
-    let nr = if inside && nh is .None { paste_picker_row_at(st, card, x, y) } else { -1i64 }
+    let nh: PastePickerHit = if inside { paste_picker_hit_at(lay, x, y) } else { .Miss }
+    let nr = if inside && nh is .Miss { paste_picker_row_at(st, card, x, y) } else { -1i64 }
     if nh != st.hov_hit || nr != st.hov_row {
         st.hov_hit = nh
         st.hov_row = nr
@@ -219,13 +219,13 @@ priv fn ppw_handle_key(mut st: PastePickerView, host: u64, ev: ui.engine.HostEve
 {
     let m = ui.engine.mac_mods(ev.mods)
     let code = ev.a
-    if m.ctrl { return .None }
+    if m.ctrl { return .Noop }
     if m.cmd {
         if !m.shift && !m.opt {
             if code == 'c' || code == 'C' {
                 if st.search_focused && !st.field.selected().is_empty() {
                     ppw_forward_field(mut st, host, ev, true)
-                    return .None
+                    return .Noop
                 }
                 return ppw_trigger_hit(mut st, .Copy, now_ns)
             }
@@ -238,45 +238,45 @@ priv fn ppw_handle_key(mut st: PastePickerView, host: u64, ev: ui.engine.HostEve
             if code == 'v' || code == 'V' {
                 st.search_focused = true
                 ppw_forward_field(mut st, host, ev, true)
-                return .None
+                return .Noop
             }
             if code == PP_KEY_BACKSPACE && !st.field.value.is_empty() {
                 ppw_forward_field(mut st, host, ev, false)
                 if st.field.value.is_empty() { st.search_focused = false }
-                return .None
+                return .Noop
             }
         }
         if st.search_focused {
             ppw_forward_field(mut st, host, ev, true)
         }
-        return .None
+        return .Noop
     }
     if m.opt {
         if st.search_focused { ppw_forward_field(mut st, host, ev, true) }
-        return .None
+        return .Noop
     }
     if code == PP_KEY_ESC {
         if !st.field.value.is_empty() {
             st.clear_search()
-            return .None
+            return .Noop
         }
         return .Dismiss
     }
     if code == PP_KEY_UP {
         st.move_by(-1)
-        return .None
+        return .Noop
     }
     if code == PP_KEY_DOWN {
         st.move_by(1)
-        return .None
+        return .Noop
     }
     if code == PP_KEY_PAGE_UP {
         st.move_by(-5)
-        return .None
+        return .Noop
     }
     if code == PP_KEY_PAGE_DOWN {
         st.move_by(5)
-        return .None
+        return .Noop
     }
     if code == PP_KEY_RETURN {
         return ppw_trigger_hit(mut st, .Paste, now_ns)
@@ -285,40 +285,40 @@ priv fn ppw_handle_key(mut st: PastePickerView, host: u64, ev: ui.engine.HostEve
         if st.cur_item_idx() is .Some(ii) && st.items[ii].has_raw {
             return ppw_trigger_hit(mut st, if st.show_raw { .Clean } else { .Raw }, now_ns)
         }
-        return .None
+        return .Noop
     }
     if !st.search_focused {
         if code == PP_KEY_LEFT {
             st.step_scope(-1)
-            return .None
+            return .Noop
         }
         if code == PP_KEY_RIGHT {
             st.step_scope(1)
-            return .None
+            return .Noop
         }
         if code == PP_KEY_HOME {
             st.select(0)
-            return .None
+            return .Noop
         }
         if code == PP_KEY_END {
             if !st.filt.is_empty() { st.select(st.filt.len() - 1) }
-            return .None
+            return .Noop
         }
         if code == PP_KEY_BACKSPACE && !st.field.value.is_empty() {
             ppw_forward_field(mut st, host, ev, false)
             st.search_focused = !st.field.value.is_empty()
             st.dirty = true
-            return .None
+            return .Noop
         }
         if code == PP_KEY_SPACE {
             st.search_focused = true
             ppw_forward_field(mut st, host, ev, true)
-            return .None
+            return .Noop
         }
-        return .None
+        return .Noop
     }
     ppw_forward_field(mut st, host, ev, true)
-    .None
+    .Noop
 }
 
 /// Dispatches one `HostEvent` against `st` (card-relative coordinates inside `card`).
@@ -335,7 +335,7 @@ priv fn paste_picker_dispatch_for(
     }
     if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_FOCUS {
         st.dirty = true
-        return .None
+        return .Noop
     }
     let ts = if ev.t_ns > 0 { ev.t_ns } else { now_ns }
     if ev.kind == ui.engine.EV_MOVE {
@@ -349,16 +349,16 @@ priv fn paste_picker_dispatch_for(
             st.dirty = true
         }
         ppw_refresh_hover(mut st, card, lay)
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_UP {
         st.pointer.mouse_down = false
         st.field.release()
-        if !(st.press_hit is .None) {
-            st.press_hit = .None
+        if !(st.press_hit is .Miss) {
+            st.press_hit = .Miss
             st.dirty = true
         }
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_DOWN {
         let x = ev.a.to_f32() / 16.0
@@ -370,7 +370,7 @@ priv fn paste_picker_dispatch_for(
         if !st.pointer.pointer_inside { return .Dismiss }
         let lay = paste_picker_layout(st, card, plat)
         let hit = paste_picker_hit_at(lay, x, y)
-        if !(hit is .None) {
+        if !(hit is .Miss) {
             st.press_hit = hit
             st.dirty = true
             return ppw_trigger_hit(mut st, hit, ts)
@@ -379,7 +379,7 @@ priv fn paste_picker_dispatch_for(
             st.search_focused = true
             let _ = st.field.pointer_event(lay.query_r, ev)
             st.dirty = true
-            return .None
+            return .Noop
         }
         let row = paste_picker_row_at(st, card, x, y)
         if row >= 0 {
@@ -394,13 +394,13 @@ priv fn paste_picker_dispatch_for(
             st.select(row.to_u64())
             if is_dbl { return ppw_trigger_hit(mut st, .Paste, ts) }
         }
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_SCROLL {
         let m = ui.engine.mac_mods(ev.mods)
         let raw_dy = ev.b.to_f32() / 16.0
         let dy = if m.shift && raw_dy == 0.0 { ev.a.to_f32() / 16.0 } else { raw_dy }
-        if dy == 0.0 { return .None }
+        if dy == 0.0 { return .Noop }
         let lay = paste_picker_layout(st, card, plat)
         let in_insp = st.pointer.pointer_inside && rect_contains(lay.insp_r, st.pointer.hover_x, st.pointer.hover_y)
         let is_txt = if st.cur_item_idx() is .Some(ii) { st.items[ii].kind == 0 } else { false }
@@ -420,18 +420,18 @@ priv fn paste_picker_dispatch_for(
                 ppw_refresh_hover(mut st, card, lay)
             }
         }
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_KEY {
         return ppw_handle_key(mut st, host, ev, ts)
     }
     if ev.kind == ui.engine.EV_TEXT {
         let m = ui.engine.mac_mods(ev.mods)
-        if m.cmd || m.ctrl || ev.b < 0x20 || ev.b == 0x7F { return .None }
+        if m.cmd || m.ctrl || ev.b < 0x20 || ev.b == 0x7F { return .Noop }
         if !st.search_focused && !m.opt {
             if !m.shift && (ev.b == 'j' || ev.b == 'k') {
                 st.move_by(if ev.b == 'j' { 1 } else { -1 })
-                return .None
+                return .Noop
             }
             if !m.shift && st.field.value.is_empty() && ev.b >= '1' && ev.b <= '9' {
                 let idx = (ev.b - '1').to_u64()
@@ -439,23 +439,23 @@ priv fn paste_picker_dispatch_for(
                     st.select(idx)
                     return ppw_trigger_hit(mut st, .Paste, ts)
                 }
-                return .None
+                return .Noop
             }
             if ev.b == '/' {
                 st.search_focused = true
                 st.dirty = true
-                return .None
+                return .Noop
             }
         }
         st.search_focused = true
         ppw_forward_field(mut st, host, ev, true)
-        return .None
+        return .Noop
     }
     if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
         st.search_focused = true
         ppw_forward_field(mut st, host, ev, true)
     }
-    .None
+    .Noop
 }
 
 priv fn paste_picker_dispatch(mut st: PastePickerView, host: u64, ev: ui.engine.HostEvent, now_ns: u64) -> PastePickerAction
@@ -705,7 +705,7 @@ priv fn ppw_step_event(mut w: PastePickerWin, ev: ui.engine.HostEvent, now_ns: u
         w.saw_focus = true
     }
     if ev.kind == ui.engine.EV_BLUR && !w.saw_focus {
-        return .None
+        return .Noop
     }
     paste_picker_dispatch(mut w.st, w.sh.host_handle(), ev, now_ns)
 }
@@ -721,14 +721,14 @@ priv fn ppw_poll(mut w: PastePickerWin, now_ns: u64, theme: ui.tokens.Theme, pal
         if !w.headless && w.sh.is_open() { let _ = w.sh.set_theme(theme) }
         w.st.dirty = true
     }
-    let out = PastePickerAction.None
+    let out = PastePickerAction.Noop
     if !w.headless && w.sh.is_open() {
         provide { Arena } {
             let evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
             let n = w.sh.poll(0u64, mut evs)
             for i in 0..n {
                 let act = ppw_step_event(mut w, evs[i], now_ns)
-                if !(act is .None) {
+                if !(act is .Noop) {
                     out = act
                     if !(act is .Copy) { break }
                 }

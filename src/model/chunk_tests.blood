@@ -237,7 +237,7 @@ test "Live Words queues the first take while Parakeet warms without blocking Coh
 
 test "Paste Last falls back to the newest saved transcript when none is in memory" {
     // Fresh launch, or the last transcript never reached this session's memory.
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let cmds = m.step(.PasteLastRequested { app_bundle: "com.test.editor", t_ns: 0 })
     assert cmds.len() == 1
     assert cmds[0] == Command.PasteSaved { gen: m.gen, app_bundle: "com.test.editor" }
@@ -261,7 +261,7 @@ test "Paste Last falls back to the newest saved transcript when none is in memor
     assert again[0] == Command.Paste { gen: m.gen, text: "Newest note.", app_bundle: "com.test.editor", remember_last: false }
 
     // Never paste over an active dictation.
-    let busy = DictationMachine.new(DictationConfig.default())
+    let busy = DictationMachine.new(DictationConfig {})
     let _ = busy.step(.StartRequested { is_tap_mode: true, app_bundle: "notes", t_ns: NS_PER_MS })
     assert busy.step(.PasteLastRequested { app_bundle: "notes", t_ns: 2 * NS_PER_MS }).len() == 0
 }

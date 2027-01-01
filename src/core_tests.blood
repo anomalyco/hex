@@ -216,25 +216,25 @@ test "wav rejects truncated headers and validates WAVE_FORMAT_EXTENSIBLE GUID" {
 
 test "hotkey matcher: right option, dirty-hold invariant, key-chord autorepeat & paste-last" {
     let hm = HotkeyMatcher.new(HotkeyBinding.right_option())
-    assert hm.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: 0 }, false) == .None
+    assert hm.step(.ModifiersChanged { mask: MOD_L_OPT, t_ns: 0 }, false) == .Noop
     assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(10) }, false) == .Start { swallow: false, emit_chord_breaker: true }
-    assert hm.step(.KeyDown { code: CHORD_BREAKER_KEY_CODE, mask: MOD_R_OPT, is_repeat: false, t_ns: ms(12) }, true) == .None
-    assert hm.step(.PointerDown { t_ns: ms(1_200) }, true) == .None
+    assert hm.step(.KeyDown { code: CHORD_BREAKER_KEY_CODE, mask: MOD_R_OPT, is_repeat: false, t_ns: ms(12) }, true) == .Noop
+    assert hm.step(.PointerDown { t_ns: ms(1_200) }, true) == .Noop
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: ms(1_500) }, true) == .Stop { swallow: false }
 
     // Dirty-hold invariant: Right Opt + Shift + C cancels; releasing Shift while Right Opt stays held
     // MUST NOT fire a phantom Start!
     assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(600) }, false) == .Start { swallow: false, emit_chord_breaker: true }
     assert hm.step(.KeyDown { code: 8, mask: MOD_R_OPT, is_repeat: false, t_ns: ms(620) }, true) == .Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT | MOD_L_SHIFT, t_ns: ms(640) }, false) == .None
-    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(660) }, false) == .None
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: ms(700) }, false) == .None
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT | MOD_L_SHIFT, t_ns: ms(640) }, false) == .Noop
+    assert hm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: ms(660) }, false) == .Noop
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: ms(700) }, false) == .Noop
 
     // Tap-mode key chord ignores OS autorepeat (is_repeat = true).
     let kb = HotkeyBinding { ctrl: .Any, key_code: .Some(49u16), mode: .Tap }
     let km = HotkeyMatcher.new(kb)
     assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: false, t_ns: ms(10) }, false) == .Start { swallow: true, emit_chord_breaker: false }
-    assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: true, t_ns: ms(310) }, true) == .None
+    assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: true, t_ns: ms(310) }, true) == .Noop
     assert km.step(.KeyDown { code: 49, mask: MOD_L_CTRL, is_repeat: false, t_ns: ms(500) }, true) == .Stop { swallow: true }
 
     // Option+Shift+V paste-last helper (ignores repeats and Cmd+Option+Shift+V).
@@ -311,7 +311,7 @@ test "paste gate: preserves original snapshot across back-to-back pastes and AX 
 }
 
 test "dictation machine: stream error immediate fallback, error hold timer & offline watchdog" {
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let _ = m.step(.StartRequested { is_tap_mode: true, app_bundle: "com.app.Edit", t_ns: ms(0) })
     let gen = m.gen
     let _ = m.step(.AudioLevel { peak: 0.3, rms: 0.12, speech: true, quiet: false, sample_count: 6_400, t_ns: ms(400) })
@@ -348,7 +348,7 @@ test "dictation machine: stream error immediate fallback, error hold timer & off
 }
 
 test "dictation machine: quick tap cancels, release tail resumes & Esc invalidates worker" {
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let c1 = m.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Term", t_ns: ms(0) })
     assert has_cmd(c1, .Start) && has_cmd(c1, .BeginStream)
     let c2 = m.step(.StopRequested { t_ns: ms(90) })
@@ -370,7 +370,7 @@ test "dictation machine: quick tap cancels, release tail resumes & Esc invalidat
 }
 
 test "dictation machine: 50ms stale-pause release tail floor vs 80ms min floor and 160ms recent speech" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     assert cfg.stale_release_tail_ms == 50u32 && cfg.min_release_tail_ms == 80u32 && cfg.release_tail_ms == 160u32
     let m = DictationMachine.new(cfg)
@@ -399,7 +399,7 @@ test "dictation machine: 50ms stale-pause release tail floor vs 80ms min floor a
     let _ = m.step(.CancelRequested { t_ns: ms(1_555) })
 
     // 3. Brief pause < 120 ms (silent_ms = 115) still honors 80 ms min_release_tail_ms floor.
-    let cfg_short = DictationConfig.default()
+    let cfg_short = DictationConfig {}
     cfg_short.streaming_enabled = false
     let m2 = DictationMachine.new(cfg_short)
     let _ = m2.step(.StartRequested { is_tap_mode: false, app_bundle: "com.app.Edit", t_ns: ms(0) })
@@ -633,7 +633,7 @@ test "interactive history state, ctl protocol & strict CLI parser" {
         let cm = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
         assert cm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 10 }, false) is HotkeyAction.Start
         assert cm.step(.KeyDown { code: 21, mask: MOD_L_CMD | MOD_L_SHIFT, is_repeat: false, t_ns: 20 }, true) is HotkeyAction.Cancel
-        assert cm.step(.ModifiersChanged { mask: 0, t_ns: 30 }, false) == .None
+        assert cm.step(.ModifiersChanged { mask: 0, t_ns: 30 }, false) == .Noop
         // Pane hit-tests share exact geometry with rendering.
         assert sidebar_hit(60.0, DS_NAV_TOP + 1.0 * DS_NAV_ROW_H + 10.0) == .Some(WindowTab.AppIcon)
         assert sidebar_hit(60.0, DS_NAV_TOP + 2.0 * DS_NAV_ROW_H + 10.0) == .Some(WindowTab.Vocabulary)

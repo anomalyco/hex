@@ -150,6 +150,8 @@ test "paste picker view: multi-row layout, badges, truncation, cap, and non-over
     // Long text wraps to at most 2 lines with trailing ellipsis and stays UTF-8 safe.
     let wrapped = ppv_wrap_clamped("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma", 140.0, 12.5, 2)
     assert wrapped.len() == 2 && wrapped[1].ends_with("…")
+    assert ppv_wrap_clamped("alpha beta gamma", 140.0, 12.5, 0).is_empty()
+    assert ppv_wrap_clamped("", 140.0, 12.5, 0).is_empty()
     let cjk = ppv_fit_line("日本語のとても長いタイトルを安全に切り詰めます", 90.0, 12.0)
     assert cjk.ends_with("…") && cjk.len() > 3
     let dot_fit = ppv_fit_line("picker-layout-2026-12-26.png", 170.0, 12.5)
@@ -217,19 +219,19 @@ test "paste picker keyboard: navigation, quick digits, filter, raw toggle, copy/
         let t0: u64 = 1_000_000_000
 
         // Up/Down clamp (never wrap); j/k move when unfocused; Home/End/PageUp/PageDown clamp.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_UP, 0), t0) == .None && st.sel == 0
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_DOWN, 0), t0) == .None && st.sel == 1
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('j', 0), t0) == .None && st.sel == 2
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('k', 0), t0) == .None && st.sel == 1
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_PAGE_DOWN, 0), t0) == .None && st.sel == 5
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_DOWN, 0), t0) == .None && st.sel == 5
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_PAGE_UP, 0), t0) == .None && st.sel == 0
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_END, 0), t0) == .None && st.sel == 5
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_HOME, 0), t0) == .None && st.sel == 0
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_UP, 0), t0) == .Noop && st.sel == 0
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_DOWN, 0), t0) == .Noop && st.sel == 1
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('j', 0), t0) == .Noop && st.sel == 2
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('k', 0), t0) == .Noop && st.sel == 1
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_PAGE_DOWN, 0), t0) == .Noop && st.sel == 5
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_DOWN, 0), t0) == .Noop && st.sel == 5
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_PAGE_UP, 0), t0) == .Noop && st.sel == 0
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_END, 0), t0) == .Noop && st.sel == 5
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_HOME, 0), t0) == .Noop && st.sel == 0
 
         // Tab toggles Cleaned/Raw on row 0 (has_raw), Enter/Ctrl+Enter/Ctrl+C emit raw codes 5/6.
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RETURN, 0), t0).to_code() == (1u64, 0u64)
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .None && st.show_raw
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .Noop && st.show_raw
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RETURN, 1), t0).to_code() == (5u64, 0u64)
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0).to_code() == (6u64, 0u64)
         assert st.is_copied()
@@ -238,33 +240,33 @@ test "paste picker keyboard: navigation, quick digits, filter, raw toggle, copy/
         st.tick(t0 + PP_COPY_FLASH_NS)
         assert !st.is_copied()
         // Tab back to Cleaned; Ctrl+O is ignored on dictation, emits 3 on screenshot.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .None && !st.show_raw
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('o', 1), t0) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .Noop && !st.show_raw
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('o', 1), t0) == .Noop
         st.select(1)
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('o', 1), t0).to_code() == (3u64, 1u64)
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0).to_code() == (2u64, 1u64)
         // Tab is a no-op when row lacks raw_text.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .None && !st.show_raw
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_TAB, 0), t0) == .Noop && !st.show_raw
 
         // 1-9 quick-paste when unfocused and query empty; out-of-range digit swallowed.
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('4', 0), t0).to_code() == (1u64, 3u64)
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('9', 0), t0) == .None && st.field.value.is_empty()
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('9', 0), t0) == .Noop && st.field.value.is_empty()
 
         // Left/Right step scope (clamped) when unfocused; preserves unfiltered orig_idx.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .None && st.scope == .All
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RIGHT, 0), t0) == .None && st.scope == .Dictations
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .Noop && st.scope == .All
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_RIGHT, 0), t0) == .Noop && st.scope == .Dictations
         assert st.filt.len() == 2 && st.items[st.filt[1]].orig_idx == 4
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .None && st.scope == .All
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .Noop && st.scope == .All
 
         // '/' focuses search without inserting '/'; then 'j' and '1' type instead of triggering shortcuts.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('/', 0), t0) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('/', 0), t0) == .Noop
         assert st.search_focused && st.field.value.is_empty() && !st.show_digits()
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('1', 0), t0) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_text('1', 0), t0) == .Noop
         assert st.field.value == "1"
         // Left arrow while focused does NOT change scope.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .None && st.scope == .All
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_LEFT, 0), t0) == .Noop && st.scope == .All
         // First Esc clears query & unfocuses; second Esc dismisses.
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_ESC, 0), t0) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_ESC, 0), t0) == .Noop
         assert st.field.value.is_empty() && !st.search_focused && st.filt.len() == 6
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_ESC, 0), t0).to_code() == (4u64, std.u64.MAX)
 
@@ -279,7 +281,7 @@ test "paste picker keyboard: navigation, quick digits, filter, raw toggle, copy/
         assert st.filt.len() == 1 && st.items[st.filt[0]].orig_idx == 4
         // Ctrl+C with selected search text does NOT emit row Copy.
         st.field.select_all()
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key('c', 1), t0) == .Noop
         // Backspace clears selection and restores all rows.
         let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_key(PP_KEY_BACKSPACE, 0), t0)
         assert st.field.value.is_empty() && st.filt.len() == 6
@@ -348,10 +350,10 @@ test "paste picker mouse: hover, single/double click, sticky header block, chips
         let _ = paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, lay.query_r.x + 10.0, lay.query_r.y + 6.0, 100), 100)
         assert st.search_focused
         let t1: u64 = 1_000_000_000
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t1), t1) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t1), t1) == .Noop
         assert st.sel == 1 && !st.search_focused
         let t2 = t1 + PP_DBLCLICK_NS + 10_000_000
-        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t2), t2) == .None
+        assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t2), t2) == .Noop
         let t3 = t2 + 120_000_000
         assert paste_picker_dispatch_for(mut st, 0, card, .Linux, ppvt_pt(ui.engine.EV_DOWN, 120.0, r1_cy, t3), t3).to_code() == (1u64, 1u64)
 
@@ -400,8 +402,8 @@ test "paste picker window: centering, pre-focus blur guard, and headless live op
         w.saw_focus = false
         let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
         let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
-        assert ppw_step_event(mut w, blur, 10) == .None
-        assert ppw_step_event(mut w, focus, 20) == .None && w.saw_focus
+        assert ppw_step_event(mut w, blur, 10) == .Noop
+        assert ppw_step_event(mut w, focus, 20) == .Noop && w.saw_focus
         assert ppw_step_event(mut w, blur, 30) == .Dismiss
         // Theme switch triggers repaint cleanly on poll.
         assert ppw_poll(mut w, 40, .Light, Palette.light()) == (0u64, 0u64)

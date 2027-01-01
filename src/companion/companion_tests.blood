@@ -82,7 +82,7 @@ test "general hotkey recorder, custom chord persistence & history retention" {
     }
 
     rec.begin(.Hold)
-    assert rec.step(RawKeyEvent.KeyDown { code: 0u16, mask: 0, is_repeat: false, t_ns: 50 }) is .None
+    assert rec.step(RawKeyEvent.KeyDown { code: 0u16, mask: 0, is_repeat: false, t_ns: 50 }) is .Unchanged
     assert rec.active
     assert rec.step(RawKeyEvent.KeyDown { code: KEY_ESCAPE, mask: 0, is_repeat: false, t_ns: 60 }) is .Cancelled
     assert !rec.active
@@ -259,18 +259,18 @@ test "never-stuck hotkey: a chord that did not start the session stops it" {
     // Hold ⌘⇧ while a session started elsewhere (menu bar, ctl) is active: press stops, release is silent.
     let cm = HotkeyMatcher.new(HotkeyBinding.cmd_shift())
     assert cm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 10 }, true) is HotkeyAction.Stop
-    assert cm.step(.ModifiersChanged { mask: MOD_L_CMD, t_ns: 20 }, false) == .None
-    assert cm.step(.ModifiersChanged { mask: 0, t_ns: 30 }, false) == .None
+    assert cm.step(.ModifiersChanged { mask: MOD_L_CMD, t_ns: 20 }, false) == .Noop
+    assert cm.step(.ModifiersChanged { mask: 0, t_ns: 30 }, false) == .Noop
     // Next ordinary press starts again.
     assert cm.step(.ModifiersChanged { mask: MOD_L_CMD | MOD_L_SHIFT, t_ns: 40 }, false) is HotkeyAction.Start
     // Modifier+key Hold chord: the stop-press's key-up stays silent.
     let kb = HotkeyBinding.from_preset("custom:ctrl+opt+K") ?? HotkeyBinding.cmd_shift()
     let km = HotkeyMatcher.new(kb)
     assert km.step(.KeyDown { code: 40u16, mask: MOD_L_CTRL | MOD_L_OPT, is_repeat: false, t_ns: 50 }, true) is HotkeyAction.Stop
-    assert km.step(.KeyUp { code: 40u16, mask: MOD_L_CTRL | MOD_L_OPT, t_ns: 60 }, false) == .None
+    assert km.step(.KeyUp { code: 40u16, mask: MOD_L_CTRL | MOD_L_OPT, t_ns: 60 }, false) == .Noop
     // Switching to Tap mid-session: the very next tap stops.
     let tm = HotkeyMatcher.synced(HotkeyBinding { opt: .Right, mode: .Tap }, true)
-    assert tm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 70 }, true) == .None
+    assert tm.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 70 }, true) == .Noop
     assert tm.step(.ModifiersChanged { mask: 0, t_ns: 80 }, true) is HotkeyAction.Stop
 }
 
@@ -488,7 +488,7 @@ test "editing an existing replacement keeps its slot, boundary mode, add draft a
             defer { bsqlite.Database.close(move db) }
             let st = HistoryUiState.new()
             st.tab = .Vocabulary
-            let machine = DictationMachine.new(DictationConfig.default())
+            let machine = DictationMachine.new(DictationConfig {})
             let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
             st.rules = parse_replacements_setting("open code=>OpenCode\n~git=>Git\nweb kit=>WebKit")
             st.vocab_spoken.set("another draft")
@@ -544,7 +544,7 @@ test "a scrolled inline edit keeps focus on the row and a failed write leaves it
             defer { bsqlite.Database.close(move db) }
             let st = HistoryUiState.new()
             st.tab = .Vocabulary
-            let machine = DictationMachine.new(DictationConfig.default())
+            let machine = DictationMachine.new(DictationConfig {})
             for i in 0..50u64 { st.rules.push(Replacement { find: "word ${i}", replace: "old" }) }
             st.edit_vocab_row(48, .Replace)
             let row = active_vocab_layout(st)

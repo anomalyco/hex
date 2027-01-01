@@ -379,7 +379,7 @@ priv fn router_decide(cfg: RouterConfig, ctx: RouteInput, live_sessions: [OpenCo
         reason = RouterMatchReason.LastPick
     }
     if m is .Some((s, t)) { return reng_decide_matched(cfg, s, t, reason) }
-    .Ask { suggested_session: "", suggested_title: "", reason: RouterMatchReason.None }
+    .Ask { suggested_session: "", suggested_title: "", reason: RouterMatchReason.Unmatched }
 }
 priv fn reng_upsert_rule(mut rules: Vec<RouterRule>, pattern: str, session: str, title: str, case_sensitive: bool) {
     let clean: str = pattern.trim()
@@ -624,7 +624,7 @@ priv fn router_reason_label(reason: RouterMatchReason) -> str {
         RouterMatchReason.Terminal => "Folder match"
         RouterMatchReason.App => "App rule"
         RouterMatchReason.LastPick => "Last pick"
-        RouterMatchReason.None => ""
+        RouterMatchReason.Unmatched => ""
     }
 }
 

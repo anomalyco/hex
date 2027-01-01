@@ -256,11 +256,17 @@ priv struct SpfHit {
     close: Option<TextSpan> = .None
 }
 
-priv fn spf_hit_at(s: str, at: u64, all_commands: bool, may_pair: bool) -> Option<SpfHit> {
-    if all_commands {
+@derive(Copy, Eq)
+priv struct SpfMatchMode {
+    all_commands: bool
+    may_pair: bool
+}
+
+priv fn spf_hit_at(s: str, at: u64, mode: SpfMatchMode) -> Option<SpfHit> {
+    if mode.all_commands {
         if spf_command_at(s, at) is .Some((command, end)) { return .Some(SpfHit { command, end }) }
     }
-    if !may_pair || spf_folded_at(s, at) != 'q' { return .None }
+    if !mode.may_pair || spf_folded_at(s, at) != 'q' { return .None }
     let .Some(end) = spf_fmt_at(s, at, "quote") else { return .None }
     let .Some(close) = spf_unquote_after(s, end) else { return .None }
     .Some(SpfHit { command: .OpenQuote, end, close: .Some(close) })
@@ -288,7 +294,7 @@ priv fn spf_apply_commands(s: str, all_commands: bool) -> str {
     let i: u64 = 0
     let hit = loop {
         if i >= s.len() { return s.clone() }
-        if spf_hit_at(s, i, all_commands, true) is .Some(h) { break h }
+        if spf_hit_at(s, i, SpfMatchMode { all_commands, may_pair: true }) is .Some(h) { break h }
         i = spf_next_start(s, i)
     }
     let out = std.text.Builder.with_capacity(s.len() + 8)
@@ -307,7 +313,7 @@ priv fn spf_apply_commands(s: str, all_commands: bool) -> str {
             continue
         }
         if i == 0 || !spf_is_word_cont(std.text.scalar_at(s, std.text.char_start_before(s, i))) {
-            if spf_hit_at(s, i, all_commands, pending.is_none()) is .Some(h) {
+            if spf_hit_at(s, i, SpfMatchMode { all_commands, may_pair: pending.is_none() }) is .Some(h) {
                 out.push_str(s[copied..i])
                 i = spf_emit(mut out, h.command, s, h.end)
                 if h.close.is_some() { pending = h.close }

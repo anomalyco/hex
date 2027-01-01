@@ -252,7 +252,7 @@ priv fn ListenWorker.feed(mut w: ListenWorker, asr: u64, bytes: [u8]) -> bool ne
         let early = w.gate.active && !w.stale && !w.gate.overflow &&
             w.gate.voiced >= 640 && w.gate.quiet == 960 &&
             (w.mode == .Board || w.mode == .OpenCode)
-        if edge == .None && !early {
+        if edge == .Steady && !early {
             if w.mode == .Captions {
                 if !w.stale && w.gate.active && w.gate.quiet == 0 &&
                    w.gate.voiced >= 640 && w.sample >= w.caption_next {

@@ -689,7 +689,7 @@ test "host_loopback_http_poll returns Failed for unknown tokens" {
 }
 
 test "dictation machine: next_deadline_ns tracks ReleaseTail, Finalizing, and Error" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m = DictationMachine.new(cfg)
     assert m.next_deadline_ns() is .None

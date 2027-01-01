@@ -25,7 +25,7 @@ priv enum CapsEdge { Off, On }
 
 @derive(Copy, Eq, Show)
 priv enum AuxTriggerAction {
-    None
+    Noop
     StartHandsFree
     StopHandsFree
 }
@@ -64,8 +64,8 @@ priv fn aux_toggle_decision(take: AuxTakeState) -> AuxTriggerAction {
     match take {
         .Idle => .StartHandsFree
         .HandsFreeRecording => .StopHandsFree
-        .HeldRecording => .None
-        .Processing => .None
+        .HeldRecording => .Noop
+        .Processing => .Noop
     }
 }
 
@@ -73,13 +73,13 @@ priv fn aux_toggle_decision(take: AuxTakeState) -> AuxTriggerAction {
 /// when it turned on, so Caps Lock never latches as a typing modifier.
 @budget(max_heap_allocs: 0)
 pub fn CapsLockTrigger.on_edge(mut s: CapsLockTrigger, enabled: bool, edge: CapsEdge, t_ns: u64, take: AuxTakeState) -> (AuxTriggerAction, bool) {
-    if !enabled { return (.None, false) }
+    if !enabled { return (.Noop, false) }
     let reset_off = edge is .On
     if s.has_toggled && (t_ns < s.last_toggle_ns || (t_ns - s.last_toggle_ns) < CAPS_DEBOUNCE_NS) {
-        return (.None, reset_off)
+        return (.Noop, reset_off)
     }
     let act = aux_toggle_decision(take)
-    if !(act is .None) {
+    if !(act is .Noop) {
         s.last_toggle_ns = t_ns
         s.has_toggled = true
     }
@@ -109,10 +109,10 @@ pub fn MiddleMouseTrigger.on_down(mut s: MiddleMouseTrigger, enabled: bool, t_ns
 pub fn MiddleMouseTrigger.poll(mut s: MiddleMouseTrigger, enabled: bool, now_ns: u64, take: AuxTakeState) -> AuxTriggerAction {
     if !enabled {
         s.reset()
-        return .None
+        return .Noop
     }
-    if !s.down || s.fired { return .None }
-    if now_ns < s.down_at_ns || (now_ns - s.down_at_ns) < MIDDLE_LONG_PRESS_NS { return .None }
+    if !s.down || s.fired { return .Noop }
+    if now_ns < s.down_at_ns || (now_ns - s.down_at_ns) < MIDDLE_LONG_PRESS_NS { return .Noop }
     s.fired = true
     aux_toggle_decision(take)
 }

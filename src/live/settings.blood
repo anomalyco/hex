@@ -9,7 +9,7 @@ priv const MAX_TYPING_WPM: u64 = 10_000
 priv fn sync_matcher_flags(mut ls: LiveSettings) {
     ls.matcher.cancel_any_mode = ls.labs.cancel_any_mode
     ls.matcher.escape_cancels = ls.cancel_uses_escape
-    ehk_sync_flags(mut ls.extra_hotkeys, ls.labs.cancel_any_mode, ls.cancel_uses_escape)
+    ehk_sync_flags(mut ls.extra_hotkeys, HotkeyCancelFlags { cancel_any_mode: ls.labs.cancel_any_mode, escape_cancels: ls.cancel_uses_escape })
 }
 
 /// Mutable live settings the companion window edits (persisted in SQLite).
@@ -467,7 +467,7 @@ priv fn live_mic_active(app: LiveRuntime) -> bool {
     let mtg_rec = app.meetings.menu_state is .Recording
     let annot_rec = app.annot.phase is .Recording
     let cap_mic_rec = cap_phase_rec_active(app.capture.phase) && app.capture.rec_hud_mic_on
-    audio_wants_mic(false, is_rec, mtg_rec, annot_rec, cap_mic_rec)
+    audio_wants_mic(MicDemand { is_rec, mtg_rec, annot_rec, cap_mic_rec })
 }
 
 /// Updates `avoid_bt_hfp` in settings and audio pipeline, rebinding the default mic when idle.

@@ -248,13 +248,25 @@ priv struct TsTypeStop {
     newline: bool = false
 }
 
+@derive(Copy, Eq)
+priv struct TsParamPrev {
+    after_fn_kw: bool = false
+    is_ident: bool = false
+}
+
+@derive(Copy, Eq)
+priv struct TsInitScan {
+    is_ts: bool = false
+    stop_at_nl: bool = false
+}
+
 priv fn ts_skip_type(src: str, start: u64, stop: TsTypeStop) -> u64 {
-    let end = ts_skip_type_raw(src, start, stop.brace, stop.arrow, stop.newline)
+    let end = ts_skip_type_raw(src, start, stop)
     while end > start && ts_is_hws(src.byte(end - 1)) { end -= 1 }
     end
 }
 
-priv fn ts_skip_type_raw(src: str, start: u64, stop_at_brace: bool, stop_at_arrow: bool, stop_at_nl: bool) -> u64 {
+priv fn ts_skip_type_raw(src: str, start: u64, stop: TsTypeStop) -> u64 {
     let n = src.len()
     let i = ts_skip_ws_comments(src, start)
     let seen_any = false
@@ -267,7 +279,7 @@ priv fn ts_skip_type_raw(src: str, start: u64, stop_at_brace: bool, stop_at_arro
             continue
         }
         if b == '\n' {
-            if !stop_at_nl || expect_more {
+            if !stop.newline || expect_more {
                 i += 1
                 continue
             }
@@ -289,7 +301,7 @@ priv fn ts_skip_type_raw(src: str, start: u64, stop_at_brace: bool, stop_at_arro
         }
         if b == '=' {
             if i + 1 < n && src.byte(i + 1) == '>' {
-                if stop_at_arrow && seen_any && !expect_more { return i }
+                if stop.arrow && seen_any && !expect_more { return i }
                 i += 2
                 expect_more = true
                 continue
@@ -297,7 +309,7 @@ priv fn ts_skip_type_raw(src: str, start: u64, stop_at_brace: bool, stop_at_arro
             return i
         }
         if b == '{' {
-            if stop_at_brace && seen_any && !expect_more { return i }
+            if stop.brace && seen_any && !expect_more { return i }
             i = ts_skip_balanced(src, i, '{', '}')
             seen_any = true
             expect_more = false
@@ -347,7 +359,7 @@ priv fn ts_skip_type_raw(src: str, start: u64, stop_at_brace: bool, stop_at_arro
             continue
         }
         if b == '?' {
-            if stop_at_nl && !saw_question { return i }
+            if stop.newline && !saw_question { return i }
             saw_question = true
             i += 1
             expect_more = true

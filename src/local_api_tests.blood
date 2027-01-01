@@ -44,23 +44,23 @@ test "local_api_capabilities_json reports version 6 and expected features" {
 }
 
 test "local_api_wrap_ctl_reply wraps JSON, errors, and plain OK lines" {
-    let (ok_status, ok_body) = local_api_wrap_ctl_status(false, "  {\"ok\":true,\"state\":\"idle\"}  \n", true)
+    let (ok_status, ok_body) = local_api_wrap_ctl_status(false, "  {\"ok\":true,\"state\":\"idle\"}  \n", .RawJson)
     assert ok_status == 200
     assert ok_body == "{\"ok\":true,\"state\":\"idle\"}"
 
-    let (err_status, err_body) = local_api_wrap_ctl_status(true, "err invalid key", false)
+    let (err_status, err_body) = local_api_wrap_ctl_status(true, "err invalid key", .Plain)
     assert err_status == 400
     assert err_body == "{\"ok\":false,\"error\":\"invalid key\"}"
 
-    let (esc_status, esc_body) = local_api_wrap_ctl_status(true, "err bad \"quote\"", false)
+    let (esc_status, esc_body) = local_api_wrap_ctl_status(true, "err bad \"quote\"", .Plain)
     assert esc_status == 400
     assert esc_body == "{\"ok\":false,\"error\":\"bad \\\"quote\\\"\"}"
 
-    let (plain_status, plain_body) = local_api_wrap_ctl_status(false, "  state ok \n", false)
+    let (plain_status, plain_body) = local_api_wrap_ctl_status(false, "  state ok \n", .Plain)
     assert plain_status == 200
     assert plain_body == "{\"ok\":true,\"result\":\"state ok\"}"
 
-    let (json_status, json_body) = local_api_wrap_ctl_status(true, "  err x", true)
+    let (json_status, json_body) = local_api_wrap_ctl_status(true, "  err x", .RawJson)
     assert json_status == 400
     assert json_body == "{\"ok\":false,\"error\":\"x\"}"
 }
@@ -145,9 +145,9 @@ test "local_api hardening: strict JSON, control chars, token args, raw_json gate
     assert local_api_route("POST /control", "{\"command\":\"meetings.start\",\"args\":{\"title\":\"Team Sync\"}}", caps) == .Ctl { line: "meeting start Team Sync", raw_json: false }
     assert local_api_route("GET /dictations?limit=999abc", "", caps) == .ListDictations { query: "", limit: 50 }
     assert local_api_route("GET /dictations?limit=9999", "", caps) == .ListDictations { query: "", limit: 500 }
-    let (s_esc, b_esc) = local_api_wrap_ctl_status(false, "{not json", false)
+    let (s_esc, b_esc) = local_api_wrap_ctl_status(false, "{not json", .Plain)
     assert s_esc == 200 && b_esc == "{\"ok\":true,\"result\":\"{not json\"}"
-    let (s_esc2, b_esc2) = local_api_wrap_ctl_status(false, "{not json", true)
+    let (s_esc2, b_esc2) = local_api_wrap_ctl_status(false, "{not json", .RawJson)
     assert s_esc2 == 200 && b_esc2 == "{\"ok\":true,\"result\":\"{not json\"}"
     assert local_api_compare_semver("0.2.0", "0.1.0") == .Some(1)
     assert local_api_compare_semver("0.1.0", "0.2.0") == .Some(-1)
@@ -261,7 +261,7 @@ test "effective_dictation_active reflects same-tick start, stop, and cancel even
 }
 
 priv fn lapi_new_active_machine() -> DictationMachine {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m = DictationMachine.new(cfg)
     let _ = m.step(Event.StartRequested { is_tap_mode: true, app_bundle: "com.test", t_ns: 1 })
@@ -311,7 +311,7 @@ test "ctl_step_dictation_cmd batches match replies, quit deferral, and Dictation
     assert !q_cs && n_cs == 2 && m_cs.phase == .Recording && m_cs.gen == 3
 
     // Start -> Cancel -> Start while idle ends recording on a fresh gen.
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m_scs = DictationMachine.new(cfg)
     let (r_scs, q_scs, n_scs) = lapi_step_ctl_batch(mut m_scs, [start_line.clone(), cancel_line.clone(), start_line.clone()])
@@ -323,7 +323,7 @@ test "ctl_step_dictation_cmd batches match replies, quit deferral, and Dictation
     let (r_ss, _, n_ss) = lapi_step_ctl_batch(mut m_ss, [stop_line.clone(), start_line.clone()])
     assert r_ss.len() == 2 && r_ss[0] == "ok stopping\n" && r_ss[1] == "ok already-active\n"
     assert n_ss == 1 && m_ss.phase == .ReleaseTail && m_ss.is_active()
-    let (ws, wb) = local_api_wrap_ctl_status(false, r_ss[1], false)
+    let (ws, wb) = local_api_wrap_ctl_status(false, r_ss[1], .Plain)
     assert ws == 200 && wb == "{\"ok\":true,\"result\":\"ok already-active\"}"
 
     // Stop -> Quit defers shutdown while draining; Cancel -> Quit exits immediately.
@@ -700,7 +700,7 @@ test "step_live_local_api stops after idle Quit and never acknowledges queued St
         defer { bsqlite.Database.close(move db) }
 
         let app = lapi_new_live_app(mut db, dir)
-        let cfg = DictationConfig.default()
+        let cfg = DictationConfig {}
         cfg.streaming_enabled = false
         app.machine = DictationMachine.new(cfg)
         app.settings.stop_phrase_text = "err on the side of caution"
@@ -779,7 +779,7 @@ test "eval_live_ctl_raw frames free-form get, diff, and shader-status separately
         assert ctl_format_shader_status("status=ok gen=1", .Some("status=error gen=2 msg=bad")) == (true, "status=ok gen=1 | companion: status=error gen=2 msg=bad\n")
         assert ctl_format_shader_status("status=error gen=1", .Some("status=ok gen=2")) == (true, "status=error gen=1 | companion: status=ok gen=2\n")
         assert ctl_format_shader_status("status=ok gen=1 msg=status=error", .None) == (false, "status=ok gen=1 msg=status=error | companion: closed\n")
-        assert local_api_wrap_ctl_status(true, "err", false) == (400u64, "{\"ok\":false,\"error\":\"error\"}")
-        assert local_api_wrap_ctl_status(false, "err on the side\n", false) == (200u64, "{\"ok\":true,\"result\":\"err on the side\"}")
+        assert local_api_wrap_ctl_status(true, "err", .Plain) == (400u64, "{\"ok\":false,\"error\":\"error\"}")
+        assert local_api_wrap_ctl_status(false, "err on the side\n", .Plain) == (200u64, "{\"ok\":true,\"result\":\"err on the side\"}")
     }
 }

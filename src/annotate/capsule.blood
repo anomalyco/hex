@@ -470,7 +470,7 @@ priv fn aact_reopen_after_undo(mut app: LiveRuntime, action: str, detail: str, n
         let (suggested, reason) = match router_decide(cfg, ctx, app.annot.result_sessions.view_of()) {
             RouterDecision.Deliver { session, reason, .. } => (session.clone(), reason)
             RouterDecision.Ask { suggested_session, reason, .. } => (suggested_session.clone(), reason)
-            RouterDecision.Disabled => ("", RouterMatchReason.None)
+            RouterDecision.Disabled => ("", RouterMatchReason.Unmatched)
         }
         let scope = router_scope_label(ctx, app.settings.home_dir)
         let sk = router_scope_kind_slug(ctx, app.settings.home_dir)
@@ -658,11 +658,11 @@ priv fn aact_step_result(mut app: LiveRuntime, now_ms: u64)
             let decide = router_decide(cfg, ctx, sessions.view_of())
             let (suggested, auto_session, auto_title, reason, is_rule_reason) = match decide {
                 RouterDecision.Deliver { session, title, reason, .. } => {
-                    let is_rule = !(reason is .LastPick) && !(reason is .None) && !(reason is .Alias)
+                    let is_rule = !(reason is .LastPick) && !(reason is .Unmatched) && !(reason is .Alias)
                     (session.clone(), session.clone(), title.clone(), reason, is_rule)
                 }
                 RouterDecision.Ask { suggested_session, reason, .. } => (suggested_session.clone(), "", "", reason, false)
-                RouterDecision.Disabled => ("", "", "", RouterMatchReason.None, false)
+                RouterDecision.Disabled => ("", "", "", RouterMatchReason.Unmatched, false)
             }
             if !app.annot.result_skip_auto && router_config_exists(rdir) && cfg.send_captures && auto_session.len() > 0 {
                 let bdir = app.annot.result_bundle_dir.clone()

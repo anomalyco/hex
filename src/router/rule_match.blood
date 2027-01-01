@@ -657,7 +657,7 @@ priv fn router_find_matched_rule(
                 })
             }
         }
-        RouterMatchReason.Alias | RouterMatchReason.LastPick | RouterMatchReason.None => {}
+        RouterMatchReason.Alias | RouterMatchReason.LastPick | RouterMatchReason.Unmatched => {}
     }
     .None
 }

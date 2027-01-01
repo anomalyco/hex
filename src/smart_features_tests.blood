@@ -49,7 +49,7 @@ test "HUD Orb collapses monotonically to circle with zero outward pulse and tuck
 }
 
 test "sustained trailing speech extends ReleaseTail while single key-up clicks do not" {
-    let cfg = DictationConfig.default()
+    let cfg = DictationConfig {}
     cfg.streaming_enabled = false
     let m = DictationMachine.new(cfg)
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.test", t_ns: 0 })
@@ -189,15 +189,15 @@ test "MediaGuard MuteOutput falls back to volume 0 and restores when device has 
     assert mg.end_at(.Some(0.0f32), .None, std.u64.MAX) == MediaAction.SetVolume(0.60f32)
     // Respects manual user volume change mid-dictation.
     assert mg.begin(.MuteOutput, .Some(0.60f32), .None, true) == MediaAction.SetVolume(0.0f32)
-    assert mg.end_at(.Some(0.40f32), .None, std.u64.MAX) == MediaAction.None
+    assert mg.end_at(.Some(0.40f32), .None, std.u64.MAX) == MediaAction.Noop
 }
 
 test "MediaGuard MuffleOutput engages only while audio is running and stops cleanly" {
     let mg = MediaGuard.new()
-    assert mg.begin(.DuckOutput, .Some(0.5f32), .Some(false), false) == MediaAction.None
-    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert mg.begin(.DuckOutput, .Some(0.5f32), .Some(false), false) == MediaAction.Noop
+    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), false) == MediaAction.Noop
     assert !mg.is_engaged()
-    assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), false) == MediaAction.None
+    assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), false) == MediaAction.Noop
     assert mg.begin(.MuffleOutput, .Some(0.5f32), .Some(false), true) == MediaAction.StartMuffle
     assert mg.is_engaged()
     assert mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX) == MediaAction.StopMuffle
@@ -207,31 +207,72 @@ test "MediaGuard MuffleOutput engages only while audio is running and stops clea
     assert validate_setting_kv("replacements", "dax=>Dax; open code => OpenCode") == .Ok("dax=>Dax\nopen code=>OpenCode")
 }
 
+test "MediaGuard retains failed volume/mute restore for bounded retries and drops toggle retries" {
+    let mg = MediaGuard.new()
+    let duck = 0.60f32 * MEDIA_DUCK_RATIO
+    assert mg.begin(.DuckOutput, .Some(0.60f32), .Some(false), true) == MediaAction.SetVolume(duck)
+    // Initial failure + 1st retry failure stay engaged and keep the original saved volume.
+    for attempt in 0..MEDIA_RESTORE_MAX_RETRIES {
+        let prev = mg
+        let act = mg.end_at(.Some(duck), .Some(false), std.u64.MAX)
+        assert act == MediaAction.SetVolume(0.60f32)
+        assert !mg.is_engaged()
+        assert media_guard_note_restore_failure(mut mg, prev, act)
+        assert mg.is_engaged()
+        assert mg.restore_retries == attempt + 1u8
+        // Re-entering dictation while a restore is pending preserves the original 0.60 snapshot.
+        assert mg.begin(.DuckOutput, .Some(duck), .Some(false), true) == MediaAction.Noop
+    }
+    // Exhausted retry budget clears the guard instead of looping forever.
+    let last_prev = mg
+    let last_act = mg.end_at(.Some(duck), .Some(false), std.u64.MAX)
+    assert last_act == MediaAction.SetVolume(0.60f32)
+    assert !media_guard_note_restore_failure(mut mg, last_prev, last_act)
+    assert !mg.is_engaged()
+
+    // Mute restore failure is also retained once, then clears when the user manually unmutes.
+    assert mg.begin(.MuteOutput, .Some(0.5f32), .Some(false), true) == MediaAction.SetMuted(true)
+    let mute_prev = mg
+    let mute_act = mg.end_at(.Some(0.5f32), .Some(true), std.u64.MAX)
+    assert mute_act == MediaAction.SetMuted(false)
+    assert media_guard_note_restore_failure(mut mg, mute_prev, mute_act)
+    assert mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX) == MediaAction.Noop
+    assert !mg.is_engaged()
+
+    // PauseMedia resume is never re-armed (toggle hosts return false when output is already playing).
+    assert mg.begin(.PauseMedia, .Some(0.5f32), .Some(false), true) == MediaAction.SendPlayPause
+    let pause_prev = mg
+    let pause_act = mg.end_at(.Some(0.5f32), .Some(false), std.u64.MAX)
+    assert pause_act == MediaAction.SendPlayPause
+    assert !media_guard_note_restore_failure(mut mg, pause_prev, pause_act)
+    assert !mg.is_engaged()
+}
+
 test "Cmd+Shift smart click/drag cancel: drag & non-field same-app click cancel; app-switch/field click preserves" {
     let b = HotkeyBinding { cmd: .Any, shift: .Any, mode: .Hold }
     let hm = HotkeyMatcher.new(b)
     let cs = MOD_L_CMD | MOD_L_SHIFT
     // 1. Non-preserved same-app click within 1s cancels on release (PointerDown alone does not).
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 100 * NS_PER_MS }, false) is HotkeyAction.Start
-    assert hm.step(.PointerDown { t_ns: 300 * NS_PER_MS }, true) is HotkeyAction.None
+    assert hm.step(.PointerDown { t_ns: 300 * NS_PER_MS }, true) is HotkeyAction.Noop
     assert hm.step(.PointerClick { t_ns: 350 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 500 * NS_PER_MS }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 500 * NS_PER_MS }, false) is HotkeyAction.Noop
     // 2. Preserved click (app switch, text input, or after speech) keeps recording alive!
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 1_000 * NS_PER_MS }, false) is HotkeyAction.Start
-    assert hm.step(.PointerDown { t_ns: 1_150 * NS_PER_MS }, true) is HotkeyAction.None
-    assert hm.step(.PointerClick { t_ns: 1_250 * NS_PER_MS, preserve_dictation: true }, true) is HotkeyAction.None
+    assert hm.step(.PointerDown { t_ns: 1_150 * NS_PER_MS }, true) is HotkeyAction.Noop
+    assert hm.step(.PointerClick { t_ns: 1_250 * NS_PER_MS, preserve_dictation: true }, true) is HotkeyAction.Noop
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 1_600 * NS_PER_MS }, true) is HotkeyAction.Stop
     // 3. Option/Cmd+Shift drag (>= 8 pt) within 1s cancels immediately!
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 2_000 * NS_PER_MS }, false) is HotkeyAction.Start
     assert hm.step(.PointerDrag { t_ns: 2_250 * NS_PER_MS }, true) is HotkeyAction.Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_400 * NS_PER_MS }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 2_400 * NS_PER_MS }, false) is HotkeyAction.Noop
     // 4. Extra modifier within 1s cancels instead of stopping.
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 3_000 * NS_PER_MS }, false) is HotkeyAction.Start
     assert hm.step(.ModifiersChanged { mask: cs | MOD_L_OPT, t_ns: 3_200 * NS_PER_MS }, true) is HotkeyAction.Cancel { swallow: false }
-    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 3_400 * NS_PER_MS }, false) is HotkeyAction.None
+    assert hm.step(.ModifiersChanged { mask: 0, t_ns: 3_400 * NS_PER_MS }, false) is HotkeyAction.Noop
     // 5. After holding > 1s, any click or drag does NOT cancel active dictation.
     assert hm.step(.ModifiersChanged { mask: cs, t_ns: 4_000 * NS_PER_MS }, false) is HotkeyAction.Start
-    assert hm.step(.PointerClick { t_ns: 5_500 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.None
+    assert hm.step(.PointerClick { t_ns: 5_500 * NS_PER_MS, preserve_dictation: false }, true) is HotkeyAction.Noop
     assert hm.step(.ModifiersChanged { mask: 0, t_ns: 6_000 * NS_PER_MS }, true) is HotkeyAction.Stop
 }
 
@@ -269,7 +310,7 @@ test "hex_import parses modern Hex vocabulary array into Vocabulary v2 and expan
 }
 
 test "TargetAppChanged retargets paste & bundled Hex sound sets decode cleanly" {
-    let m = DictationMachine.new(DictationConfig.default())
+    let m = DictationMachine.new(DictationConfig {})
     let _ = m.step(Event.StartRequested { is_tap_mode: false, app_bundle: "com.apple.Safari", t_ns: 0 })
     assert m.target_app == "com.apple.Safari"
     let _ = m.step(Event.TargetAppChanged { app_bundle: "anomaly.opencode-rune" })

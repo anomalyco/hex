@@ -3,8 +3,8 @@
 namespace hex
 
 /// Checks whether `(` at `open_pos` begins a function/arrow/method parameter list.
-priv fn ts_is_param_list(src: str, open_pos: u64, prev_word: str, after_fn_kw: bool, prev_is_ident: bool) -> bool {
-    if after_fn_kw || prev_word == "catch" { return true }
+priv fn ts_is_param_list(src: str, open_pos: u64, prev_word: str, prev: TsParamPrev) -> bool {
+    if prev.after_fn_kw || prev_word == "catch" { return true }
     let close_pos = ts_skip_balanced(src, open_pos, '(', ')')
     let n = src.len()
     let after = ts_skip_ws_comments(src, close_pos)
@@ -14,9 +14,9 @@ priv fn ts_is_param_list(src: str, open_pos: u64, prev_word: str, after_fn_kw: b
         let te = ts_skip_type(src, after + 1, TsTypeStop { brace: true, arrow: true })
         let ta = ts_skip_ws_comments(src, te)
         if ta + 1 < n && src.byte(ta) == '=' && src.byte(ta + 1) == '>' { return true }
-        if ta < n && src.byte(ta) == '{' && prev_is_ident && !ts_kw_not_method(prev_word) { return true }
+        if ta < n && src.byte(ta) == '{' && prev.is_ident && !ts_kw_not_method(prev_word) { return true }
     }
-    if src.byte(after) == '{' && prev_is_ident && !ts_kw_not_method(prev_word) { return true }
+    if src.byte(after) == '{' && prev.is_ident && !ts_kw_not_method(prev_word) { return true }
     false
 }
 
@@ -109,7 +109,7 @@ priv fn ts_emit_template_chunk(src: str, start: u64, mut out: std.bytes.Bytes) -
 }
 
 /// Skips an initializer or default expression to depth-0 `,`, `;`, `)`, `]`, `}` (or ASI newline).
-priv fn ts_skip_init_expr(src: str, start: u64, is_ts: bool, stop_at_nl: bool) -> u64 {
+priv fn ts_skip_init_expr(src: str, start: u64, scan: TsInitScan) -> u64 {
     let n = src.len()
     let i = start
     let can_regex = true
@@ -119,7 +119,7 @@ priv fn ts_skip_init_expr(src: str, start: u64, is_ts: bool, stop_at_nl: bool) -
         if b == ' ' || b == '\t' || b == '\r' {
             i += 1
         } else if b == '\n' {
-            if stop_at_nl && expr_end {
+            if scan.stop_at_nl && expr_end {
                 let nxt = ts_skip_ws_comments(src, i + 1)
                 let nb: u8 = if nxt < n { src.byte(nxt) } else { 0u8 }
                 if nb == ',' || nb == '.' || nb == '?' || nb == ':' { i = nxt }
@@ -139,7 +139,7 @@ priv fn ts_skip_init_expr(src: str, start: u64, is_ts: bool, stop_at_nl: bool) -
                 else { ts_skip_balanced(src, i, b, if b == '(' { ')' } else if b == '[' { ']' } else { '}' }) }
             can_regex = false
             expr_end = true
-        } else if is_ts && b == '<' && (expr_end || can_regex) && ts_find_angle_end(src, i) is .Some(ae) {
+        } else if scan.is_ts && b == '<' && (expr_end || can_regex) && ts_find_angle_end(src, i) is .Some(ae) {
             let after = ts_skip_ws_comments(src, ae)
             if after < n && src.byte(after) == '(' { i = ae }
             else {
@@ -150,7 +150,7 @@ priv fn ts_skip_init_expr(src: str, start: u64, is_ts: bool, stop_at_nl: bool) -
         } else if ts_is_ident_start(b) {
             let ie = ts_read_ident_end(src, i)
             let w = src[i..ie]
-            if is_ts && expr_end && (w == "as" || w == "satisfies") {
+            if scan.is_ts && expr_end && (w == "as" || w == "satisfies") {
                 i = ts_skip_type(src, ie, TsTypeStop { newline: true })
                 can_regex = false
                 expr_end = true
@@ -225,7 +225,7 @@ priv fn ts_collect_binding_pattern(src: str, start: u64, is_ts: bool, depth: u64
             p = next_p
         } else { break }
         p = ts_skip_ws_comments(src, p)
-        if ts_is_assign_eq(src, p, lim) { p = ts_skip_ws_comments(src, ts_skip_init_expr(src, p + 1, is_ts, false)) }
+        if ts_is_assign_eq(src, p, lim) { p = ts_skip_ws_comments(src, ts_skip_init_expr(src, p + 1, TsInitScan { is_ts })) }
         if p < lim && src.byte(p) == ',' { p += 1 } else { break }
     }
     end
@@ -247,7 +247,7 @@ priv fn ts_collect_var_exports(src: str, start: u64, is_ts: bool, mut out: Vec<s
         if is_ts && p < n && src.byte(p) == ':' {
             p = ts_skip_ws_comments(src, ts_skip_type(src, p + 1, TsTypeStop { newline: true }))
         }
-        if ts_is_assign_eq(src, p, n) { p = ts_skip_init_expr(src, p + 1, is_ts, true) }
+        if ts_is_assign_eq(src, p, n) { p = ts_skip_init_expr(src, p + 1, TsInitScan { is_ts, stop_at_nl: true }) }
         p = ts_skip_hws(src, p)
         if p < n && src.byte(p) == '\n' {
             let nxt = ts_skip_ws_comments(src, p + 1)
@@ -654,7 +654,7 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
         }
 
         if b == '(' {
-            let is_p = is_ts && ts_is_param_list(src, i, prev_word, after_fn_kw, prev_is_ident)
+            let is_p = is_ts && ts_is_param_list(src, i, prev_word, TsParamPrev { after_fn_kw, is_ident: prev_is_ident })
             parens.push(TsParenFrame { is_params: is_p, in_default: false, brace_base: brace_depth, bracket_base: bracket_depth })
             after_fn_kw = false
             out.push_byte('(')

@@ -202,10 +202,6 @@ pub fn AutoSubmitGate.note_activity(mut g: AutoSubmitGate) {
     g.active = false
 }
 
-@budget(max_heap_allocs: 0)
-pub fn AutoSubmitGate.note_escape(mut g: AutoSubmitGate) {
-    g.note_activity()
-}
 
 /// Cancels any waiting Return (new dictation, cancel, or newer paste).
 @budget(max_heap_allocs: 0)

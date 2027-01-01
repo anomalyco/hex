@@ -111,7 +111,7 @@ priv fn apply_casual_style(text: str) -> str {
     let strip = has_lone_trailing_period(text) && !text.contains("\r")
     if !lower && !strip { return text.clone() }
     let end = if strip { text.len() - 1 } else { text.len() }
-    join_with_case(false, lower, text[0..end])
+    join_with_case(JoinCase { lower }, text[0..end])
 }
 
 /// Spoken bullet markers; longer phrases come before their prefixes.

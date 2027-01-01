@@ -44,7 +44,7 @@ priv const PP_INSP_TOP: f32 = 56.0
 priv const PP_INSP_PAD_Y: f32 = 12.0
 
 @derive(Copy, Eq, Show)
-priv enum PastePickerHit { None, Paste, Copy, Open, Clean, Raw, Clear, Preview, Chip { scope: PastePickerScope } }
+priv enum PastePickerHit { Miss, Paste, Copy, Open, Clean, Raw, Clear, Preview, Chip { scope: PastePickerScope } }
 
 @derive(Copy, Eq, Show)
 priv enum PastePickerBtnKind { Normal, Primary, Ghost, Segment, ChipActive }
@@ -101,8 +101,8 @@ pub struct PastePickerView {
     priv copied_until_ns: u64 = 0
     priv pointer: Pointer = Pointer {}
     priv hov_row: i64 = -1
-    priv hov_hit: PastePickerHit = .None
-    priv press_hit: PastePickerHit = .None
+    priv hov_hit: PastePickerHit = .Miss
+    priv press_hit: PastePickerHit = .Miss
     priv last_click_row: i64 = -1
     priv last_click_ns: u64 = 0
     priv dirty: bool = true
@@ -312,8 +312,8 @@ pub fn PastePickerView.populate(mut st: PastePickerView, rows: [PastePickerRow],
     st.copied_until_ns = 0
     st.insp_scroll = 0.0
     st.rail_scroll = 0.0
-    st.hov_hit = .None
-    st.press_hit = .None
+    st.hov_hit = .Miss
+    st.press_hit = .Miss
     st.last_click_row = -1
     st.last_click_ns = 0
     st.rebuild_scopes()
@@ -479,21 +479,21 @@ priv fn paste_picker_layout(st: PastePickerView, card: ui.Rect, plat: KeycapPlat
 }
 
 priv fn ppv_draw_btn(
-    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, rad: f32,
-    kind: PastePickerBtnKind, title: str, hint: str, fs: f32, hov: bool, dn: bool, ok_fg: bool, pal: Palette,
+    mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect,
+    title: str, hint: str, s: PastePickerBtnStyle, pal: Palette,
 ) {
     let light = pal_is_light(pal)
     let fill = ui.Color.clear()
     let rim = ui.Color.clear()
     let bw: f32 = 0.0
-    let fg = if ok_fg { pal.status_ok } else { pal.label_primary }
-    match kind {
+    let fg = if s.ok_fg { pal.status_ok } else { pal.label_primary }
+    match s.kind {
         .Primary => {
-            fill = color_with_alpha(pal.label_primary, if dn { 0.76 } else if hov { 0.88 } else { 1.0 })
+            fill = color_with_alpha(pal.label_primary, if s.dn { 0.76 } else if s.hov { 0.88 } else { 1.0 })
             fg = pal.page_bg
         }
         .Normal => {
-            fill = if dn { pal.button_press } else if hov { pal.button_hover } else { pal.button_card_fill }
+            fill = if s.dn { pal.button_press } else if s.hov { pal.button_hover } else { pal.button_card_fill }
             rim = pal.group_border
             bw = 0.75
         }
@@ -510,25 +510,25 @@ priv fn ppv_draw_btn(
             bw = if light { 0.75 } else { 0.5 }
         }
         .Ghost => {
-            if dn { fill = pal.button_press } else if hov { fill = pal.row_hover }
-            if !ok_fg { fg = if hov { pal.label_primary } else { pal.label_secondary } }
+            if s.dn { fill = pal.button_press } else if s.hov { fill = pal.row_hover }
+            if !s.ok_fg { fg = if s.hov { pal.label_primary } else { pal.label_secondary } }
         }
     }
     if fill.a > 0.004 || bw > 0.0 {
-        fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, rad, bw, fill, rim, 0.0, 0.0, 0.0, 1.0))
+        fb.quads.push(ui.engine.quad(r, clip, ui.engine.QUAD_RECT, 0u32, s.rad, bw, fill, rim, 0.0, 0.0, 0.0, 1.0))
     }
-    let lh = fs * DS_LINE + 1.0
-    let ty = text_top(r.y, r.h, fs)
+    let lh = s.fs * DS_LINE + 1.0
+    let ty = text_top(r.y, r.h, s.fs)
     if hint.is_empty() {
-        push_text(mut fb, mut tb, ui.Rect.new(r.x, ty, r.w, lh), clip, title, fs, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, fg)
+        push_text(mut fb, mut tb, ui.Rect.new(r.x, ty, r.w, lh), clip, title, s.fs, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, fg)
         return
     }
-    let hfs = fs - 1.0
-    let tw = std.f32.ceil(ppv_text_w(title, fs))
+    let hfs = s.fs - 1.0
+    let tw = std.f32.ceil(ppv_text_w(title, s.fs))
     let hw = std.f32.ceil(ppv_text_w(hint, hfs))
     let x = std.f32.round(r.x + (r.w - (tw + 5.0 + hw)) * 0.5)
-    let hcol = color_with_alpha(fg, if kind is .Primary { 0.62 } else { 0.56 })
-    push_text(mut fb, mut tb, ui.Rect.new(x, ty, tw + 4.0, lh), clip, title, fs, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, fg)
+    let hcol = color_with_alpha(fg, if s.kind is .Primary { 0.62 } else { 0.56 })
+    push_text(mut fb, mut tb, ui.Rect.new(x, ty, tw + 4.0, lh), clip, title, s.fs, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT, fg)
     push_text(mut fb, mut tb, ui.Rect.new(x + tw + 5.0, text_top(r.y, r.h, hfs), hw + 4.0, hfs * DS_LINE + 1.0), clip, hint, hfs, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, hcol)
 }
 
@@ -699,15 +699,15 @@ priv fn ppv_draw_inspector(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: 
 
     if lay.has_seg {
         fill_rect(mut fb, lay.seg_r, ir, PP_R2, pal.control_well)
-        ppv_draw_btn(mut fb, mut tb, lay.clean_r, ir, PP_RSEG, if st.show_raw { .Ghost } else { .Segment }, "Cleaned", "", 11.5, st.hov_hit is .Clean, st.press_hit is .Clean, false, pal)
-        ppv_draw_btn(mut fb, mut tb, lay.raw_r, ir, PP_RSEG, if st.show_raw { .Segment } else { .Ghost }, "Raw", "", 11.5, st.hov_hit is .Raw, st.press_hit is .Raw, false, pal)
+        ppv_draw_btn(mut fb, mut tb, lay.clean_r, ir, "Cleaned", "", PastePickerBtnStyle { rad: PP_RSEG, kind: if st.show_raw { .Ghost } else { .Segment }, fs: 11.5, hov: st.hov_hit is .Clean, dn: st.press_hit is .Clean }, pal)
+        ppv_draw_btn(mut fb, mut tb, lay.raw_r, ir, "Raw", "", PastePickerBtnStyle { rad: PP_RSEG, kind: if st.show_raw { .Segment } else { .Ghost }, fs: 11.5, hov: st.hov_hit is .Raw, dn: st.press_hit is .Raw }, pal)
     }
     if lay.has_open {
-        ppv_draw_btn(mut fb, mut tb, lay.open_r, ir, PP_R2, .Normal, "Open", "", 12.0, st.hov_hit is .Open, st.press_hit is .Open, false, pal)
+        ppv_draw_btn(mut fb, mut tb, lay.open_r, ir, "Open", "", PastePickerBtnStyle { rad: PP_R2, kind: .Normal, fs: 12.0, hov: st.hov_hit is .Open, dn: st.press_hit is .Open }, pal)
     }
     let copied = st.is_copied()
-    ppv_draw_btn(mut fb, mut tb, lay.copy_r, ir, PP_R2, .Normal, if copied { "Copied" } else { "Copy" }, if copied { "" } else { plat.primary_chord("C") }, 12.0, st.hov_hit is .Copy, st.press_hit is .Copy, copied, pal)
-    ppv_draw_btn(mut fb, mut tb, lay.paste_r, ir, PP_R2, .Primary, "Paste", plat.enter(), 12.0, st.hov_hit is .Paste, st.press_hit is .Paste, false, pal)
+    ppv_draw_btn(mut fb, mut tb, lay.copy_r, ir, if copied { "Copied" } else { "Copy" }, if copied { "" } else { plat.primary_chord("C") }, PastePickerBtnStyle { rad: PP_R2, kind: .Normal, fs: 12.0, hov: st.hov_hit is .Copy, dn: st.press_hit is .Copy, ok_fg: copied }, pal)
+    ppv_draw_btn(mut fb, mut tb, lay.paste_r, ir, "Paste", plat.enter(), PastePickerBtnStyle { rad: PP_R2, kind: .Primary, fs: 12.0, hov: st.hov_hit is .Paste, dn: st.press_hit is .Paste }, pal)
 }
 
 priv fn ppv_draw_footer_hint(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, hx: f32, max_x: f32, fy: f32, clip: ui.Rect, key: str, label: str, pal: Palette) -> f32 {
@@ -747,7 +747,7 @@ priv fn draw_paste_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, 
     }
     for c in lay.chips {
         let kind: PastePickerBtnKind = if c.scope == st.scope { .ChipActive } else { .Ghost }
-        ppv_draw_btn(mut fb, mut tb, c.rect, f, PP_RCHIP, kind, c.scope.label(), "", 11.5, st.hov_hit == .Chip { scope: c.scope }, st.press_hit == .Chip { scope: c.scope }, false, pal)
+        ppv_draw_btn(mut fb, mut tb, c.rect, f, c.scope.label(), "", PastePickerBtnStyle { rad: PP_RCHIP, kind, fs: 11.5, hov: st.hov_hit == .Chip { scope: c.scope }, dn: st.press_hit == .Chip { scope: c.scope } }, pal)
     }
 
     let has_q = !st.field.value.is_empty()
