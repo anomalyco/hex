@@ -99,27 +99,27 @@ test "select_latest_paste_row picks newest across transcripts, annotations, capt
     ]
     // Newest annotation beats older transcript and skips empty transcript at 9_000.
     let r1 = select_latest_paste_row(ts.view_of(), caps.view_of(), annots.view_of(), "", 0, now_ms)
-    assert r1 is .Some(row) && row.kind == 2 && row.id == "ann-1"
+    assert r1 is .Some(row) && row.kind == .Annotation && row.id == "ann-1"
 
     // Newer non-empty transcript beats older annotation.
     ts.push(ppt_transcript(3, 3_000, "newer dictation"))
     let r2 = select_latest_paste_row(ts.view_of(), caps.view_of(), annots.view_of(), "", 0, now_ms)
-    assert r2 is .Some(row) && row.kind == 0 && row.full_text == "newer dictation"
+    assert r2 is .Some(row) && row.kind == .Transcript && row.full_text == "newer dictation"
 
     // Newer capture beats transcript.
     caps.push(CaptureFileItem { name: "shot.png", path: "/tmp/shot.png", kind: CaptureKind.Screenshot, size_bytes: 64, modified_ms: 4_000u64 })
     let r3 = select_latest_paste_row(ts.view_of(), caps.view_of(), annots.view_of(), "", 0, now_ms)
-    assert r3 is .Some(row) && row.kind == 1 && row.preview_path == "/tmp/shot.png"
+    assert r3 is .Some(row) && row.kind == .Capture && row.preview_path == "/tmp/shot.png"
 
     // In-memory dictation wins when retention is disabled (newer timestamp than saved items).
     let r4 = select_latest_paste_row(ts.view_of(), caps.view_of(), annots.view_of(), "ephemeral", 5_000, now_ms)
-    assert r4 is .Some(row) && row.kind == 0 && row.full_text == "ephemeral"
+    assert r4 is .Some(row) && row.kind == .Transcript && row.full_text == "ephemeral"
 
     // Stale in-memory dictation does not beat a newer annotation.
     let empty_ts: Vec<TranscriptEntry> = []
     let empty_caps: Vec<CaptureFileItem> = []
     let r5 = select_latest_paste_row(empty_ts.view_of(), empty_caps.view_of(), annots.view_of(), "stale", 1_500, now_ms)
-    assert r5 is .Some(row) && row.kind == 2 && row.id == "ann-1"
+    assert r5 is .Some(row) && row.kind == .Annotation && row.id == "ann-1"
 }
 
 test "resolve_annotation_paste_payload reads summary.md and sheet instead of raw dir path" {
@@ -170,21 +170,109 @@ test "resolve_annotation_paste_payload reads summary.md and sheet instead of raw
 
 test "ppa_resolve_picked_row and ppa_native_kind preserve unfiltered row index and kind" {
     let rows: Vec<PastePickerRow> = [
-        PastePickerRow { kind: 0, id: "1", title: "Hello", subtitle: "now", preview_path: "", full_text: "Hello", raw_text: "um hello" },
-        PastePickerRow { kind: 1, id: "/c/s.png", title: "s.png", subtitle: "1m", preview_path: "/c/s.png", full_text: "" },
-        PastePickerRow { kind: 1, id: "/c/v.mp4", title: "v.mp4", subtitle: "2m", preview_path: "/c/v.mp4", full_text: "" },
-        PastePickerRow { kind: 2, id: "ann-9", title: "Fix rim", subtitle: "3m", preview_path: "/a/ann-9/contact-sheet.png", full_text: "Fix rim" },
+        PastePickerRow { kind: .Transcript, id: "1", title: "Hello", subtitle: "now", preview_path: "", full_text: "Hello", raw_text: "um hello" },
+        PastePickerRow { kind: .Capture, id: "/c/s.png", title: "s.png", subtitle: "1m", preview_path: "/c/s.png", full_text: "" },
+        PastePickerRow { kind: .Capture, id: "/c/v.mp4", title: "v.mp4", subtitle: "2m", preview_path: "/c/v.mp4", full_text: "" },
+        PastePickerRow { kind: .Annotation, id: "ann-9", title: "Fix rim", subtitle: "3m", preview_path: "/a/ann-9/contact-sheet.png", full_text: "Fix rim" },
+        PastePickerRow { kind: .Capture, id: "/c/v2.MOV", title: "v2.MOV", subtitle: "4m", preview_path: "/c/v2.MOV", full_text: "" },
+        PastePickerRow { kind: .Capture, id: "/c/a.wav", title: "a.wav", subtitle: "5m", preview_path: "/c/a.wav", full_text: "" },
     ]
-    assert ppa_native_kind(rows[0]) == 0u64
-    assert ppa_native_kind(rows[1]) == 1u64
-    assert ppa_native_kind(rows[2]) == 2u64
-    assert ppa_native_kind(rows[3]) == 3u64
+    // Row-domain code 2 is Annotation, while native item-domain code 2 is Video and 3 is Annotation.
+    assert PasteRowKind.Transcript.to_code() == 0u64
+    assert PasteRowKind.Capture.to_code() == 1u64
+    assert PasteRowKind.Annotation.to_code() == 2u64
+    assert ppa_native_kind(rows[0]) == .Dictation && ppa_native_kind(rows[0]).to_native_code() == 0u64
+    assert ppa_native_kind(rows[1]) == .Shot && ppa_native_kind(rows[1]).to_native_code() == 1u64
+    assert ppa_native_kind(rows[2]) == .Video && ppa_native_kind(rows[2]).to_native_code() == 2u64
+    assert ppa_native_kind(rows[3]) == .Annotation && ppa_native_kind(rows[3]).to_native_code() == 3u64
+    assert ppa_native_kind(rows[4]) == .Video && ppa_native_kind(rows[4]).to_native_code() == 2u64
+    assert ppa_native_kind(rows[5]) == .Shot && ppa_native_kind(rows[5]).to_native_code() == 1u64
+
+    let items = ppv_build_items(rows.view_of())
+    assert items[2].kind == .Video && !items[2].is_audio
+    assert items[3].kind == .Annotation && !items[3].is_audio
+    assert items[5].kind == .Shot && items[5].is_audio
+
+    // TSV serialization emits native item codes directly (video=2, annotation=3).
+    let tsv_lines = serialize_paste_picker_rows_tsv(rows.view_of()).lines()
+    assert tsv_lines[0].starts_with("0\t1\t")
+    assert tsv_lines[1].starts_with("1\t/c/s.png\t")
+    assert tsv_lines[2].starts_with("2\t/c/v.mp4\t")
+    assert tsv_lines[3].starts_with("3\tann-9\t")
+    assert tsv_lines[4].starts_with("2\t/c/v2.MOV\t")
+
+    // Scope matching follows PasteItemKind without numeric offset arithmetic.
+    assert PastePickerScope.All.matches(.Video) && PastePickerScope.All.matches(.Annotation)
+    assert PastePickerScope.Dictations.matches(.Dictation) && !PastePickerScope.Dictations.matches(.Shot)
+    assert PastePickerScope.Shots.matches(.Shot) && !PastePickerScope.Shots.matches(.Video)
+    assert PastePickerScope.Videos.matches(.Video) && !PastePickerScope.Videos.matches(.Annotation)
+    assert PastePickerScope.Annotations.matches(.Annotation) && !PastePickerScope.Annotations.matches(.Video)
 
     let aids: Vec<str> = ["ann-9"]
     let adirs: Vec<str> = ["/a/ann-9"]
     // Suppose the native picker filtered to Annotations (visual row 0 -> origIdx 3).
     let picked = ppa_resolve_picked_row(rows.view_of(), aids.view_of(), adirs.view_of(), 3u64)
-    assert picked is .Some(r) && r.kind == 2 && r.path == "/a/ann-9" && r.preview_path == "/a/ann-9/contact-sheet.png" && r.text == "Fix rim"
-    assert ppa_resolve_picked_row(rows.view_of(), aids.view_of(), adirs.view_of(), 4u64) is .None
+    assert picked is .Some(r) && r.kind == .Annotation && r.path == "/a/ann-9" && r.preview_path == "/a/ann-9/contact-sheet.png" && r.text == "Fix rim"
+    let picked_vid = ppa_resolve_picked_row(rows.view_of(), aids.view_of(), adirs.view_of(), 2u64)
+    assert picked_vid is .Some(r) && r.kind == .Capture && r.path == "/c/v.mp4"
+    assert ppa_resolve_picked_row(rows.view_of(), aids.view_of(), adirs.view_of(), 6u64) is .None
     assert ppa_resolve_picked_row(rows.view_of(), aids.view_of(), adirs.view_of(), std.u64.MAX) is .None
+}
+
+test "PastePickerAction.from_code roundtrips native poll codes and maps unknown to Noop" {
+    let cases: Vec<PastePickerAction> = [
+        .Noop,
+        .Paste { orig_idx: 2, raw: false },
+        .Copy { orig_idx: 3, raw: false },
+        .Open { orig_idx: 4 },
+        .Dismiss,
+        .Paste { orig_idx: 5, raw: true },
+        .Copy { orig_idx: 6, raw: true },
+    ]
+    for act in cases {
+        let (code, idx) = act.to_code()
+        assert PastePickerAction.from_code(code, idx) == act
+    }
+    assert PastePickerAction.from_code(0, 99) == .Noop
+    assert PastePickerAction.from_code(7, 1) == .Noop
+    assert PastePickerAction.from_code(std.u64.MAX, 0) == .Noop
+}
+
+test "ppa_execute_item_paste defers file and annotation-sheet pastes during PasteGate settle window" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, ui.WindowHost, hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ppt-settle-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+        let app = lapi_new_live_app(mut db, root)
+        let t0 = ppt_ms(1_000)
+        let _ = app.paste_gate.begin_paste(1, t0)
+
+        // Capture paste inside the 80 ms settle window defers instead of overwriting the clipboard.
+        let missing_shot = "${root}/missing.png"
+        let cap_item = ResolvedPickerRow { kind: .Capture, text: "", raw_text: "", path: missing_shot.clone(), preview_path: missing_shot.clone() }
+        assert ppa_execute_item_paste(mut app, cap_item, "", t0 + ppt_ms(20))
+        assert app.paste_picker.pending_item is .Some(pi) && pi.kind == .Capture && pi.due_ns == t0 + DEFAULT_SETTLE_WINDOW_NS && pi.path == missing_shot
+        assert app.paste_gate.last_paste_ns == t0
+
+        // Even when due_ns has elapsed (e.g. 40 ms focus settle), step_live_paste_picker waits for PasteGate.
+        app.paste_picker.pending_item = .Some(PendingPickerPaste {
+            kind: .Capture, text: "", path: missing_shot.clone(), preview_path: missing_shot.clone(),
+            target_bundle: "", due_ns: t0 + PPA_FOCUS_SETTLE_NS, deadline_ns: t0 + PPA_FOCUS_TIMEOUT_NS,
+        })
+        step_live_paste_picker(mut app, mut db, t0 + ppt_ms(50), 1_000)
+        assert app.paste_picker.pending_item is .Some
+        // Once the 80 ms settle window closes, the deferred item drains.
+        step_live_paste_picker(mut app, mut db, t0 + DEFAULT_SETTLE_WINDOW_NS, 1_000)
+        assert app.paste_picker.pending_item is .None
+
+        // Non-terminal annotation with a contact sheet also defers while wait_ns > 0.
+        let bdir = "${root}/ann.hexannotation"
+        assert atst_mkdir(bdir)
+        assert atst_write("${bdir}/contact-sheet.png", "PNGDATA")
+        let ann_item = ResolvedPickerRow { kind: .Annotation, text: "Note", raw_text: "", path: bdir.clone(), preview_path: "${bdir}/contact-sheet.png" }
+        assert ppa_execute_item_paste(mut app, ann_item, "com.tinyspeck.slackmacgap", t0 + ppt_ms(30))
+        assert app.paste_picker.pending_item is .Some(pi) && pi.kind == .Annotation && pi.due_ns == t0 + DEFAULT_SETTLE_WINDOW_NS
+    }
 }

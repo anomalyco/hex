@@ -41,7 +41,7 @@ test "paste picker rows merge newest first, cap by limit, and serialize escaped 
 
     let rows = build_paste_picker_rows(transcripts.view_of(), captures.view_of(), annots.view_of(), now_ms, 10)
     assert rows.len() == 3
-    assert rows[0].kind == 0 && rows[1].kind == 1 && rows[2].kind == 2
+    assert rows[0].kind == .Transcript && rows[1].kind == .Capture && rows[2].kind == .Annotation
     assert rows[0].id == "1" && rows[0].title == "Best\tline\nend"
     assert rows[0].subtitle == "just now" && rows[0].preview_path == ""
     assert rows[1].id == "/captures/shot.png" && rows[1].title == "shot.png"
@@ -63,7 +63,7 @@ test "paste picker rows merge newest first, cap by limit, and serialize escaped 
 
     let want_sheet_tsv = ppk_escape_field(want_sheet)
     let tsv = serialize_paste_picker_rows_tsv(rows.view_of())
-    assert tsv == "0\t1\tBest\\tline\\nend\tjust now\t\tBest\\tline\\nend\tToday\traw\tTest\t0.1 s audio · Latency 20 ms\t999970000\n1\t/captures/shot.png\tshot.png\t1m ago\t/captures/shot.png\t\tToday\t\t\t123 B\t999940000\n2\tann-1\tAnnot title\t3m ago\t${want_sheet_tsv}\tAnnot title\tToday\t\tDestination\t5.0 s\t999820000\n"
+    assert tsv == "0\t1\tBest\\tline\\nend\tjust now\t\tBest\\tline\\nend\tToday\traw\tTest\t0.1 s audio · Latency 20 ms\t999970000\n1\t/captures/shot.png\tshot.png\t1m ago\t/captures/shot.png\t\tToday\t\t\t123 B\t999940000\n3\tann-1\tAnnot title\t3m ago\t${want_sheet_tsv}\tAnnot title\tToday\t\tDestination\t5.0 s\t999820000\n"
 }
 
 test "paste picker day labels, distinct raw text, and 6-column legacy TSV fallback" {
@@ -82,7 +82,7 @@ test "paste picker day labels, distinct raw text, and 6-column legacy TSV fallba
     assert rows[2].day_label == "Earlier" && rows[2].raw_text == ""
 
     let plain: Vec<PastePickerRow> = []
-    plain.push(PastePickerRow { kind: 0, id: "9", title: "Hi", subtitle: "now", preview_path: "", full_text: "Hi" })
+    plain.push(PastePickerRow { kind: .Transcript, id: "9", title: "Hi", subtitle: "now", preview_path: "", full_text: "Hi" })
     assert serialize_paste_picker_rows_tsv(plain.view_of()) == "0\t9\tHi\tnow\t\tHi\n"
 }
 

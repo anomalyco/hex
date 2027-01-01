@@ -10,7 +10,7 @@ priv const PPA_FOCUS_TIMEOUT_NS: u64 = 300_000_000
 priv const PPA_ANNOT_PART_GAP_NS: u64 = 160_000_000
 
 priv struct PendingPickerPaste {
-    kind: u64
+    kind: PasteRowKind
     text: str
     path: str
     preview_path: str
@@ -20,7 +20,7 @@ priv struct PendingPickerPaste {
 }
 
 priv struct ResolvedPickerRow {
-    kind: u64
+    kind: PasteRowKind
     text: str
     raw_text: str
     path: str
@@ -60,11 +60,15 @@ priv fn close_live_paste_picker(mut rt: LivePastePickerRuntime) needs { ui.Windo
     rt.annot_dirs = []
 }
 
-priv fn ppa_native_kind(row: PastePickerRow) -> u64 {
-    if row.kind == 0 { return 0u64 }
-    if row.kind == 2 { return 3u64 }
-    let low = std.text.lower(row.preview_path)
-    if low.ends_with(".mp4") || low.ends_with(".mov") { 2u64 } else { 1u64 }
+priv fn ppa_native_kind(row: PastePickerRow) -> PasteItemKind {
+    match row.kind {
+        .Transcript => .Dictation
+        .Annotation => .Annotation
+        .Capture => {
+            let low = std.text.lower(row.preview_path)
+            if low.ends_with(".mp4") || low.ends_with(".mov") { .Video } else { .Shot }
+        }
+    }
 }
 
 priv fn ppa_lookup_annot_dir_in(annot_ids: [str], annot_dirs: [str], id: str) -> str {
@@ -87,7 +91,7 @@ priv fn ppa_resolve_picked_row(
     if orig_idx >= rows.len() { return .None }
     let r = rows[orig_idx]
     let preview = r.preview_path.clone()
-    let path = if r.kind == 2 {
+    let path = if r.kind is .Annotation {
         ppa_lookup_annot_dir_in(annot_ids, annot_dirs, r.id)
     } else {
         preview.clone()
@@ -133,6 +137,18 @@ priv fn ppa_enqueue_text(mut app: LiveRuntime, text: str, target_bundle: str, du
     enqueue_pending_paste(mut app.pending_paste, mut app.pending_paste_queue, move queued)
 }
 
+priv fn ppa_defer_item_paste(mut app: LiveRuntime, item: ResolvedPickerRow, target_bundle: str, due_ns: u64) {
+    app.paste_picker.pending_item = .Some(PendingPickerPaste {
+        kind: item.kind,
+        text: item.text.clone(),
+        path: item.path.clone(),
+        preview_path: item.preview_path.clone(),
+        target_bundle: target_bundle.clone(),
+        due_ns,
+        deadline_ns: due_ns + PPA_FOCUS_TIMEOUT_NS,
+    })
+}
+
 priv fn ppa_paste_file(mut app: LiveRuntime, path: str, now_ns: u64) -> bool needs { hex.host.PasteHost } {
     if path.len() == 0 { return false }
     if !host_paste_ax_trusted() { return host_pb_write_file(path) }
@@ -153,40 +169,54 @@ priv fn ppa_execute_item_paste(
     target_bundle: str,
     now_ns: u64,
 ) -> bool needs { hex.host.PasteHost, std.sys.Fs } {
-    if item.kind == 0 {
-        if item.text.len() == 0 { return false }
-        let wait = app.paste_gate.wait_ns(now_ns)
-        ppa_enqueue_text(mut app, item.text, target_bundle, now_ns + wait, now_ns)
-        return true
-    }
-    if item.kind == 2 {
-        let payload = resolve_annotation_paste_payload(item.path, item.preview_path, item.text)
-        if payload.summary.len() == 0 && payload.sheet_path.len() == 0 { return false }
-        let tgt = if target_bundle.len() > 0 { target_bundle.clone() } else { host_frontmost_bundle() }
-        if is_terminal_app_bundle(tgt) {
-            let term_text = format_annotation_terminal_text(payload)
+    match item.kind {
+        .Transcript => {
+            if item.text.len() == 0 { return false }
             let wait = app.paste_gate.wait_ns(now_ns)
-            ppa_enqueue_text(mut app, term_text, tgt, now_ns + wait, now_ns)
-            return true
+            ppa_enqueue_text(mut app, item.text, target_bundle, now_ns + wait, now_ns)
+            true
         }
-        if !host_paste_ax_trusted() {
-            if payload.summary.len() > 0 { return host_paste_copy_user(payload.summary) }
-            return host_pb_write_file(payload.sheet_path)
-        }
-        if payload.sheet_path.len() > 0 && ppa_paste_file(mut app, payload.sheet_path, now_ns) {
-            if payload.summary.len() > 0 {
-                ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + PPA_ANNOT_PART_GAP_NS, now_ns)
+        .Annotation => {
+            let payload = resolve_annotation_paste_payload(item.path, item.preview_path, item.text)
+            if payload.summary.len() == 0 && payload.sheet_path.len() == 0 { return false }
+            let tgt = if target_bundle.len() > 0 { target_bundle.clone() } else { host_frontmost_bundle() }
+            if is_terminal_app_bundle(tgt) {
+                let term_text = format_annotation_terminal_text(payload)
+                let wait = app.paste_gate.wait_ns(now_ns)
+                ppa_enqueue_text(mut app, term_text, tgt, now_ns + wait, now_ns)
+                return true
             }
-            return true
-        }
-        if payload.summary.len() > 0 {
             let wait = app.paste_gate.wait_ns(now_ns)
-            ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + wait, now_ns)
-            return true
+            if payload.sheet_path.len() > 0 && wait > 0 {
+                ppa_defer_item_paste(mut app, item, tgt, now_ns + wait)
+                return true
+            }
+            if !host_paste_ax_trusted() {
+                if payload.summary.len() > 0 { return host_paste_copy_user(payload.summary) }
+                return host_pb_write_file(payload.sheet_path)
+            }
+            if payload.sheet_path.len() > 0 && ppa_paste_file(mut app, payload.sheet_path, now_ns) {
+                if payload.summary.len() > 0 {
+                    ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + PPA_ANNOT_PART_GAP_NS, now_ns)
+                }
+                return true
+            }
+            if payload.summary.len() > 0 {
+                ppa_enqueue_text(mut app, payload.summary, tgt, now_ns + wait, now_ns)
+                return true
+            }
+            false
         }
-        return false
+        .Capture => {
+            if item.path.len() == 0 { return false }
+            let wait = app.paste_gate.wait_ns(now_ns)
+            if wait > 0 {
+                ppa_defer_item_paste(mut app, item, target_bundle, now_ns + wait)
+                return true
+            }
+            ppa_paste_file(mut app, item.path, now_ns)
+        }
     }
-    ppa_paste_file(mut app, item.path, now_ns)
 }
 
 /// Pastes the newest item across saved/in-memory dictations, capture files, and
@@ -214,7 +244,7 @@ priv fn paste_live_latest_recent(
     ) else {
         return false
     }
-    let path = if row.kind == 2 {
+    let path = if row.kind is .Annotation {
         let found = ""
         for a in annots {
             if a.id == row.id {
@@ -265,17 +295,7 @@ priv fn open_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
         }
         app.paste_picker.win = .Some(move w)
     } else {
-        let native_rows: Vec<PastePickerRow> = []
-        for r in rows {
-            native_rows.push(PastePickerRow {
-                kind: ppa_native_kind(r), id: r.id.clone(), title: r.title.clone(),
-                subtitle: r.subtitle.clone(), preview_path: r.preview_path.clone(),
-                full_text: r.full_text.clone(), day_label: r.day_label.clone(),
-                raw_text: r.raw_text.clone(), app_name: r.app_name.clone(),
-                stats: r.stats.clone(), at_ms: r.at_ms,
-            })
-        }
-        let tsv = serialize_paste_picker_rows_tsv(native_rows.view_of())
+        let tsv = serialize_paste_picker_rows_tsv(rows.view_of())
         if !host_paste_picker_open(tsv, 0u64) { return false }
     }
     app.paste_picker.rows = rows
@@ -289,9 +309,10 @@ priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
     needs { ui.WindowHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
     if app.paste_picker.pending_item is .Some(pi) && now_ns >= pi.due_ns {
-        let ready = pi.target_bundle.len() == 0
+        let settled = (pi.kind is .Transcript) || app.paste_gate.wait_ns(now_ns) == 0
+        let ready = settled && (pi.target_bundle.len() == 0
             || now_ns >= pi.deadline_ns
-            || host_frontmost_bundle() == pi.target_bundle
+            || host_frontmost_bundle() == pi.target_bundle)
         if ready {
             let item = ResolvedPickerRow {
                 kind: pi.kind,
@@ -313,21 +334,22 @@ priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
             }
         }
     }
-    let (act, idx) = if app.paste_picker.win is .Some {
+    let action = if app.paste_picker.win is .Some {
         let taken = std.mem.replace(mut app.paste_picker.win, .None)
         let .Some(w) = taken else { return }
         let res = ppw_poll(mut w, now_ns, companion_ui_theme(app.history), companion_palette(app.history))
         let alive = ppw_is_alive(w)
         app.paste_picker.win = .Some(move w)
-        if res.0 == 0 {
+        if res is .Noop {
             if !alive { close_live_paste_picker(mut app.paste_picker) }
             return
         }
         res
     } else {
         if !app.paste_picker.open && !host_paste_picker_is_open() { return }
-        let res = host_paste_picker_poll()
-        if res.0 == 0 {
+        let raw = host_paste_picker_poll()
+        let res = PastePickerAction.from_code(raw.0, raw.1)
+        if res is .Noop {
             if app.paste_picker.open && !host_paste_picker_is_open() {
                 close_live_paste_picker(mut app.paste_picker)
             }
@@ -335,52 +357,54 @@ priv fn step_live_paste_picker(mut app: LiveRuntime, mut db: bsqlite.Database, n
         }
         res
     }
-    let keep_open = act == 2 || act == 6
     let target_bundle = app.paste_picker.target_bundle.clone()
-    let picked: Option<ResolvedPickerRow> = if act != 4 {
-        ppa_resolve_picked_row(
+    let picked: Option<ResolvedPickerRow> = match action {
+        .Paste { orig_idx, .. } | .Copy { orig_idx, .. } | .Open { orig_idx } => ppa_resolve_picked_row(
             app.paste_picker.rows.view_of(),
             app.paste_picker.annot_ids.view_of(),
             app.paste_picker.annot_dirs.view_of(),
-            idx,
+            orig_idx,
         )
-    } else {
-        .None
+        .Dismiss | .Noop => .None
     }
-    if !keep_open {
+    if !(action is .Copy) {
         close_live_paste_picker(mut app.paste_picker)
     }
     let .Some(row) = picked else { return }
-    let chosen_text: str = if (act == 5 || act == 6) && row.raw_text.len() > 0 {
-        row.raw_text.clone()
-    } else {
-        row.text.clone()
-    }
-    if act == 1 || act == 5 {
-        app.paste_picker.pending_item = .Some(PendingPickerPaste {
-            kind: row.kind,
-            text: chosen_text,
-            path: row.path,
-            preview_path: row.preview_path,
-            target_bundle,
-            due_ns: now_ns + PPA_FOCUS_SETTLE_NS,
-            deadline_ns: now_ns + PPA_FOCUS_TIMEOUT_NS,
-        })
-    } else if act == 2 || act == 6 {
-        if row.kind == 0 {
-            let _ = host_paste_copy_user(chosen_text)
-        } else if row.kind == 2 {
-            let payload = resolve_annotation_paste_payload(row.path, row.preview_path, chosen_text)
-            if payload.summary.len() > 0 {
-                let _ = host_paste_copy_user(payload.summary)
-            } else if payload.sheet_path.len() > 0 {
-                let _ = host_pb_write_file(payload.sheet_path)
-            }
-        } else if row.path.len() > 0 {
-            let _ = host_pb_write_file(row.path)
+    match action {
+        .Paste { raw, .. } => {
+            let chosen_text = if raw && row.raw_text.len() > 0 { row.raw_text.clone() } else { row.text.clone() }
+            app.paste_picker.pending_item = .Some(PendingPickerPaste {
+                kind: row.kind,
+                text: chosen_text,
+                path: row.path,
+                preview_path: row.preview_path,
+                target_bundle,
+                due_ns: now_ns + PPA_FOCUS_SETTLE_NS,
+                deadline_ns: now_ns + PPA_FOCUS_TIMEOUT_NS,
+            })
         }
-    } else if act == 3 {
-        let reveal = if row.path.len() > 0 { row.path } else { row.preview_path }
-        if reveal.len() > 0 { let _ = host_reveal_path(reveal, true) }
+        .Copy { raw, .. } => {
+            let chosen_text = if raw && row.raw_text.len() > 0 { row.raw_text.clone() } else { row.text.clone() }
+            match row.kind {
+                .Transcript => { let _ = host_paste_copy_user(chosen_text) }
+                .Annotation => {
+                    let payload = resolve_annotation_paste_payload(row.path, row.preview_path, chosen_text)
+                    if payload.summary.len() > 0 {
+                        let _ = host_paste_copy_user(payload.summary)
+                    } else if payload.sheet_path.len() > 0 {
+                        let _ = host_pb_write_file(payload.sheet_path)
+                    }
+                }
+                .Capture => {
+                    if row.path.len() > 0 { let _ = host_pb_write_file(row.path) }
+                }
+            }
+        }
+        .Open { .. } => {
+            let reveal = if row.path.len() > 0 { row.path } else { row.preview_path }
+            if reveal.len() > 0 { let _ = host_reveal_path(reveal, true) }
+        }
+        .Dismiss | .Noop => {}
     }
 }

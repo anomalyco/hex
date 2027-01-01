@@ -39,7 +39,7 @@ priv fn ppvt_has_run(runs: [str], needle: str) -> bool {
 priv fn ppvt_sample_rows() -> Vec<PastePickerRow> {
     [
         PastePickerRow {
-            kind: 0, id: "1",
+            kind: .Transcript, id: "1",
             title: "Ship the pure Blood paste picker on Linux with instant keyboard selection and clean layout.",
             subtitle: "just now", preview_path: "",
             full_text: "Ship the pure Blood paste picker on Linux with instant keyboard selection and clean layout.",
@@ -48,24 +48,24 @@ priv fn ppvt_sample_rows() -> Vec<PastePickerRow> {
             app_name: "Ghostty", stats: "4.2 s audio · Latency 68 ms", at_ms: 10_000,
         },
         PastePickerRow {
-            kind: 1, id: "/tmp/shot-1.png",
+            kind: .Capture, id: "/tmp/shot-1.png",
             title: "shot-1.png", subtitle: "3m ago", preview_path: "/tmp/shot-1.png",
             full_text: "", day_label: "Today", stats: "412 KB", at_ms: 9_000,
         },
         PastePickerRow {
-            kind: 1, id: "/tmp/demo.mp4",
+            kind: .Capture, id: "/tmp/demo.mp4",
             title: "demo.mp4", subtitle: "18m ago", preview_path: "/tmp/demo.mp4",
             full_text: "", day_label: "Today", stats: "3.4 MB", at_ms: 8_000,
         },
         PastePickerRow {
-            kind: 2, id: "ann-7",
+            kind: .Annotation, id: "ann-7",
             title: "Tighten the spacing above the inspector action bar.",
             subtitle: "1d ago", preview_path: "/tmp/ann-7/contact-sheet.png",
             full_text: "Tighten the spacing above the inspector action bar.",
             day_label: "Yesterday", app_name: "Design Review", stats: "6.0 s", at_ms: 5_000,
         },
         PastePickerRow {
-            kind: 0, id: "2",
+            kind: .Transcript, id: "2",
             title: "Plain note without raw diff",
             subtitle: "4d ago", preview_path: "",
             full_text: "Plain note without raw diff",
@@ -73,7 +73,7 @@ priv fn ppvt_sample_rows() -> Vec<PastePickerRow> {
             app_name: "Slack", stats: "1.5 s audio", at_ms: 2_000,
         },
         PastePickerRow {
-            kind: 1, id: "/tmp/clip.wav",
+            kind: .Capture, id: "/tmp/clip.wav",
             title: "clip.wav", subtitle: "2w ago", preview_path: "/tmp/clip.wav",
             full_text: "", day_label: "", stats: "128 KB", at_ms: 1_000,
         },
@@ -110,7 +110,7 @@ test "paste picker view: empty, no-match, and scope-empty states render cleanly"
 
     // Populated with only a screenshot: switching to Dictations shows honest scope-empty copy.
     let shot_only: Vec<PastePickerRow> = [
-        PastePickerRow { kind: 1, id: "/tmp/a.png", title: "a.png", subtitle: "now", preview_path: "/tmp/a.png", full_text: "" },
+        PastePickerRow { kind: .Capture, id: "/tmp/a.png", title: "a.png", subtitle: "now", preview_path: "/tmp/a.png", full_text: "" },
     ]
     st.populate(shot_only.view_of(), 0)
     assert st.count_text() == "1 item"
@@ -204,7 +204,7 @@ test "paste picker view: multi-row layout, badges, truncation, cap, and non-over
     // Hard cap at PP_MAX_ROWS (128).
     let many: Vec<PastePickerRow> = []
     for i in 0..140u64 {
-        many.push(PastePickerRow { kind: 0, id: "${i}", title: "Row ${i}", subtitle: "now", preview_path: "", full_text: "Row ${i}" })
+        many.push(PastePickerRow { kind: .Transcript, id: "${i}", title: "Row ${i}", subtitle: "now", preview_path: "", full_text: "Row ${i}" })
     }
     st.populate(many.view_of(), 0)
     assert st.items.len() == PP_MAX_ROWS && st.filt.len() == PP_MAX_ROWS
@@ -308,7 +308,7 @@ test "paste picker mouse: hover, single/double click, sticky header block, chips
         rows[0].full_text = long_body
         // Add extra rows so the left rail scrolls past the Today sticky header.
         for i in 0..6u64 {
-            rows.push(PastePickerRow { kind: 0, id: "x${i}", title: "Extra ${i}", subtitle: "3w ago", preview_path: "", full_text: "Extra ${i}", day_label: "Earlier" })
+            rows.push(PastePickerRow { kind: .Transcript, id: "x${i}", title: "Extra ${i}", subtitle: "3w ago", preview_path: "", full_text: "Extra ${i}", day_label: "Earlier" })
         }
         let st = PastePickerView {}
         st.populate(rows.view_of(), 0)
@@ -406,7 +406,7 @@ test "paste picker window: centering, pre-focus blur guard, and headless live op
         assert ppw_step_event(mut w, focus, 20) == .Noop && w.saw_focus
         assert ppw_step_event(mut w, blur, 30) == .Dismiss
         // Theme switch triggers repaint cleanly on poll.
-        assert ppw_poll(mut w, 40, .Light, Palette.light()) == (0u64, 0u64)
+        assert ppw_poll(mut w, 40, .Light, Palette.light()) == .Noop
         assert w.theme is .Light && !w.st.dirty
         ppw_close(move w)
 
@@ -554,7 +554,7 @@ test "paste picker thumbnails: aspect math, bounded decode, rendering, and LRU c
         // Bounded 16-slot LRU eviction and full release on close.
         let many: Vec<PastePickerRow> = []
         for i in 0..20u64 {
-            many.push(PastePickerRow { kind: 1, id: "${i}", title: "s${i}.png", subtitle: "now", preview_path: png_p.clone(), full_text: "" })
+            many.push(PastePickerRow { kind: .Capture, id: "${i}", title: "s${i}.png", subtitle: "now", preview_path: png_p.clone(), full_text: "" })
         }
         let parent = ui.Window.headless(.Dark)
         let .Some(w) = ppw_open(many.view_of(), 0, parent, .Dark, Palette.dark(), true) else { assert false }
