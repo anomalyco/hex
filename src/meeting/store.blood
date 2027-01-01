@@ -350,7 +350,7 @@ priv fn parse_meeting_manifest_json(text: str) -> Result<MeetingManifest, str> {
                     .None => if nsrc is .Voice && voice is .Some(vn) { SpeakerName.parse("Speaker ${vn}") } else { .None }
                 }
                 if sname_opt is .Some(sname) {
-                    let _ = speakers.insert_saved_voice(sid, sname, nsrc, voice)
+                    let _ = speakers.insert_saved(sid, sname, nsrc, voice)
                 }
             }
         }

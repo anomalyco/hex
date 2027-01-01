@@ -391,11 +391,11 @@ priv fn rec_run_onboarding(
     prepare_app_icons(mut st, mut sh)
     st.onboarding.stage.art.load(mut sh)
     let snap = SettingsSnap.of(style, hotkey)
-    let shot = if scene == "onb-demo-melt" { OnbShot { page: .Demo, twist: .None, at: 0.0 } }
-    else if scene == "onb-sketch" { OnbShot { page: .Sketch, twist: .None, at: 2.2 } }
+    let shot = if scene == "onb-demo-melt" { OnbShot { page: .Demo, twist: .Plain, at: 0.0 } }
+    else if scene == "onb-sketch" { OnbShot { page: .Sketch, twist: .Plain, at: 2.2 } }
     else if scene == "onb-game-burn" { OnbShot { page: .Game, twist: .Play, at: 0.0 } }
     else if scene == "onb-game-cert" { OnbShot { page: .Game, twist: .Play, at: 5.8 } }
-    else { OnbShot { page: .Microphone, twist: .None, at: 1.2 } }
+    else { OnbShot { page: .Microphone, twist: .Plain, at: 1.2 } }
     let d = CompanionDemo { onboarding: .Some(shot), ..demo }
     apply_companion_demo(mut st, mut snap, d, m_lbl, REC_NOW_MS)
     if scene == "onb-demo-melt" {

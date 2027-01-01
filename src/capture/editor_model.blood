@@ -77,14 +77,14 @@ priv const SE_ASPECTS: [ShotAspect; 5] = [.Free, .R16x9, .R4x3, .R1x1, .R9x16]
 priv enum ShotPickerKind { Color, Width, Font, TextStyle, Mask, Opacity, Aspect }
 
 @derive(Copy, Eq, Show)
-priv enum ShotPopupKind { None, Picker, More, Marks, Frame }
+priv enum ShotPopupKind { Closed, Picker, More, Marks, Frame }
 
 @derive(Copy, Eq, Show)
-priv enum ShotDragKind { None, Draw, Move, Resize, Crop, Slider, Pan }
+priv enum ShotDragKind { Idle, Draw, Move, Resize, Crop, Slider, Pan }
 
 @derive(Copy, Eq, Show)
 priv enum ShotHit {
-    None, Tool { tool: ShotTool }, Picker { kind: ShotPickerKind },
+    Miss, Tool { tool: ShotTool }, Picker { kind: ShotPickerKind },
     ToggleFill, ToggleRound, Slider, CropReset, CropDone,
     Undo, Redo, Frame, Save, SaveAs, Pin, More, Done, Copy,
     ZoomOut, ZoomIn, ZoomFit, Zoom100, PopupShell,
@@ -161,12 +161,12 @@ priv struct ShotEditorState {
     shot_scale: f32 = 1.0, space_down: bool = false,
     win_w: f32 = SE_DEFAULT_W, win_h: f32 = SE_DEFAULT_H,
     light: bool = false, blood_theme: bool = false,
-    popup: ShotPopupKind = .None, open_picker: ShotPickerKind = .Color,
+    popup: ShotPopupKind = .Closed, open_picker: ShotPickerKind = .Color,
     popup_scroll: f32 = 0.0, popup_scroll_r: ui.Rect = ui.Rect.zero(), popup_max_scroll: f32 = 0.0,
     slider_track: ui.Rect = ui.Rect.zero(),
-    hover_hit: ShotHit = .None, press_hit: ShotHit = .None,
+    hover_hit: ShotHit = .Miss, press_hit: ShotHit = .Miss,
     pointer: Pointer = Pointer {}, hits: Vec<ShotHitItem> = [],
-    drag_kind: ShotDragKind = .None, drag_handle: i64 = -1, drag_pushed_undo: bool = false,
+    drag_kind: ShotDragKind = .Idle, drag_handle: i64 = -1, drag_pushed_undo: bool = false,
     drag_start_shot: ShotPt = ShotPt {}, drag_start_vp: ShotPt = ShotPt {},
     drag_start_rect: ShotRect = ShotRect {}, drag_pts: Vec<ShotPt> = [], pan_start: ShotPt = ShotPt {},
     last_click_ms: u64 = 0, last_click_pt: ShotPt = ShotPt {},
@@ -331,9 +331,12 @@ priv fn se_default_styles() -> Vec<ShotStyle> {
     out
 }
 
-priv fn se_state_new(move img: ShotImage, path: str, light: bool, blood_theme: bool) -> ShotEditorState {
+@derive(Copy, Eq, Show)
+priv struct ShotTheme { light: bool = false, blood_theme: bool = false }
+
+priv fn se_state_new(move img: ShotImage, path: str, theme: ShotTheme) -> ShotEditorState {
     let scale: f32 = if img.w >= 1800 || img.h >= 1200 { 2.0 } else { 1.0 }
-    ShotEditorState { img: move img, file_path: path.clone(), styles: se_default_styles(), shot_scale: scale, light, blood_theme }
+    ShotEditorState { img: move img, file_path: path.clone(), styles: se_default_styles(), shot_scale: scale, light: theme.light, blood_theme: theme.blood_theme }
 }
 
 priv fn se_active_tool(st: ShotEditorState) -> ShotTool {
@@ -354,10 +357,10 @@ priv fn se_active_style(st: ShotEditorState) -> ShotStyle {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn se_palette_for(light: bool, blood_theme: bool) -> Palette {
-    let pal = if light { Palette.light() } else { Palette.dark() }
-    if blood_theme { pal.accent = pal.garnet }
-    else if light { pal.accent_ink = pal.accent }
+priv fn se_palette_for(theme: ShotTheme) -> Palette {
+    let pal = if theme.light { Palette.light() } else { Palette.dark() }
+    if theme.blood_theme { pal.accent = pal.garnet }
+    else if theme.light { pal.accent_ink = pal.accent }
     else { pal.accent_ink = ui.Color.mix_srgb(pal.accent, pal.knob, 0.35) }
     pal
 }
@@ -410,7 +413,7 @@ priv fn se_restore_entry(mut st: ShotEditorState, move e: ShotUndoEntry) {
     st.frame_preset = e.frame_preset
     st.sel = if e.sel >= 0 && e.sel.to_u64() < st.marks.len() { e.sel } else { -1 }
     st.draft = .None
-    st.popup = .None
+    st.popup = .Closed
     st.is_typing = false
     st.edit_text_idx = -1
     st.dirty = true
@@ -477,7 +480,7 @@ priv fn se_clear_all(mut st: ShotEditorState) {
     st.frame_on = false
     st.sel = -1
     st.draft = .None
-    st.popup = .None
+    st.popup = .Closed
     st.raster_rev += 1
     st.ui_dirty = true
 }
@@ -525,7 +528,7 @@ priv fn se_begin_text(mut st: ShotEditorState, at: ShotPt, edit_idx: i64, now_ms
     if st.edit_text_idx >= 0 {
         se_bump_raster_if_needed(mut st, .Text, st.edit_text_idx)
     }
-    st.popup = .None
+    st.popup = .Closed
     st.caret_on = true
     st.caret_next_ms = now_ms + SE_CARET_MS
     st.fields_dirty = true
@@ -568,7 +571,7 @@ priv fn se_commit_text(mut st: ShotEditorState, keep: bool) {
 
 priv fn se_pick_tool(mut st: ShotEditorState, t: ShotTool) {
     if st.is_typing { se_commit_text(mut st, true) }
-    st.popup = .None
+    st.popup = .Closed
     st.popup_scroll = 0.0
     if t is .Crop && !(st.tool is .Crop) {
         st.crop_prev_has = st.has_crop
@@ -589,7 +592,7 @@ priv fn se_cancel_crop(mut st: ShotEditorState) {
     st.has_crop = st.crop_prev_has
     st.crop = st.crop_prev
     st.tool = .Select
-    st.popup = .None
+    st.popup = .Closed
     st.ui_dirty = true
 }
 

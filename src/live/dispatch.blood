@@ -9,7 +9,7 @@ priv fn position_hud_on_pointer(mut hud: ui.Window, mut hs: LiveHudState, now_ns
     needs { ui.WindowHost, hex.host.StatusHost }
 {
     let mv = sync_hud_to_pointer(mut hud, mut hs, now_ns, true, 1.0)
-    if hs.visible && !(mv is .None) {
+    if hs.visible && !(mv is .Unchanged) {
         hs.pending_move = if hs.pending_move is .Masked { .Masked } else { mv }
     }
 }

@@ -1,18 +1,8 @@
-/// Narrow synchronous `AsrEngine` service contract and configuration types.
+/// Narrow synchronous `Engine` service contract and configuration types.
 /// In production, a single ~180-line shared C shim over `transcribe.cpp`
-/// implements `AsrEngine` via a stateless `shareable` layer; tests provide a
+/// implements `Engine` via a stateless `shareable` layer; tests provide a
 /// deterministic fake layer.
 namespace hex.asr
-
-/// Default Parakeet buffered-stream left context (20 past 80 ms frames).
-/// Matches `g_blood_buf_left_ms` in `transcribe_parakeet_hooks.m`.
-pub const DEFAULT_BUF_LEFT_MS: i32 = 1600
-
-/// Default Parakeet buffered-stream chunk size (1 frame = 80 ms).
-pub const DEFAULT_BUF_CHUNK_MS: i32 = 80
-
-/// Default Parakeet buffered-stream right lookahead (1 future 80 ms frame).
-pub const DEFAULT_BUF_RIGHT_MS: i32 = 80
 
 /// Maximum model file path byte length (fits C `char[4096]` with NUL).
 pub const MAX_MODEL_PATH_BYTES: u64 = 4095
@@ -49,16 +39,16 @@ pub enum WorkerQos {
     Utility
 }
 
-/// Lifecycle state of an `AsrWorker` (matches `HEX_ASR_STATE_*`).
+/// Lifecycle state of an `Worker` (matches `HEX_ASR_STATE_*`).
 @derive(Copy, Eq, Show)
-pub enum AsrReadyState {
+pub enum ReadyState {
     Loading
     Ready
     Failed
 }
 
 /// Returns the legacy `HEX_ASR_STATE_*` numeric code (`0`, `1`, `2`).
-pub fn AsrReadyState.to_u64(s: AsrReadyState) -> u64 {
+pub fn ReadyState.to_u64(s: ReadyState) -> u64 {
     match s {
         .Loading => 0
         .Ready => 1
@@ -67,7 +57,7 @@ pub fn AsrReadyState.to_u64(s: AsrReadyState) -> u64 {
 }
 
 /// Decodes a legacy `HEX_ASR_STATE_*` numeric code; unknown values map to `.Failed`.
-pub fn AsrReadyState.from_u64(raw: u64) -> AsrReadyState {
+pub fn ReadyState.from_u64(raw: u64) -> ReadyState {
     if raw == 0 {
         .Loading
     } else if raw == 1 {
@@ -82,8 +72,11 @@ pub fn AsrReadyState.from_u64(raw: u64) -> AsrReadyState {
 /// with no silent fallback on error.
 @derive(Copy, Eq, Show)
 pub struct StreamGeometry {
+    /// Buffered-stream left context (20 past 80 ms frames; matches `g_blood_buf_left_ms`).
     pub left_ms: i32 = 1600
+    /// Buffered-stream chunk size (1 frame = 80 ms).
     pub chunk_ms: i32 = 80
+    /// Buffered-stream right lookahead (1 future 80 ms frame).
     pub right_ms: i32 = 80
     pub cache_right_frames: i32 = -1
 }
@@ -126,7 +119,7 @@ pub enum StreamPolicy {
     ParakeetCache { right_frames: i32 }
 }
 
-/// Model-open options for `AsrWorker`.
+/// Model-open options for `Worker`.
 @derive(Eq, Show)
 pub struct ModelConfig {
     pub path: str
@@ -135,7 +128,7 @@ pub struct ModelConfig {
     /// reloaded GPU backend fails again with `TRANSCRIBE_ERR_BACKEND` (`8`) or
     /// its GPU reload fails. The CPU handle is freed afterward so the next job
     /// retries the GPU. Used for `compute_device = auto`. Independent of any
-    /// load-time CPU fallback inside the host `AsrEngine` (such as Vulkan on
+    /// load-time CPU fallback inside the host `Engine` (such as Vulkan on
     /// Windows and Linux, where a successful CPU reload stays on CPU).
     pub allow_cpu_fallback: bool = false
     pub n_threads: u64 = 0
@@ -147,14 +140,14 @@ pub struct ModelConfig {
 
 /// Runtime compute backend actually bound to a loaded model (after any GPU-to-CPU fallback).
 @derive(Copy, Eq, Show)
-pub enum AsrBackend {
+pub enum Backend {
     Cpu
     Metal
     Vulkan
 }
 
-/// Encodes `AsrBackend` into the `hex_asr_get_caps` / `hex_asr_shim_load` word (`0`, `1`, `2`).
-pub fn AsrBackend.to_u64(b: AsrBackend) -> u64 {
+/// Encodes `Backend` into the `hex_asr_get_caps` / `hex_asr_shim_load` word (`0`, `1`, `2`).
+pub fn Backend.to_u64(b: Backend) -> u64 {
     match b {
         .Cpu => 0
         .Metal => 1
@@ -163,7 +156,7 @@ pub fn AsrBackend.to_u64(b: AsrBackend) -> u64 {
 }
 
 /// Decodes a `hex_asr_shim_load` backend word; unknown values map to `.Cpu`.
-pub fn AsrBackend.from_u64(raw: u64) -> AsrBackend {
+pub fn Backend.from_u64(raw: u64) -> Backend {
     if raw == 1 {
         .Metal
     } else if raw == 2 {
@@ -173,8 +166,8 @@ pub fn AsrBackend.from_u64(raw: u64) -> AsrBackend {
     }
 }
 
-/// Lowercase diagnostic label for `AsrBackend`.
-pub fn AsrBackend.slug(b: AsrBackend) -> str {
+/// Lowercase diagnostic label for `Backend`.
+pub fn Backend.slug(b: Backend) -> str {
     match b {
         .Cpu => "cpu"
         .Metal => "metal"
@@ -189,12 +182,12 @@ pub struct ModelCaps {
     pub supports_lang_detect: bool = false
     pub max_audio_ms: u64 = 0
     pub n_languages: u64 = 0
-    pub vocab_support: VocabSupport = .None
+    pub vocab_support: VocabSupport = .Unsupported
     pub accepts_parakeet_buffered_stream: bool = false
-    pub backend: AsrBackend = .Cpu
+    pub backend: Backend = .Cpu
 }
 
-/// Opaque backend handle (`!= 0`) and capabilities returned by `AsrEngine.load_model`.
+/// Opaque backend handle (`!= 0`) and capabilities returned by `Engine.load_model`.
 @derive(Copy, Eq, Show)
 pub struct LoadedModel {
     pub handle: u64
@@ -221,7 +214,7 @@ pub struct OfflineOutput {
     pub timings: Option<Timings> = .None
 }
 
-/// Outcome of one synchronous offline `AsrEngine.transcribe` call.
+/// Outcome of one synchronous offline `Engine.transcribe` call.
 /// `.Aborted` maps to `transcribe_was_aborted(session) == true` (checked before status).
 @derive(Eq, Show)
 pub enum OfflineOutcome {
@@ -230,7 +223,7 @@ pub enum OfflineOutcome {
     Err(str)
 }
 
-/// Output of one synchronous `AsrEngine.stream_feed` call.
+/// Output of one synchronous `Engine.stream_feed` call.
 @derive(Eq, Show)
 pub struct StreamFeedOutput {
     /// Mirrors `transcribe_stream_update.result_changed`.
@@ -242,7 +235,7 @@ pub struct StreamFeedOutput {
 /// Per-job queue and execution timing reported for `StreamFinalize` and slow jobs.
 @derive(Copy, Eq, Show)
 pub struct JobTiming {
-    pub kind: AsrJobKind
+    pub kind: JobKind
     pub queue_us: u64
     pub run_us: u64
     pub n_samples: u64
@@ -267,17 +260,28 @@ pub fn JobTiming.format_log(t: JobTiming) -> str {
     out
 }
 
+/// Error returned by `Engine`, `Worker`, and `SyncHandle` operations.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// Wraps a diagnostic message in an `Error`.
+pub fn Error.new(move message: str) -> Error {
+    Error { message: move message }
+}
+
 /// Narrow, synchronous, thread-safe ASR backend service.
 ///
-/// `AsrWorker` serializes all model/session operations (`load_model`, `transcribe`,
+/// `Worker` serializes all model/session operations (`load_model`, `transcribe`,
 /// `stream_*`) per worker handle under `sync_mu`. Only `set_abort` may be called
 /// concurrently from another thread while a run is in flight; it must be a
-/// non-blocking atomic store and must never call back into `AsrWorker`.
-pub shareable service AsrEngine {
+/// non-blocking atomic store and must never call back into `Worker`.
+pub shareable service Engine {
     /// Sets the calling thread's OS scheduling QoS class.
     fn set_worker_qos(qos: WorkerQos)
     /// Loads a model and initializes its session (`n_threads` is `0` or `1..=64`).
-    fn load_model(path: str, use_gpu: bool, n_threads: u64) -> Result<LoadedModel, str>
+    fn load_model(path: str, use_gpu: bool, n_threads: u64) -> Result<LoadedModel, Error>
     /// Frees a session and model previously returned by `load_model`.
     fn free_model(handle: u64)
     /// Sets or clears the per-session atomic abort flag polled by `on_asr_abort`.
@@ -285,11 +289,11 @@ pub shareable service AsrEngine {
     /// Runs one synchronous offline transcription (caller resets stream first).
     fn transcribe(handle: u64, pcm: [f32], params: RunParams) -> OfflineOutcome
     /// Begins a streaming session with `policy` (caller resets stream first).
-    fn stream_begin(handle: u64, params: RunParams, policy: StreamPolicy) -> Result<(), str>
+    fn stream_begin(handle: u64, params: RunParams, policy: StreamPolicy) -> Result<(), Error>
     /// Feeds 16 kHz mono PCM into an active streaming session.
-    fn stream_feed(handle: u64, pcm: [f32]) -> Result<StreamFeedOutput, str>
+    fn stream_feed(handle: u64, pcm: [f32]) -> Result<StreamFeedOutput, Error>
     /// Finalizes an active streaming session and returns the final text.
-    fn stream_finish(handle: u64) -> Result<str, str>
+    fn stream_finish(handle: u64) -> Result<str, Error>
     /// Resets the session to idle and clears stale results and `was_aborted`, even when already idle.
     fn stream_reset(handle: u64)
     /// Returns `true` iff the session's stream state is active.

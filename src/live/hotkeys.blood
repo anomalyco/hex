@@ -730,7 +730,7 @@ priv fn drain_hotkeys_with(
 /// Commit panel actions before draining key-up so hands-free survives the same poll.
 /// Cancel and Done take the ordinary command path (paste snapshot, release tail, final ASR).
 priv fn handle_hud_action(mut app: LiveRuntime, action: HudPillAction, now_ns: u64, mut events: Vec<Event>) needs { ui.WindowHost } {
-    if action is .None || !(app.machine.phase is .Recording) { return }
+    if action is .Idle || !(app.machine.phase is .Recording) { return }
     app.settings.pending_click = .None
     if action is .LockHandsFree {
         hk_lock_owner_hands_free(mut app.settings)

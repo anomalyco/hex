@@ -174,9 +174,9 @@ test "capture intro: conflict-warning detection and macOS system chords" {
 
 test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
     // At most one primary accent button: Allow takes Accent when permission is missing.
-    assert capture_intro_cta_tone(true, true) == ButtonTone.Plain
-    assert capture_intro_cta_tone(true, false) == ButtonTone.Accent
-    assert capture_intro_cta_tone(false, true) == ButtonTone.Accent
+    assert capture_intro_cta_tone(CaptureIntroCta { needs_perm: true, overlays: true }) == ButtonTone.Plain
+    assert capture_intro_cta_tone(CaptureIntroCta { needs_perm: true }) == ButtonTone.Accent
+    assert capture_intro_cta_tone(CaptureIntroCta { overlays: true }) == ButtonTone.Accent
 
     let w = DS_WINDOW_W
     let h = DS_WINDOW_H
@@ -200,7 +200,7 @@ test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
     // Two-mode default (unbound -> "Not set", no permission card).
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
-    draw_capture_intro_for(mut fb, mut tb, w, 0.0, Pointer {}, cs, clip, Palette.dark(), true, true)
+    draw_capture_intro_for(mut fb, mut tb, w, 0.0, Pointer {}, cs, clip, Palette.dark(), CaptureIntroCaps { two_mode: true, overlays: true })
     let drawn = std.text.from_utf8(tb) ?? ""
     assert fb.quads.len() > 0
     assert drawn.contains("Capture your screen")
@@ -213,10 +213,10 @@ test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
     assert !drawn.contains("Allow")
     assert !drawn.contains("Test shortcut")
 
-    let lay = capture_intro_layout_for(w, clip, 0.0, cs, true, true)
+    let lay = capture_intro_layout_for(w, clip, 0.0, cs, CaptureIntroCaps { two_mode: true, overlays: true })
     assert lay.perm_card is .None && lay.shots_card is .Some && !lay.narrow
     let (cx, cy) = capit_mid(lay.cta_btn)
-    assert capture_intro_click_for(w, clip, 0.0, cs, cx, cy, true, true) == .Some(.DismissIntro)
+    assert capture_intro_click_for(w, clip, 0.0, cs, cx, cy, CaptureIntroCaps { two_mode: true, overlays: true }) == .Some(.DismissIntro)
 
     // Permission missing + bound keycaps + conflicts + narrow stacked + light palette.
     cs.screen_rec_missing = true
@@ -230,7 +230,7 @@ test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
         cs.settings_data.cfg.stack_corner = corner
         let fb_c = ui.engine.FrameBuffers.new()
         let tb_c: Vec<u8> = []
-        draw_capture_intro_for(mut fb_c, mut tb_c, 620.0, 0.0, Pointer {}, cs, page_clip(620.0, 760.0), Palette.light(), true, true)
+        draw_capture_intro_for(mut fb_c, mut tb_c, 620.0, 0.0, Pointer {}, cs, page_clip(620.0, 760.0), Palette.light(), CaptureIntroCaps { two_mode: true, overlays: true })
         let txt = std.text.from_utf8(tb_c) ?? ""
         assert txt.contains("Allow")
         assert txt.contains("Already in use · Paste last")
@@ -238,11 +238,11 @@ test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
         assert txt.contains("4")
         assert !txt.contains("Not set")
     }
-    let lay_n = capture_intro_layout_for(620.0, page_clip(620.0, 760.0), 0.0, cs, true, true)
+    let lay_n = capture_intro_layout_for(620.0, page_clip(620.0, 760.0), 0.0, cs, CaptureIntroCaps { two_mode: true, overlays: true })
     assert lay_n.narrow && lay_n.perm_btn is .Some
     if lay_n.perm_btn is .Some(pb) {
         let (px, py) = capit_mid(pb)
-        assert capture_intro_click_for(620.0, page_clip(620.0, 760.0), 0.0, cs, px, py, true, true) == .Some(.OpenScreenRecordingSettings)
+        assert capture_intro_click_for(620.0, page_clip(620.0, 760.0), 0.0, cs, px, py, CaptureIntroCaps { two_mode: true, overlays: true }) == .Some(.OpenScreenRecordingSettings)
     }
 
     // Just-granted confirmation row + Start capturing CTA + active recording Stop button.
@@ -251,17 +251,17 @@ test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
     cs.intro.rec_active = true
     let fb_g = ui.engine.FrameBuffers.new()
     let tb_g: Vec<u8> = []
-    draw_capture_intro_for(mut fb_g, mut tb_g, w, 0.0, Pointer {}, cs, clip, Palette.dark(), true, true)
+    draw_capture_intro_for(mut fb_g, mut tb_g, w, 0.0, Pointer {}, cs, clip, Palette.dark(), CaptureIntroCaps { two_mode: true, overlays: true })
     let txt_g = std.text.from_utf8(tb_g) ?? ""
     assert txt_g.contains("Screen Recording is on")
     assert txt_g.contains("Allowed")
     assert txt_g.contains("Start capturing")
     assert txt_g.contains("Stop recording")
-    let lay_g = capture_intro_layout_for(w, clip, 0.0, cs, true, true)
+    let lay_g = capture_intro_layout_for(w, clip, 0.0, cs, CaptureIntroCaps { two_mode: true, overlays: true })
     assert lay_g.rec_stop_btn is .Some
     if lay_g.rec_stop_btn is .Some(sb) {
         let (sx, sy) = capit_mid(sb)
-        assert capture_intro_click_for(w, clip, 0.0, cs, sx, sy, true, true) == .Some(.Trigger { mode: .Record })
+        assert capture_intro_click_for(w, clip, 0.0, cs, sx, sy, CaptureIntroCaps { two_mode: true, overlays: true }) == .Some(.Trigger { mode: .Record })
     }
 
     // Single-mode (portable / no overlays).
@@ -269,11 +269,11 @@ test "capture intro: rendering smoke, primary-button rule, and hit-testing" {
     cs.intro.perm_asked = false
     let fb_p = ui.engine.FrameBuffers.new()
     let tb_p: Vec<u8> = []
-    draw_capture_intro_for(mut fb_p, mut tb_p, w, 0.0, Pointer {}, cs, clip, Palette.dark(), false, false)
+    draw_capture_intro_for(mut fb_p, mut tb_p, w, 0.0, Pointer {}, cs, clip, Palette.dark(), CaptureIntroCaps {})
     let txt_p = std.text.from_utf8(tb_p) ?? ""
     assert txt_p.contains("Record your screen")
     assert !txt_p.contains("Screenshots & copy text")
-    assert capture_intro_layout_for(w, clip, 0.0, cs, false, false).shots_card is .None
+    assert capture_intro_layout_for(w, clip, 0.0, cs, CaptureIntroCaps {}).shots_card is .None
 }
 
 priv fn capit_pane_drawn(cs: CapturesUiState, scroll_y: f32) -> str {

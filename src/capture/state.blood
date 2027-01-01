@@ -126,7 +126,7 @@ priv struct CaptureSettings {
     scale_1x: bool = false
     copy_only: bool = false
     image_1x: bool = false
-    destination: ScreenshotDestination = ScreenshotDestination.None
+    destination: ScreenshotDestination = ScreenshotDestination.Off
     record_open_editor: bool = false
     export_size: ExportSize = ExportSize.Original
     export_folder: str = ""
@@ -687,7 +687,7 @@ priv struct LiveCaptureRuntime {
     native_editor: ShotEditorBridge = ShotEditorBridge {}
     history_bridge: CaptureHistoryBridge = CaptureHistoryBridge {}
     sym_hotkeys_available: bool = false
-    sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.None
+    sym_hotkeys_confirm: SymHotkeysConfirm = SymHotkeysConfirm.Hidden
     sym_hotkeys_failed: bool = false
     clear_private_confirm: bool = false
 }

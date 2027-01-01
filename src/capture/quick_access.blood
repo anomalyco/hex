@@ -214,15 +214,18 @@ priv fn qa_mark_thumb_editor_open(mut rt: LiveCaptureRuntime, path: str) needs {
     host_thumb_set_editor_open(path.trim(), true)
 }
 
+@derive(Copy, Eq, Show)
+priv struct QaEditorsOpen { shot: bool = false, rec: bool = false }
+
 /// Pure editor-open poll: returns `(released_shot_path, released_rec_path)` for closed editors.
-priv fn qa_step_thumb_editor_open(mut rt: LiveCaptureRuntime, shot_open: bool, rec_open: bool) -> (str, str) {
+priv fn qa_step_thumb_editor_open(mut rt: LiveCaptureRuntime, open: QaEditorsOpen) -> (str, str) {
     let released_shot = ""
     let released_rec = ""
-    if rt.thumb_open_shot_path.len() > 0 && !shot_open {
+    if rt.thumb_open_shot_path.len() > 0 && !open.shot {
         released_shot = rt.thumb_open_shot_path.clone()
         rt.thumb_open_shot_path = ""
     }
-    if rt.thumb_open_rec_path.len() > 0 && !rec_open {
+    if rt.thumb_open_rec_path.len() > 0 && !open.rec {
         released_rec = rt.thumb_open_rec_path.clone()
         rt.thumb_open_rec_path = ""
     }
@@ -238,7 +241,7 @@ priv fn qa_poll_thumb_editor_open(mut rt: LiveCaptureRuntime)
         host_shot_editor_is_open() || rt.shot_editor is .Some || rt.pending_editor_path.len() > 0
     } else { false }
     let rec_open = if rt.thumb_open_rec_path.len() > 0 { host_rec_editor_is_open() } else { false }
-    let (released_shot, released_rec) = qa_step_thumb_editor_open(mut rt, shot_open, rec_open)
+    let (released_shot, released_rec) = qa_step_thumb_editor_open(mut rt, QaEditorsOpen { shot: shot_open, rec: rec_open })
     if released_shot.len() > 0 {
         host_thumb_set_editor_open(released_shot, false)
         if cap_has_still_lease(rt, released_shot) {

@@ -1,3 +1,6 @@
+// Kernel: matvec_i8_sdot and gemm_i8_sdot_batch4 use std.simd.i8x16.sdot for INT8 GEMV and 4-frame batched GEMM.
+// Reference: libs/hex/dsp/rnnt_i8_tests.blood#i8_ref_dot
+// Test: libs/hex/dsp/rnnt_i8_tests.blood#matvec_i8_sdot and gemm_i8_sdot_batch4: exact integer dot across widths and tails
 /// Pure-Blood INT8 quantization, `std.simd.i8x16.sdot` GEMV / 4-frame batched GEMM,
 /// and vectorized Cephes LSTM gate activations (`0 unsafe`, `@budget(max_heap_allocs: 0)`).
 ///
@@ -66,7 +69,7 @@ priv fn fast_tanh_f32(x: f32) -> f32 {
 /// Vectorized PyTorch-order `[i, f, g, o]` LSTM gate step (`max abs err < 3e-7` vs `f64`, NaN-safe).
 @overflow(wrap)
 @budget(max_heap_allocs: 0)
-pub fn lstm_gates_step_fast_f32(
+pub fn lstm_gates_step_f32(
     gates: [f32], prev_c: [f32], hidden: u64, mut out_h: [f32], mut out_c: [f32],
 ) -> bool {
     if hidden == 0 || hidden > gates.len() / 4 { return false }

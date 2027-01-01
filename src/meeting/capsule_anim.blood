@@ -216,12 +216,23 @@ priv fn mcap_stage_snap(mut s: CapStage, w: f32, h: f32, r: f32, field_w: f32, p
     s.initialized = true
 }
 
+@derive(Copy)
+priv struct CapStageTarget {
+    w: f32
+    h: f32
+    radius: f32
+    field_w: f32
+    presence: f32
+    rows: u64
+    offer_rules: bool
+    reduced: bool
+}
+
 @budget(max_heap_allocs: 0)
-priv fn mcap_stage_step(
-    mut s: CapStage, raw_dt: f32, tw: f32, th: f32, tr: f32, tfield: f32,
-    tpres: f32, raw_rows: u64, offer_rules: bool, reduced: bool,
-) -> bool {
-    let vr = if raw_rows > MCAP_MAX_ROWS { MCAP_MAX_ROWS } else { raw_rows }
+priv fn mcap_stage_step(mut s: CapStage, raw_dt: f32, target: CapStageTarget) -> bool {
+    let (tw, th, tr, tfield, tpres) = (target.w, target.h, target.radius, target.field_w, target.presence)
+    let (offer_rules, reduced) = (target.offer_rules, target.reduced)
+    let vr = if target.rows > MCAP_MAX_ROWS { MCAP_MAX_ROWS } else { target.rows }
     if !s.initialized { mcap_stage_snap(mut s, tw, th, tr, tfield, 0.0, vr, offer_rules) }
     s.reduced = reduced
     let dt = hex.dsp.f32_clamp(raw_dt, 0.0, 0.1)

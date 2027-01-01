@@ -152,13 +152,16 @@ priv fn capture_should_freeze_picker_for(s: CaptureSettings, mode: CaptureMode, 
     s.freeze_screen && !(capture_mode_is_still(mode) && s.timer_seconds > 0)
 }
 
+@derive(Copy, Eq, Show)
+priv struct CaptureTimerGate { has_timer_toggle: bool = false, busy: bool = false }
+
 /// Resolves the post-selection countdown delay in seconds for a committed still shot.
 @budget(max_heap_allocs: 0)
-priv fn capture_effective_timer_seconds(timer_override: Option<u64>, saved_timer: u64, has_timer_toggle: bool, busy: bool) -> u64 {
-    if busy { return 0u64 }
+priv fn capture_effective_timer_seconds(timer_override: Option<u64>, saved_timer: u64, gate: CaptureTimerGate) -> u64 {
+    if gate.busy { return 0u64 }
     match timer_override {
         .Some(s) => s
-        .None => if has_timer_toggle { 0u64 } else { saved_timer }
+        .None => if gate.has_timer_toggle { 0u64 } else { saved_timer }
     }
 }
 

@@ -114,11 +114,14 @@ mkdir -p "$HOME_DIR"
 if [ -S "$SOCK" ]; then
   "$ROOT/scripts/ctl.sh" --socket "$SOCK" quit >/dev/null 2>&1 || true
 fi
+APP_EXE="$(cd "$APP_DIR/Contents/MacOS" && pwd -P)/blood-hex"
 for _ in $(seq 1 65); do
-  pgrep -f "Blood Hex Dev.app/Contents/MacOS/blood-hex" >/dev/null 2>&1 || break
+  [ -n "$(hex_mac_exe_pids "$APP_EXE")" ] || break
   sleep 0.15
 done
-pkill -9 -f "Blood Hex Dev.app/Contents/MacOS/blood-hex" >/dev/null 2>&1 || true
+for pid in $(hex_mac_exe_pids "$APP_EXE"); do
+  kill -KILL "$pid" 2>/dev/null || true
+done
 rm -f "$SOCK"
 
 ARGS=(--socket "$SOCK" --db "$DB_PATH" --hotkey "${BLOOD_HEX_DEV_HOTKEY:-cmd-shift}")

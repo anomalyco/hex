@@ -692,15 +692,30 @@ fragment float4 icon_fs(
     texture2d<float> icon_atlas   [[texture(0)]],
     device const ClipRect *clips  [[buffer(2)]]
 ) {
+#else
+fragment float4 icon_fs(
+    GlyphVOut in                  [[stage_in]],
+    texture2d<float> icon_atlas   [[texture(0)]],
+    device const float4 *clips    [[buffer(2)]]
+) {
+#endif
     if (in.cell.x < 0.0f || in.cell.y < 0.0f || in.cell.x > in.size.x || in.cell.y > in.size.y) {
         discard_fragment();
     }
     float clip_cov = 1.0f;
+#ifdef HEX_UI_CLIP_RECT
     if (in.clip_ix != 0xFFFFFFFFu && in.clip_ix < 16384u) {
         float aa = 0.5f / max(u.scale, 1.0f);
         clip_cov = clip_coverage(clips[in.clip_ix], in.pt, aa);
         if (clip_cov <= 0.0005f) discard_fragment();
     }
+#else
+    if (in.clip_ix != 0xFFFFFFFFu && in.clip_ix < 1024u) {
+        if (clip_reject(clips[in.clip_ix], in.pt)) {
+            discard_fragment();
+        }
+    }
+#endif
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float4 tex = icon_atlas.sample(s, in.uv);
     if (tex.a <= 0.002f) discard_fragment();
@@ -709,32 +724,11 @@ fragment float4 icon_fs(
         return tint * (tex.a * clip_cov);
     }
     float op = tint.a < -0.001f ? -tint.a : 1.0f;
+#ifdef HEX_UI_CLIP_RECT
     float3 sr = clamp(tex.rgb / tex.a, float3(0.0f), float3(1.0f));
     float3 lin = float3(txb_srgb_decode(sr.r), txb_srgb_decode(sr.g), txb_srgb_decode(sr.b)) * tex.a;
     return float4(lin, tex.a) * (op * clip_cov);
-}
 #else
-fragment float4 icon_fs(
-    GlyphVOut in                  [[stage_in]],
-    texture2d<float> icon_atlas   [[texture(0)]],
-    device const float4 *clips    [[buffer(2)]]
-) {
-    if (in.cell.x < 0.0f || in.cell.y < 0.0f || in.cell.x > in.size.x || in.cell.y > in.size.y) {
-        discard_fragment();
-    }
-    if (in.clip_ix != 0xFFFFFFFFu && in.clip_ix < 1024u) {
-        if (clip_reject(clips[in.clip_ix], in.pt)) {
-            discard_fragment();
-        }
-    }
-    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-    float4 tex = icon_atlas.sample(s, in.uv);
-    if (tex.a <= 0.002f) discard_fragment();
-    float4 tint = float4(in.color);
-    if (tint.a > 0.001f) {
-        return tint * tex.a;
-    }
-    float op = tint.a < -0.001f ? -tint.a : 1.0f;
     return tex * op;
-}
 #endif
+}

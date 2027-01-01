@@ -348,7 +348,7 @@ test "capture settings sliders preview while dragging and commit on release" {
         assert track.x + track.w <= readout.x && readout.x + readout.w <= row.x + row.w
         let (cx, cy) = csv_test_center(track)
         assert capture_settings_slider_hit(CSVT_W, CSVT_TOP, data, cx, cy) == kind
-        assert capture_settings_slider_hit(CSVT_W, CSVT_TOP, data, row.x + 20.0, cy) == CsvSliderKind.None
+        assert capture_settings_slider_hit(CSVT_W, CSVT_TOP, data, row.x + 20.0, cy) == CsvSliderKind.Idle
         assert csv_slider_value_at(kind, row, track.x + 7.0) == lo
         assert csv_slider_value_at(kind, row, track.x + track.w - 7.0) == hi
         let mid = csv_slider_value_at(kind, row, cx)
@@ -363,7 +363,7 @@ test "capture settings sliders preview while dragging and commit on release" {
         assert capture_settings_panel_drag(CSVT_W, CSVT_TOP, mut data, track.x + 900.0) == csv_slider_action(kind, hi, false)
         assert csvt_drawn(data).contains(csv_slider_readout(kind, hi))
         assert capture_settings_panel_drag_end(mut data) == csv_slider_action(kind, hi, true)
-        assert data.ui.dragging_slider == CsvSliderKind.None
+        assert data.ui.dragging_slider == CsvSliderKind.Idle
         assert data.ui.drag_jpeg_quality is .None && data.ui.drag_window_padding is .None
     }
     assert csv_slider_action(CsvSliderKind.JpegQuality, 40, false) == .Some(CaptureSettingAction.SetJpegQuality { quality: 40, commit: false })
@@ -692,7 +692,7 @@ test "capture settings inline shortcut Reset (#4100): defaults, bounds, hover hi
     let card3 = csvt_rect(csv_layout_data(w, top_y, base).shortcuts)
     let area_row = csvt_rect(csv_sc_row_rect(card3, base, CsvScRow.Shortcut { slot: ShortcutSlot.CapArea }))
     let area_btn = csv_shortcut_button_rect(area_row, "Not set", false)
-    let .Some(area_rr) = csv_shortcut_reset_rect_for(area_row, .CapArea, .None, "Not set", false, true) else {
+    let .Some(area_rr) = csv_shortcut_reset_rect_for(area_row, .CapArea, .None, "Not set", true) else {
         assert false
         return
     }
@@ -701,15 +701,15 @@ test "capture settings inline shortcut Reset (#4100): defaults, bounds, hover hi
     assert area_rr.x > area_row.x + DS_ROW_PX + 120.0
     // No Reset rect when at default or for slots without a default.
     let def_lbl = cap_default_area_hotkey().short_keys()
-    assert csv_shortcut_reset_rect_for(area_row, .CapArea, .Some(cap_default_area_hotkey()), def_lbl, true, true) is .None
+    assert csv_shortcut_reset_rect_for(area_row, .CapArea, .Some(cap_default_area_hotkey()), def_lbl, true) is .None
     let rep_row = csvt_rect(csv_sc_row_rect(card3, base, CsvScRow.Shortcut { slot: ShortcutSlot.CapRepeatArea }))
-    assert csv_shortcut_reset_rect_for(rep_row, .CapRepeatArea, .None, "Not set", false, true) is .None
+    assert csv_shortcut_reset_rect_for(rep_row, .CapRepeatArea, .None, "Not set", true) is .None
     // Changed binding places Reset left of the button and keeps the clear icon on the right.
     let win_row = csvt_rect(csv_sc_row_rect(card3, base, CsvScRow.Shortcut { slot: ShortcutSlot.CapWindow }))
     let cust_lbl = custom.short_keys()
     let win_btn = csv_shortcut_button_rect(win_row, cust_lbl, true)
     let win_clr = csv_shortcut_clear_rect(win_row)
-    let .Some(win_rr) = csv_shortcut_reset_rect_for(win_row, .CapWindow, .Some(custom), cust_lbl, true, true) else {
+    let .Some(win_rr) = csv_shortcut_reset_rect_for(win_row, .CapWindow, .Some(custom), cust_lbl, true) else {
         assert false
         return
     }

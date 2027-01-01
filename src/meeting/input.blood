@@ -15,7 +15,7 @@ priv enum MeetingSubview {
 
 @derive(Copy, Eq, Show)
 priv enum MeetingCopyKind {
-    None
+    Idle
     Transcript
     AgentPrompt
     Summary
@@ -24,7 +24,7 @@ priv enum MeetingCopyKind {
 
 @derive(Eq, Show)
 priv enum MeetingUiAction {
-    None
+    Noop
     EnableMeetings
     RequestMicPermission
     RequestSysAudioPermission
@@ -81,7 +81,7 @@ pub struct MeetingUiState {
     priv renaming: bool = false
     priv trash_confirm: bool = false
     priv copied_meeting_id: str = ""
-    priv copied_meeting_kind: MeetingCopyKind = MeetingCopyKind.None
+    priv copied_meeting_kind: MeetingCopyKind = MeetingCopyKind.Idle
     priv copied_meeting_until_ns: u64 = 0
     priv items_rev: u64 = 0
     priv detail_turns_id: str = ""
@@ -103,7 +103,7 @@ priv fn meeting_sat_add_u64(base: u64, delta: u64) -> u64 {
 }
 
 pub fn MeetingUiState.mark_copied(mut ms: MeetingUiState, id: str, kind: MeetingCopyKind, now_ns: u64) {
-    if kind is .None {
+    if kind is .Idle {
         return
     }
     ms.copied_meeting_id = id.clone()
@@ -113,7 +113,7 @@ pub fn MeetingUiState.mark_copied(mut ms: MeetingUiState, id: str, kind: Meeting
 
 pub fn MeetingUiState.is_copied(ms: MeetingUiState, id: str, kind: MeetingCopyKind) -> bool {
     ms.copied_meeting_until_ns > 0
-        && !(kind is .None)
+        && !(kind is .Idle)
         && ms.copied_meeting_kind == kind
         && ms.copied_meeting_id == id
 }
@@ -124,18 +124,18 @@ pub fn MeetingUiState.is_copied_at(ms: MeetingUiState, id: str, kind: MeetingCop
 
 pub fn MeetingUiState.expire_copied(mut ms: MeetingUiState, now_ns: u64) -> bool {
     if ms.copied_meeting_until_ns == 0 {
-        if ms.copied_meeting_id.len() == 0 && (ms.copied_meeting_kind is .None) {
+        if ms.copied_meeting_id.len() == 0 && (ms.copied_meeting_kind is .Idle) {
             return false
         }
         ms.copied_meeting_id = ""
-        ms.copied_meeting_kind = .None
+        ms.copied_meeting_kind = .Idle
         return true
     }
     if now_ns < ms.copied_meeting_until_ns {
         return false
     }
     ms.copied_meeting_id = ""
-    ms.copied_meeting_kind = .None
+    ms.copied_meeting_kind = .Idle
     ms.copied_meeting_until_ns = 0
     true
 }
@@ -356,7 +356,7 @@ priv fn meetings_uses_list_scroll(st: HistoryUiState) -> bool {
 // --- Hit Testing & Keyboard Routing ----------------------------------------------------------
 
 priv fn wrap_m_act(a: MeetingUiAction) -> HistoryUiAction {
-    if a is .None { .None } else { HistoryUiAction.Meeting { act: a.clone() } }
+    if a is .Noop { .None } else { HistoryUiAction.Meeting { act: a.clone() } }
 }
 
 priv fn clear_meeting_search(mut st: HistoryUiState) -> HistoryUiAction {

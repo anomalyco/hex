@@ -23,7 +23,7 @@ pub enum CaptureLaunch {
 
 @derive(Copy, Eq, Show)
 priv enum SymHotkeysConfirm {
-    None
+    Hidden
     Replace
     Restore
 }

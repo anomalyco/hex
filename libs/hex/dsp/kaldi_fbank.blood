@@ -80,13 +80,13 @@ pub struct KaldiFbank {
     priv cmvn_scale: Vec<f32>
 }
 
-pub fn KaldiFbank.new(cfg: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) -> Option<KaldiFbank> {
-    let sr = cfg.sample_rate.to_u64()
-    let n_mels = cfg.n_mels.to_u64()
-    let win_len = cfg.win_length.to_u64()
-    let hop = cfg.hop_length.to_u64()
-    let lfr_m = cfg.lfr_m.to_u64()
-    let lfr_n = cfg.lfr_n.to_u64()
+pub fn KaldiFbank.new(config: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) -> Option<KaldiFbank> {
+    let sr = config.sample_rate.to_u64()
+    let n_mels = config.n_mels.to_u64()
+    let win_len = config.win_length.to_u64()
+    let hop = config.hop_length.to_u64()
+    let lfr_m = config.lfr_m.to_u64()
+    let lfr_n = config.lfr_n.to_u64()
     if sr == 0 || n_mels == 0 || win_len == 0 || hop == 0 || lfr_m == 0 || lfr_n == 0 {
         return .None
     }
@@ -94,7 +94,7 @@ pub fn KaldiFbank.new(cfg: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) ->
         return .None
     }
     let d_input = n_mels * lfr_m
-    if cfg.apply_cmvn != 0u32 && (cmvn_shift.len() != d_input || cmvn_scale.len() != d_input) {
+    if config.apply_cmvn != 0u32 && (cmvn_shift.len() != d_input || cmvn_scale.len() != d_input) {
         return .None
     }
     let n_fft = kaldi_next_pow2(win_len)
@@ -163,9 +163,9 @@ pub fn KaldiFbank.new(cfg: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) ->
         }
     }
 
-    let sh: Vec<f32> = Vec.with_capacity(if cfg.apply_cmvn != 0u32 { d_input } else { 0 })
-    let sc: Vec<f32> = Vec.with_capacity(if cfg.apply_cmvn != 0u32 { d_input } else { 0 })
-    if cfg.apply_cmvn != 0u32 {
+    let sh: Vec<f32> = Vec.with_capacity(if config.apply_cmvn != 0u32 { d_input } else { 0 })
+    let sc: Vec<f32> = Vec.with_capacity(if config.apply_cmvn != 0u32 { d_input } else { 0 })
+    if config.apply_cmvn != 0u32 {
         for i in 0..d_input {
             sh.push(f32_sanitize(cmvn_shift[i]))
             sc.push(f32_sanitize(cmvn_scale[i]))
@@ -173,7 +173,7 @@ pub fn KaldiFbank.new(cfg: KaldiConfig, cmvn_shift: [f32], cmvn_scale: [f32]) ->
     }
 
     .Some(KaldiFbank {
-        cfg, n_fft, half_fft, n_freq, n_mels, win_len, hop, lfr_m, lfr_n, d_input,
+        cfg: config, n_fft, half_fft, n_freq, n_mels, win_len, hop, lfr_m, lfr_n, d_input,
         win, ones, bitrev, tw_re, tw_im, rtw_re, rtw_im,
         fb_lo, fb_hi, fb_off, fb_weights, cmvn_shift: sh, cmvn_scale: sc,
     })
@@ -300,10 +300,12 @@ pub fn KaldiFbank.compute_into(kf: KaldiFbank, pcm: [f32], mut out: [f32]) -> u6
                         n_fft3
                     } else { 0 }
 
+                    let tables = RfftTables {
+                        win_f32: ones_v, tw_re: tw_re_v, tw_im: tw_im_v,
+                        rtw_re: rtw_re_v, rtw_im: rtw_im_v,
+                    }
                     frame_power_rfft_4x_f32(
-                        half_fft, 0, off1, off2, off3,
-                        fbuf4, ones_v, bitrev_v,
-                        tw_re_v, tw_im_v, rtw_re_v, rtw_im_v,
+                        half_fft, [0, off1, off2, off3], fbuf4, bitrev_v, tables,
                         mut re4, mut im4, mut pwr4,
                     )
 

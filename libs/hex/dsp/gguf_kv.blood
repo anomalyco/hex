@@ -86,7 +86,7 @@ priv fn gguf_get_array_info(buf: [u8], key: str) -> Option<(u32, u64, u64)> {
 /// over a `.gguf` header (never rescans 150k-token vocab string arrays).
 @derive(Copy)
 pub struct GgufMelSpec {
-    pub cfg: MelConfig
+    pub config: MelConfig
     pub global_log_mel_max: f32
     pub log_clamp_min: f32
     pub top_db: f32
@@ -202,7 +202,7 @@ pub fn gguf_read_mel_spec(buf: [u8]) -> Option<GgufMelSpec> {
     if center_false { pad_mode = 2u32 }
     if !has_f_max { f_max = sample_rate.to_f32() * 0.5 }
     .Some(GgufMelSpec {
-        cfg: MelConfig {
+        config: MelConfig {
             sample_rate, num_mels, n_fft, win_length, hop_length,
             pad_mode, window_type, normalize, pre_emphasis, f_min, f_max,
             nemo_seq_len_ceil: ceil_flag,
@@ -217,7 +217,7 @@ pub fn gguf_read_mel_spec(buf: [u8]) -> Option<GgufMelSpec> {
 @budget(max_heap_allocs: 0)
 priv fn gguf_read_mel_config(buf: [u8]) -> Option<MelConfig> {
     let .Some(sp) = gguf_read_mel_spec(buf) else { return .None }
-    .Some(sp.cfg)
+    .Some(sp.config)
 }
 
 /// Loads `tokenizer.ggml.tokens` (`ARRAY[STRING]`) straight out of a `.gguf` header prefix into

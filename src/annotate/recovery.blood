@@ -41,28 +41,21 @@ priv fn annot_compute_duration_ms(clk: AnnotAudioClock, created_at_ms: u64, stop
     }
 }
 
-priv fn arec_write_bytes_atomic(path: str, data: Vec<u8>) -> bool needs { std.sys.Fs } {
-    let (pid, nonce) = std.sys.Fs.temp_seed("audio.wav")
-    let tmp = "${path}.${pid}.${nonce}.tmp"
-    if !(try std.sys.Fs.write(tmp, data)).is_ok() {
-        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
-        return false
-    }
-    if !(try std.sys.Fs.rename(tmp, path)).is_ok() {
-        let _ = (try std.sys.Fs.remove(tmp)).is_ok()
-        return false
-    }
-    true
+@derive(Copy)
+priv struct AnnotPreservedArtifacts {
+    has_video: bool
+    has_audio: bool
+    has_notes: bool
 }
 
-priv fn arec_preserved_label(has_video: bool, has_audio: bool, has_notes: bool) -> str {
-    if has_audio && has_notes {
+priv fn arec_preserved_label(art: AnnotPreservedArtifacts) -> str {
+    if art.has_audio && art.has_notes {
         "audio & notes"
-    } else if has_audio {
+    } else if art.has_audio {
         "audio"
-    } else if has_notes {
+    } else if art.has_notes {
         "notes"
-    } else if has_video {
+    } else if art.has_video {
         "recording"
     } else {
         "bundle"
@@ -133,7 +126,7 @@ priv fn annot_handle_failure_rt(
             let has_audio = false
             if dir_ok && has_pcm {
                 let wav = annot_encode_wav_with_lead(rt.pcm_16k.view_of(), rt.clock.audio_start_offset_ms)
-                has_audio = arec_write_bytes_atomic(path_join(bdir, ANNOT_AUDIO_FILE), wav)
+                has_audio = annot_write_bytes_atomic(path_join(bdir, ANNOT_AUDIO_FILE), wav) is .Ok
             }
             let no_ok: Vec<bool> = []
             annot_retain_rendered_keyframes(mut plan, no_ok.view_of())
@@ -144,13 +137,13 @@ priv fn annot_handle_failure_rt(
             plan.bundle.annotation.audio_stopped_at_ms = annot_resolve_audio_stopped_ms(rt.clock, rt.pcm_16k.len(), dur)
             let summary_md = annot_render_summary_md(plan.bundle.annotation, bdir)
             let clean_reason = ahf_clean_line(reason.trim())
-            let what = arec_preserved_label(has_video, has_audio, has_notes)
+            let what = arec_preserved_label(AnnotPreservedArtifacts { has_video, has_audio, has_notes })
             summary_md.push("\nRecovery note: video recording did not finish cleanly")
             if clean_reason.len() > 0 {
                 summary_md.push(" (${clean_reason})")
             }
             summary_md.push(". Preserved ${what}.\n")
-            let summary_ok = dir_ok && aact_write_text_atomic(path_join(bdir, "summary.md"), summary_md)
+            let summary_ok = dir_ok && annot_write_text_atomic(path_join(bdir, "summary.md"), summary_md)
             let manifest_ok = dir_ok && summary_ok && (annot_publish_manifest(bdir, plan.bundle) is .Ok)
             aact_reset(mut rt)
             rt.last_bundle_dir = bdir.clone()
@@ -176,7 +169,7 @@ priv fn annot_format_failure_message(reason: str, outcome: AnnotFailureOutcome) 
         .Recovered { bundle_dir, has_video, has_audio, has_notes, manifest_ok } => {
             let leaf = apip_path_leaf(ast_strip_trailing(bundle_dir))
             let label = if leaf.len() > 0 { leaf } else { bundle_dir.clone() }
-            let what = arec_preserved_label(has_video, has_audio, has_notes)
+            let what = arec_preserved_label(AnnotPreservedArtifacts { has_video, has_audio, has_notes })
             if manifest_ok {
                 "Video failed (${reason}). Saved ${what} to ${label}."
             } else {

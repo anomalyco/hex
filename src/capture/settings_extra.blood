@@ -6,14 +6,14 @@ namespace hex
 
 @derive(Copy, Eq, Show)
 pub enum ScreenshotDestination {
-    None
+    Off
     Markup
     Pin
 }
 
 pub fn ScreenshotDestination.code(d: ScreenshotDestination) -> u64 {
     match d {
-        ScreenshotDestination.None => 0
+        ScreenshotDestination.Off => 0
         ScreenshotDestination.Markup => 1
         ScreenshotDestination.Pin => 2
     }
@@ -22,12 +22,12 @@ pub fn ScreenshotDestination.code(d: ScreenshotDestination) -> u64 {
 pub fn ScreenshotDestination.from_code(code: u64) -> ScreenshotDestination {
     if code == 1 { ScreenshotDestination.Markup }
     else if code == 2 { ScreenshotDestination.Pin }
-    else { ScreenshotDestination.None }
+    else { ScreenshotDestination.Off }
 }
 
 pub fn ScreenshotDestination.slug(d: ScreenshotDestination) -> str {
     match d {
-        ScreenshotDestination.None => "none"
+        ScreenshotDestination.Off => "none"
         ScreenshotDestination.Markup => "markup"
         ScreenshotDestination.Pin => "pin"
     }
@@ -35,7 +35,7 @@ pub fn ScreenshotDestination.slug(d: ScreenshotDestination) -> str {
 
 pub fn ScreenshotDestination.try_from_slug(raw: str) -> Option<ScreenshotDestination> {
     match std.text.lower(raw.trim()) {
-        "none" => .Some(ScreenshotDestination.None)
+        "none" => .Some(ScreenshotDestination.Off)
         "markup" => .Some(ScreenshotDestination.Markup)
         "pin" => .Some(ScreenshotDestination.Pin)
         _ => .None
@@ -43,7 +43,7 @@ pub fn ScreenshotDestination.try_from_slug(raw: str) -> Option<ScreenshotDestina
 }
 
 pub fn ScreenshotDestination.from_slug(raw: str) -> ScreenshotDestination {
-    ScreenshotDestination.try_from_slug(raw) ?? ScreenshotDestination.None
+    ScreenshotDestination.try_from_slug(raw) ?? ScreenshotDestination.Off
 }
 
 @derive(Copy, Eq, Show)
@@ -129,7 +129,7 @@ priv fn cap_still_quick_access(s: CaptureSettings) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn cap_still_destination(s: CaptureSettings) -> ScreenshotDestination {
-    if s.copy_only { ScreenshotDestination.None } else { s.destination }
+    if s.copy_only { ScreenshotDestination.Off } else { s.destination }
 }
 
 /// Canonical persisted export folder: empty/`none`/`default` means unset.

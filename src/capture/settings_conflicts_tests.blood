@@ -22,7 +22,7 @@ priv fn csct_bound(slot: ShortcutSlot, b: HotkeyBinding) -> CaptureSettings {
 
 priv fn csct_conflicts(cfg: CaptureSettings) -> CsvShortcutConflicts {
     let extras: Vec<HotkeyBinding> = []
-    csv_compute_conflicts_in(HotkeyBinding.fn_hold(), extras.view_of(), .None, .None, cfg, true, true, false)
+    csv_compute_conflicts_in(HotkeyBinding.fn_hold(), extras.view_of(), .None, .None, cfg, true, SymHotkeysStatus { available: true, has_backup: false })
 }
 
 priv fn csct_card(data: CaptureSettingsPanelData) -> ui.Rect {
@@ -100,7 +100,7 @@ test "capture shortcut conflicts: every slot reports dictation, paste last, and 
     for i in 0..slots.len() {
         for k in 0..owners.len() {
             let cfg = csct_bound(slots[i], chords[k])
-            let c = csv_compute_conflicts_in(primary, extras.view_of(), .Some(paste_last), .Some(cancel), cfg, true, true, false)
+            let c = csv_compute_conflicts_in(primary, extras.view_of(), .Some(paste_last), .Some(cancel), cfg, true, SymHotkeysStatus { available: true, has_backup: false })
             for j in 0..slots.len() {
                 let want = if j == i { owners[k].label() } else { "" }
                 assert CsvShortcutConflicts.owner_for(c, slots[j]) == want
@@ -137,13 +137,13 @@ test "capture shortcut conflicts: macOS ownership needs macOS, availability, and
         for j in 0..slots.len() {
             assert CsvShortcutConflicts.mac_takes_for(c, slots[j]) == (j == i)
         }
-        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, false, true, false))
-        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, true, false, false))
-        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, true, true, true))
+        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, false, SymHotkeysStatus { available: true, has_backup: false }))
+        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, true, SymHotkeysStatus { available: false, has_backup: false }))
+        assert !CsvShortcutConflicts.mac_takes_any(csv_compute_conflicts_in(primary, extras.view_of(), .None, .None, cfg, true, SymHotkeysStatus { available: true, has_backup: true }))
     }
     // A Hex clash and the macOS warning are both recorded.
     let cfg = csct_bound(.CapArea, cap_macos_area_hotkey())
-    let both = csv_compute_conflicts_in(cap_macos_area_hotkey(), extras.view_of(), .None, .None, cfg, true, true, false)
+    let both = csv_compute_conflicts_in(cap_macos_area_hotkey(), extras.view_of(), .None, .None, cfg, true, SymHotkeysStatus { available: true, has_backup: false })
     assert both.area_owner == ShortcutSlot.Primary.label() && both.area_mac
 }
 
@@ -268,7 +268,7 @@ test "capture shortcuts card: clicks hit the drawn rows" {
         let row = csct_slot_rect(data, slot)
         assert csct_click(data, csv_shortcut_button_rect(row, b.short_keys(), true)) == .Some(CaptureSettingAction.RecordShortcut { slot })
         assert csct_click(data, csv_shortcut_clear_rect(row)) == .Some(CaptureSettingAction.ClearShortcut { slot })
-        if csv_shortcut_reset_rect(row, slot, .Some(b), b.short_keys(), true) is .Some(rr) {
+        if csv_shortcut_reset_rect(row, slot, .Some(b), b.short_keys()) is .Some(rr) {
             assert csct_click(data, rr) == .Some(CaptureSettingAction.ResetShortcut { slot })
         }
     }

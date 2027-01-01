@@ -23,7 +23,7 @@ priv fn mel_normalize_frames(
 ) {
     let n_out = plan.n_out
     if plan.norm_mode == 2u32 {
-        if !plan.no_pad {
+        if !(plan.pad_mode is .Unpadded) {
             let valid = n_samples / plan.hop
             if valid < n_out {
                 for rm in 0..n_rows {
@@ -144,12 +144,9 @@ pub fn MelFrontend.compute_into_parallel(
     if plan.n_out < MEL_PAR_MIN_FRAMES {
         return fe.compute_into(pcm, mut sc, mut out)
     }
-    let no_pad = plan.no_pad
-    let use_reflect = plan.use_reflect
+    let pad_mode = plan.pad_mode
     let pad = plan.pad
     let norm_mode = plan.norm_mode
-    let is_db = plan.is_db
-    let log10_mode = plan.log10_mode
     let n_out = plan.n_out
     let n_mels = plan.n_mels
     let hop = plan.hop
@@ -161,8 +158,16 @@ pub fn MelFrontend.compute_into_parallel(
     }
     let use_mixed = fe.use_mixed
     let log_clamp_min = fe.log_clamp_min.to_f32()
-    let clamp_ln = norm_mode == 2u32 && log_clamp_min > 0.0f32
     let db_floor = if log_clamp_min > 0.0f32 { log_clamp_min } else { MEL_WHISPER_FLOOR_F32 }
+    let log_mode: MelLogMode = if plan.is_db {
+        .Decibel { floor: db_floor }
+    } else if plan.log10_mode {
+        .Log10
+    } else if norm_mode == 2u32 && log_clamp_min > 0.0f32 {
+        .ClampedLn { min: log_clamp_min }
+    } else {
+        .NaturalEps
+    }
     let alpha = fe.cfg.pre_emphasis
     let half_fft = fe.half_fft
     let n_fft = half_fft << 1
@@ -210,7 +215,11 @@ pub fn MelFrontend.compute_into_parallel(
             let tre4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(if use_mixed { half_fft } else { 0 }, zero4)
             let tim4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(if use_mixed { half_fft } else { 0 }, zero4)
             let pwr4: [simd<f32, 4>] = std.slice.new<simd<f32, 4>>(n_freq, zero4)
-            fill_tile_padded_f32(pcm, alpha, pad, use_reflect, no_pad, t0 * hop, local_need, mut local_padded)
+            fill_tile_padded_f32(pcm, alpha, pad, pad_mode, t0 * hop, local_need, mut local_padded)
+            let tables = RfftTables {
+                win_f32: win_v, tw_re: tw_re_v, tw_im: tw_im_v,
+                rtw_re: rtw_re_v, rtw_im: rtw_im_v,
+            }
 
             let lt: u64 = 0
             let base: u64 = 0
@@ -221,18 +230,15 @@ pub fn MelFrontend.compute_into_parallel(
                 let b1 = if n_valid > 1 { base + hop } else { b0 }
                 let b2 = if n_valid > 2 { base + hop2 } else { b0 }
                 let b3 = if n_valid > 3 { base + hop3 } else { b0 }
+                let bases: [u64; 4] = [b0, b1, b2, b3]
                 if use_mixed {
                     frame_power_rfft_mixed_4x_f32(
-                        half_fft, b0, b1, b2, b3,
-                        local_padded, win_v, factors_v,
-                        tw_re_v, tw_im_v, rtw_re_v, rtw_im_v,
+                        half_fft, bases, local_padded, factors_v, tables,
                         mut re4, mut im4, mut tre4, mut tim4, mut pwr4,
                     )
                 } else {
                     frame_power_rfft_4x_f32(
-                        half_fft, b0, b1, b2, b3,
-                        local_padded, win_v, bitrev_v,
-                        tw_re_v, tw_im_v, rtw_re_v, rtw_im_v,
+                        half_fft, bases, local_padded, bitrev_v, tables,
                         mut re4, mut im4, mut pwr4,
                     )
                 }
@@ -244,7 +250,7 @@ pub fn MelFrontend.compute_into_parallel(
                     )
                 } else {
                     mel_dot_general_tile_4x_f32(
-                        n_mels, lt, tlen, n_valid, is_db, log10_mode, clamp_ln, db_floor, log_clamp_min,
+                        n_mels, lt, tlen, n_valid, log_mode,
                         pwr4, fb_lo_v, fb_hi_v, fb_off_v, fb_w_v,
                         mut tile_dst,
                     )

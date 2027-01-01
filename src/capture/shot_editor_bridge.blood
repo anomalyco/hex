@@ -23,12 +23,19 @@ priv struct ShotEditorBridge {
     pending_send_title: str = ""
 }
 
+@derive(Copy, Eq, Show)
+priv struct ShotEditorFlags {
+    copy_closes: bool = false
+    confirm_delete: bool = false
+    narrate_avail: bool = false
+}
+
 /// Packs native Shot Editor configuration booleans into `SE_CFG_*` bit flags.
-priv fn shot_editor_config_flags(copy_closes: bool, confirm_delete: bool, narrate_avail: bool) -> u64 {
+priv fn shot_editor_config_flags(state: ShotEditorFlags) -> u64 {
     let flags: u64 = 0
-    if copy_closes { flags = flags | SE_CFG_COPY_CLOSES }
-    if confirm_delete { flags = flags | SE_CFG_CONFIRM_DELETE }
-    if narrate_avail { flags = flags | SE_CFG_NARRATE_AVAIL }
+    if state.copy_closes { flags = flags | SE_CFG_COPY_CLOSES }
+    if state.confirm_delete { flags = flags | SE_CFG_CONFIRM_DELETE }
+    if state.narrate_avail { flags = flags | SE_CFG_NARRATE_AVAIL }
     flags
 }
 
@@ -298,11 +305,11 @@ priv fn step_native_shot_editor(mut app: LiveRuntime, now_ms: u64)
     needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, hex.net.LoopbackHttp, hex.net.ServiceDiscovery, std.sys.Fs }
 {
     let narrate_avail = app.capture.settings.enabled && host_overlays_supported()
-    let flags = shot_editor_config_flags(
-        app.capture.settings.copy_closes,
-        app.settings.labs.confirm_quick_access_delete,
+    let flags = shot_editor_config_flags(ShotEditorFlags {
+        copy_closes: app.capture.settings.copy_closes,
+        confirm_delete: app.settings.labs.confirm_quick_access_delete,
         narrate_avail,
-    )
+    })
     if !app.capture.native_editor.cfg_synced || app.capture.native_editor.last_cfg_flags != flags {
         app.capture.native_editor.cfg_synced = true
         app.capture.native_editor.last_cfg_flags = flags

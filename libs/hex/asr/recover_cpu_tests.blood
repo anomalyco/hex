@@ -29,7 +29,7 @@ test "recover cpu: repeated Metal backend error falls back to CPU once and next 
         }
         assert w.submit_offline(1, [0.1f32, 0.2])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -41,14 +41,14 @@ test "recover cpu: repeated Metal backend error falls back to CPU once and next 
         // Next dictation retries a fresh GPU backend instead of staying pinned to CPU.
         assert w.submit_offline(2, [0.3f32])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.job_id == 2 && r2.kind is .OfflineFinal && r2.text == "ok:4:1"
         assert rec_events_joined(st) == "load:1,transcribe:1,free:1,load:2,transcribe:2,free:2,load:3,transcribe:3,free:3,load:4,transcribe:4"
         assert rec_gpu_flags_joined(st) == "gpu,gpu,cpu,gpu"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
@@ -71,7 +71,7 @@ test "recover cpu: StreamFeed poison plus failed GPU offline retry falls back to
         assert w.submit_stream_begin(1)
         assert w.submit_stream_feed(1, [0.1f32])
         let .Some(se) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -80,7 +80,7 @@ test "recover cpu: StreamFeed poison plus failed GPU offline retry falls back to
         // Offline fallback reloads GPU (2), hits backend error (8) again, and rescues on CPU (3).
         assert w.submit_offline(1, [0.1f32, 0.2, 0.3])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -91,13 +91,13 @@ test "recover cpu: StreamFeed poison plus failed GPU offline retry falls back to
         assert w.submit_stream_begin(2)
         assert w.submit_stream_feed(2, [0.4f32])
         let .Some(p2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert p2.kind is .StreamPartial && p2.text == "partial:4"
         assert rec_gpu_flags_joined(st) == "gpu,gpu,cpu,gpu"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
@@ -118,13 +118,13 @@ test "recover cpu: explicit GPU mode without allow_cpu_fallback does not load CP
         }
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r1.kind is .OfflineError && r1.text == "backend error (8)"
         assert rec_gpu_flags_joined(st) == "gpu,gpu"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
@@ -146,7 +146,7 @@ test "recover cpu: failed GPU reload falls back to CPU and clears last_error on 
         }
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -157,13 +157,13 @@ test "recover cpu: failed GPU reload falls back to CPU and clears last_error on 
 
         assert w.submit_offline(2, [0.2f32])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r2.kind is .OfflineFinal && r2.text == "ok:3:1"
         assert rec_gpu_flags_joined(st) == "gpu,gpu,cpu,gpu"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
@@ -192,7 +192,7 @@ test "recover cpu: CPU fallback load or transcribe failure stays clean and leave
         // Job 1: GPU 1 fails, GPU 2 fails, CPU load fails.
         assert w.submit_offline(1, [0.1f32])
         let .Some(r1) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -201,7 +201,7 @@ test "recover cpu: CPU fallback load or transcribe failure stays clean and leave
         // Job 2: reloads GPU 3 (fails), CPU 4 loads and transcribe fails.
         assert w.submit_offline(2, [0.2f32])
         let .Some(r2) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -210,13 +210,13 @@ test "recover cpu: CPU fallback load or transcribe failure stays clean and leave
         // Job 3: reloads GPU 5 and succeeds.
         assert w.submit_offline(3, [0.3f32])
         let .Some(r3) = rec_wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
         assert r3.kind is .OfflineFinal && r3.text == "ok:5:1"
         assert rec_gpu_flags_joined(st) == "gpu,gpu,cpu,gpu,cpu,gpu"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
@@ -250,23 +250,23 @@ test "recover cpu: cancel during CPU fallback free never aborts a freed handle a
         let feed_res = w.stream_feed([0.2f32])
         assert feed_res is .Ok
         assert rec_gpu_flags_joined(st) == "gpu,gpu,cpu,gpu"
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
 
 priv linear struct RecSyncBeginArg {
-    sync: AsrSyncHandle
+    sync: SyncHandle
     st: std.sync.Shared<std.sync.Mutex<RecState>>
     gates: std.sync.Shared<RecGates>
 }
 
-priv fn run_rec_sync_begin(move a: RecSyncBeginArg) -> Result<(), str> {
+priv fn run_rec_sync_begin(move a: RecSyncBeginArg) -> Result<(), Error> {
     let RecSyncBeginArg { sync: sh, st: sst, gates: sg } = move a
     let res = provide { RecEngine(move sst, move sg) } {
         sh.stream_begin()
     }
-    AsrSyncHandle.release(move sh)
+    SyncHandle.release(move sh)
     res
 }
 
@@ -286,7 +286,7 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
         }
         // Poison handle 1 via a synchronous stream feed error.
         assert w.stream_begin() is .Ok
-        assert w.stream_feed([0.1f32]) == .Err("transcribe_stream_feed: backend error (8)")
+        assert w.stream_feed([0.1f32]) == .Err(Error.new("transcribe_stream_feed: backend error (8)"))
         assert rec_events_joined(st) == "load:1,begin:1,feed:1"
 
         // Block free_model(1) during sync.stream_begin() recovery and cancel while active_handle == 0.
@@ -299,10 +299,10 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
             .Err(err) => {
                 let std.sys.Thread.SpawnError { arg: lost, error: _e } = move err
                 let RecSyncBeginArg { sync: sh, st: sst, gates: sg } = move lost
-                AsrSyncHandle.release(move sh)
+                SyncHandle.release(move sh)
                 release_rec_state(move sst)
                 release_rec_gates(move sg)
-                AsrWorker.close(move w)
+                Worker.close(move w)
                 assert false
                 return
             }
@@ -317,7 +317,7 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
         }
 
         let out = std.sys.Thread.join(move th)
-        assert out == .Err("transcribe_stream_begin: aborted")
+        assert out == .Err(Error.new("transcribe_stream_begin: aborted"))
         assert w.last_error() == "transcribe_stream_begin: aborted"
         assert w.active_job() is .None
         // Handle 2 was reloaded, but stream_begin must not have started a stream on it.
@@ -325,9 +325,9 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
         let active = std.sync.Shared.with_mutex(st) { mut f => f.stream_active }
         assert !active
         // Subsequent sync stream_feed stays cancelled while offline still runs on handle 2.
-        assert w.stream_feed([0.2f32]) == .Err("transcribe_stream_feed: aborted")
+        assert w.stream_feed([0.2f32]) == .Err(Error.new("transcribe_stream_feed: aborted"))
         assert w.run_offline([0.3f32]) == .Ok("ok:2:1")
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     rec_assert_clean(st)
 }
