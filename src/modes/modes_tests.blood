@@ -36,16 +36,7 @@ priv fn mdv_test_style_click(card: ui.Rect, idx: u64) -> (f32, f32) {
 }
 
 priv fn mdv_test_toggle_click(card: ui.Rect, which: u64) -> (f32, f32) {
-    let y = card.y + DS_ROW_H + (DS_ROW_H - DS_BUTTON_H) * 0.5
-    let right = card.x + card.w - DS_ROW_PX
-    let w_cjk = push_button_w("", "CJK spacing")
-    let w_send = push_button_w("", "Auto-submit")
-    let w_clean = push_button_w("", "Clean up")
-    let has_clean = cleanup_model_download_supported()
-    let clean = ui.Rect.new(right - w_clean, y, w_clean, DS_BUTTON_H)
-    let send_right = if has_clean { clean.x - DS_SPACE_1 } else { right }
-    let send = ui.Rect.new(send_right - w_send, y, w_send, DS_BUTTON_H)
-    let cjk = ui.Rect.new(send.x - DS_SPACE_1 - w_cjk, y, w_cjk, DS_BUTTON_H)
+    let (cjk, send, clean) = mdv_toggle_rects(card)
     let picked = if which == 0u64 { cjk } else if which == 1u64 { send } else { clean }
     mdv_test_center(picked)
 }
