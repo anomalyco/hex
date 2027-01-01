@@ -348,7 +348,7 @@ priv fn csa_draw_folder_row(
     data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette,
 ) {
     let b = csa_folder_buttons(row, data.cfg.folder.trim().len() > 0)
-    draw_row_text(mut fb, mut tb, row, csa_text_w(row, b.left_x), clip, "Saves to", format_single_line(data.folder_label, 42), pal)
+    draw_row_text(mut fb, mut tb, row, csa_text_w(row, b.left_x), clip, "Saves to", hex.core.format_single_line(data.folder_label, 42), pal)
     if b.reset is .Some(rr) {
         draw_push_button(mut fb, mut tb, rr, clip, "", "Reset", ButtonTone.Plain, p.on(rr), pal)
     }

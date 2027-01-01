@@ -90,8 +90,8 @@ test "general hotkey recorder, custom chord persistence & history retention" {
     assert rec.step(RawKeyEvent.KeyDown { code: KEY_BACKSPACE, mask: 0, is_repeat: false, t_ns: 70 }) is .ResetDefault
     assert !rec.active
 
-    let rules = parse_replacements_setting("open code=>OpenCode\n~foo=>bar")
-    assert serialize_replacements_setting(rules.view_of()) == "open code=>OpenCode\n~foo=>bar"
+    let rules = hex.core.parse_replacements_setting("open code=>OpenCode\n~foo=>bar")
+    assert hex.core.serialize_replacements_setting(rules.view_of()) == "open code=>OpenCode\n~foo=>bar"
     assert HistoryRetention.from_slug(HistoryRetention.Days7.slug()) is .Days7
     assert HistoryRetention.from_slug(HistoryRetention.Days30.slug()) is .Days30
     let ok = provide { std.sys.Host } {
@@ -217,7 +217,7 @@ test "vocabulary add bar, history retention & clear, pointer hover" {
         let _ = companion_handle_event(mut st, snap, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: 0, b: 0, t_ns: 1 })
         assert !st.pointer.mouse_down
         assert vocab_click(mut st, lay.add_btn.x + 4.0, lay.add_btn.y + 4.0) == .AddReplacement
-        st.rules = parse_replacements_setting("open code=>OpenCode\nkit=>Kit")
+        st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\nkit=>Kit")
         let lay2 = vocab_layout(st)
         let tr = vocab_trash_rect(group_row_rect(lay2.list, 1, DS_ROW_H))
         assert vocab_click(mut st, tr.x + 12.0, tr.y + 12.0) == .DeleteReplacement { index: 1 }
@@ -490,7 +490,7 @@ test "editing an existing replacement keeps its slot, boundary mode, add draft a
             st.tab = .Vocabulary
             let machine = DictationMachine.new(DictationConfig {})
             let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
-            st.rules = parse_replacements_setting("open code=>OpenCode\n~git=>Git\nweb kit=>WebKit")
+            st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\n~git=>Git\nweb kit=>WebKit")
             st.vocab_spoken.set("another draft")
             let lay = vocab_layout(st)
             let row = group_row_rect(lay.list, 1, DS_ROW_H)
@@ -504,9 +504,9 @@ test "editing an existing replacement keeps its slot, boundary mode, add draft a
             commit_replacement(mut st, mut machine, mut db)
             assert st.vocab_edit is .None && st.vocab_spoken.value == "another draft"
             assert st.rules.len() == 3 && st.rules[1].find == "hub" && !st.rules[1].whole_word
-            assert apply_replacements("open code github web kit", machine.replacements.view_of()) == "OpenCode gitX WebKit"
+            assert hex.core.apply_replacements("open code github web kit", machine.replacements.view_of()) == "OpenCode gitX WebKit"
             let saved = history_load_replacements(mut db)
-            assert serialize_replacements_setting(saved.view_of()) == "open code=>OpenCode\n~hub=>X\nweb kit=>WebKit"
+            assert hex.core.serialize_replacements_setting(saved.view_of()) == "open code=>OpenCode\n~hub=>X\nweb kit=>WebKit"
             true
         }).ok() ?? false
     }
@@ -516,7 +516,7 @@ test "editing an existing replacement keeps its slot, boundary mode, add draft a
 test "duplicate and stale renames never replace a different rule and Escape restores the draft" {
     let st = HistoryUiState.new()
     st.tab = .Vocabulary
-    st.rules = parse_replacements_setting("open code=>OpenCode\npara keet=>Parakeet")
+    st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\npara keet=>Parakeet")
     st.vocab_spoken.set("draft")
     st.edit_vocab_row(1, .Spoken)
     st.vocab_spoken.set("OPEN CODE")
@@ -524,7 +524,7 @@ test "duplicate and stale renames never replace a different rule and Escape rest
     st.switch_vocab(.Snippets)
     assert st.vocab_mode is .Replacements
     st.vocab_spoken.set("other")
-    st.rules = parse_replacements_setting("open code=>OpenCode\nremote=>Remote")
+    st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\nremote=>Remote")
     assert !st.validate_vocab()
     assert vocab_key(mut st, 27) == .None
     assert st.vocab_edit is .None && st.vocab_spoken.value == "draft" && st.rules[1].find == "remote"
@@ -545,7 +545,7 @@ test "a scrolled inline edit keeps focus on the row and a failed write leaves it
             let st = HistoryUiState.new()
             st.tab = .Vocabulary
             let machine = DictationMachine.new(DictationConfig {})
-            for i in 0..50u64 { st.rules.push(Replacement { find: "word ${i}", replace: "old" }) }
+            for i in 0..50u64 { st.rules.push(hex.core.Replacement { find: "word ${i}", replace: "old" }) }
             st.edit_vocab_row(48, .Replace)
             let row = active_vocab_layout(st)
             assert row.replace.y + row.replace.h <= st.height && st.page_scroll > 0.0
@@ -569,8 +569,8 @@ test "editing a snippet updates the active expansion and preserves escaped delim
             let st = HistoryUiState.new()
             st.tab = .Vocabulary
             st.vocab_mode = .Snippets
-            st.snippets = parse_snippets_setting("greet=>Hello\nbye=>Goodbye")
-            let active: Vec<VoiceSnippet> = []
+            st.snippets = hex.core.parse_snippets_setting("greet=>Hello\nbye=>Goodbye")
+            let active: Vec<hex.core.VoiceSnippet> = []
             st.edit_vocab_row(0, .Replace)
             st.vocab_replace.set("")
             commit_snippets(mut st, mut active, mut db, .None)
@@ -579,7 +579,7 @@ test "editing a snippet updates the active expansion and preserves escaped delim
             commit_snippets(mut st, mut active, mut db, .None)
             assert active.len() == 2 && active[0].expansion == "Hello; welcome"
             let stored = history_get_setting(mut db, "snippets")? ?? ""
-            assert parse_snippets_setting(stored)[0].expansion == "Hello; welcome"
+            assert hex.core.parse_snippets_setting(stored)[0].expansion == "Hello; welcome"
             assert st.snippets[1].trigger == "bye" && st.vocab_edit is .None
             true
         }).ok() ?? false

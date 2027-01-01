@@ -4,6 +4,7 @@
 // Exports exact 10 ABI symbols: hex_mac_thumb_{push,poll,clear,set_auto_close,set_confirm_delete,resolve_delete,set_stack_order,show_hint,set_display,set_editor_open}.
 #include "glass_win.h"
 #include "drag_drop_win.h"
+#include "thumb_stack_win_helpers.h"
 #include <windowsx.h>
 #include <wincodec.h>
 #include <limits.h>
@@ -59,7 +60,12 @@ static inline bool ts_headless(void) { return g_ts_test_headless; }
 static inline bool ts_headless(void) { return false; }
 #endif
 
-#include "thumb_stack_win_helpers.h"
+static bool ts_confirm_delete(const TsCard *c) {
+#ifdef HEX_WIN_OVERLAY_TEST
+    if (ts_headless()) return g_ts_test_confirm_rc;
+#endif
+    return hx_ts_confirm_delete_dialog(c ? c->path_w : NULL);
+}
 
 static void ts_enqueue(uint64_t action, const char *u8, uint64_t token) {
     if (!token || !u8 || !u8[0]) return;
@@ -80,15 +86,15 @@ static void ts_build_variants(TsCard *c) {
     free(c->cov_px); free(c->hov_px); c->cov_px = c->hov_px = NULL;
     c->cw = c->ch = c->hw = c->hh = 0;
     if (!c->src_px || !c->sw || !c->sh) return;
-    HgRect fit = ts_fit_rect(c->sw, c->sh, hg_rc(0, 0, TS_W, TS_H));
+    HgRect fit = hx_ts_fit_rect(c->sw, c->sh, hg_rc(0, 0, TS_W, TS_H));
     if (hg_rw(fit) < TS_W - 0.5f || hg_rh(fit) < TS_H - 0.5f) {
         c->cw = 102u; c->ch = 72u;
-        c->cov_px = ts_make_blurred(c->src_px, c->sw, c->sh, c->cw, c->ch, 1.3f, 5);
+        c->cov_px = hx_ts_make_blurred(c->src_px, c->sw, c->sh, c->cw, c->ch, 1.3f, 5);
     }
     uint32_t hw = (uint32_t)fmaxf(1.0f, roundf(hg_rw(fit)));
     uint32_t hh = (uint32_t)fmaxf(1.0f, roundf(hg_rh(fit)));
     c->hw = hw; c->hh = hh;
-    c->hov_px = ts_make_blurred(c->src_px, c->sw, c->sh, hw, hh, 1.0f, 2);
+    c->hov_px = hx_ts_make_blurred(c->src_px, c->sw, c->sh, hw, hh, 1.0f, 2);
 }
 
 static void ts_load_media(TsCard *c) {
@@ -166,9 +172,9 @@ static void ts_draw_badge(const TsCard *c, HgGfx *g, HgRect card) {
     if (!note && (c->kind != 1u || (!c->has_duration && c->file_bytes == 0))) return;
     wchar_t lead[24] = L"", sz[24] = L"";
     if (note) wcscpy(lead, L"Annotation");
-    else if (c->has_duration) ts_fmt_dur(c->duration_sec, lead, 24);
-    else if (c->file_bytes > 0) ts_fmt_size(c->file_bytes, lead, 24);
-    if (!note && c->has_duration && c->file_bytes > 0) ts_fmt_size(c->file_bytes, sz, 24);
+    else if (c->has_duration) hx_ts_fmt_dur(c->duration_sec, lead, 24);
+    else if (c->file_bytes > 0) hx_ts_fmt_size(c->file_bytes, lead, 24);
+    if (!note && c->has_duration && c->file_bytes > 0) hx_ts_fmt_size(c->file_bytes, sz, 24);
     bool sound = !note && c->has_audio;
     float lw = 0, sw = 0, th = 0, px = 8.0f, gap = 6.0f, spk = 12.0f, h = 20.0f;
     hg_measure_text(g, lead, 10.5f, 600u, 140.0f, HG_TF_TABULAR, 0, &lw, &th);
@@ -218,7 +224,7 @@ static void ts_draw_card(const TsCard *c, HgGfx *g, float dpi, float auto_frac) 
     if (!pushed) hg_push_clip(g, card);
     hg_fill_rect(g, card, c->dark ? hg_rgba(0x1A1A1Du, 1.0f) : hg_rgba(0xF2F2F5u, 1.0f));
     if (c->src_px && c->sw && c->sh) {
-        HgRect fit = ts_fit_rect(c->sw, c->sh, card);
+        HgRect fit = hx_ts_fit_rect(c->sw, c->sh, card);
         if (c->cov_px) {
             hg_draw_pbgra(g, c->cov_px, c->cw, c->ch, card, 0.0f, true, 1.0f);
             hg_fill_rect(g, card, hg_gray(0, 0.26f));

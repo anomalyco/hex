@@ -189,7 +189,7 @@ priv fn relayout_live_words(mut words: Vec<LiveWord>, space_w: f32, prev_len: u6
 /// already-displayed words are never dropped).
 priv fn live_merge_tokens(mut st: LiveCaptionState, text: str) -> Vec<str> {
     let none: Vec<str> = []
-    let flat = flatten_single_line(text)
+    let flat = hex.core.flatten_single_line(text)
     if flat == st.raw_flat { return none }
     if flat.len() == 0 {
         st.clear()

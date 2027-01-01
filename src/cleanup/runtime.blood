@@ -258,7 +258,7 @@ priv fn cleanup_start_async(
     rt: CleanupRuntime,
     raw: str,
     model_family: ModelFamily,
-    style: DictationStyle,
+    style: hex.core.DictationStyle,
     gen: u64,
     is_stream: bool,
 ) -> CleanupStart needs { hex.host.AsrHost, hex.host.CleanupHost, std.sys.Stdio } {

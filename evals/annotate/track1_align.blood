@@ -496,10 +496,10 @@ priv struct Track1Options {
 
 priv fn run_track1(
     manifest: CorpusManifest,
-    opts: Track1Options,
+    options: Track1Options,
 ) -> Track1Report needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
     let cwebp_available = has_command("cwebp")
-    let requested_codecs: Vec<str> = if opts.skip_codecs { [] } else { opts.codecs.clone() }
+    let requested_codecs: Vec<str> = if options.skip_codecs { [] } else { options.codecs.clone() }
     let bundles: Vec<LoadedBundle> = []
     for e in manifest.entries {
         if path_exists(e.dir) {
@@ -591,7 +591,7 @@ priv fn run_track1(
     let total_agg = aggregate_group("total", rows.view_of(), requested_codecs.view_of())
 
     let specs = default_word_lags()
-    let word_lag_sweep = sweep_word_lags(lag_items.view_of(), specs.view_of(), opts.ref_words_by_id)
+    let word_lag_sweep = sweep_word_lags(lag_items.view_of(), specs.view_of(), options.ref_words_by_id)
 
     let gates = Track1Gates {
         blood_unbound_marks_zero: blood_agg.unbound_marks == 0,

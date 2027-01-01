@@ -130,9 +130,9 @@ pub struct HistoryUiState {
     priv backup_menu: BackupMenuState = BackupMenuState {}
     /// Vocabulary: active rules, snippets, mode, and add bar.
     priv vocab_mode: VocabMode = VocabMode.Replacements
-    priv rules: Vec<Replacement> = []
-    priv snippets: Vec<VoiceSnippet> = []
-    priv vocab_terms: Vec<VocabTerm> = []
+    priv rules: Vec<hex.core.Replacement> = []
+    priv snippets: Vec<hex.core.VoiceSnippet> = []
+    priv vocab_terms: Vec<hex.core.VocabTerm> = []
     priv vocab_spoken: ui.TextField = ui.TextField {}
     priv vocab_replace: ui.TextField = ui.TextField {}
     priv vocab_focus: VocabField = VocabField.Spoken
@@ -158,7 +158,7 @@ pub struct HistoryUiState {
     priv shortcuts: ShortcutsSheetState = ShortcutsSheetState {}
     priv labs_ui: LabsUiState = LabsUiState {}
     priv onboarding: OnboardingState = OnboardingState {}
-    priv stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    priv stop_phrase_text: str = hex.core.DEFAULT_STOP_PHRASE
     priv app_name: str = "Blood Hex"
     priv app_version: str = HEX_VERSION
     priv drop_hovering: bool = false

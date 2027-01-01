@@ -353,7 +353,7 @@ priv fn aact_publish_bundle(
             app.history.captures.needs_refresh = true
             let _ = host_paste_copy_user(summary_md)
             let trimmed_t = transcript.trim()
-            let snippet = if trimmed_t.len() > 0 { format_single_line(trimmed_t, 28) } else { "Saved" }
+            let snippet = if trimmed_t.len() > 0 { hex.core.format_single_line(trimmed_t, 28) } else { "Saved" }
             let sheet_path = if has_sheet { sheet_abs } else { "" }
             app.annot.result_open = true
             app.annot.result_bundle_dir = bdir.clone()

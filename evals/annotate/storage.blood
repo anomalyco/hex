@@ -1,0 +1,373 @@
+/// Path resolution, private 0700/0600 storage (never inside git),
+/// temporary directories, and home-directory redaction for stdout.
+namespace annotate_evals
+
+priv fn path_join(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+priv fn home_dir_str() -> str needs { std.sys.Env } {
+    std.sys.home_dir() ?? ""
+}
+
+priv fn expand_home_in(flavor: std.path.PathFlavor, p: str, home: str) -> str {
+    if home.is_empty() { return p.clone() }
+    if p == "~" { return home.clone() }
+    if p.starts_with("~/") || (flavor is .Windows && p.starts_with("~\\")) {
+        return std.path.join_in(flavor, home, p[2..p.len()].clone())
+    }
+    p.clone()
+}
+
+priv fn expand_home(p: str) -> str needs { std.sys.Env } {
+    expand_home_in(std.path.host_flavor(), p, home_dir_str())
+}
+
+/// Resolves `p` to an absolute normalized path, even when `p` does not yet exist.
+priv fn resolve_path(p: str) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let is_full = match flavor {
+        .Posix => std.path.is_abs_in(.Posix, p),
+        .Windows => std.path.is_fully_qualified_win(p),
+    }
+    if is_full { return std.path.normalize_in(flavor, p) }
+    let cwd = try {
+        std.sys.Fs.resolve(".")?
+    } catch {
+        std.sys.IoError { .. } => "."
+    }
+    std.path.normalize_in(flavor, std.path.join_in(flavor, cwd, p))
+}
+
+priv fn default_evals_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("BLOOD_HEX_EVALS_DIR") is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() {
+            return resolve_path(expand_home(trimmed))
+        }
+    }
+    let home = home_dir_str()
+    path_join(path_join(path_join(home, ".local"), "share"), "blood-hex-evals")
+}
+
+/// Resolves the shared Hex annotations directory for `os`, matching Rust Hex:
+/// `HEX_APPLICATION_SUPPORT_DIR` overrides the root; otherwise Windows uses
+/// `%LOCALAPPDATA%\hex\annotations` (fallback `<home>\AppData\Local\hex\annotations`),
+/// Linux honors absolute `XDG_DATA_HOME` (fallback `~/.local/share/hex/annotations`),
+/// and macOS uses `~/Library/Application Support/hex/annotations`.
+priv fn hex_annotations_dir_for(os: std.os.Os) -> str needs { std.sys.Env } {
+    let flavor = if os is .Windows { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    let home = std.sys.home_dir_for(flavor) ?? ""
+    if std.sys.Env.var_non_empty("HEX_APPLICATION_SUPPORT_DIR") is .Some(raw) {
+        let ov = raw.trim()
+        if !ov.is_empty() {
+            return std.path.join_in(flavor, expand_home_in(flavor, ov, home), "annotations")
+        }
+    }
+    match os {
+        .Windows => {
+            let la = (std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "").trim()
+            let base = if !la.is_empty() {
+                la
+            } else if !home.is_empty() {
+                std.path.join_in(.Windows, home, "AppData\\Local")
+            } else {
+                return ""
+            }
+            std.path.join_in(.Windows, base, "hex\\annotations")
+        }
+        .Linux => {
+            let xdg = (std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "").trim()
+            let base = if !xdg.is_empty() && std.path.is_abs_in(.Posix, xdg) {
+                xdg
+            } else if !home.is_empty() {
+                std.path.join_in(.Posix, home, ".local/share")
+            } else {
+                return ""
+            }
+            std.path.join_in(.Posix, base, "hex/annotations")
+        }
+        _ => if home.is_empty() { "" } else { std.path.join_in(.Posix, home, "Library/Application Support/hex/annotations") },
+    }
+}
+
+priv fn default_annotation_roots() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("BLOOD_HEX_ANNOT_ROOTS") is .Some(raw) {
+        let trimmed = raw.trim()
+        if !trimmed.is_empty() {
+            let out: Vec<str> = []
+            for part in trimmed.split(",") {
+                let s = part.trim()
+                if !s.is_empty() { out.push(resolve_path(expand_home(s))) }
+            }
+            return out
+        }
+    }
+    let home = home_dir_str()
+    let out: Vec<str> = []
+    if !home.is_empty() {
+        out.push(path_join(path_join(home, ".blood-hex"), "annotations"))
+    }
+    let hex_dir = hex_annotations_dir_for(std.os.target())
+    if !hex_dir.is_empty() { out.push(resolve_path(hex_dir)) }
+    out
+}
+
+priv fn path_exists(p: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(p)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn is_directory(p: str) -> bool needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(p)?
+        st.kind is .Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn file_size(p: str) -> Option<u64> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(p)?
+        .Some(st.len)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn read_text_file(p: str) -> str needs { std.sys.Fs } fails { EvalError } {
+    try {
+        std.sys.Fs.read_text(p)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("read ${p}: ${kind.message()}")
+        std.Malformed { .. } => fail eval_err("read ${p}: invalid UTF-8")
+    }
+}
+
+priv fn read_bytes_file(p: str) -> Vec<u8> needs { std.sys.Fs } fails { EvalError } {
+    try {
+        std.sys.Fs.read(p)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("read ${p}: ${kind.message()}")
+    }
+}
+
+priv fn path_basename_in(flavor: std.path.PathFlavor, p: str) -> str {
+    try {
+        std.path.file_name_in(flavor, p)?
+    } catch {
+        NotFound { .. } => p.clone()
+    }
+}
+
+priv fn path_basename(p: str) -> str {
+    path_basename_in(std.path.host_flavor(), p)
+}
+
+priv fn path_extname_lower(p: str) -> str {
+    let base = path_basename(p)
+    let dot: Option<u64> = try {
+        .Some(std.text.rfind(base, ".")?)
+    } catch {
+        NotFound { .. } => .None
+    }
+    let .Some(idx) = dot else { return "" }
+    if idx == 0 {
+        return ""
+    }
+    let ext = base[idx..base.len()].clone()
+    std.text.ascii_lower_str(ext)
+}
+
+priv fn chmod_best_effort(path: str, mode_octal: str) needs { std.sys.Process } {
+    if std.os.windows() { return }
+    let cmd = std.sys.command("chmod")
+    std.sys.arg(mut cmd, mode_octal)
+    std.sys.arg(mut cmd, path)
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let _ = try {
+        let _ = std.sys.Process.run_status(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Ensures `dir` exists with mode `0700` on POSIX (creating missing segments with `0700`
+/// and tightening an existing directory via `chmod` since `std.sys.Fs` has no `chmod`).
+/// On Windows, uses `std.sys.Fs.make_dir_all` for drive/UNC/verbatim paths (inherited ACLs).
+priv fn ensure_private_dir(dir: str) needs { std.sys.Fs, std.sys.Process } fails { EvalError } {
+    let norm = resolve_path(dir)
+    if std.os.windows() {
+        try {
+            std.sys.Fs.make_dir_all(norm)?
+        } catch {
+            std.sys.IoError { kind, .. } => fail eval_err("mkdir ${norm}: ${kind.message()}")
+        }
+        return
+    }
+    if !path_exists(norm) {
+        let parts = norm.split("/")
+        let cur = if norm.starts_with("/") { "/" } else { "" }
+        for part in parts {
+            if part.is_empty() {
+                continue
+            }
+            cur = if cur == "/" { "/${part}" } else if cur.is_empty() { part.clone() } else { "${cur}/${part}" }
+            if !path_exists(cur) {
+                try {
+                    std.sys.Fs.create_dir_mode(cur, 0o700)?
+                } catch {
+                    std.sys.IoError { kind, .. } => {
+                        if !(kind is .Exists) {
+                            fail eval_err("mkdir ${cur}: ${kind.message()}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let needs_chmod = try {
+        let st = std.sys.Fs.stat(norm)?
+        st.mode != 0 && (st.mode & 0o077) != 0
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if needs_chmod {
+        chmod_best_effort(norm, "0700")
+    }
+}
+
+priv fn write_private_text(file_path: str, content: str) needs { std.sys.Fs, std.sys.Process } fails { EvalError } {
+    let abs = resolve_path(file_path)
+    let parent = try {
+        let p = std.path.parent_in(std.path.host_flavor(), abs)?
+        if p.is_empty() { "." } else { p }
+    } catch {
+        NotFound { .. } => "."
+    }
+    ensure_private_dir(parent)?
+    let af = try {
+        std.sys.AtomicFile.create(abs, 0o600)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("create ${abs}: ${kind.message()}")
+    }
+    let wrote = try {
+        af.write_all(content)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !wrote {
+        af.abort()
+        fail eval_err("write ${abs}: failed")
+    }
+    try {
+        af.commit()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("commit ${abs}: ${kind.message()}")
+    }
+}
+
+priv fn write_private_json<T: std.Json>(file_path: str, data: T) needs { std.sys.Fs, std.sys.Process } fails { EvalError } {
+    let body = std.json.encode_pretty(data)
+    body.push("\n")
+    write_private_text(file_path, body)?
+}
+
+priv fn make_private_temp_dir(prefix: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { EvalError } {
+    let base = std.sys.temp_dir()
+    try {
+        std.sys.Fs.make_dir_all(base)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail eval_err("mkdir ${base}: ${kind.message()}")
+    }
+    let pid = std.sys.Process.pid()
+    for attempt in 0..64u64 {
+        let stamp = std.sys.Clock.now()
+        let cand = path_join(base, "${prefix}${pid}-${stamp}-${attempt}")
+        let ok = try {
+            std.sys.Fs.create_dir_mode(cand, 0o700)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .Exists {
+                    false
+                } else {
+                    fail eval_err("mkdtemp ${cand}: ${kind.message()}")
+                }
+            }
+        }
+        if ok {
+            return cand
+        }
+    }
+    fail eval_err("could not allocate temporary directory in ${base}")
+}
+
+priv fn remove_tree_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove_tree(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Redacts `home` from `p` under `flavor` (both `/` and `\`, ASCII case-insensitive on Windows).
+priv fn redact_home_in(flavor: std.path.PathFlavor, p: str, home: str) -> str {
+    if home.is_empty() || std.path.is_root_in(flavor, home) { return p.clone() }
+    let clean_home = std.path.trim_dir_in(flavor, home)
+    if clean_home.is_empty() || std.path.is_root_in(flavor, clean_home) { return p.clone() }
+    match flavor {
+        .Posix => {
+            if p == clean_home { return "~" }
+            let prefix = "${clean_home}/"
+            if p.starts_with(prefix) { return "~/${p[prefix.len()..p.len()]}" }
+            p.clone()
+        }
+        .Windows => {
+            let h = std.path.trim_dir_in(.Posix, std.path.normalize_in(.Windows, clean_home).replace("\\", "/"))
+            if h.is_empty() || h == "/" || h.ends_with(":") { return p.clone() }
+            let p_clean = if p.starts_with("\\\\?\\") {
+                if p.len() >= 8 && p.is_char_boundary(8) && std.text.ascii_lower_str(p[4..8].clone()) == "unc\\" {
+                    "\\\\${p[8..p.len()]}"
+                } else {
+                    p[4..p.len()].clone()
+                }
+            } else {
+                p.clone()
+            }
+            let pn = p_clean.replace("\\", "/")
+            let h_low = std.text.ascii_lower_str(h)
+            let p_low = std.text.ascii_lower_str(pn)
+            if p_low == h_low { return "~" }
+            let prefix = "${h_low}/"
+            if p_low.starts_with(prefix) {
+                let rest = pn[prefix.len()..pn.len()]
+                return if rest.is_empty() { "~" } else { "~/${rest}" }
+            }
+            p.clone()
+        }
+    }
+}
+
+/// Redact the current user's home directory when printing paths to stdout.
+priv fn display_path(p: str) -> str needs { std.sys.Env } {
+    let flavor = if std.sys.host_is_windows() { std.path.PathFlavor.Windows } else { std.path.PathFlavor.Posix }
+    let homes: Vec<str> = []
+    if std.sys.home_dir_for(flavor) is .Some(h) { homes.push(h) }
+    if flavor is .Windows {
+        if std.sys.Env.var_non_empty("HOME") is .Some(h) { homes.push(h) }
+    }
+    for home in homes {
+        let redacted = redact_home_in(flavor, p, home)
+        if redacted != p { return redacted }
+    }
+    p.clone()
+}

@@ -1,0 +1,355 @@
+/// In-memory UI state, action enums, copy-feedback timers, cached detail-turn sync,
+/// and policy/retention selector helpers for `WindowTab.Meetings`.
+/// Unit-testable without a GPU or database; zero `hex.host` imports.
+namespace hex
+
+priv const MEETING_COPIED_FEEDBACK_NS: u64 = 1_500_000_000
+priv const MEETING_OFFER_TIMEOUT_NS: u64 = 20_000_000_000
+priv const MEETING_READY_TIMEOUT_NS: u64 = 15_000_000_000
+priv const MEETING_AUTO_STOP_GRACE_NS: u64 = 30_000_000_000
+
+@derive(Copy, Eq, Show)
+priv enum MeetingSubview {
+    Recordings
+    Settings
+}
+
+@derive(Copy, Eq, Show)
+priv enum MeetingCopyKind {
+    Idle
+    Transcript
+    AgentPrompt
+    Summary
+    Markdown
+}
+
+@derive(Eq, Show)
+priv enum MeetingUiAction {
+    Noop
+    EnableMeetings
+    RequestMicPermission
+    RequestSysAudioPermission
+    RequestCalendarPermission
+    StartRecording
+    StopRecording
+    AcceptOffer
+    DismissOffer
+    OpenSettingsSubview
+    CloseSettingsSubview
+    SetEnabled { enabled: bool }
+    SetDefaultPolicy { policy: MeetingPolicy }
+    SetRetention { retention: MeetingRetention }
+    ToggleStopOnEnd
+    ToggleDescriptiveFilenames
+    ToggleSpeakerNames
+    ChooseSyncFolder
+    ClearSyncFolder
+    CycleProviderPolicy { key: str, label: str }
+    SearchChanged
+    SelectMeeting { index: u64, open_detail: bool }
+    CloseDetail
+    BeginRename
+    CommitRename
+    CancelRename
+    CopyMarkdown { index: u64 }
+    CopyAgentPrompt { index: u64 }
+    RevealInFinder { index: u64 }
+    TrashMeeting { index: u64 }
+    DeleteTurnLine { index: u64, source: MeetingSource, start_ms: u64, end_ms: u64 }
+}
+
+pub struct MeetingUiState {
+    priv subview: MeetingSubview = MeetingSubview.Recordings
+    priv detail_open: bool = false
+    priv needs_refresh: bool = true
+    /// True once the list has been scanned (tab switches reuse it).
+    priv loaded_once: bool = false
+    priv ax_active: bool = false
+    priv settings: MeetingSettings = MeetingSettings {}
+    priv menu_state: MeetingMenuState = MeetingMenuState.Idle
+    priv active_offer: Option<MeetingCandidate> = Option<MeetingCandidate>.None
+    priv sys_audio_ok: bool = false
+    priv calendar_ok: bool = false
+    priv items: Vec<LoadedMeeting> = []
+    priv search_hits: Vec<MeetingSearchHit> = []
+    priv selected_idx: u64 = 0
+    priv list_scroll_y: f32 = 0.0
+    /// Independent scroll of the split reading pane (`meeting_detail_rect`).
+    priv detail_scroll_y: f32 = 0.0
+    priv search: ui.TextField = ui.TextField {}
+    priv search_focus: bool = false
+    priv title_field: ui.TextField = ui.TextField {}
+    priv renaming: bool = false
+    priv trash_confirm: bool = false
+    priv copied_meeting_id: str = ""
+    priv copied_meeting_kind: MeetingCopyKind = MeetingCopyKind.Idle
+    priv copied_meeting_until_ns: u64 = 0
+    priv items_rev: u64 = 0
+    priv detail_turns_id: str = ""
+    priv detail_turns_rev: u64 = 0
+    priv detail_turns_sig: u64 = 0
+    priv detail_turns: Vec<MeetingTurn> = []
+    priv now_tz_offset_secs: i64 = 0
+    priv now_tz_checked_min: u64 = 0
+    priv tz_synced: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_sat_add_u64(base: u64, delta: u64) -> u64 {
+    if delta > std.u64.MAX - base {
+        std.u64.MAX
+    } else {
+        base + delta
+    }
+}
+
+pub fn MeetingUiState.mark_copied(mut ms: MeetingUiState, id: str, kind: MeetingCopyKind, now_ns: u64) {
+    if kind is .Idle {
+        return
+    }
+    ms.copied_meeting_id = id.clone()
+    ms.copied_meeting_kind = kind
+    ms.copied_meeting_until_ns = meeting_sat_add_u64(now_ns, MEETING_COPIED_FEEDBACK_NS)
+}
+
+pub fn MeetingUiState.is_copied(ms: MeetingUiState, id: str, kind: MeetingCopyKind) -> bool {
+    ms.copied_meeting_until_ns > 0
+        && !(kind is .Idle)
+        && ms.copied_meeting_kind == kind
+        && ms.copied_meeting_id == id
+}
+
+pub fn MeetingUiState.is_copied_at(ms: MeetingUiState, id: str, kind: MeetingCopyKind, now_ns: u64) -> bool {
+    ms.is_copied(id, kind) && now_ns < ms.copied_meeting_until_ns
+}
+
+pub fn MeetingUiState.expire_copied(mut ms: MeetingUiState, now_ns: u64) -> bool {
+    if ms.copied_meeting_until_ns == 0 {
+        if ms.copied_meeting_id.len() == 0 && (ms.copied_meeting_kind is .Idle) {
+            return false
+        }
+        ms.copied_meeting_id = ""
+        ms.copied_meeting_kind = .Idle
+        return true
+    }
+    if now_ns < ms.copied_meeting_until_ns {
+        return false
+    }
+    ms.copied_meeting_id = ""
+    ms.copied_meeting_kind = .Idle
+    ms.copied_meeting_until_ns = 0
+    true
+}
+
+pub fn MeetingUiState.set_items(mut ms: MeetingUiState, move rows: Vec<LoadedMeeting>) {
+    // A new call inserts a row at the top and a retention sweep can remove
+    // rows. Keep a confirmation, rename or detail bound to the same ID.
+    let searching = ms.search.value.trim().len() > 0
+    let selected = if searching {
+        if ms.selected_idx < ms.search_hits.len() {
+            let hit_id = ms.search_hits[ms.selected_idx].meeting_id.clone()
+            let id = ""
+            for i in 0..ms.items.len() {
+                if ms.items[i].manifest.id == hit_id {
+                    id = ms.items[i].manifest.id.clone()
+                    break
+                }
+            }
+            id
+        } else { "" }
+    } else if ms.selected_idx < ms.items.len() {
+        ms.items[ms.selected_idx].manifest.id.clone()
+    } else { "" }
+    ms.items = move rows
+    ms.items_rev += 1
+    if searching {
+        ms.search_hits = meeting_search_library(ms.items.view_of(), ms.search.value, .None, true, 40)
+    } else {
+        ms.search_hits = []
+    }
+    let found = false
+    if selected.len() > 0 {
+        if searching {
+            if ms.selected_idx < ms.search_hits.len() && ms.search_hits[ms.selected_idx].meeting_id == selected {
+                found = true
+            } else {
+                for i in 0..ms.search_hits.len() {
+                    if ms.search_hits[i].meeting_id == selected {
+                        ms.selected_idx = i
+                        found = true
+                        break
+                    }
+                }
+            }
+        } else {
+            for i in 0..ms.items.len() {
+                if ms.items[i].manifest.id == selected {
+                    ms.selected_idx = i
+                    found = true
+                    break
+                }
+            }
+        }
+    }
+    if !found {
+        ms.selected_idx = 0
+        ms.list_scroll_y = 0.0
+        ms.detail_open = false
+        ms.renaming = false
+        ms.trash_confirm = false
+    }
+    let n_rows = if searching { ms.search_hits.len() } else { ms.items.len() }
+    if n_rows == 0 {
+        ms.selected_idx = 0
+    } else if ms.selected_idx >= n_rows {
+        ms.selected_idx = n_rows - 1
+    }
+    sync_meeting_detail_turns(mut ms)
+}
+
+priv fn meeting_ui_active_index(ms: MeetingUiState) -> Option<u64> {
+    if std.text.trim_view(ms.search.value).len() > 0 {
+        if ms.selected_idx >= ms.search_hits.len() { return .None }
+        let hit_id = ms.search_hits[ms.selected_idx].meeting_id
+        for mi in 0..ms.items.len() {
+            if ms.items[mi].manifest.id == hit_id { return .Some(mi) }
+        }
+        return .None
+    }
+    if ms.selected_idx < ms.items.len() { .Some(ms.selected_idx) } else { .None }
+}
+
+priv fn meeting_detail_fast_sig(items_rev: u64, m: LoadedMeeting) -> u64 {
+    let n_lines = m.lines.len()
+    let h = hex.core.fnv1a_update_u64(std.hash.FNV_BASIS, items_rev)
+    h = hex.core.fnv1a_update_u64(h, n_lines)
+    h = hex.core.fnv1a_update_u64(h, if m.lines_loaded { 1u64 } else { 0u64 })
+    h = hex.core.fnv1a_update_u64(h, m.manifest.speakers.items.len())
+    h = hex.core.fnv1a_update_u64(h, m.manifest.title.len())
+    if n_lines > 0 {
+        let last = m.lines[n_lines - 1]
+        h = hex.core.fnv1a_update_u64(h, last.start_ms)
+        h = hex.core.fnv1a_update_u64(h, last.end_ms)
+        h = hex.core.fnv1a_update_u64(h, last.text.len())
+    }
+    h
+}
+
+priv fn meeting_detail_turns_fresh(ms: MeetingUiState, m: LoadedMeeting) -> bool {
+    ms.detail_turns_id.len() > 0
+        && ms.detail_turns_id == m.manifest.id
+        && ms.detail_turns_rev == ms.items_rev
+        && ms.detail_turns_sig == meeting_detail_fast_sig(ms.items_rev, m)
+}
+
+priv fn sync_meeting_detail_turns(mut ms: MeetingUiState) {
+    sync_meeting_detail_turns_for(mut ms, ms.detail_open)
+}
+
+/// Caches coalesced turns for the active meeting while its detail is on screen (`show`:
+/// pushed detail or the split reading pane), and drops the cache otherwise.
+priv fn sync_meeting_detail_turns_for(mut ms: MeetingUiState, show: bool) {
+    if !show {
+        if ms.detail_turns_id.len() > 0 {
+            ms.detail_turns_id = ""
+            ms.detail_turns_rev = 0
+            ms.detail_turns_sig = 0
+            ms.detail_turns.clear()
+        }
+        return
+    }
+    let .Some(idx) = meeting_ui_active_index(ms) else { return }
+    let m = ms.items[idx]
+    let sig = meeting_detail_fast_sig(ms.items_rev, m)
+    if ms.detail_turns_id == m.manifest.id && ms.detail_turns_rev == ms.items_rev && ms.detail_turns_sig == sig { return }
+    ms.detail_turns = coalesce_meeting_turns(m.manifest, m.lines.view_of())
+    ms.detail_turns_id = m.manifest.id.clone()
+    ms.detail_turns_rev = ms.items_rev
+    ms.detail_turns_sig = sig
+}
+
+priv fn meeting_active_item_index(st: HistoryUiState) -> Option<u64> {
+    if std.text.trim_view(st.meetings.search.value).len() > 0 {
+        if st.meetings.selected_idx >= st.meetings.search_hits.len() { return .None }
+        let hit_id = st.meetings.search_hits[st.meetings.selected_idx].meeting_id
+        for mi in 0..st.meetings.items.len() {
+            if st.meetings.items[mi].manifest.id == hit_id { return .Some(mi) }
+        }
+        return .None
+    }
+    if st.meetings.selected_idx < st.meetings.items.len() { .Some(st.meetings.selected_idx) } else { .None }
+}
+
+priv fn clamp_meeting_selected(mut st: HistoryUiState) {
+    let n_rows = meeting_visible_row_count(st)
+    if n_rows == 0 {
+        st.meetings.selected_idx = 0
+    } else if st.meetings.selected_idx >= n_rows {
+        st.meetings.selected_idx = n_rows - 1
+    }
+}
+
+priv fn meeting_policy_labels() -> Vec<str> {
+    ["Ask", "Record", "Off"]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_policy_index(p: MeetingPolicy) -> u64 {
+    match p {
+        MeetingPolicy.Ask => 0
+        MeetingPolicy.AlwaysRecord => 1
+        MeetingPolicy.NeverOffer => 2
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_policy_at(i: u64) -> MeetingPolicy {
+    match i {
+        0 => MeetingPolicy.Ask
+        1 => MeetingPolicy.AlwaysRecord
+        _ => MeetingPolicy.NeverOffer
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_policy_next(p: MeetingPolicy) -> MeetingPolicy {
+    match p {
+        MeetingPolicy.Ask => MeetingPolicy.AlwaysRecord
+        MeetingPolicy.AlwaysRecord => MeetingPolicy.NeverOffer
+        MeetingPolicy.NeverOffer => MeetingPolicy.Ask
+    }
+}
+
+priv fn meeting_retention_labels() -> Vec<str> {
+    ["24h", "7d", "30d", "Forever"]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_retention_index(r: MeetingRetention) -> u64 {
+    match r {
+        MeetingRetention.Day => 0
+        MeetingRetention.Week => 1
+        MeetingRetention.Month => 2
+        MeetingRetention.Forever => 3
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meeting_retention_at(i: u64) -> MeetingRetention {
+    match i {
+        0 => MeetingRetention.Day
+        1 => MeetingRetention.Week
+        2 => MeetingRetention.Month
+        _ => MeetingRetention.Forever
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meetings_is_setup_mode(st: HistoryUiState) -> bool {
+    !(st.meetings.subview is .Settings) && !st.meetings.settings.enabled && st.meetings.items.len() == 0 && (st.meetings.menu_state is .Idle)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn meetings_uses_list_scroll(st: HistoryUiState) -> bool {
+    !meetings_is_setup_mode(st) && (st.meetings.subview is .Recordings) && !meeting_pushed_detail(st)
+}

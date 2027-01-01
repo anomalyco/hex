@@ -243,7 +243,7 @@ priv fn live_step_post_paste_with(mut app: LiveRuntime, mut corr_watch: Correcti
         } else if corr_watch.inflight {
             if host_ax_correction_poll() is .Some(after_txt) {
                 if after_txt.len() > 0 {
-                    if detect_single_correction(corr_watch.pasted_text, after_txt, app.machine.replacements.view_of()) is .Some((wrong, right)) {
+                    if hex.core.detect_single_correction(corr_watch.pasted_text, after_txt, app.machine.replacements.view_of()) is .Some((wrong, right)) {
                         app.history.suggestion = .Some(VocabSuggestion { wrong, right, entry_id: corr_watch.entry_id })
                         app.history.dirty = true
                     }

@@ -3,7 +3,6 @@
 /// Zero hex.host imports.
 namespace hex
 
-priv const LABS_SIG_MAX_BYTES: u64 = 200
 priv const LABS_PHRASE_MAX_BYTES: u64 = 120
 priv const LABS_DEFAULT_CLIP_PHRASE: str = "paste clipboard"
 priv const LABS_DEFAULT_UNLOAD_MIN: u32 = 15
@@ -126,40 +125,11 @@ priv fn labs_parse_unload_minutes(raw: str) -> Option<u32> {
     .None
 }
 
-/// Strips CR/LF/control characters, trims outer whitespace, and caps length on a UTF-8 boundary.
-priv fn labs_sanitize_single_line(raw: str, max_bytes: u64) -> str {
-    let out = ""
-    let i: u64 = 0
-    let prev_sp = false
-    while i < raw.len() {
-        let b = raw.byte(i)
-        if b < 0x20u8 || b == 0x7Fu8 {
-            if (b == '\r' || b == '\n' || b == '\t') && !prev_sp && out.len() > 0 {
-                if out.len() + 1 <= max_bytes { out.push(" ") }
-                prev_sp = true
-            }
-            i += 1
-            continue
-        }
-        let d = std.text.decode_char(raw, i)
-        let step = if d.len > 0 { d.len } else { 1u64 }
-        if out.len() + step > max_bytes { break }
-        out.push(raw[i..(i + step)])
-        prev_sp = (step == 1u64 && b == ' ')
-        i += step
-    }
-    out.trim().clone()
-}
-
 priv fn labs_validate_clip_phrase(raw: str) -> Result<str, str> {
-    let clean = std.text.lower(labs_sanitize_single_line(raw, LABS_PHRASE_MAX_BYTES))
+    let clean = std.text.lower(hex.core.labs_sanitize_single_line(raw, LABS_PHRASE_MAX_BYTES))
     if clean.len() == 0 { return .Ok(LABS_DEFAULT_CLIP_PHRASE.clone()) }
     if count_words(clean) < 2 { return .Err("clipboard phrase must contain at least two words") }
     .Ok(clean)
-}
-
-priv fn labs_validate_signature(raw: str) -> str {
-    labs_sanitize_single_line(raw, LABS_SIG_MAX_BYTES)
 }
 
 /// Value kind for each persisted key in the canonical Labs settings table.
@@ -458,7 +428,7 @@ priv fn labs_validate_extra_key(key: LabsKey, v: str) -> Option<Result<str, str>
             .Some(g) => .Ok("${g}")
             .None => .Err("expected 0..400")
         })
-        .SignatureText => .Some(.Ok(labs_validate_signature(v)))
+        .SignatureText => .Some(.Ok(hex.core.labs_validate_signature(v)))
         .ClipboardPhraseText => .Some(labs_validate_clip_phrase(v))
         .KeepOnClipboard | .CopyOnly | .ReturnToApp | .ToggleStopImmediately
         | .CancelAnyMode | .KeepCancelledWords | .UnloadIdle | .SpokenFormattingEnabled
@@ -491,7 +461,7 @@ priv fn labs_format_json_fragment(l: LabsSettings, sig_text: str, clip_phrase: s
     s
 }
 
-/// Runs all enabled pure-Blood Labs text transformations in canonical order.
+/// Project the desktop settings onto the shared text passes.
 priv fn labs_apply_text_pipeline(
     text: str,
     labs: LabsSettings,
@@ -499,25 +469,14 @@ priv fn labs_apply_text_pipeline(
     clip_text: str,
     commands_enabled: bool,
 ) -> str {
-    let cur = text.clone()
-    if cur.len() == 0 { return cur }
-    if labs.spoken_formatting_enabled && !commands_enabled {
-        cur = apply_spoken_formatting(cur)
+    let options = hex.core.LabsTextOptions {
+        spoken_formatting_enabled: labs.spoken_formatting_enabled,
+        filler_words_enabled: labs.filler_words_enabled,
+        tech_words_enabled: labs.tech_words_enabled,
+        clipboard_phrase_enabled: labs.clipboard_phrase_enabled,
+        strip_trailing_period: labs.strip_trailing_period,
+        signature_enabled: labs.signature_enabled,
+        signature_same_line: labs.signature_same_line,
     }
-    if labs.filler_words_enabled && cur.len() > 0 {
-        cur = labs_remove_filler_words(cur)
-    }
-    if labs.tech_words_enabled && cur.len() > 0 {
-        cur = labs_normalize_tech_words(cur)
-    }
-    if labs.clipboard_phrase_enabled && cur.len() > 0 && clip_text.len() > 0 {
-        cur = labs_expand_clipboard_phrase(cur, texts.clipboard_phrase_text, clip_text)
-    }
-    if labs.strip_trailing_period && cur.len() > 0 {
-        cur = labs_strip_trailing_period(cur)
-    }
-    if labs.signature_enabled && cur.len() > 0 {
-        cur = labs_append_signature(cur, texts.signature_text, labs.signature_same_line)
-    }
-    cur
+    hex.core.labs_apply_text_pipeline(text, options, texts.clipboard_phrase_text, texts.signature_text, clip_text, commands_enabled)
 }

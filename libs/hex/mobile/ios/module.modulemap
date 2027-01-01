@@ -1,0 +1,7 @@
+module HexCore {
+    header "hex_mobile.h"
+    header "hex_coreml.h"
+    link framework "Foundation"
+    link framework "CoreML"
+    export *
+}

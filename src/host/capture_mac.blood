@@ -1,6 +1,23 @@
 /// Host wrappers for Quick Access thumbnails, overlay recording visibility, and pinned shots.
 namespace hex
 
+/// Result of polling the interactive screen-capture picker (`host_picker_poll`).
+/// `status`: 0 = idle, 1 = confirmed, 2 = cancelled, 3 = open failed.
+/// `timer_word`: 0 = unarmed (no per-shot timer), else `1 | (seconds << 1)`.
+/// Intentionally non-Copy (72 bytes, above the 64-byte Copy limit); pass by borrow.
+@derive(Show)
+priv struct PickerPollResult {
+    status: u64 = 0
+    mode: u64 = 0
+    target_id: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    flags: u64 = 0
+    timer_word: u64 = 0
+}
+
 priv fn host_thumb_push(path: str, kind: u64, corner: u64) -> u64 needs { hex.host.StatusHost } {
     let pb = std.bytes.of_str(path)
     hex.host.StatusHost.thumb_push(pb.view_of(), kind, corner)

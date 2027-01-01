@@ -2,19 +2,6 @@
 /// unescaping, transforms, ITN, URL/path handling, TS stripping, and onboarding helpers.
 namespace hex
 
-test "utf8: sanitize_tsv_cell preserves multi-byte scalars and replaces TSV delimiters" {
-    assert sanitize_tsv_cell("") == ""
-    assert sanitize_tsv_cell("  \t\r\n|  ") == ""
-    assert sanitize_tsv_cell("привет") == "привет"
-    assert sanitize_tsv_cell("café\tnaïve") == "café naïve"
-    assert sanitize_tsv_cell("it’s\n—\r\nready|now") == "it’s —  ready now"
-    assert sanitize_tsv_cell("\t日本語|한국어\n") == "日本語 한국어"
-    assert sanitize_tsv_cell("🎙️\t🔥|ok") == "🎙️ 🔥 ok"
-    // Combining acute accent (U+0301) and diaeresis (U+0308) stay attached to their base letters.
-    assert sanitize_tsv_cell("cafe\u{0301}\tnai\u{0308}ve|приве\u{0301}т\n") == "cafe\u{0301} nai\u{0308}ve приве\u{0301}т"
-    assert sanitize_tsv_cell("  \tпривет|café\n日本語\r한국어\t🎙️🔥  ") == "привет café 日本語 한국어 🎙️🔥"
-}
-
 test "utf8: startup replacements load and build_asr_vocab_tsv handle non-ASCII rules (#4530)" {
     let ok = provide { std.sys.Host } {
         (try {
@@ -25,7 +12,7 @@ test "utf8: startup replacements load and build_asr_vocab_tsv handle non-ASCII r
             let rules = history_load_replacements(mut db)
             assert rules.len() == 9
             let screen: Vec<str> = ["привет", "café_bar", "日本語", "🔥_tag", "it’s"]
-            let tsv = build_asr_vocab_tsv(rules.view_of(), screen.view_of())
+            let tsv = hex.core.build_asr_vocab_tsv(rules.view_of(), screen.view_of())
             assert tsv.contains("hello\t0\tпривет")
             assert tsv.contains("café\t0\tcafe")
             assert tsv.contains("naïve\t0\tnaive")
@@ -38,19 +25,19 @@ test "utf8: startup replacements load and build_asr_vocab_tsv handle non-ASCII r
             assert tsv.contains("café_bar\t1\tcafé bar")
             assert tsv.contains("🔥_tag\t1\t🔥 tag")
             // Round-trip through serialize/parse and apply_replacements.
-            let enc = serialize_replacements_setting(rules.view_of())
-            let reparsed = parse_replacements_setting(enc)
+            let enc = hex.core.serialize_replacements_setting(rules.view_of())
+            let reparsed = hex.core.parse_replacements_setting(enc)
             assert reparsed.len() == 9
-            assert apply_replacements("say привет and cafe", reparsed.view_of()) == "say hello and café"
+            assert hex.core.apply_replacements("say привет and cafe", reparsed.view_of()) == "say hello and café"
             // Vocab v2 CSV and .hexwords round-trip with multi-byte terms.
-            let terms: Vec<VocabTerm> = [
-                VocabTerm { term: "привет", sounds_like: ["café", "日本語", "🎙️🔥", "cafe\u{0301}"] },
+            let terms: Vec<hex.core.VocabTerm> = [
+                hex.core.VocabTerm { term: "привет", sounds_like: ["café", "日本語", "🎙️🔥", "cafe\u{0301}"] },
             ]
-            let csv = vocab_export_csv(terms.view_of())
-            let from_csv = vocab_import_csv(csv)
+            let csv = hex.core.vocab_export_csv(terms.view_of())
+            let from_csv = hex.core.vocab_import_csv(csv)
             assert from_csv.len() == 1 && from_csv[0].term == "привет" && from_csv[0].sounds_like.len() == 4
-            let hw = hexwords_v1_serialize(terms.view_of())
-            let from_hw = hexwords_v1_parse(hw).ok() ?? []
+            let hw = hex.core.hexwords_v1_serialize(terms.view_of())
+            let from_hw = hex.core.hexwords_v1_parse(hw).ok() ?? []
             assert from_hw.len() == 1 && from_hw[0].term == "привет" && from_hw[0].sounds_like.len() == 4
             true
         }).ok() ?? false

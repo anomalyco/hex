@@ -1,0 +1,182 @@
+/// Pure-Blood tests for Labs › Stop phrase detection, stripping, and normalization.
+namespace hex.core
+
+test "stop phrase matches the last words in any case" {
+    assert DEFAULT_STOP_PHRASE == "stop dictation"
+    assert stop_phrase_ends_with("we ship friday. Stop Dictation.", DEFAULT_STOP_PHRASE)
+    assert stop_phrase_ends_with("stop dictation", DEFAULT_STOP_PHRASE)
+    assert stop_phrase_ends_with("we ship friday, stop dictation!", DEFAULT_STOP_PHRASE)
+    assert stop_phrase_ends_with("STOP   DICTATION.", DEFAULT_STOP_PHRASE)
+}
+
+test "words that only contain the stop phrase never match" {
+    for text in [
+        "stop dictation please",
+        "stops dictation",
+        "stop dictations",
+        "unstoppable dictation",
+        "stop-dictation",
+        "",
+        "dictation",
+    ] {
+        assert !stop_phrase_ends_with(text, DEFAULT_STOP_PHRASE)
+    }
+    assert !stop_phrase_ends_with("stop dictation", "")
+    assert !stop_phrase_ends_with("", DEFAULT_STOP_PHRASE)
+}
+
+test "hyphens join a word while apostrophes are ignored in keys" {
+    assert !stop_phrase_ends_with("stop-dictation", DEFAULT_STOP_PHRASE)
+    assert stop_phrase_ends_with("stop\u{2014}dictation", DEFAULT_STOP_PHRASE)
+    assert stop_phrase_ends_with("dont Stop Dictation", "don't stop dictation")
+    assert stop_phrase_ends_with("don’t stop dictation", "don't stop dictation")
+    assert stop_phrase_ends_with("we ship friday DON'T STOP DICTATION.", "don't stop dictation")
+}
+
+test "stripping keeps sentence final punctuation and drops joins" {
+    assert stop_phrase_strip_trailing("we ship friday. stop dictation.", DEFAULT_STOP_PHRASE) == .Some("we ship friday.")
+    assert stop_phrase_strip_trailing("we ship friday, stop dictation.", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday; stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday: stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday \u{2014} stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday \u{2013} stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday")
+    assert stop_phrase_strip_trailing("we ship friday? stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday?")
+    assert stop_phrase_strip_trailing("we ship friday! stop dictation.", DEFAULT_STOP_PHRASE) == .Some("we ship friday!")
+    assert stop_phrase_strip_trailing("we ship friday., stop dictation", DEFAULT_STOP_PHRASE) == .Some("we ship friday.")
+}
+
+test "stripping tracks exact UTF-8 byte offsets with accents and dashes" {
+    assert stop_phrase_strip_trailing("Café déjà vu \u{2014} stop dictation", DEFAULT_STOP_PHRASE) == .Some("Café déjà vu")
+    assert stop_phrase_strip_trailing("résumé \u{2013} stop dictation", DEFAULT_STOP_PHRASE) == .Some("résumé")
+    assert stop_phrase_strip_trailing("ship 🚀 \u{2014} stop dictation", DEFAULT_STOP_PHRASE) == .Some("ship 🚀")
+    assert stop_phrase_strip_trailing("Café déjà Café STOP.", "café stop") == .Some("Café déjà")
+}
+
+test "a capture that is only the phrase strips to nothing" {
+    for text in ["Stop dictation.", "stop dictation", "  stop dictation!  ", "stop dictation?", "stop dictation..."] {
+        assert stop_phrase_strip_trailing(text, DEFAULT_STOP_PHRASE) == .Some("")
+    }
+}
+
+test "stripping leaves a dictation without the phrase alone" {
+    for text in [
+        "we ship friday.",
+        "stop dictation please",
+        "stops dictation",
+        "stop-dictation",
+        "",
+    ] {
+        assert stop_phrase_strip_trailing(text, DEFAULT_STOP_PHRASE) is .None
+    }
+    assert stop_phrase_strip_trailing("stop dictation", "") is .None
+}
+
+test "a finished job strips its phrase and leaves every other transcript alone" {
+    assert stop_phrase_strip_finished("we ship friday. stop dictation.", .Some(DEFAULT_STOP_PHRASE)) == "we ship friday."
+    assert stop_phrase_strip_finished("we ship friday.", .Some(DEFAULT_STOP_PHRASE)) == "we ship friday."
+    assert stop_phrase_strip_finished("stop dictation", .Some(DEFAULT_STOP_PHRASE)) == ""
+    assert stop_phrase_strip_finished("stop dictation", .None) == "stop dictation"
+    assert stop_phrase_strip_finished("", .Some(DEFAULT_STOP_PHRASE)) == ""
+}
+
+test "normalize trims, collapses whitespace, and caps UTF-8 bytes cleanly" {
+    assert STOP_PHRASE_MAX_LEN == 120
+    assert stop_phrase_normalize("") == ""
+    assert stop_phrase_normalize("     ") == ""
+    assert stop_phrase_normalize("  stop   dictation  ") == "stop dictation"
+    assert stop_phrase_normalize("stop\t\n  dictation") == "stop dictation"
+    assert stop_phrase_normalize("stop\r\ndictation") == "stop dictation"
+
+    let many_a = std.text.with_capacity(130)
+    for _ in 0..130 { many_a.push("a") }
+    let capped_a = stop_phrase_normalize(many_a)
+    assert capped_a.len() == STOP_PHRASE_MAX_LEN
+
+    // 62 copies of é (124 bytes) cap to 60 copies (120 bytes), never splitting a scalar.
+    let many_accent = std.text.with_capacity(130)
+    for _ in 0..62 { many_accent.push("é") }
+    let capped_accent = stop_phrase_normalize(many_accent)
+    assert capped_accent.len() == 120
+    let expected_accent = std.text.with_capacity(120)
+    for _ in 0..60 { expected_accent.push("é") }
+    assert capped_accent == expected_accent
+
+    // A scalar that would cross the cap is omitted; no trailing space is emitted.
+    let edge = std.text.with_capacity(124)
+    for _ in 0..60 { edge.push("é") }
+    edge.push(" x")
+    let capped_edge = stop_phrase_normalize(edge)
+    assert capped_edge.len() == 120
+    assert capped_edge == expected_accent
+}
+
+test "a committed phrase fires the detector at once and never twice until reset" {
+    let detector = StopPhraseDetector.new()
+    assert detector.observe("we ship friday. stop dictation.", "", DEFAULT_STOP_PHRASE)
+    assert !detector.observe("we ship friday. stop dictation.", "", DEFAULT_STOP_PHRASE)
+    detector.reset()
+    assert detector.observe("we ship friday. stop dictation.", "", DEFAULT_STOP_PHRASE)
+}
+
+test "a committed phrase records whether the combined partial ends with it" {
+    let bare = StopPhraseDetector.new()
+    let trailing = StopPhraseDetector.new()
+    let punct = StopPhraseDetector.new()
+    assert bare.observe("stop dictation", "", DEFAULT_STOP_PHRASE)
+    assert trailing.observe("stop dictation", "please", DEFAULT_STOP_PHRASE)
+    assert punct.observe("stop dictation", " ...", DEFAULT_STOP_PHRASE)
+    assert bare.ended && !trailing.ended
+    assert bare != trailing
+    assert bare == punct
+}
+
+test "a tentative phrase fires once after two observations in a row" {
+    let detector = StopPhraseDetector.new()
+    assert !detector.observe("we ship friday. stop", "dictation", DEFAULT_STOP_PHRASE)
+    assert detector.observe("we ship friday. stop", "dictation.", DEFAULT_STOP_PHRASE)
+    assert !detector.observe("we ship friday. stop", "dictation.", DEFAULT_STOP_PHRASE)
+    detector.reset()
+    assert !detector.observe("we ship friday. stop", "dictation", DEFAULT_STOP_PHRASE)
+}
+
+test "a flickering tentative word never fires the detector" {
+    let detector = StopPhraseDetector.new()
+    assert !detector.observe("we ship friday.", "stop dictation", DEFAULT_STOP_PHRASE)
+    assert !detector.observe("we ship friday.", "stop dictation please", DEFAULT_STOP_PHRASE)
+    assert !detector.observe("we ship friday.", "stop dictation", DEFAULT_STOP_PHRASE)
+    assert !detector.observe("we ship friday.", "stops dictation", DEFAULT_STOP_PHRASE)
+}
+
+test "an ordinary dictation never fires the detector" {
+    let detector = StopPhraseDetector.new()
+    for text in ["we ship", "we ship friday", "we ship friday."] {
+        assert !detector.observe(text, "", DEFAULT_STOP_PHRASE)
+    }
+}
+
+test "empty or blank phrase never fires and clears the pending end state" {
+    let detector = StopPhraseDetector.new()
+    assert !detector.observe("stop dictation", "", "")
+    assert !detector.observe("stop dictation", "stop dictation", "   ")
+    assert !detector.observe("we ship friday. stop", "dictation", DEFAULT_STOP_PHRASE)
+    assert !detector.observe("we ship friday. stop", "dictation", "")
+    assert !detector.observe("we ship friday. stop", "dictation", DEFAULT_STOP_PHRASE)
+}
+
+test "stop phrase validation enforces two words and six letters" {
+    assert stop_phrase_validate("nope") is .Err
+    assert stop_phrase_validate("a b") is .Err
+    assert stop_phrase_validate("123 456") is .Err
+    assert stop_phrase_validate("  Stop   Dictation  ") == .Ok("Stop Dictation")
+    assert stop_phrase_validate("over and out") == .Ok("over and out")
+    assert stop_phrase_accepted("nope") == DEFAULT_STOP_PHRASE
+    assert stop_phrase_accepted("parar ahora") == "parar ahora"
+}
+
+test "stop phrase rejects non-ASCII digits and respects Indic scripts" {
+    assert stop_phrase_validate("１２３ ４５６") is .Err
+    assert stop_phrase_validate("١٢٣ ٤٥٦") is .Err
+    assert !stop_phrase_ends_with("hello stop dictation বাংলা", "stop dictation")
+    assert !stop_phrase_ends_with("hello stop dictation தமிழ்", "stop dictation")
+}

@@ -157,11 +157,11 @@ priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     let bname = path_basename(rp.bundle_dir.trim())
     let scope = rpv_scope_label(rp)
     let detail: str = if scope.len() > 0 && bname.len() > 0 {
-        "${format_single_line(scope, 24)} · ${format_single_line(bname, 28)}"
+        "${hex.core.format_single_line(scope, 24)} \u{b7} ${hex.core.format_single_line(bname, 28)}"
     } else if scope.len() > 0 {
-        "From ${format_single_line(scope, 48)}"
+        "From ${hex.core.format_single_line(scope, 48)}"
     } else if bname.len() > 0 {
-        format_single_line(bname, 48)
+        hex.core.format_single_line(bname, 48)
     } else {
         "Choose an OpenCode session"
     }
@@ -190,7 +190,7 @@ priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
             draw_push_button(mut fb, mut tb, refresh, clip, "", "Refresh", ButtonTone.Plain, p.on(refresh), pal)
         } else {
             let raw_title: str = if rp.sessions[i].title.trim().len() > 0 { rp.sessions[i].title.trim() } else { rp.sessions[i].id.trim() }
-            let title = format_single_line(raw_title, 64)
+            let title = hex.core.format_single_line(raw_title, 64)
             let row_detail = rpv_session_detail(rp.sessions[i].id.trim(), rp.sessions[i].directory, rp.sessions[i].busy, sug)
             let send = rpv_row_button_rect(row, "Send")
             let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - send.w, 40.0)
@@ -205,7 +205,7 @@ priv fn draw_router_picker_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
         let row = rpv_row_rect(card, body_n)
         draw_hairline(mut fb, card.x + DS_ROW_PX, row.y, card.w - DS_ROW_PX * 2.0, clip, pal.row_sep)
         let tw = hex.dsp.f32_max(row.w - DS_ROW_PX * 3.0 - DS_SWITCH_W, 40.0)
-        let foot_text = "Always send captures from ${format_single_line(rpv_scope_label(rp), 36)} here"
+        let foot_text = "Always send captures from ${hex.core.format_single_line(rpv_scope_label(rp), 36)} here"
         draw_row_text(mut fb, mut tb, row, tw, clip, foot_text, "", pal)
         let sw = row_switch_rect(row)
         let t: f32 = if rp.remember { 1.0 } else { 0.0 }

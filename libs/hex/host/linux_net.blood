@@ -38,23 +38,12 @@ priv fn linux_sha256_file(path: str) -> Option<(str, u64)> needs { std.sys.Fs } 
     .Some((linux_hex_lower(digest), total))
 }
 
-priv fn linux_ends_with_bin_ci(name: str) -> bool {
-    if name.len() < 4 || !name.is_char_boundary(name.len() - 4) { return false }
-    std.text.eq_ignore_ascii_case(name[(name.len() - 4)..name.len()], ".bin")
-}
-
 priv fn linux_has_model_magic(path: str, filename: str) -> bool needs { std.sys.Fs } {
     let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return false }
     defer std.sys.Fs.close_quiet(move fd)
     let buf = std.bytes.Bytes.with_capacity(4)
     let .Ok(n) = try std.sys.Fs.read_at(fd, 0, 4, mut buf) else { return false }
-    if n != 4 { return false }
-    let v = buf.view_of()
-    if linux_ends_with_bin_ci(filename) {
-        v[0] == 'l' && v[1] == 'm' && v[2] == 'g' && v[3] == 'g'
-    } else {
-        v[0] == 'G' && v[1] == 'G' && v[2] == 'U' && v[3] == 'F'
-    }
+    n == 4 && host_has_model_magic_bytes(buf.view_of(), filename)
 }
 
 priv fn linux_has_gguf_magic(path: str) -> bool needs { std.sys.Fs } {
@@ -264,7 +253,7 @@ priv fn linux_dl_run(j: LinuxDlJob) needs { std.sys.Fs, std.sys.Process, std.sys
     if j.kind == 0 {
         if !linux_has_model_magic(part_p, j.name) {
             linux_remove_quiet(part_p)
-            let msg = if linux_ends_with_bin_ci(j.name) { "invalid GGML header" } else { "invalid GGUF header" }
+            let msg = if host_ends_with_bin_ci(j.name) { "invalid GGML header" } else { "invalid GGUF header" }
             linux_dl_set(LINUX_DL_FAILED, actual, msg)
             return
         }

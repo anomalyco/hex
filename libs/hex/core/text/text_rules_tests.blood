@@ -1,0 +1,166 @@
+/// Continuation, voice commands, snippets, and replacement rules.
+namespace hex.core
+
+test "fresh prose starts uppercase without changing identifiers or an attached continuation" {
+    let st = ContinuationState.new()
+    assert process_transcript("  if the queue is empty.", [], st, 1, "editor") == "If the queue is empty."
+    assert process_transcript("hello.", [], st, 1, "editor") == "Hello."
+    assert process_transcript("we’re testing macOS.", [], st, 1, "editor") == "We’re testing macOS."
+    for s in ["macOS settings", "iOS", "useState today", "https://example.org", "example.org", "user@example.org", "src/main", "/tmp", "--help", "build_id"] {
+        assert process_transcript(s, [], st, 1, "editor") == s
+    }
+    st.record("we can", 1, "editor")
+    assert process_transcript("keep going", [], st, 1, "editor") == " keep going"
+    assert process_transcript("keep going", [], st, 2, "editor") == "Keep going"
+    assert process_transcript("keep going", [], st, 1, "other") == "Keep going"
+}
+
+test "AX caret continuation: mid-sentence lowercase, acronyms/I preserved, spaces, quotes & CJK" {
+    // Mid-sentence with trailing space -> no double space, lowercases ordinary initial word
+    assert caret_continuation_join("We should ", "Ship it today.") == "ship it today."
+    // Mid-sentence without trailing space -> adds single space + lowercases
+    assert caret_continuation_join("We should", "Ship it today.") == " ship it today."
+    // Preserves pronoun I, contractions I'm, acronyms API, camelCase OpenCode
+    assert caret_continuation_join("Because ", "I'm ready.") == "I'm ready."
+    assert caret_continuation_join("Call the ", "API endpoint.") == "API endpoint."
+    assert caret_continuation_join("Built with ", "OpenCode today.") == "OpenCode today."
+    // After sentence-ending punctuation -> keeps capitalization
+    assert caret_continuation_join("All done.", "Next step.") == " Next step."
+    assert caret_continuation_join("All done. ", "Next step.") == "Next step."
+    // After newline -> keeps capitalization, no leading space
+    assert caret_continuation_join("Line one\n", "Line two.") == "Line two."
+    // Inside open bracket or smart quote -> attaches directly with no space
+    assert caret_continuation_join("See (", "details)") == "details)"
+    assert caret_continuation_join("He said “", "Hello”") == "Hello”"
+    // CJK-to-CJK omits ASCII space
+    assert caret_continuation_join("今天天气", "很好") == "很好"
+}
+
+test "voice commands & snippets expand formatting directives, custom triggers & scratch-that" {
+    let snips = parse_snippets_setting("my email=>kit@example.com; shrug=>¯\\_(ツ)_/¯")
+    assert snips.len() == 2
+    assert serialize_snippets_setting(snips.view_of()) == "my email=>kit@example.com\nshrug=>¯\\_(ツ)_/¯"
+
+    // Exact whole-utterance snippet trigger
+    assert apply_voice_commands_and_snippets("My email.", snips.view_of(), true) == .Dictate { text: "kit@example.com" }
+    // Inline formatting commands
+    assert apply_voice_commands_and_snippets("First line new line second line", snips.view_of(), true) == .Dictate { text: "First line\nsecond line" }
+    assert apply_voice_commands_and_snippets("Para one new paragraph Para two", snips.view_of(), true) == .Dictate { text: "Para one\n\nPara two" }
+    // Commands disabled leaves "new line" literal
+    assert apply_voice_commands_and_snippets("Say new line please", snips.view_of(), false) == .Dictate { text: "Say new line please" }
+    // Standalone scratch-that
+    assert apply_voice_commands_and_snippets("Scratch that.", snips.view_of(), true) == .ScratchLast
+    assert apply_voice_commands_and_snippets("Scratch that.", snips.view_of(), false) == .Dictate { text: "Scratch that." }
+    // Must preserve leading continuation space across back-to-back dictations!
+    assert apply_voice_commands_and_snippets(" And you can share it.", snips.view_of(), true) == .Dictate { text: " And you can share it." }
+    assert apply_voice_commands_and_snippets(" My email.", snips.view_of(), true) == .Dictate { text: " kit@example.com" }
+}
+
+test "replacements choose leftmost longest original match, first tie, no recursion" {
+    let rules = parse_replacements_setting("open=>start;open code=>OpenCode;open code=>loser;OpenCode=>renamed;~code=>X;caf=>coffee")
+    let st = ContinuationState.new()
+    assert process_transcript("OPEN CODE and OpenCode; open café barcode", rules.view_of(), st, 0, "") == "OpenCode and renamed; start café barX"
+    let chain = parse_replacements_setting("a=>b;b=>c;~中文=>漢字;~ab=>;~abc=>long")
+    assert process_transcript("a b ab abc 中文🚀", chain.view_of(), st, 0, "") == "b c long 漢字🚀"
+}
+
+test "replacement and snippet settings round-trip semicolons, newlines and literal escapes" {
+    let rules: Vec<Replacement> = [
+        Replacement { find: "x;y", replace: "café;\n下一行\\n", whole_word: false },
+        Replacement { find: "remove", replace: "" },
+    ]
+    let encoded = serialize_replacements_setting(rules.view_of())
+    assert encoded == "~x\\;y=>café\\;\\n下一行\\\\n\nremove=>"
+    let parsed = parse_replacements_setting(encoded)
+    assert parsed.len() == 2
+    assert parsed[0].find == "x;y" && !parsed[0].whole_word
+    assert parsed[0].replace == rules[0].replace && parsed[1].replace == ""
+    let snippets: Vec<VoiceSnippet> = [
+        VoiceSnippet { trigger: "~sign; off", expansion: "\n你好;\n🚀\\;end\\\n" },
+        VoiceSnippet { trigger: "slash", expansion: "path\\" },
+    ]
+    let saved = serialize_snippets_setting(snippets.view_of())
+    let restored = parse_snippets_setting(saved)
+    assert restored.len() == 2
+    assert restored[0].trigger == snippets[0].trigger && restored[0].expansion == snippets[0].expansion
+    assert restored[1].expansion == "path\\"
+    assert serialize_snippets_setting(restored.view_of()) == saved
+}
+
+test "kana and full-width punctuation attach in both caret and recorded continuation" {
+    assert caret_continuation_join("你好，", "世界") == "世界"
+    assert caret_continuation_join("世界！", "こんにちは") == "こんにちは"
+    assert caret_continuation_join("本当？", "カタカナ") == "カタカナ"
+    assert caret_continuation_join("かな", "！") == "！"
+    assert caret_continuation_join("你好，", "Hello") == " hello"
+    let st = ContinuationState.new()
+    st.record("質問？", 3, "editor")
+    assert process_transcript("はい", [], st, 3, "editor") == "はい"
+}
+
+test "standalone newline formats but prose about a newline stays literal" {
+    assert apply_voice_commands_and_snippets("Newline.", [], true) == .Dictate { text: "\n" }
+    assert apply_voice_commands_and_snippets("Use a newline here.", [], true) == .Dictate { text: "Use a newline here." }
+    assert apply_voice_commands_and_snippets("newline", [], false) == .Dictate { text: "newline" }
+}
+
+test "replacements match non-ASCII letters case-insensitively (#4623)" {
+    let st = ContinuationState.new()
+    let hi = parse_replacements_setting("привет=>hello")
+    assert apply_replacements("Привет, как дела? Скажи привет.", hi.view_of()) == "hello, как дела? Скажи hello."
+    assert process_transcript("Привет, как дела? Скажи привет.", hi.view_of(), st, 0, "") == "Hello, как дела? Скажи hello."
+    assert apply_continuation(st, apply_replacements("Привет, как дела? Скажи привет.", hi.view_of()), 0, "") == "Hello, как дела? Скажи hello."
+
+    // Cyrillic pairs crossing the 0xD0/0xD1 UTF-8 lead-byte boundary, uppercase rules, and Ukrainian.
+    let cyr = parse_replacements_setting("работа=>work;ёлка=>tree;ПРИВЕТ=>hi;їжак=>hedgehog;є=>is;і=>and;ґанок=>porch")
+    assert apply_replacements("Работа и работа, Ёлка и ёлка, привет!", cyr.view_of()) == "work и work, tree и tree, hi!"
+    assert apply_replacements("Їжак Є І Ґанок / їжак є і ґанок", cyr.view_of()) == "hedgehog is and porch / hedgehog is and porch"
+
+    // Latin-1 and Latin Extended.
+    let lat = parse_replacements_setting("café=>coffee;über=>over;naïve=>simple;łódź=>lodz;șarpe=>snake;țară=>country")
+    assert apply_replacements("CAFÉ and Café and café", lat.view_of()) == "coffee and coffee and coffee"
+    assert apply_replacements("Über, NAÏVE, Łódź, Șarpe, Țară", lat.view_of()) == "over, simple, lodz, snake, country"
+
+    // Greek including final sigma (ς / σ / Σ).
+    let grk = parse_replacements_setting("αλφα=>alpha;λόγος=>word")
+    assert apply_replacements("ΑΛΦΑ και αλφα; ΛΌΓΟΣ, λόγος, λόγοσ", grk.view_of()) == "alpha και alpha; word, word, word"
+}
+
+test "replacements respect Unicode word boundaries, punctuation, and variable-length folds" {
+    let whole = parse_replacements_setting("привет=>hello")
+    assert apply_replacements("Приветствие и допривет и привет_1 и привет2", whole.view_of()) == "Приветствие и допривет и привет_1 и привет2"
+    assert apply_replacements("«Привет» “Привет” „Привет“ ‘Привет’ Привет\u{2014}мир Привет… Привет\u{00A0}мир", whole.view_of()) == "«hello» “hello” „hello“ ‘hello’ hello\u{2014}мир hello… hello\u{00A0}мир"
+    assert apply_replacements("【Привет】Привет。", whole.view_of()) == "【hello】hello。"
+
+    let sub = parse_replacements_setting("~привет=>hello")
+    assert apply_replacements("Приветствие", sub.view_of()) == "helloствие"
+
+    // CJK letters remain word characters for whole-word rules (use ~ for substring matching).
+    let cjk = parse_replacements_setting("中文=>ZH")
+    assert apply_replacements("中文测试", cjk.view_of()) == "中文测试"
+    assert apply_replacements("「中文」", cjk.view_of()) == "「ZH」"
+
+    // Variable UTF-8 byte-length simple case folds: U+212A (3B) <-> k (1B), U+017F (2B) <-> s (1B),
+    // U+212B (3B) <-> å (2B), U+1E9E (3B) <-> ß (2B).
+    let varlen = parse_replacements_setting("kilo=>K;sum=>S;\u{212A}ey=>KEY;ång=>ANG;straße=>street")
+    assert apply_replacements("\u{212A}ilo and \u{017F}um and key and \u{212B}ng and STRA\u{1E9E}E!", varlen.view_of()) == "K and S and KEY and ANG and street!"
+
+    // Leftmost-longest compares matched input byte length (not r.find.len()), and ties pick the first rule.
+    let longest = parse_replacements_setting("~\u{212A}=>short;~ka=>long;~KA=>loser")
+    assert apply_replacements("\u{212A}a!", longest.view_of()) == "long!"
+    let tie = parse_replacements_setting("привет=>first;ПРИВЕТ=>second;привет мир=>both")
+    assert apply_replacements("Привет мир и Привет", tie.view_of()) == "both и first"
+}
+
+test "replace_phrase_ci folds Unicode case and respects whole-phrase boundaries" {
+    assert replace_phrase_ci("Meet at Café, CAFÉ, or café.", "café", "coffee") == "Meet at coffee, coffee, or coffee."
+    assert replace_phrase_ci("Über and über, not darüber.", "über", "over") == "over and over, not darüber."
+    assert replace_phrase_ci("É and é and Élan", "é", "e") == "e and e and Élan"
+    assert replace_phrase_ci("key", "\u{212A}ey", "KEY") == "KEY"
+    assert replace_phrase_ci("Café", "", "x") == "Café"
+    assert replace_phrase_ci("", "café", "x") == ""
+
+    let snips = parse_snippets_setting("café spot=>Corner Roasters;über link=>https://example.com")
+    assert apply_voice_commands_and_snippets("Meet at CAFÉ SPOT please", snips.view_of(), true) == .Dictate { text: "Meet at Corner Roasters please" }
+    assert apply_voice_commands_and_snippets("Open Über Link now", snips.view_of(), true) == .Dictate { text: "Open https://example.com now" }
+}

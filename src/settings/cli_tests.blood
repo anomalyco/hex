@@ -142,7 +142,7 @@ test "companion UI parity: General SFX/Media, History ViewMode/Play/Undo & Vocab
     st.vocab_mode = .Snippets
     let vlay = vocab_layout(st)
     assert vocab_click(mut st, vlay.add_btn.x + 10.0, vlay.add_btn.y + 10.0) == .AddSnippet
-    st.snippets = [VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
+    st.snippets = [hex.core.VoiceSnippet { trigger: "my email", expansion: "a@b.com" }]
     let vlay2 = vocab_layout(st)
     let tr = vocab_trash_rect(group_row_rect(vlay2.list, 0, DS_ROW_H))
     assert vocab_click(mut st, tr.x + 10.0, tr.y + 10.0) == .DeleteSnippet { index: 0 }
@@ -752,4 +752,11 @@ test "Linux ctl capture, onboarding keyboard, demo history copy, and header/foot
             assert !ctl_capture_trigger(mut app, "annotate-status", mut db).starts_with("err ")
         }
     }
+}
+
+test "settings registry accepts spoken_symbols_enabled and stop_phrase settings" {
+    assert validate_setting_kv("spoken_symbols_enabled", "true") == .Ok("1")
+    assert validate_setting_kv("stop_phrase_enabled", "false") == .Ok("0")
+    assert validate_setting_kv("stop_phrase_text", "nope") is .Err
+    assert validate_setting_kv("stop_phrase_text", "stop now please") == .Ok("stop now please")
 }

@@ -1,9 +1,9 @@
 // Headless Windows annotation media renderer: Direct2D/DirectWrite stroke and badge
 // compositing with normalized autocrop, dark contact sheet, and async Media Foundation
-// batch export (annot_media_batch_win.h). Mirrors mac/annot_media_mac.m.
+// batch export (annot_media_batch_win.c). Mirrors mac/annot_media_mac.m.
 // Exports exact 5 ABI symbols: hex_mac_annot_render_frame, hex_mac_annot_render_contact_sheet,
 // hex_mac_annot_batch_{submit,poll,cancel}. (extract_frame lives in media_win.c.)
-#include "annot_wic_win.h"
+#include "annot_media_win.h"
 #include "../mac/annot_style.h"
 #include <mfapi.h>
 #include <mfidl.h>
@@ -15,21 +15,20 @@
 
 #define AM_MAX_STROKE_PT 65536u
 
-typedef struct { const char *p; size_t n; } AmSlice;
 typedef struct { HgPt p1, p2; } AmQuadBez;
 typedef struct { float x, y, r; } AmPlacedBadge;
 _Static_assert(sizeof(AmQuadBez) == 16, "D2D1_QUADRATIC_BEZIER_SEGMENT");
 
-static _Atomic uint64_t g_am_tmp_seq = 0;
+_Atomic uint64_t hx_am_tmp_seq = 0;
 
 // ---- TSV slicing helpers ----
 static bool am_is_ws(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f'; }
-static AmSlice am_trim(AmSlice s) {
+AmSlice hx_am_trim(AmSlice s) {
     while (s.n > 0 && am_is_ws(s.p[0])) { s.p++; s.n--; }
     while (s.n > 0 && am_is_ws(s.p[s.n - 1])) s.n--;
     return s;
 }
-static bool am_next_line(const char **cur, const char *end, AmSlice *out) {
+bool hx_am_next_line(const char **cur, const char *end, AmSlice *out) {
     if (*cur >= end) return false;
     const char *s = *cur, *nl = (const char *)memchr(s, '\n', (size_t)(end - s));
     size_t n = nl ? (size_t)(nl - s) : (size_t)(end - s);
@@ -38,7 +37,7 @@ static bool am_next_line(const char **cur, const char *end, AmSlice *out) {
     *out = (AmSlice){ s, n };
     return true;
 }
-static size_t am_split_tabs(AmSlice line, AmSlice *cols, size_t max_cols, bool join_tail, bool *overflow) {
+size_t hx_am_split_tabs(AmSlice line, AmSlice *cols, size_t max_cols, bool join_tail, bool *overflow) {
     if (overflow) *overflow = false;
     const char *p = line.p, *end = line.p + line.n;
     size_t c = 0;
@@ -52,8 +51,8 @@ static size_t am_split_tabs(AmSlice line, AmSlice *cols, size_t max_cols, bool j
     if (overflow) *overflow = true;
     return c;
 }
-static double am_parse_f64(AmSlice s) {
-    s = am_trim(s);
+double hx_am_parse_f64(AmSlice s) {
+    s = hx_am_trim(s);
     if (s.n == 0) return 0.0;
     char buf[96];
     size_t n = s.n < sizeof(buf) - 1 ? s.n : sizeof(buf) - 1;
@@ -74,7 +73,7 @@ static HgColor am_parse_color(AmSlice raw) {
         { "gray", { 0.62f, 0.65f, 0.70f, 1.0f } },  { "grey", { 0.62f, 0.65f, 0.70f, 1.0f } },
     };
     const HgColor def = { 1.0f, 0.27f, 0.23f, 1.0f };
-    raw = am_trim(raw);
+    raw = hx_am_trim(raw);
     if (raw.n == 0 || raw.n >= 32) return def;
     char s[32];
     for (size_t i = 0; i < raw.n; i++) s[i] = (char)tolower((unsigned char)raw.p[i]);
@@ -119,12 +118,12 @@ static void am_draw_smooth(HgGfx *g, const HgPt *pts, size_t n, float lw, HgColo
 static void am_draw_stroke(HgGfx *g, AmSlice line, float out_w, float out_h,
                            double cx0, double cy0, double cw, double ch) {
     AmSlice f[8];
-    if (am_split_tabs(line, f, 8, true, NULL) < 8) return;
-    double fw = am_parse_f64(f[2]), fh = am_parse_f64(f[3]), width = am_parse_f64(f[6]);
+    if (hx_am_split_tabs(line, f, 8, true, NULL) < 8) return;
+    double fw = hx_am_parse_f64(f[2]), fh = hx_am_parse_f64(f[3]), width = hx_am_parse_f64(f[6]);
     if (!isfinite(fw) || fw < 0.0) fw = 0.0;
     if (!isfinite(fh) || fh < 0.0) fh = 0.0;
     if (!isfinite(width) || width <= 0.0) width = 4.0;
-    AmSlice ts = am_trim(f[4]);
+    AmSlice ts = hx_am_trim(f[4]);
     char tool[32];
     size_t tn = ts.n < sizeof(tool) - 1 ? ts.n : sizeof(tool) - 1;
     for (size_t i = 0; i < tn; i++) tool[i] = (char)tolower((unsigned char)ts.p[i]);
@@ -140,11 +139,11 @@ static void am_draw_stroke(HgGfx *g, AmSlice line, float out_w, float out_h,
     bool more = true;
     while (more && n < AM_MAX_STROKE_PT) {
         const char *cm = (p < end) ? (const char *)memchr(p, ',', (size_t)(end - p)) : NULL;
-        AmSlice tok = am_trim((AmSlice){ p, cm ? (size_t)(cm - p) : (size_t)(end - p) });
+        AmSlice tok = hx_am_trim((AmSlice){ p, cm ? (size_t)(cm - p) : (size_t)(end - p) });
         if (cm) p = cm + 1; else { p = end; more = false; }
         if (tok.n == 0) continue;
-        if (phase == 0) { xv = am_parse_f64(tok); phase = 1; continue; }
-        if (phase == 1) { yv = am_parse_f64(tok); phase = 2; continue; }
+        if (phase == 0) { xv = hx_am_parse_f64(tok); phase = 1; continue; }
+        if (phase == 1) { yv = hx_am_parse_f64(tok); phase = 2; continue; }
         phase = 0;
         if (!isfinite(xv) || !isfinite(yv)) continue;
         if (n == cap) {
@@ -256,17 +255,17 @@ static void am_draw_badges(HgGfx *g, const char *tsv, size_t len, float ow, floa
     AmPlacedBadge *pl = NULL; size_t np = 0, cap = 0;
     const char *cur = tsv, *end = tsv + len;
     AmSlice line;
-    while (am_next_line(&cur, end, &line)) {
+    while (hx_am_next_line(&cur, end, &line)) {
         if (line.n == 0) continue;
         AmSlice f[5];
-        size_t nf = am_split_tabs(line, f, 5, false, NULL);
+        size_t nf = hx_am_split_tabs(line, f, 5, false, NULL);
         if (nf < 3) continue;
-        AmSlice lbl = am_trim(f[0]);
+        AmSlice lbl = hx_am_trim(f[0]);
         wchar_t *wl = aw_text_wide((const uint8_t *)lbl.p, lbl.n, 12u);
         size_t wlen = wl ? wcslen(wl) : 0;
         if (!wlen) { free(wl); continue; }
-        double bx0 = am_parse_f64(f[1]), by0 = am_parse_f64(f[2]);
-        double bx1 = nf >= 5 ? am_parse_f64(f[3]) : bx0, by1 = nf >= 5 ? am_parse_f64(f[4]) : by0;
+        double bx0 = hx_am_parse_f64(f[1]), by0 = hx_am_parse_f64(f[2]);
+        double bx1 = nf >= 5 ? hx_am_parse_f64(f[3]) : bx0, by1 = nf >= 5 ? hx_am_parse_f64(f[4]) : by0;
         if (!isfinite(bx0) || !isfinite(by0) || !isfinite(bx1) || !isfinite(by1)) { free(wl); continue; }
         if (bx1 < bx0) { double t = bx0; bx0 = bx1; bx1 = t; }
         if (by1 < by0) { double t = by0; by0 = by1; by1 = t; }
@@ -294,7 +293,7 @@ static void am_draw_badges(HgGfx *g, const char *tsv, size_t len, float ow, floa
 }
 
 // ---- Frame crop -> scale -> composite, and contact sheet ----
-static bool am_render_img(IWICImagingFactory *fac, HgGfx *g, HgSurface *sf,
+bool hx_am_render_img(IWICImagingFactory *fac, HgGfx *g, HgSurface *sf,
                           const AwImg *src, uint64_t max_edge, bool opaque,
                           double crop_x0, double crop_y0, double crop_x1, double crop_y1,
                           const char *strokes, size_t st_len, const char *badges, size_t bg_len,
@@ -355,7 +354,7 @@ static bool am_render_img(IWICImagingFactory *fac, HgGfx *g, HgSurface *sf,
             double ecw = (double)rw / (double)w0, ech = (double)rh / (double)h0;
             if (strokes && st_len) {
                 const char *cur = strokes, *end = strokes + st_len; AmSlice ln;
-                while (am_next_line(&cur, end, &ln))
+                while (hx_am_next_line(&cur, end, &ln))
                     if (ln.n) am_draw_stroke(g, ln, (float)ow, (float)oh, ecx0, ecy0, ecw, ech);
             }
             if (badges && bg_len) am_draw_badges(g, badges, bg_len, (float)ow, (float)oh, ecx0, ecy0, ecw, ech);
@@ -376,14 +375,14 @@ static bool am_render_img(IWICImagingFactory *fac, HgGfx *g, HgSurface *sf,
     *out = (AwImg){ px, ow, oh };
     return true;
 }
-static void am_begin_sheet(HgGfx *g, uint32_t sw, uint32_t sh, const wchar_t *title) {
+void hx_am_begin_sheet(HgGfx *g, uint32_t sw, uint32_t sh, const wchar_t *title) {
     hg_fill_rect(g, hg_rc(0, 0, (float)sw, (float)sh), hg_rgba(0x121316u, 1.0f));
     if (title && title[0] && sh >= 36u && sw > 28u) {
         hg_draw_text(g, title, hg_rc(24.0f, 12.0f, fmaxf(1.0f, (float)sw - 48.0f), 26.0f), 19.0f, 700u,
                      (HgColor){ 0.76f, 0.79f, 0.84f, 0.94f }, HG_AL_LEFT, HG_VA_CENTER, HG_TF_ELLIPSIS | HG_TF_CLIP, 0.0f);
     }
 }
-static void am_draw_sheet_cell(IWICImagingFactory *fac, HgGfx *g, const wchar_t *idx, HgRect cell, const AwImg *img) {
+void hx_am_draw_sheet_cell(IWICImagingFactory *fac, HgGfx *g, const wchar_t *idx, HgRect cell, const AwImg *img) {
     HgRect fit = cell;
     float cw = hg_rw(cell), ch = hg_rh(cell);
     if (img && img->px && img->w > 0 && img->h > 0) {
@@ -436,9 +435,9 @@ uint64_t hex_mac_annot_render_frame(const uint8_t *clean_png, uint64_t cp_len,
     uint64_t ok = 0;
     if ((fac = aw_make_factory()) != NULL &&
         aw_load_image(fac, in_w, clean_png, cp_len, 0u, &src) &&
-        am_render_img(fac, &g, &sf, &src, 0, false, crop_x0, crop_y0, crop_x1, crop_y1,
+        hx_am_render_img(fac, &g, &sf, &src, 0, false, crop_x0, crop_y0, crop_x1, crop_y1,
                       (const char *)strokes_tsv, (size_t)st_len, (const char *)badges_tsv, (size_t)bg_len, &dst) &&
-        aw_write_png(fac, &dst, false, out_w, out_png, op_len, &g_am_tmp_seq)) {
+        aw_write_png(fac, &dst, false, out_w, out_png, op_len, &hx_am_tmp_seq)) {
         ok = 1u;
     }
     aw_img_free(&dst); aw_img_free(&src);
@@ -467,34 +466,34 @@ uint64_t hex_mac_annot_render_contact_sheet(uint64_t width, uint64_t height,
     uint32_t sw = (uint32_t)width, sh = (uint32_t)height;
     if ((fac = aw_make_factory()) != NULL &&
         hg_surf_ensure(&sf, (int)sw, (int)sh) && hg_gfx_begin(&g, &sf, 96.0f)) {
-        am_begin_sheet(&g, sw, sh, tw);
+        hx_am_begin_sheet(&g, sw, sh, tw);
         const char *cur = (const char *)cells_tsv, *end = cur ? cur + ct_len : NULL;
         AmSlice line; size_t line_no = 0;
-        while (cur && am_next_line(&cur, end, &line)) {
+        while (cur && hx_am_next_line(&cur, end, &line)) {
             if (!line.n) continue;
             AmSlice f[6];
-            if (am_split_tabs(line, f, 6, true, NULL) < 6) continue;
-            double x = am_parse_f64(f[1]), y = am_parse_f64(f[2]), w = am_parse_f64(f[3]), h = am_parse_f64(f[4]);
+            if (hx_am_split_tabs(line, f, 6, true, NULL) < 6) continue;
+            double x = hx_am_parse_f64(f[1]), y = hx_am_parse_f64(f[2]), w = hx_am_parse_f64(f[3]), h = hx_am_parse_f64(f[4]);
             if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || !(w > 0.0 && h > 0.0)) continue;
             HgRect cell = hg_rc((float)x, (float)y, (float)w, (float)h);
             if (!isfinite(cell.l) || !isfinite(cell.t) || !isfinite(cell.r) || !isfinite(cell.b) ||
                 !(hg_rw(cell) > 0.0f && hg_rh(cell) > 0.0f)) continue;
             if (!f[5].n || f[5].n > AW_MAX_PATH) continue;
             line_no++;
-            AmSlice is = am_trim(f[0]);
+            AmSlice is = hx_am_trim(f[0]);
             wchar_t *idx = aw_text_wide((const uint8_t *)is.p, is.n, 8u);
             wchar_t num[24];
             if (!idx || !idx[0]) { _snwprintf(num, 24, L"%llu", (unsigned long long)line_no); num[23] = 0; }
             wchar_t *pw = aw_path_wide((const uint8_t *)f[5].p, f[5].n);
             AwImg im = { 0 };
             if (pw) (void)aw_load_image(fac, pw, (const uint8_t *)f[5].p, f[5].n, 0u, &im);
-            am_draw_sheet_cell(fac, &g, (idx && idx[0]) ? idx : num, cell, im.px ? &im : NULL);
+            hx_am_draw_sheet_cell(fac, &g, (idx && idx[0]) ? idx : num, cell, im.px ? &im : NULL);
             aw_img_free(&im); free(pw); free(idx);
         }
         if (hg_gfx_end(&g)) {
             GdiFlush();
             AwImg out = { sf.bits, sw, sh };
-            if (aw_write_png(fac, &out, true, out_w, out_png, op_len, &g_am_tmp_seq)) ok = 1u;
+            if (aw_write_png(fac, &out, true, out_w, out_png, op_len, &hx_am_tmp_seq)) ok = 1u;
         }
     }
     hg_surf_free(&sf); hg_gfx_free(&g);
@@ -504,4 +503,3 @@ uint64_t hex_mac_annot_render_contact_sheet(uint64_t width, uint64_t height,
     return ok;
 }
 
-#include "annot_media_batch_win.h"

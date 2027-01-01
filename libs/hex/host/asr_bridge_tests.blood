@@ -45,3 +45,40 @@ test "hex.host asr_bridge: sync exports populate last_error on invalid handle an
         }
     }
 }
+
+test "hex.host asr_engine: maps transcribe_status codes and shim error metadata to ErrorKind" {
+    assert asr_error_kind_from_status(8) is .Backend
+    assert asr_error_kind_from_status(13) is .Cancelled
+    assert asr_error_kind_from_status(1) is .InvalidInput
+    assert asr_error_kind_from_status(9) is .InvalidInput
+    assert asr_error_kind_from_status(17) is .InvalidInput
+    assert asr_error_kind_from_status(21) is .InvalidInput
+    assert asr_error_kind_from_status(0) is .Runtime
+    assert asr_error_kind_from_status(3) is .Runtime
+    assert asr_error_kind_from_status(7) is .Runtime
+    assert asr_error_kind_from_status(80) is .Runtime
+
+    provide { std.mem.Arena, AsrShim } {
+        let caps: [u64] = std.slice.new<u64>(7, 0)
+        let meta: [u64] = std.slice.new<u64>(2, 0)
+        let err: [u8] = std.slice.new<u8>(128, 0u8)
+        let empty_u8: [u8] = []
+        let empty_i32: [i32] = []
+        let pcm: [f32] = std.slice.new<f32>(4, 0.0)
+
+        assert AsrShim.load(empty_u8, 0, 0, mut caps, mut err) == 0
+        let le = asr_shim_error(err, caps[0], caps[1])
+        assert le.kind is .InvalidInput && le.message == "invalid model path"
+
+        assert AsrShim.transcribe(0, pcm, empty_u8, 0u32, 0u32, empty_u8, empty_i32, empty_i32, empty_i32, empty_i32, mut meta, mut err) == -1
+        let te = asr_shim_error(err, meta[0], meta[1])
+        assert te.kind is .InvalidInput && te.message == "invalid transcribe arguments"
+
+        assert AsrShim.stream_begin(0, empty_u8, 0u32, empty_u8, empty_i32, empty_i32, empty_i32, empty_i32, 0u32, 0i32, 0i32, 0i32, mut meta, mut err) == -1
+        assert meta[1] == 0 && slice_to_str(err, meta[0]) == "model not ready"
+
+        assert AsrShim.stream_feed(0, pcm, mut meta, mut err) == -1
+        let fe = asr_shim_error(err, meta[0], meta[1])
+        assert fe.kind is .InvalidInput && fe.message == "invalid stream feed arguments"
+    }
+}

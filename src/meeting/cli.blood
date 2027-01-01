@@ -677,7 +677,7 @@ priv fn cmd_meetings_cli(
             return 2u8
         }
 
-        let rules: Vec<Replacement> = (try {
+        let rules: Vec<hex.core.Replacement> = (try {
             let db = history_open(db_path)?
             defer { bsqlite.Database.close(move db) }
             if export_dir.len() == 0 {

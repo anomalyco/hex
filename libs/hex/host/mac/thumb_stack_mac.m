@@ -1,14 +1,11 @@
 #import <AppKit/AppKit.h>
-#import <AVFoundation/AVFoundation.h>
-#import <CoreImage/CoreImage.h>
-#import <CoreMedia/CoreMedia.h>
-#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import "hex_glass_kit.h"
 #import "hex_host.h"
 #import "thumb_stack_geom.h"
 #import "thumb_stack_display.h"
 #import "thumb_stack_views.h"
+#import "thumb_stack_card.h"
 #import "thumb_stack_flight.h"
 #import <dispatch/dispatch.h>
 #import <os/lock.h>
@@ -16,438 +13,80 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 // Rust Hex's card and targets (screenshot_thumbnail.rs, controls.rs, card/*.rs), with the shared glass's controls.
-// Action ring, delete confirmation, and headless test hook live in thumb_stack_views.h.
-static BOOL gSwallowSwipeMomentum = NO;
+// ThumbCardView and ThumbHitButton live in thumb_stack_card_mac.m; action ring, delete confirmation,
+// and headless test hook stay in this translation unit so state is never duplicated.
+#define kRingN 32
+#define kPathCap 4096
+#define kHintCap 512
+typedef struct { uint64_t action; uint32_t len; char path[kPathCap]; } ThumbActionSlot;
+static ThumbActionSlot gRing[kRingN];
+static uint32_t gHead, gTail, gCount;
+static os_unfair_lock gLock = OS_UNFAIR_LOCK_INIT;
+static uint64_t gSeq, gClearSeq;
+static atomic_bool gThumbAutoClose = false;
+static atomic_bool gThumbConfirmDelete = false;
+static atomic_uint_fast64_t gThumbStackOrder = 0;
+static _Atomic uint64_t gThumbTargetDid = 0;
+#ifdef HEX_THUMB_TEST
+static BOOL (*gThumbConfirmHook)(NSString *path) = NULL;
+#endif
+static inline NSString *thumbDeleteLabel(void) {
+    return atomic_load_explicit(&gThumbConfirmDelete, memory_order_acquire) ? @"Move to Trash…" : @"Move to Trash";
+}
+static inline void thumbEnqueue(uint64_t action, NSString *path, uint64_t token) {
+    if (token == 0 || path.length == 0) return;
+    const char *utf8 = path.UTF8String;
+    NSUInteger byteLen = [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || byteLen == 0) return;
+    uint64_t n = hex_utf8_safe_prefix(utf8, (uint64_t)byteLen, kPathCap);
+    os_unfair_lock_lock(&gLock);
+    if (token <= gClearSeq) { os_unfair_lock_unlock(&gLock); return; }
+    if (gCount >= kRingN) { gHead = (gHead + 1u) % kRingN; gCount--; }
+    ThumbActionSlot *slot = &gRing[gTail];
+    slot->action = action; slot->len = (uint32_t)n;
+    if (n > 0) memcpy(slot->path, utf8, (size_t)n);
+    gTail = (gTail + 1u) % kRingN; gCount++;
+    os_unfair_lock_unlock(&gLock);
+    hex_mac_wake_ui();
+}
+static inline BOOL confirmThumbDelete(NSString *path) {
+#ifdef HEX_THUMB_TEST
+    if (gThumbConfirmHook) return gThumbConfirmHook(path);
+#endif
+    if (!NSApp) return NO;
+    const char *noDlg = getenv("BLOOD_HEX_NO_DIALOG");
+    if (noDlg && strcmp(noDlg, "1") == 0) return NO;
+    NSAlert *alert = makeDeleteConfirmAlert(path);
+    alert.window.level = NSModalPanelWindowLevel;
+    [NSApp activate];
+    return [alert runModal] == NSAlertFirstButtonReturn;
+}
 
-@interface ThumbCardView : NSView <NSDraggingSource, NSMenuDelegate>
-@property (nonatomic, copy) NSString *filePath;
-@property (nonatomic, assign) uint64_t kind, token, imageGeneration, fileBytes, corner;
-@property (nonatomic, assign) double durationSec;
-@property (nonatomic, assign) BOOL hasAudio, hasDuration, hovered, copied, menuOpen, dragStarted, deletePending, swipeActive, snapshotMode, forceDark, tempLease, editorOpen, focused;
-@property (nonatomic, assign) CGFloat swipeOffset;
-@property (nonatomic, assign) NSPoint mouseDownPoint;
-@property (nonatomic, assign) NSRect restFrame;
-@property (nonatomic, weak, nullable) NSPanel *panel;
-@property (nonatomic, copy, nullable) void (^onAction)(ThumbCardView *, uint64_t);
-@property (nonatomic, copy, nullable) void (^onDismiss)(ThumbCardView *);
-@property (nonatomic, copy, nullable) void (^onManualDismiss)(ThumbCardView *);
-@property (nonatomic, strong, nullable) NSTimer *idleTimer, *copiedTimer;
-@property (nonatomic, strong, nullable) NSTrackingArea *trackingArea;
-@property (nonatomic, strong) ThumbHitButton *btnDismiss, *btnTopRight, *btnCopy, *btnEdit, *btnTrash, *btnTrailing;
-- (instancetype)initWithPath:(NSString *)path kind:(uint64_t)kind snapshot:(BOOL)snapshot;
-- (void)setSourceCGImage:(CGImageRef)img cover:(CGImageRef)cover hover:(CGImageRef)hover;
-- (void)refreshChrome; - (void)updateIdleTimer; - (void)cancelSwipeAnimated:(BOOL)animated; - (void)stop;
-- (BOOL)hasFocus;
-@end
+BOOL hex_ts_auto_close_enabled(void) {
+    return atomic_load_explicit(&gThumbAutoClose, memory_order_acquire) ? YES : NO;
+}
+NSString *hex_ts_delete_label(void) {
+    return thumbDeleteLabel();
+}
 
-@implementation ThumbCardView { CGImageRef _srcImage, _coverImage, _hoverImage; ThumbSwipeState _swipe; }
+@implementation ThumbHintView
 - (BOOL)isFlipped { return YES; }
-- (instancetype)initWithPath:(NSString *)path kind:(uint64_t)kind snapshot:(BOOL)snapshot {
-    if ((self = [super initWithFrame:NSMakeRect(0, 0, kCardW, kCardH)])) {
-        _filePath = [path copy] ?: @"";
-        _kind = kind & 0xffu;
-        _tempLease = (kind & kThumbKindFlagTempLease) != 0;
-        _snapshotMode = snapshot;
-        self.wantsLayer = YES;
-        self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
-        self.layer.cornerRadius = kCardR;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.layer.masksToBounds = YES;
-        [self refreshChrome];
-        if (!snapshot) { [self buildHitButtons]; [self syncButtons]; [self loadMediaAsync]; [self updateIdleTimer]; }
-    }
-    return self;
-}
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-    [_idleTimer invalidate]; [_copiedTimer invalidate];
-    if (_srcImage) CGImageRelease(_srcImage);
-    if (_coverImage) CGImageRelease(_coverImage);
-    if (_hoverImage) CGImageRelease(_hoverImage);
-}
-- (BOOL)isDark {
-    if (self.snapshotMode) return self.forceDark;
-    NSString *m = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]];
-    return [m isEqualToString:NSAppearanceNameDarkAqua];
-}
-- (void)refreshChrome {
-    BOOL dark = [self isDark];
-    self.layer.borderWidth = 0.0;
-    self.layer.backgroundColor = (dark ? [NSColor colorWithSRGBRed:0.10 green:0.10 blue:0.11 alpha:1.0]
-                                       : [NSColor colorWithSRGBRed:0.95 green:0.95 blue:0.96 alpha:1.0]).CGColor;
-}
-- (void)viewDidChangeEffectiveAppearance { [super viewDidChangeEffectiveAppearance]; [self refreshChrome]; [self setNeedsDisplay:YES]; }
-- (void)setSourceCGImage:(CGImageRef)img cover:(CGImageRef)cover hover:(CGImageRef)hover {
-    if (_srcImage != img) { if (_srcImage) CGImageRelease(_srcImage); _srcImage = img ? CGImageRetain(img) : NULL; }
-    if (_coverImage != cover) { if (_coverImage) CGImageRelease(_coverImage); _coverImage = cover ? CGImageRetain(cover) : NULL; }
-    if (_hoverImage != hover) { if (_hoverImage) CGImageRelease(_hoverImage); _hoverImage = hover ? CGImageRetain(hover) : NULL; }
-    [self setNeedsDisplay:YES];
-}
-- (ThumbHitButton *)makeHitButton:(NSRect)frame label:(NSString *)label action:(SEL)sel {
-    ThumbHitButton *b = [[ThumbHitButton alloc] initWithFrame:frame];
-    b.bordered = NO; b.transparent = YES; b.title = @""; b.toolTip = label;
-    [b setAccessibilityLabel:label]; b.target = self; b.action = sel;
-    __weak ThumbCardView *ws = self;
-    b.onStateChange = ^{ [ws setNeedsDisplay:YES]; };
-    b.onBeginDrag = ^(NSEvent *ev) { [ws beginFileDragWithEvent:ev]; };
-    b.onFocusChange = ^(BOOL focused) { ThumbCardView *s = ws; if (s) s.focused = focused && (!s.window || s.window.isKeyWindow); };
-    [self addSubview:b];
-    return b;
-}
-- (void)buildHitButtons {
-    BOOL rec = (self.kind == 1);
-    ThumbCardLayout lay = thumbCardLayout(kCardW, kCardH);
-    self.btnDismiss = [self makeHitButton:lay.dismissHit label:@"Dismiss" action:@selector(dismissClicked:)];
-    self.btnDismiss.toolTip = self.tempLease ? @"Dismiss · Not saved" : thumbDismissTooltip(self.filePath, NSTemporaryDirectory());
-    self.btnTopRight = [self makeHitButton:lay.topRightHit
-                                     label:(rec ? @"Play" : @"Pin to screen")
-                                    action:(rec ? @selector(playClicked:) : @selector(pinClicked:))];
-    self.btnCopy = [self makeHitButton:lay.copyHit label:@"Copy" action:@selector(copyClicked:)];
-    self.btnEdit = [self makeHitButton:lay.editHit
-                                 label:(rec ? @"Open video editor" : @"Annotate") action:@selector(openClicked:)];
-    self.btnTrash = [self makeHitButton:lay.trashHit label:thumbDeleteLabel() action:@selector(trashClicked:)];
-    self.btnTrailing = [self makeHitButton:lay.trailingHit
-                                     label:(rec ? @"Reveal in Finder" : @"More")
-                                    action:(rec ? @selector(revealClicked:) : @selector(moreClicked:))];
-}
-- (BOOL)isActive {
-    return (self.hovered || self.menuOpen) && !self.dragStarted && !self.swipeActive && fabs(self.swipeOffset) <= kSwipeHideActionsEps;
-}
-- (void)syncButtons {
-    if (self.snapshotMode) return;
-    BOOL show = [self isActive];
-    // Keep hover buttons mounted (inert and hidden from accessibility) while a file drag is live.
-    BOOL keep = show || self.dragStarted;
-    NSArray<ThumbHitButton *> *all = @[self.btnDismiss, self.btnTopRight, self.btnCopy, self.btnEdit, self.btnTrash, self.btnTrailing];
-    for (ThumbHitButton *b in all) {
-        b.hidden = !keep;
-        b.enabled = show;
-        [b setAccessibilityElement:show];
-    }
-    self.btnDismiss.enabled = show && !self.deletePending;
-    self.btnTrash.enabled = show && !self.deletePending;
-    NSString *lbl = self.copied ? @"Copied" : @"Copy";
-    self.btnCopy.toolTip = lbl; [self.btnCopy setAccessibilityLabel:lbl];
-    NSString *dlbl = thumbDeleteLabel();
-    self.btnTrash.toolTip = dlbl; [self.btnTrash setAccessibilityLabel:dlbl];
-}
-- (void)setEditorOpen:(BOOL)v { if (_editorOpen == v) return; _editorOpen = v; [self updateIdleTimer]; }
-- (void)setFocused:(BOOL)v { if (_focused == v) return; _focused = v; [self updateIdleTimer]; }
-- (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)needsPanelToBecomeKey { return NO; }
-- (BOOL)hasFocus {
-    if (_focused && self.window && !self.window.isKeyWindow) _focused = NO;
-    if (!_focused) return NO;
-    return self.window == nil || self.window.isKeyWindow;
-}
-- (BOOL)becomeFirstResponder { BOOL ok = [super becomeFirstResponder]; if (ok) self.focused = self.window ? self.window.isKeyWindow : YES; return ok; }
-- (BOOL)resignFirstResponder { BOOL ok = [super resignFirstResponder]; if (ok) self.focused = NO; return ok; }
-- (BOOL)isFocusOwner {
-    NSWindow *w = self.window; NSResponder *r = w.firstResponder;
-    if (!w || !w.isKeyWindow || !r) return NO;
-    return r == self || ([r isKindOfClass:[NSView class]] && [(NSView *)r isDescendantOf:self]);
-}
-- (void)syncFocus { self.focused = [self isFocusOwner]; }
-- (void)windowFocusChanged:(NSNotification *)n { (void)n; [self syncFocus]; }
-- (void)viewDidMoveToWindow {
-    [super viewDidMoveToWindow];
-    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter]; [nc removeObserver:self];
-    NSWindow *w = self.window;
-    if (w && !self.snapshotMode) {
-        for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
-            [nc addObserver:self selector:@selector(windowFocusChanged:) name:name object:w];
-    }
-    if (!self.snapshotMode) [self syncFocus];
-}
-- (void)updateIdleTimer {
-    if (self.snapshotMode) return;
-    BOOL on = atomic_load_explicit(&gThumbAutoClose, memory_order_acquire);
-    // Skip auto-close for non-restorable temporary-lease cards (Hex #4319), editor-open cards, and keyboard focus.
-    if (!on || self.tempLease || self.editorOpen || [self hasFocus] || self.hovered || self.menuOpen || self.dragStarted || self.copied || self.deletePending || self.swipeActive || fabs(self.swipeOffset) > 0.0) {
-        [self.idleTimer invalidate]; self.idleTimer = nil; return;
-    }
-    if (self.idleTimer) return;
-    __weak ThumbCardView *ws = self;
-    self.idleTimer = [NSTimer timerWithTimeInterval:kAutoCloseSec repeats:NO block:^(NSTimer *t) {
-        (void)t; ThumbCardView *s = ws; if (!s) return;
-        s.idleTimer = nil;
-        if (!atomic_load_explicit(&gThumbAutoClose, memory_order_acquire)) return;
-        if (!s.tempLease && !s.editorOpen && ![s hasFocus] && !s.hovered && !s.menuOpen && !s.dragStarted && !s.copied && !s.deletePending && !s.swipeActive && fabs(s.swipeOffset) == 0.0 && s.onDismiss) s.onDismiss(s);
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:self.idleTimer forMode:NSRunLoopCommonModes];
-}
-- (void)flashCopied {
-    self.copied = YES; hg_fade(self, 0.12); [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
-    [self.copiedTimer invalidate];
-    __weak ThumbCardView *ws = self;
-    self.copiedTimer = [NSTimer timerWithTimeInterval:kCopiedNoteSec repeats:NO block:^(NSTimer *t) {
-        (void)t; ThumbCardView *s = ws; if (!s) return;
-        s.copiedTimer = nil; s.copied = NO; hg_fade(s, 0.2); [s syncButtons]; [s setNeedsDisplay:YES]; [s updateIdleTimer];
-    }];
-    [[NSRunLoop mainRunLoop] addTimer:self.copiedTimer forMode:NSRunLoopCommonModes];
-}
-- (void)stop {
-    [self.idleTimer invalidate]; self.idleTimer = nil;
-    [self.copiedTimer invalidate]; self.copiedTimer = nil;
-    thumbSwipeClearTrack(&_swipe); self.swipeActive = NO; self.swipeOffset = 0.0;
-    self.imageGeneration++; self.onAction = nil; self.onDismiss = nil; self.onManualDismiss = nil;
-}
-- (void)setHovered:(BOOL)hovered {
-    if (_hovered == hovered) return;
-    _hovered = hovered; if (!hg_reduce_motion()) hg_fade(self, 0.14); [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
-}
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    if (self.snapshotMode) return;
-    if (self.trackingArea) [self removeTrackingArea:self.trackingArea];
-    NSTrackingAreaOptions o = NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect;
-    self.trackingArea = [[NSTrackingArea alloc] initWithRect:self.bounds options:o owner:self userInfo:nil];
-    [self addTrackingArea:self.trackingArea];
-}
-- (void)mouseEntered:(NSEvent *)e { (void)e; self.hovered = YES; }
-- (void)mouseExited:(NSEvent *)e { (void)e; self.hovered = NO; }
-- (void)syncHoverFromPointer {
-    if (self.snapshotMode || !self.window) return;
-    NSPoint p = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
-    self.hovered = NSPointInRect(p, self.bounds);
-}
-- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
-- (void)beginFileDragWithEvent:(NSEvent *)e {
-    if (self.dragStarted || self.deletePending || self.filePath.length == 0) return;
-    [self cancelSwipeAnimated:NO];
-    self.dragStarted = YES; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
-    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:[NSURL fileURLWithPath:self.filePath]];
-    NSImage *dragImg = _srcImage ? [[NSImage alloc] initWithCGImage:_srcImage size:self.bounds.size]
-                                 : [[NSImage alloc] initWithSize:self.bounds.size];
-    [item setDraggingFrame:self.bounds contents:dragImg];
-    [self beginDraggingSessionWithItems:@[item] event:e source:self];
-}
-- (void)mouseDown:(NSEvent *)e { self.mouseDownPoint = [self convertPoint:e.locationInWindow fromView:nil]; self.dragStarted = NO; }
-- (void)mouseDragged:(NSEvent *)e {
-    if (self.dragStarted || self.deletePending || self.filePath.length == 0) return;
-    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    if (!thumbDragPastThreshold(p.x - self.mouseDownPoint.x, p.y - self.mouseDownPoint.y)) return;
-    [self beginFileDragWithEvent:e];
-}
-- (void)cancelSwipeAnimated:(BOOL)animated {
-    BOOL hadOffset = self.swipeActive || fabs(self.swipeOffset) > 0.0;
-    thumbSwipeClearTrack(&_swipe);
-    self.swipeActive = NO; self.swipeOffset = 0.0;
-    if (!hadOffset) return;
-    NSPanel *p = self.panel;
-    if (p && !NSIsEmptyRect(self.restFrame)) {
-        if (animated && !hg_reduce_motion()) {
-            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
-                ctx.duration = 0.28; ctx.timingFunction = hg_springy();
-                [p.animator setFrame:self.restFrame display:YES]; [p.animator setAlphaValue:1.0];
-            } completionHandler:nil];
-        } else {
-            [p setFrame:self.restFrame display:YES]; p.alphaValue = 1.0;
-        }
-    }
-    [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
-}
-- (void)scrollWheel:(NSEvent *)e {
-    if (self.snapshotMode) return;
-    if (e.momentumPhase != NSEventPhaseNone) {
-        ThumbSwipePhase mp = thumbMapEventPhase(e.momentumPhase);
-        if (gSwallowSwipeMomentum) {
-            if (mp == ThumbSwipePhaseEnded || mp == ThumbSwipePhaseCancelled) gSwallowSwipeMomentum = NO;
-            return;
-        }
-        if (thumbSwipeFeed(&_swipe, 0.0, 0.0, thumbSwipeSign(self.corner), e.timestamp, mp, YES, kCardW) == ThumbSwipeSwallowed) return;
-        [super scrollWheel:e];
-        return;
-    }
-    gSwallowSwipeMomentum = NO;
-    if (e.phase == NSEventPhaseMayBegin) return;
-    ThumbSwipePhase phase = thumbMapEventPhase(e.phase);
-    NSEventModifierFlags mods = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
-    if (!e.hasPreciseScrollingDeltas || mods != 0) {
-        if (self.swipeActive && (phase == ThumbSwipePhaseEnded || phase == ThumbSwipePhaseCancelled)) { [self cancelSwipeAnimated:YES]; return; }
-        if (phase != ThumbSwipePhaseChanged) thumbSwipeClearTrack(&_swipe);
-        [super scrollWheel:e];
-        return;
-    }
-    if (self.deletePending) {
-        if (self.swipeActive || fabs(self.swipeOffset) > 0.0) [self cancelSwipeAnimated:YES];
-        return;
-    }
-    if (self.dragStarted || self.menuOpen) return;
-    CGFloat dx = e.scrollingDeltaX, dy = e.scrollingDeltaY;
-    if (!e.isDirectionInvertedFromDevice) { dx = -dx; dy = -dy; }
-    CGFloat sign = thumbSwipeSign(self.corner);
-    ThumbSwipeResult res = thumbSwipeFeed(&_swipe, dx, dy, sign, e.timestamp, phase, NO, kCardW);
-    if (res == ThumbSwipeMoved) {
-        self.swipeActive = YES; self.swipeOffset = _swipe.offset;
-        NSPanel *p = self.panel;
-        if (p && !NSIsEmptyRect(self.restFrame)) {
-            NSRect f = self.restFrame; f.origin.x += self.swipeOffset;
-            [p setFrame:f display:YES]; p.alphaValue = thumbSwipeOpacity(self.swipeOffset, sign, kCardW);
-        }
-        [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
-    } else if (res == ThumbSwipeDismiss) {
-        gSwallowSwipeMomentum = _swipe.swallowMomentum;
-        self.swipeActive = NO; self.swipeOffset = 0.0;
-        [self triggerManualDismiss];
-    } else if (res == ThumbSwipeSnapBack) {
-        gSwallowSwipeMomentum = _swipe.swallowMomentum;
-        [self cancelSwipeAnimated:YES];
-    } else if (res == ThumbSwipeIgnored) {
-        [super scrollWheel:e];
-    }
-}
-- (void)mouseUp:(NSEvent *)e {
-    (void)e; BOOL wasDrag = self.dragStarted; self.dragStarted = NO;
-    if (!wasDrag && self.filePath.length > 0) [self emit:1];
-}
-- (NSDragOperation)draggingSession:(NSDraggingSession *)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c {
-    (void)s; (void)c; return NSDragOperationCopy | NSDragOperationMove | NSDragOperationGeneric;
-}
-- (void)draggingSession:(NSDraggingSession *)s endedAtPoint:(NSPoint)p operation:(NSDragOperation)o {
-    (void)s; (void)p; (void)o; self.dragStarted = NO; [self syncHoverFromPointer]; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer];
-}
-- (NSMenu *)buildMenuFull:(BOOL)full {
-    BOOL rec = (self.kind == 1);
-    NSMenu *m = [[NSMenu alloc] initWithTitle:@""]; m.delegate = self; m.autoenablesItems = NO;
-    if (!full) {
-        addMenuItem(m, @"Copy Image", @selector(copyClicked:), self);
-        addMenuItem(m, @"Open in Editor", @selector(openClicked:), self);
-        addMenuItem(m, @"Pin to Screen", @selector(pinClicked:), self);
-        addMenuItem(m, @"Reveal in Finder", @selector(revealClicked:), self);
-    } else {
-        addMenuItem(m, rec ? @"Open Video Editor" : @"Open in Editor", @selector(openClicked:), self);
-        if (rec) addMenuItem(m, @"Play", @selector(playClicked:), self);
-        else addMenuItem(m, @"Pin to Screen", @selector(pinClicked:), self);
-        addMenuItem(m, rec ? @"Copy" : @"Copy Image", @selector(copyClicked:), self);
-        addMenuItem(m, @"Reveal in Finder", @selector(revealClicked:), self);
-    }
-    [m addItem:[NSMenuItem separatorItem]];
-    if (full) {
-        NSMenuItem *di = [m addItemWithTitle:@"Dismiss" action:@selector(dismissClicked:) keyEquivalent:@""];
-        di.target = self; di.enabled = !self.deletePending;
-    }
-    NSMenuItem *ti = [m addItemWithTitle:thumbDeleteLabel() action:@selector(trashClicked:) keyEquivalent:@""];
-    ti.target = self; ti.enabled = !self.deletePending;
-    return m;
-}
-- (NSMenu *)menuForEvent:(NSEvent *)e { (void)e; return [self buildMenuFull:YES]; }
-- (void)menuWillOpen:(NSMenu *)m { (void)m; self.menuOpen = YES; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
-- (void)menuDidClose:(NSMenu *)m { (void)m; self.menuOpen = NO; [self syncHoverFromPointer]; [self syncButtons]; [self setNeedsDisplay:YES]; [self updateIdleTimer]; }
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
     CGContextRef cg = [[NSGraphicsContext currentContext] CGContext];
     if (!cg) return;
-    CGRect b = CGRectMake(0, 0, kCardW, kCardH);
-    BOOL dark = [self isDark], active = [self isActive];
-    CGContextSaveGState(cg);
-    hg_clip(cg, b, kCardR);
-    NSColor *bg = dark ? [NSColor colorWithSRGBRed:0.10 green:0.10 blue:0.11 alpha:1.0]
-                       : [NSColor colorWithSRGBRed:0.95 green:0.95 blue:0.96 alpha:1.0];
-    CGContextSetFillColorWithColor(cg, bg.CGColor); CGContextFillRect(cg, b);
-    if (_srcImage) {
-        CGRect fit = aspectFitRect((CGFloat)CGImageGetWidth(_srcImage), (CGFloat)CGImageGetHeight(_srcImage), kCardW, kCardH);
-        if (_coverImage) {
-            drawCGImageFlipped(cg, _coverImage, b);
-            CGContextSetFillColorWithColor(cg, [NSColor colorWithWhite:0.0 alpha:0.26].CGColor);
-            CGContextFillRect(cg, b);
-        }
-        drawCGImageFlipped(cg, _srcImage, fit);
-        if (active && _hoverImage) {
-            CGContextSaveGState(cg); CGContextClipToRect(cg, fit); drawCGImageFlipped(cg, _hoverImage, fit); CGContextRestoreGState(cg);
-        }
-    }
-    if (active) { CGContextSetFillColorWithColor(cg, [NSColor colorWithWhite:0.0 alpha:0.35].CGColor); CGContextFillRect(cg, b); }
-    hg_stroke(cg, b, kCardR, 0.5, dark || active || _srcImage ? hg_white(0.24) : hg_black(0.12));
-    if (!active) thumbDrawBadge(cg, self.kind, self.hasDuration, self.durationSec, self.fileBytes, self.hasAudio, self.snapshotMode);
-    if (active) {
-        BOOL rec = (self.kind == 1);
-        ThumbCardLayout lay = thumbCardLayout(kCardW, kCardH);
-        CGFloat lC = kCorner + kTarget * 0.5, rC = kCardW - lC, tC = lC, bC = kCardH - lC;
-        thumbDrawCircle(cg, CGPointMake(lC, tC), kCornerFace, ThumbGlyphClose, self.btnDismiss);
-        thumbDrawCircle(cg, CGPointMake(rC, tC), kCornerFace, rec ? ThumbGlyphPlay : ThumbGlyphPin, self.btnTopRight);
-        thumbDrawCopyPill(cg, lay.copyFace, self.btnCopy, self.copied);
-        thumbDrawEditCircle(cg, lay.editCenter, rec ? ThumbGlyphScissors : ThumbGlyphPencil, self.btnEdit);
-        thumbDrawCircle(cg, CGPointMake(lC, bC), kCornerFace, ThumbGlyphTrash, self.btnTrash);
-        thumbDrawCircle(cg, CGPointMake(rC, bC), kCornerFace, rec ? ThumbGlyphFolder : ThumbGlyphDots, self.btnTrailing);
-    }
-    CGContextRestoreGState(cg);
-}
-- (void)publishImage:(CGImageRef)img bytes:(uint64_t)fbytes gen:(uint64_t)gen {
-    CGImageRef cov = NULL, hov = NULL; renderBlurredVariants(img, &cov, &hov);
-    __weak ThumbCardView *ws = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        ThumbCardView *s = ws;
-        if (s && s.imageGeneration == gen) { if (fbytes) s.fileBytes = fbytes; [s setSourceCGImage:img cover:cov hover:hov]; }
-        CGImageRelease(img); if (cov) CGImageRelease(cov); if (hov) CGImageRelease(hov);
-    });
-}
-- (void)loadMediaAsync {
-    if (self.filePath.length == 0) return;
-    uint64_t gen = ++self.imageGeneration, kind = self.kind;
-    NSString *path = [self.filePath copy]; __weak ThumbCardView *ws = self;
-    dispatch_async(thumbLoadQueue(), ^{ @autoreleasepool {
-        struct stat st; const char *fs = path.fileSystemRepresentation;
-        if (!fs || lstat(fs, &st) != 0 || !S_ISREG(st.st_mode)) return;
-        uint64_t fb = st.st_size > 0 ? (uint64_t)st.st_size : 0u;
-        NSURL *url = [NSURL fileURLWithPath:path];
-        if (kind != 1) {
-            CGImageRef img = createDecodedThumbnail(url); if (!img) return;
-            ThumbCardView *s = ws; if (s) [s publishImage:img bytes:fb gen:gen]; else CGImageRelease(img);
-            return;
-        }
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
-        [asset loadTracksWithMediaType:AVMediaTypeAudio completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) {
-            (void)e; BOOL audio = (tr.count > 0);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                ThumbCardView *s = ws; if (s && s.imageGeneration == gen) { s.hasAudio = audio; s.fileBytes = fb; [s setNeedsDisplay:YES]; }
-            });
-        }];
-        [asset loadTracksWithMediaType:AVMediaTypeVideo completionHandler:^(NSArray<AVAssetTrack *> *tr, NSError *e) {
-            (void)e; AVAssetTrack *vt = tr.firstObject;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            CMTime dt = vt ? vt.timeRange.duration : kCMTimeInvalid;
-            if (!CMTIME_IS_NUMERIC(dt) || CMTimeGetSeconds(dt) <= 0.0) dt = asset.duration;
-#pragma clang diagnostic pop
-            double dur = CMTIME_IS_NUMERIC(dt) ? fmax(0.0, CMTimeGetSeconds(dt)) : 0.0;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                ThumbCardView *s = ws; if (s && s.imageGeneration == gen) { s.durationSec = dur; s.hasDuration = YES; s.fileBytes = fb; [s setNeedsDisplay:YES]; }
-            });
-        }];
-        AVAssetImageGenerator *g = [AVAssetImageGenerator assetImageGeneratorWithAsset:asset];
-        g.appliesPreferredTrackTransform = YES; g.maximumSize = CGSizeMake(kCardW * 2.0, kCardH * 2.0);
-        CMTime z = CMTimeMake(0, 600); g.requestedTimeToleranceBefore = z; g.requestedTimeToleranceAfter = z;
-        [g generateCGImageAsynchronouslyForTime:z completionHandler:^(CGImageRef _Nullable image, CMTime at, NSError * _Nullable e) {
-            (void)at; (void)e; if (!image) return; CGImageRetain(image);
-            dispatch_async(thumbLoadQueue(), ^{ @autoreleasepool {
-                ThumbCardView *s = ws; if (s) [s publishImage:image bytes:0 gen:gen]; else CGImageRelease(image);
-            } });
-        }];
-    } });
-}
-- (void)emit:(uint64_t)a { if (self.onAction) self.onAction(self, a); }
-- (void)openClicked:(id)s { (void)s; [self emit:kThumbActOpen]; }
-- (void)copyClicked:(id)s { (void)s; [self flashCopied]; [self emit:kThumbActCopy]; }
-- (void)pinClicked:(id)s { (void)s; [self emit:kThumbActPin]; }
-- (void)playClicked:(id)s { (void)s; if (self.kind == 1) [self emit:kThumbActPlay]; }
-- (void)trashClicked:(id)s { (void)s; if (self.deletePending) return; [self emit:kThumbActTrash]; }
-- (void)revealClicked:(id)s { (void)s; [self emit:kThumbActReveal]; }
-- (void)triggerManualDismiss {
-    if (self.deletePending) return;
-    if (self.onManualDismiss) self.onManualDismiss(self);
-    else if (self.onDismiss) self.onDismiss(self);
-}
-- (void)dismissClicked:(id)s { (void)s; [self triggerManualDismiss]; }
-- (void)moreClicked:(id)s {
-    (void)s;
-    NSPoint pt = NSMakePoint(self.btnTrailing.frame.origin.x + 8.0, NSMaxY(self.btnTrailing.frame) - 8.0);
-    [[self buildMenuFull:NO] popUpMenuPositioningItem:nil atLocation:pt inView:self];
+    CGRect b = self.bounds;
+    CGFloat r = b.size.height * 0.5;
+    hg_fill(cg, b, r, hg_rgba(HG_SMOKE, 0.84));
+    hg_stroke(cg, b, r, 0.5, hg_white(0.18));
+    CGFloat padX = 12.0;
+    hg_text(cg, self.text ?: @"", HG_F_BADGE, padX, CGRectGetMidY(b),
+            fmax(0.0, b.size.width - 2.0 * padX), 0, hg_white(HG_INK));
 }
 @end
+
 @interface ThumbStackManager : NSObject
 @property (nonatomic, strong) NSMutableArray<ThumbCardView *> *cards;
 @property (nonatomic, assign) uint64_t corner, stackOrder, displayID;
@@ -777,6 +416,29 @@ uint64_t hex_mac_thumb_dismiss(const uint8_t *path, uint64_t path_len) {
 }
 
 #ifdef HEX_PARITY_SNAPSHOT
+@interface ThumbSnapStackView : NSView
+@end
+@implementation ThumbSnapStackView
+- (BOOL)isFlipped { return YES; }
+@end
+NSView *hex_snap_thumb_stack(NSArray<NSView *> *cards);
+NSView *hex_snap_thumb_stack(NSArray<NSView *> *cards) {
+    if (cards.count == 0) return [[ThumbSnapStackView alloc] initWithFrame:NSZeroRect];
+    CGFloat maxW = kCardW, totalH = 0.0;
+    for (NSUInteger i = 0; i < cards.count; i++) {
+        maxW = MAX(maxW, cards[i].frame.size.width);
+        totalH += cards[i].frame.size.height + (i > 0 ? kGap : 0.0);
+    }
+    ThumbSnapStackView *root = [[ThumbSnapStackView alloc] initWithFrame:NSMakeRect(0, 0, maxW, totalH)];
+    root.wantsLayer = YES;
+    CGFloat y = 0.0;
+    for (NSView *c in cards) {
+        c.frame = NSMakeRect(maxW - c.frame.size.width, y, c.frame.size.width, c.frame.size.height);
+        [root addSubview:c]; y += c.frame.size.height + kGap;
+    }
+    return root;
+}
+
 NSView *hex_snap_thumb_card(NSImage *image, BOOL is_recording, BOOL has_audio, double duration_sec, uint64_t file_bytes, BOOL hovered, BOOL copied, BOOL dark);
 NSView *hex_snap_thumb_card(NSImage *image, BOOL is_recording, BOOL has_audio, double duration_sec, uint64_t file_bytes, BOOL hovered, BOOL copied, BOOL dark) {
     ThumbCardView *v = [[ThumbCardView alloc] initWithPath:@"" kind:(is_recording ? 1u : 0u) snapshot:YES];
@@ -786,7 +448,7 @@ NSView *hex_snap_thumb_card(NSImage *image, BOOL is_recording, BOOL has_audio, d
     if (image) {
         CGImageRef src = [image CGImageForProposedRect:NULL context:nil hints:nil];
         if (src) {
-            CGImageRef cov = NULL, hov = NULL; renderBlurredVariants(src, &cov, &hov);
+            CGImageRef cov = NULL, hov = NULL; hex_ts_render_blurred_variants(src, &cov, &hov);
             [v setSourceCGImage:src cover:cov hover:hov];
             if (cov) CGImageRelease(cov); if (hov) CGImageRelease(hov);
         }

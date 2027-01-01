@@ -1,0 +1,108 @@
+/// Pure-Blood live Accessibility caret-aware continuation joiner.
+/// Inspects up to 64 chars before the real macOS AX caret (when available) so dictated text
+/// flows seamlessly mid-sentence, inside quotes/brackets, after trailing spaces, or in CJK text.
+namespace hex.core
+
+priv fn is_open_delim(b: u8) -> bool {
+    byte_in(b, "([{\"'/-#@")
+}
+
+priv fn is_sentence_end_ascii(b: u8) -> bool {
+    is_sentence_punct(b) || b == ':'
+}
+
+/// The last scalar of `s`, or 0 when `s` is empty.
+priv fn last_scalar(s: str) -> u32 {
+    if s.len() == 0 { return 0 }
+    std.text.scalar_at(s, std.text.char_start_before(s, s.len()))
+}
+
+priv fn cjk_or_punct_at(s: str, at: u64) -> bool {
+    let b0 = s.byte(at)
+    // Kana, CJK punctuation and ideographs, plus full-width ，！？ (not every EF prefix).
+    if b0 >= 0xE3 && b0 <= 0xE9 { return true }
+    b0 == 0xEF && std.text.scalar_at(s, at) is 0xFF0C | 0xFF01 | 0xFF1F
+}
+
+priv fn cjk_no_space_pair(prev: str, next: str) -> bool {
+    prev.len() >= 3 && next.len() >= 3 && cjk_or_punct_at(prev, prev.len() - 3) && cjk_or_punct_at(next, 0)
+}
+
+priv fn ends_with_open_smart_quote(s: str) -> bool {
+    // “ ‘ 「 『 〈
+    last_scalar(s) is 0x201C | 0x2018 | 0x300C | 0x300E | 0x3008
+}
+
+priv fn ends_with_cjk_sentence_end(s: str) -> bool {
+    // 。 ！ ？
+    last_scalar(s) is 0x3002 | 0xFF01 | 0xFF1F
+}
+
+/// True when the leading ASCII word of `text` looks like a standalone pronoun `I` (`I`, `I'm`,
+/// `I've`, `I'll`, `I'd`), an acronym (`API`, `SQL`), or camelCase (`OpenCode`) that should NOT
+/// be lowercased mid-sentence.
+priv fn should_preserve_initial_cap(text: str) -> bool {
+    if text.len() == 0 || !std.text.is_ascii_upper(text.byte(0)) { return true }
+    // Scan first word
+    let end: u64 = 1
+    while end < text.len() && (std.text.is_ascii_alpha(text.byte(end)) || text.byte(end) == '\'') {
+        end += 1
+    }
+    // Preserve "I" and its contractions ("I'm"), lowercase other single letters like "A".
+    if text.byte(0) == 'I' && (end == 1 || text.byte(1) == '\'') { return true }
+    // Any second uppercase letter inside the first word (API, SQL, OpenCode, macOS-ish) -> preserve
+    for i in 1..end {
+        if std.text.is_ascii_upper(text.byte(i)) { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+priv struct JoinCase {
+    lead_space: bool = false
+    lower: bool = false
+}
+
+/// `text` with an optional leading space and, when `join.lower`, its leading ASCII letter lowercased.
+priv fn join_with_case(join: JoinCase, text: str) -> str {
+    let out = std.text.with_capacity(text.len() + 1)
+    if join.lead_space { out.push_byte(' ') }
+    let b0: u8 = if join.lower && text.len() > 0 { text.byte(0) } else { 0x80 }
+    if b0 < 0x80 {
+        out.push_byte(std.text.ascii_lower(b0))
+        out.push(text[1..text.len()])
+    } else {
+        out.push(text)
+    }
+    out
+}
+
+/// Joins `next` cleanly onto a live AX `caret_prefix` (chars immediately preceding the cursor).
+/// Handles trailing spaces, open quotes/brackets, sentence boundaries, mid-sentence lowercasing,
+/// and CJK no-space attachment.
+pub fn caret_continuation_join(caret_prefix: str, next: str) -> str {
+    if next.len() == 0 { return "" }
+    if caret_prefix.len() == 0 { return next.clone() }
+
+    let has_trailing_space = is_space_byte(caret_prefix.byte(caret_prefix.len() - 1))
+
+    // Trim trailing spaces/tabs (not newlines) to inspect the semantic token before the caret.
+    let trim_end = caret_prefix.rskip_bytes(caret_prefix.len(), is_blank_byte)
+    if trim_end == 0 { return next.clone() }
+    let trimmed = caret_prefix[0..trim_end]
+    let sem_last = trimmed.byte(trim_end - 1)
+
+    // Newline -> start of fresh line, keep capitalization, no extra space.
+    if sem_last == '\n' || sem_last == '\r' { return next.clone() }
+
+    // Open bracket or quote right before caret (no space) -> attach directly.
+    let after_open = is_open_delim(sem_last) || ends_with_open_smart_quote(trimmed)
+    if !has_trailing_space && after_open { return next.clone() }
+
+    // Determine whether we need a leading space.
+    let need_space = !has_trailing_space && !byte_in(next.byte(0), ",.!?;:)]}") && !cjk_no_space_pair(trimmed, next)
+
+    // Determine whether we are mid-sentence (neither sentence end nor open quote).
+    let at_sentence_end = after_open || is_sentence_end_ascii(sem_last) || ends_with_cjk_sentence_end(trimmed)
+    join_with_case(JoinCase { lead_space: need_space, lower: !at_sentence_end && !should_preserve_initial_cap(next) }, next)
+}

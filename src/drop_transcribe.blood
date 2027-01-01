@@ -332,10 +332,10 @@ priv fn drop_on_asr_chunk_result(mut st: DropTranscribeState, job_id: u64, ok: b
     st.asr_job_id = 0
     st.asr_deadline_ns = 0
     st.submit_fails = 0
-    let name = format_single_line(st.active_name, 36)
+    let name = hex.core.format_single_line(st.active_name, 36)
     if !ok {
         st.chunk_started_ns = 0
-        return .Failed("Could not transcribe ${name}: ${format_single_line(text, 60)}")
+        return .Failed("Could not transcribe ${name}: ${hex.core.format_single_line(text, 60)}")
     }
     let trimmed = text.trim()
     if trimmed.len() > 0 { st.parts.push(trimmed.clone()) }
@@ -535,13 +535,13 @@ priv fn drop_format_status(st: DropTranscribeState) -> str {
     }
     let q = st.queue.len()
     let q_note = if q > 0 { " (${q} queued)" } else { "" }
-    let name = format_single_line(if st.active_name.len() > 0 { st.active_name } else { "audio" }, 36)
+    let name = hex.core.format_single_line(if st.active_name.len() > 0 { st.active_name } else { "audio" }, 36)
     match st.phase {
         DropPhase.Idle => {
             if q == 0 {
                 ""
             } else if q == 1 {
-                let first = format_single_line(path_basename(st.queue[0]), 36)
+                let first = hex.core.format_single_line(path_basename(st.queue[0]), 36)
                 "Queued ${first} for transcription…"
             } else {
                 "Queued ${q} files for transcription…"

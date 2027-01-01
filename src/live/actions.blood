@@ -35,13 +35,13 @@ priv fn apply_recorder_result(mut app: LiveRuntime, r: RecorderResult, mut db: b
 }
 
 /// Every rule except index `skip` and any whose spoken form equals `find` (case-insensitive).
-priv fn rules_without(rules: Vec<Replacement>, skip: Option<u64>, find: str) -> Vec<Replacement> {
+priv fn rules_without(rules: Vec<hex.core.Replacement>, skip: Option<u64>, find: str) -> Vec<hex.core.Replacement> {
     let key = find
-    let out: Vec<Replacement> = []
+    let out: Vec<hex.core.Replacement> = []
     for i in 0..rules.len() {
         let r = rules[i]
         if skip == .Some(i) || (key.len() > 0 && std.text.eq_fold(r.find, key)) { continue }
-        out.push(Replacement { find: r.find.clone(), replace: r.replace.clone(), whole_word: r.whole_word })
+        out.push(hex.core.Replacement { find: r.find.clone(), replace: r.replace.clone(), whole_word: r.whole_word })
     }
     out
 }
@@ -80,7 +80,7 @@ priv fn finish_history_decode(mut app: LiveRuntime, job: HistoryDecode, ok: bool
     app.retranscribe = .None
     let saved = false
     let response = if ok {
-        let processed = process_transcript(text, app.machine.replacements.view_of(), ContinuationState.new(), 0, "")
+        let processed = hex.core.process_transcript(text, app.machine.replacements.view_of(), hex.core.ContinuationState.new(), 0, "")
         saved = (try history_update_retranscribed(mut db, job.row_id, text, processed, app.settings.model_label, ms)).ok() ?? false
         if saved {
             app.menu.recents_dirty = true
@@ -332,7 +332,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
                 let wrong = sug.wrong.clone()
                 let right = sug.right.clone()
                 let next = rules_without(app.history.rules, .None, wrong)
-                next.push(Replacement { find: wrong.clone(), replace: right.clone(), whole_word: true })
+                next.push(hex.core.Replacement { find: wrong.clone(), replace: right.clone(), whole_word: true })
                 if !persist_rules(next, mut app.history, mut app.machine, mut db) { return }
                 app.history.suggestion = .None
                 hist_clamp_both(mut app.history)

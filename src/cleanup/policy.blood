@@ -7,7 +7,7 @@ priv struct CleanupGateInput {
     enabled: bool = false
     mode_allows: bool = true
     ready: bool = false
-    style: DictationStyle = DictationStyle.Polished
+    style: hex.core.DictationStyle = hex.core.DictationStyle.Polished
     cancelled: bool = false
     current_gen: bool = true
 }

@@ -230,7 +230,7 @@ priv fn cmd_headless_daemon(
     defer { host_asr_free(asr) }
 
     let rules = history_load_replacements(mut db)
-    let cont = ContinuationState.new()
+    let cont = hex.core.ContinuationState.new()
     let sc = DotScope.new(ScopeTuning.default())
     let cur_style = load_scope_style(mut db, .None)
     let cur_mode = HudMode.Listening
@@ -311,7 +311,7 @@ priv fn cmd_headless_daemon(
                                     match res {
                                         .Err(e) => "err ${e}\n"
                                         .Ok(txt) => {
-                                            let final_txt = process_transcript(txt, rules.view_of(), cont, 0, "daemon")
+                                            let final_txt = hex.core.process_transcript(txt, rules.view_of(), cont, 0, "daemon")
                                             let dur = (tuple.0.len() * 1000) / 16_000
                                             let _ = try {
                                                 let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: txt.clone(), final_text: final_txt.clone(), app_bundle: "daemon", model_name: model_label.clone(), duration_ms: dur.to_i64(), asr_ms: ms.to_i64() })?

@@ -313,14 +313,14 @@ priv fn host_asr_set_vocabulary(handle: u64, tsv: str) -> bool needs { hex.host.
     hex.host.AsrHost.set_vocabulary(handle, tsv) != 0
 }
 
-priv fn asr_vocabulary(rules: [Replacement], screen_vocab_enabled: bool) -> str needs { hex.host.PasteHost } {
+priv fn asr_vocabulary(rules: [hex.core.Replacement], screen_vocab_enabled: bool) -> str needs { hex.host.PasteHost } {
     let terms: Vec<str> = if screen_vocab_enabled {
-        if host_ax_screen_context() is .Some(sc) && sc.len() > 0 { extract_screen_terms(sc) } else { [] }
+        if host_ax_screen_context() is .Some(sc) && sc.len() > 0 { hex.core.extract_screen_terms(sc) } else { [] }
     } else { [] }
-    build_asr_vocab_tsv(rules, terms.view_of())
+    hex.core.build_asr_vocab_tsv(rules, terms.view_of())
 }
 
-priv fn sync_asr_vocabulary(asr: u64, rules: [Replacement], screen_vocab_enabled: bool) needs { hex.host.AsrHost, hex.host.PasteHost } {
+priv fn sync_asr_vocabulary(asr: u64, rules: [hex.core.Replacement], screen_vocab_enabled: bool) needs { hex.host.AsrHost, hex.host.PasteHost } {
     if asr == 0 { return }
     let _ = host_asr_set_vocabulary(asr, asr_vocabulary(rules, screen_vocab_enabled))
 }
@@ -636,15 +636,17 @@ priv fn host_picker_close() needs { hex.host.StatusHost } {
     let _ = hex.host.StatusHost.picker_close()
 }
 
-/// Polls interactive picker result: returns `(status, mode, target_id, x, y, w, h, flags, timer_word)`.
-/// `status`: 0 = none, 1 = confirmed, 2 = cancelled, 3 = open failed.
-/// `timer_word`: 0 = unarmed (no per-shot timer), else `1 | (seconds << 1)`.
-priv fn host_picker_poll() -> (u64, u64, u64, f64, f64, f64, f64, u64, u64) needs { hex.host.StatusHost } {
+/// Polls the interactive screen-capture picker result.
+priv fn host_picker_poll() -> PickerPollResult needs { hex.host.StatusHost } {
     provide { Arena } {
         let words: [u64] = std.slice.new<u64>(4, 0u64)
         let rect: [f64] = std.slice.new<f64>(4, 0.0f64)
         let st = hex.host.StatusHost.picker_poll(mut words, mut rect)
-        (st, words[0], words[1], rect[0], rect[1], rect[2], rect[3], words[2], words[3])
+        PickerPollResult {
+            status: st, mode: words[0], target_id: words[1],
+            x: rect[0], y: rect[1], w: rect[2], h: rect[3],
+            flags: words[2], timer_word: words[3],
+        }
     }
 }
 

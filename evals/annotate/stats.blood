@@ -1,0 +1,129 @@
+/// Deterministic PRNG (mulberry32), seeded shuffles, FNV-1a hashing,
+/// and summary/bootstrap statistics.
+namespace annotate_evals
+
+@derive(Copy, Eq, Show)
+priv struct Mulberry32 {
+    priv state: u32,
+}
+
+priv fn mulberry32(seed: u32) -> Mulberry32 {
+    Mulberry32 { state: seed }
+}
+
+@overflow(wrap)
+priv fn Mulberry32.next(mut rng: Mulberry32) -> f64 {
+    rng.state = rng.state + 0x6d2b_79f5u32
+    let a = rng.state
+    let t = (a ^ (a >> 15)) * (1u32 | a)
+    t = (t + ((t ^ (t >> 7)) * (61u32 | t))) ^ t
+    let out = t ^ (t >> 14)
+    out.to_f64() / 4_294_967_296.0
+}
+
+priv fn seeded_shuffle_indices(len: u64, seed: u32) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..len]
+    if len <= 1 {
+        return out
+    }
+    let rng = mulberry32(seed)
+    let i = len - 1
+    while i > 0 {
+        let j = std.f64.floor(rng.next() * (i + 1).to_f64()).to_u64()
+        let jj = if j > i { i } else { j }
+        let tmp = out[i]
+        out[i] = out[jj]
+        out[jj] = tmp
+        i -= 1
+    }
+    out
+}
+
+priv fn seeded_shuffle_strs(items: [str], seed: u32) -> Vec<str> {
+    let order = seeded_shuffle_indices(items.len(), seed)
+    [items[idx].clone() for idx in order]
+}
+
+@overflow(wrap)
+priv fn hash_string(s: str) -> u32 {
+    let h: u32 = 2_166_136_261
+    for i in 0..s.len() {
+        h = h ^ s.byte(i).to_u32()
+        h = h * 16_777_619u32
+    }
+    h
+}
+
+priv fn cmp_f64(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn mean(xs: [f64]) -> f64 {
+    if xs.len() == 0 {
+        return 0.0
+    }
+    let s = 0.0
+    for x in xs {
+        s += x
+    }
+    s / xs.len().to_f64()
+}
+
+priv fn quantile(xs: [f64], q: f64) -> f64 {
+    if xs.len() == 0 {
+        return 0.0
+    }
+    let sorted: Vec<f64> = [x for x in xs]
+    sorted.sort_by { a, b => cmp_f64(a, b) }
+    let cq = std.f64.clamp(q, 0.0, 1.0)
+    let pos = (sorted.len() - 1).to_f64() * cq
+    let lo = std.f64.floor(pos).to_u64()
+    let hi = std.f64.ceil(pos).to_u64()
+    if lo == hi {
+        return sorted[lo]
+    }
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo.to_f64())
+}
+
+@derive(Copy, Eq, Show)
+priv struct BootstrapCi {
+    priv mean: f64,
+    priv lo: f64,
+    priv hi: f64,
+}
+
+priv fn paired_bootstrap_ci(diffs: [f64], iters: u64, seed: u32) -> BootstrapCi {
+    if diffs.len() == 0 {
+        return BootstrapCi { mean: 0.0, lo: 0.0, hi: 0.0 }
+    }
+    let m = mean(diffs)
+    if diffs.len() == 1 || iters == 0 {
+        return BootstrapCi { mean: m, lo: m, hi: m }
+    }
+    let rng = mulberry32(seed)
+    let n = diffs.len()
+    let nf = n.to_f64()
+    let samples: Vec<f64> = Vec.with_capacity(iters)
+    for _ in 0..iters {
+        let s = 0.0
+        for _ in 0..n {
+            let idx = std.f64.floor(rng.next() * nf).to_u64()
+            let ii = if idx >= n { n - 1 } else { idx }
+            s += diffs[ii]
+        }
+        samples.push(s / nf)
+    }
+    samples.sort_by { a, b => cmp_f64(a, b) }
+    let lo_i = std.num.min(iters - 1, std.f64.floor(iters.to_f64() * 0.025).to_u64())
+    let hi_i = std.num.min(iters - 1, std.f64.floor(iters.to_f64() * 0.975).to_u64())
+    BootstrapCi { mean: m, lo: samples[lo_i], hi: samples[hi_i] }
+}
+
+priv fn round_to(n: f64, digits: u32) -> f64 {
+    let f: f64 = 1.0
+    for _ in 0..digits {
+        f *= 10.0
+    }
+    let r = std.f64.round(n * f) / f
+    if r == 0.0 { 0.0 } else { r }
+}

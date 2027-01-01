@@ -117,17 +117,17 @@ priv fn mcap_measure(handle: u64, s: str, size: f32, face: u8) -> f32 needs { ui
 }
 
 priv fn mcap_fit_line(handle: u64, raw: str, max_w: f32, size: f32, face: u8) -> str needs { ui.WindowHost } {
-    let flat = flatten_single_line(raw)
+    let flat = hex.core.flatten_single_line(raw)
     if flat.is_empty() || handle == 0 || max_w <= 12.0 { return flat }
     if mcap_measure(handle, flat, size, face) <= max_w { return flat }
     let lo: u64 = 0
     let hi: u64 = flat.len()
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2
-        let cand = truncate_utf8_ellipsis(flat, mid)
+        let cand = hex.core.truncate_utf8_ellipsis(flat, mid)
         if mcap_measure(handle, cand, size, face) <= max_w { lo = mid } else { hi = mid }
     }
-    truncate_utf8_ellipsis(flat, lo)
+    hex.core.truncate_utf8_ellipsis(flat, lo)
 }
 
 /// Refreshes cached shaped text widths on `st` so buttons and banners fit any platform font.

@@ -166,7 +166,7 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
         AudioDevice { uid: "usb-mic", name: "USB Podcast Mic", is_default: false },
     ]
     if !demo.empty {
-        st.rules = parse_replacements_setting("open code=>OpenCode\nblood hex=>Blood Hex\npara keet=>Parakeet\nhex dsp=>hex_dsp")
+        st.rules = hex.core.parse_replacements_setting("open code=>OpenCode\nblood hex=>Blood Hex\npara keet=>Parakeet\nhex dsp=>hex_dsp")
         if st.entries.len() == 0 {
             let rows = sample_history_entries(model_label, now_ms)
             st.set_entries(move rows, 3, 34)
@@ -191,8 +191,8 @@ priv fn apply_companion_demo(mut st: HistoryUiState, mut snap: SettingsSnap, dem
     st.theme_mode = if demo.light { .Light } else { .Dark }
     if !demo.empty && st.modes.modes.len() == 0 {
         st.modes.modes = [
-            DictationMode { id: "global", name: "Global", is_global: true, style: DictationStyle.Polished, cjk_spacing: true, cleanup_enabled: true },
-            DictationMode { id: "chat", name: "Chat", is_global: false, apps: ["Slack"], style: DictationStyle.Casual, cjk_spacing: false, cleanup_enabled: true },
+            DictationMode { id: "global", name: "Global", is_global: true, style: hex.core.DictationStyle.Polished, cjk_spacing: true, cleanup_enabled: true },
+            DictationMode { id: "chat", name: "Chat", is_global: false, apps: ["Slack"], style: hex.core.DictationStyle.Casual, cjk_spacing: false, cleanup_enabled: true },
         ]
     }
     st.picker = demo.picker

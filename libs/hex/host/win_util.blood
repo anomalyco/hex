@@ -175,10 +175,7 @@ priv fn win_state_put(box_id: u64, move st: WinState) needs { WinShim } {
 
 // ---- Bounded UTF-8, UTF-16LE, ASCII, hex, and hash helpers ----
 
-priv fn win_decode_cstr(raw: [u8], max_len: u64) -> Option<str> {
-    if raw.is_empty() || raw.len() > max_len || has_nul_byte(raw) { return .None }
-    slice_to_str_exact(raw, raw.len())
-}
+priv fn win_decode_cstr(raw: [u8], max_len: u64) -> Option<str> { host_decode_cstr(raw, max_len) }
 
 priv fn win_cstr_buf_to_str(buf: [u8]) -> str {
     let n: u64 = 0
@@ -189,14 +186,7 @@ priv fn win_cstr_buf_to_str(buf: [u8]) -> str {
     slice_to_str_exact(buf, n) ?? ""
 }
 
-priv fn win_write_utf8(s: str, mut out: [u8]) -> u64 {
-    if s.is_empty() || out.is_empty() { return 0 }
-    let n = if s.len() <= out.len() { s.len() } else { s.floor_char_boundary(out.len()) }
-    for i in 0..n {
-        out[i] = s.byte(i)
-    }
-    n
-}
+priv fn win_write_utf8(s: str, mut out: [u8]) -> u64 { host_write_utf8(s, mut out) }
 
 priv fn win_write_utf8_z(s: str, mut out: [u8]) -> u64 {
     let n = s.len()
@@ -284,13 +274,7 @@ priv fn win_utf16_z_to_str(units: [u16]) -> Option<str> {
     }
 }
 
-priv fn win_eq_ascii_ci(a: str, b: str) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() {
-        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) { return false }
-    }
-    true
-}
+priv fn win_eq_ascii_ci(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
 
 priv fn win_ends_with_ascii_ci(s: str, suffix_lower: str) -> bool {
     let n = s.len()
@@ -299,14 +283,7 @@ priv fn win_ends_with_ascii_ci(s: str, suffix_lower: str) -> bool {
     matches_ascii_ci(s, n - m, n, suffix_lower)
 }
 
-@overflow(wrap)
-priv fn win_fnv1a(bytes: [u8]) -> u64 {
-    let h: u64 = 14_695_981_039_346_656_037
-    for b in bytes {
-        h = (h ^ b.to_u64()) * 1_099_511_628_211
-    }
-    h
-}
+priv fn win_fnv1a(bytes: [u8]) -> u64 { host_fnv1a(bytes) }
 
 @overflow(wrap)
 priv fn win_fnv1a_mix_u64(seed: u64, v: u64) -> u64 {
@@ -318,29 +295,11 @@ priv fn win_fnv1a_mix_u64(seed: u64, v: u64) -> u64 {
     h
 }
 
-priv fn win_hex_digit(nibble: u8) -> u8 {
-    if nibble < 10u8 { '0' + nibble } else { 'a' + (nibble - 10u8) }
-}
+priv fn win_hex_digit(nibble: u8) -> u8 { host_hex_digit(nibble) }
 
-priv fn win_hex_u64_padded(v: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(16)
-    for i in 0..16u64 {
-        let shift = (15 - i) * 4
-        let nib = ((v >> shift) & 0x0Fu64).to_u8()
-        out.push_byte(win_hex_digit(nib))
-    }
-    out.to_str() ?? ""
-}
+priv fn win_hex_u64_padded(v: u64) -> str { host_hex_u64_padded(v) }
 
-priv fn win_random_u64_impl() -> u64 needs { std.sys.Random } {
-    let .Ok(raw) = try std.sys.Random.bytes(8) else { return 0 }
-    if raw.len() < 8 { return 0 }
-    let v: u64 = 0
-    for i in 0..8u64 {
-        v = v | (raw[i].to_u64() << (i * 8))
-    }
-    v
-}
+priv fn win_random_u64_impl() -> u64 needs { std.sys.Random } { host_random_u64_impl() }
 
 // ---- Windows path, safe-leaf, and filesystem helpers ----
 
@@ -446,28 +405,11 @@ priv fn win_is_safe_leaf(name: str) -> bool {
     !win_is_reserved_device_stem(stem)
 }
 
-priv fn win_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
-    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
-        .Ok(st) => .Some(st)
-        .Err(_) => .None
-    }
-}
+priv fn win_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { host_stat_follow(path) }
 
-priv fn win_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    match win_stat_follow(path) {
-        .Some(st) => st.kind is .Dir
-        .None => false
-    }
-}
+priv fn win_is_dir(path: str) -> bool needs { std.sys.Fs } { host_is_dir(path) }
 
-priv fn win_remove_quiet(path: str) needs { std.sys.Fs } {
-    let _ = try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-}
+priv fn win_remove_quiet(path: str) needs { std.sys.Fs } { host_remove_quiet(path) }
 
 // ---- Thin wrappers over WinShim / Win32Api ----
 

@@ -589,25 +589,25 @@ pub fn c_vad_segments(
 /// Zero-alloc transcript whitespace normalizer (trims edges, collapses spaces/tabs, keeps `\n`).
 @export("hex_dsp_text_normalize_ws")
 pub fn c_text_normalize_ws(src: [u8], mut out: [u8]) -> u64 {
-    hex.dsp.text_normalize_ws(src, mut out)
+    hex.core.text_normalize_ws(src, mut out)
 }
 
 /// Zero-alloc single-line whitespace flattener (collapses all whitespace including `\n`).
 @export("hex_dsp_text_flatten_line")
 pub fn c_text_flatten_line(src: [u8], mut out: [u8]) -> u64 {
-    hex.dsp.text_flatten_line(src, mut out)
+    hex.core.text_flatten_line(src, mut out)
 }
 
 /// Zero-alloc UTF-8-safe truncation with Unicode ellipsis `…` (U+2026).
 @export("hex_dsp_text_truncate_ellipsis")
 pub fn c_text_truncate_ellipsis(src: [u8], max_bytes: u64, mut out: [u8]) -> u64 {
-    hex.dsp.text_truncate_ellipsis(src, max_bytes, mut out)
+    hex.core.text_truncate_ellipsis(src, max_bytes, mut out)
 }
 
 /// Zero-alloc smart back-to-back dictation spacing & capitalization (`Hex/src/continuation.rs`).
 @export("hex_dsp_text_continuation_join")
 pub fn c_text_continuation_join(prev: [u8], next: [u8], mut out: [u8]) -> i64 {
-    hex.dsp.text_continuation_join(prev, next, mut out)
+    hex.core.text_continuation_join(prev, next, mut out)
 }
 
 /// Zero-alloc case-insensitive ASCII literal replacement with optional UTF-8 word boundaries.
@@ -619,7 +619,7 @@ pub fn c_text_replace_literal(
     whole_word: u32,
     mut out: [u8],
 ) -> i64 {
-    hex.dsp.text_replace_literal(src, find, replace, whole_word != 0u32, mut out)
+    hex.core.text_replace_literal(src, find, replace, whole_word != 0u32, mut out)
 }
 
 /// PyTorch `[i, f, g, o]` LSTM cell step over `hidden` units (`gates` = `4 * hidden` pre-activated floats).

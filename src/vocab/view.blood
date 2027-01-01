@@ -66,7 +66,7 @@ priv fn vocab_row_edit_layout(lay: VocabLayout, row: ui.Rect) -> VocabLayout {
 /// does not scan managed rules twice (once for count, once for row index).
 priv fn vocab_edit_layout_and_row(st: HistoryUiState, raw_i: u64) -> (VocabLayout, Option<u64>) {
     if st.vocab_mode is .Replacements && !st.vocab_terms.is_empty() {
-        let visible = vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
+        let visible = hex.core.vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of())
         let lay = vocab_layout_for_count(st.width, st.page_scroll, visible.len())
         let found: Option<u64> = for vi in 0..visible.len() {
             if visible[vi] == raw_i { break .Some(vi) }
@@ -148,7 +148,7 @@ priv fn vocab_mode_rect(w_pt: f32) -> ui.Rect {
 /// Unscrolled bottom of the Vocabulary page (scroll range).
 priv fn vocab_content_bottom(st: HistoryUiState) -> f32 {
     if st.vocab_mode is .Replacements {
-        let managed = vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of())
+        let managed = hex.core.vocab_managed_rule_count(st.rules.view_of(), st.vocab_terms.view_of())
         let lay = vocab_layout_for_count(st.width, st.page_scroll, st.rules.len() - managed)
         let bottom = lay.list.y + lay.list.h + st.page_scroll
         return if managed > 0 { bottom + DS_SPACE_2 + VOCAB_MANAGED_NOTE_H } else { bottom }
@@ -183,7 +183,7 @@ priv fn vocab_click(mut st: HistoryUiState, x: f32, y: f32) -> HistoryUiAction {
     let snip = st.vocab_mode is .Snippets
     let is_terms = st.vocab_mode is .Terms
     let is_rep = !snip && !is_terms
-    let visible: Vec<u64> = if is_rep { vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of()) } else { [] }
+    let visible: Vec<u64> = if is_rep { hex.core.vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of()) } else { [] }
     let n = if is_rep { visible.len() } else { vocab_count(st) }
     let lay = vocab_layout_for_count(st.width, st.page_scroll, n)
     let add_act = if is_terms { HistoryUiAction.VocabV2 { act: .AddTerm } } else if snip { HistoryUiAction.AddSnippet } else { HistoryUiAction.AddReplacement }
@@ -360,7 +360,7 @@ priv fn draw_vocab_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: His
 
     let is_snip = st.vocab_mode is .Snippets
     let is_rep = st.vocab_mode is .Replacements
-    let visible: Vec<u64> = if is_rep { vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of()) } else { [] }
+    let visible: Vec<u64> = if is_rep { hex.core.vocab_visible_rule_indices(st.rules.view_of(), st.vocab_terms.view_of()) } else { [] }
     let n = if is_rep { visible.len() } else { vocab_count(st) }
     let lay = vocab_layout_for_count(st.width, st.page_scroll, n)
     let clip = page_clip(st.width, st.height)

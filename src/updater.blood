@@ -280,7 +280,7 @@ priv fn updater_note_text(snap: UpdaterSnap) -> str {
         UpdaterPhase.Downloading => "Downloading…"
         UpdaterPhase.ReadyToRestart => "Ready · ${snap.available_version}"
         UpdaterPhase.Applying => "Installing…"
-        UpdaterPhase.Error => if snap.error_msg.len() > 0 { format_single_line(snap.error_msg, 28) } else { "Update failed" }
+        UpdaterPhase.Error => if snap.error_msg.len() > 0 { hex.core.format_single_line(snap.error_msg, 28) } else { "Update failed" }
     }
 }
 

@@ -1,0 +1,208 @@
+namespace hex.mobile
+
+priv fn fresh() -> Session { Session { generation: 42, model: 4, settings: 5, threshold: 5_280 } }
+
+priv fn launched(e: Effect) -> Tag {
+    let .Run(t) = e else {
+        assert false
+        return parse_tag([0u64, 0, 0, 0, 0, 0, 0, 0])
+    }
+    t
+}
+
+priv fn feed(mut s: Session, n: u64) -> Effect { s.step(.Pcm { seq: s.seq + 1, samples: n }) }
+
+priv fn seal(mut s: Session) -> Effect {
+    assert s.step(.Stop) == .Flush
+    s.step(.PcmFlushed { final_seq: s.seq, total_samples: s.samples })
+}
+
+priv fn accept(mut s: Session, t: Tag) -> Effect { s.step(.Completed { tag: t, stride: 206_080 }) }
+
+priv fn pause(mut s: Session) -> Effect { s.step(.Pause { through: s.samples, silent_samples: 5_280 }) }
+
+priv fn prefix() -> Session {
+    let s = fresh()
+    let e = feed(mut s, 800_000)
+    for i in 0..3u64 {
+        let t = launched(e)
+        assert t.audio_start_sample == i * 206_080
+        assert accept(mut s, t) == .Merge(t)
+        e = s.step(.Pump)
+    }
+    assert e == .None
+    s
+}
+
+test "touch down cannot commit a ready candidate and drag away resumes recording" {
+    let s = prefix()
+    let t = launched(pause(mut s))
+    assert accept(mut s, t) == .None
+    assert s.step(.TouchDownStop) == .Prepare
+    assert s.step(.PcmFlushed { final_seq: 1, total_samples: 800_000 }) == .None
+    assert s.step(.TouchCancelStop) == .None
+    assert s.phase == .Recording
+    assert feed(mut s, 321) == .None
+    assert launched(seal(mut s)).audio_end_sample == 800_321
+}
+
+test "cancel after touchdown suppresses later callbacks and stop" {
+    let s = fresh()
+    let t = launched(feed(mut s, WINDOW))
+    assert s.step(.TouchDownStop) == .Prepare
+    assert s.step(.Cancel) == .Cancelled
+    assert accept(mut s, t) == .None
+    assert s.step(.Stop) == .None
+    assert s.step(.Cancel) == .None
+}
+
+test "ack before final consonant waits and invalidates predecode" {
+    let s = prefix()
+    let t = launched(pause(mut s))
+    assert accept(mut s, t) == .None
+    assert s.step(.Stop) == .Flush
+    assert s.step(.PcmFlushed { final_seq: 2, total_samples: 800_127 }) == .None
+    assert s.step(.Pump) == .None
+    let u = launched(feed(mut s, 127))
+    assert u.speech_revision == 2 && u.audio_end_sample == 800_127
+    assert accept(mut s, t) == .None
+    assert accept(mut s, u) == .CommitTail(u)
+    assert accept(mut s, u) == .None
+}
+
+test "ready hit requires stop and flush" {
+    let s = prefix()
+    let t = launched(pause(mut s))
+    assert s.step(.TouchDownStop) == .Prepare
+    assert s.step(.Stop) == .Flush
+    assert accept(mut s, t) == .None
+    assert s.step(.Pump) == .None
+    assert s.step(.PcmFlushed { final_seq: 1, total_samples: 800_000 }) == .CommitTail(t)
+    assert s.step(.Timeout) == .None
+}
+
+test "all eight freshness fields and duplicate completions" {
+    let s = fresh()
+    let t = launched(feed(mut s, WINDOW))
+    let a = Vec.filled(8, 0u64)
+    for i in 0..8u64 {
+        assert write_tag(mut a, t, 3) == 3
+        a[i] += 1
+        assert accept(mut s, parse_tag(a)) == .None
+        assert s.step(.Failed(parse_tag(a))) == .None
+    }
+    assert accept(mut s, t) == .Merge(t)
+    assert accept(mut s, t) == .None
+    assert seal(mut s) == .Commit
+    assert s.step(.Pump) == .None
+}
+
+test "retry once and then terminate" {
+    let s = fresh()
+    assert feed(mut s, 16_000) == .None
+    let t = launched(seal(mut s))
+    let u = launched(s.step(.Failed(t)))
+    assert u.job_sequence == 2
+    assert s.step(.Failed(t)) == .None
+    assert s.step(.Failed(u)) == .Error
+    assert accept(mut s, u) == .None
+}
+
+test "model and settings each invalidate pending and merged windows" {
+    let s = prefix()
+    let t = launched(pause(mut s))
+    assert s.step(.Reconfigure { model: 5, settings: 5 }) == .Reset
+    let u = launched(s.step(.Pump))
+    assert u.audio_start_sample == 0 && u.model_revision == 5
+    assert accept(mut s, t) == .None
+    assert s.step(.Reconfigure { model: 5, settings: 8 }) == .Reset
+    let v = launched(s.step(.Pump))
+    assert v.settings_revision == 8 && v.window_revision > u.window_revision
+    assert accept(mut s, u) == .None
+    assert accept(mut s, v) == .Merge(v)
+}
+
+test "sixty seconds: four completed windows then one tail" {
+    let s = fresh()
+    s.threshold = 0
+    let n = 0u64
+    for i in 0..60u64 {
+        let e = feed(mut s, 16_000)
+        if e is .Run(t) {
+            assert t.audio_end_sample - t.audio_start_sample == WINDOW
+            assert accept(mut s, t) == .Merge(t)
+            n += 1
+        }
+        assert pause(mut s) == .None
+    }
+    let t = launched(seal(mut s))
+    assert n == 4 && t.audio_start_sample == 824_320 && t.audio_end_sample == 960_000
+    assert accept(mut s, t) == .CommitTail(t)
+}
+
+test "late tail is stale even when it finishes in flight after ack" {
+    let s = prefix()
+    let t = launched(pause(mut s))
+    assert feed(mut s, 123) == .None
+    assert seal(mut s) == .None
+    let u = launched(accept(mut s, t))
+    assert accept(mut s, u) == .CommitTail(u)
+}
+
+test "pause requires credit, cooldown and silence" {
+    let early = fresh()
+    assert feed(mut early, 32_000) == .None
+    assert pause(mut early) == .None
+    let s = prefix()
+    assert s.step(.Pause { through: 800_000, silent_samples: 5279 }) == .None
+    let t = launched(pause(mut s))
+    assert pause(mut s) == .None
+    assert accept(mut s, t) == .None
+    assert feed(mut s, 200) == .None
+    assert pause(mut s) == .None
+    let u = launched(seal(mut s))
+    assert u.job_sequence == 5
+}
+
+test "gaps request replay and bad totals fail closed" {
+    let s = fresh()
+    assert s.step(.Pcm { seq: 2, samples: 8 }) == .Gap(1)
+    assert feed(mut s, 8) == .None
+    assert s.step(.Pcm { seq: 1, samples: 8 }) == .None
+    assert s.step(.Stop) == .Flush
+    assert s.step(.PcmFlushed { final_seq: 2, total_samples: 17 }) == .None
+    assert feed(mut s, 8) == .Error
+}
+
+test "timeout closes missing flush once" {
+    let s = fresh()
+    assert s.step(.Stop) == .Flush
+    assert s.step(.Timeout) == .Error
+    assert s.step(.PcmFlushed { final_seq: 0, total_samples: 0 }) == .None
+}
+
+test "pause alignment uses the quietest cell" {
+    let pcm = Vec.filled(WINDOW, 0.2f32)
+    for i in 177 * FRAME..178 * FRAME { pcm[i] = 0.0 }
+    assert stride(pcm) == 168 * FRAME
+}
+
+test "sealed clips shorter than 20 ms commit empty without a job" {
+    let lengths: [u64; 3] = [0, 1, 319]
+    for length in lengths {
+        let s = fresh()
+        if length > 0 { assert feed(mut s, length) == .None }
+        assert seal(mut s) == .Commit
+        assert s.job == 0
+        assert s.step(.Pump) == .None
+    }
+}
+
+test "20 ms is a decodable tail even if flush arrives before PCM" {
+    let s = fresh()
+    assert s.step(.Stop) == .Flush
+    assert s.step(.PcmFlushed { final_seq: 1, total_samples: 320 }) == .None
+    let t = launched(feed(mut s, 320))
+    assert t.audio_end_sample == 320
+    assert accept(mut s, t) == .CommitTail(t)
+}

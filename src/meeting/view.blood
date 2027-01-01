@@ -45,7 +45,7 @@ priv fn meeting_format_length(ms: u64) -> str {
 
 /// UTF-8-safe single-line width truncation using `approx_text_w` and an ellipsis.
 priv fn meeting_truncate_w(text: str, max_w: f32, font_pt: f32, scale: f32) -> str {
-    let flat = flatten_single_line(text)
+    let flat = hex.core.flatten_single_line(text)
     let limit = hex.dsp.f32_max(max_w - approx_text_w("…", font_pt) * scale, 0.0)
     let acc: f32 = 0.0
     let best: u64 = 0

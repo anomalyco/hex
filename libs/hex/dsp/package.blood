@@ -8,6 +8,7 @@ Package {
     ffi: Ffi { symbols: ["hex_dsp_*"] }
     deps: [
         Dep { name: "abi" }
+        Dep { name: "hex.core" }
     ]
     batches: [
         Batch { name: "hex.dsp", include: ["libs/hex/dsp/*.blood"], exclude: ["libs/hex/dsp/*_tests.blood"] }
