@@ -541,7 +541,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         st.pill_ctrls.reset()
         app.settings.hud_hovering_pill = false
         let _ = host_hud_poll_hover(ui.Rect.new(0.0, 0.0, 0.0, 0.0), 0.0, false)
-        let hide_dirty = host_hud_set_glass_pills_code(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) == 2u64
+        let hide_dirty = host_hud_set_glass_pills_code(HudGlassPills {}) == 2u64
         host_hud_set_alpha(0.0)
         app.panel.core.fb.clear()
         st.hud_tb.clear()

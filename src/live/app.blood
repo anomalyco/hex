@@ -491,7 +491,13 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, drop_next_deadline_ns(app.drop))
             app.hud.handoff.poll_ns = host_now_ns()
             let (n_ev, n_comp) = if comp_open {
-                poll_hud_and_companion_live(app.panel.host_handle(), wait_ms, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label, host_epoch_ms(), appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live)
+                let poll_opts = CompanionPollOptions {
+                    hud_handle: app.panel.host_handle(),
+                    wait_ms,
+                    now_ms: host_epoch_ms(),
+                    live_anim: appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live,
+                }
+                poll_hud_and_companion_live(poll_opts, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label)
             } else {
                 (app.panel.poll(wait_ms, mut hud_evs), 0u64)
             }
