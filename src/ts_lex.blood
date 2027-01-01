@@ -66,6 +66,26 @@ priv fn ts_emit_newlines(mut out: std.bytes.Bytes, src: str, start: u64, end: u6
     }
 }
 
+/// Skips a `//` line comment starting at `start`, stopping at `\n` or EOF.
+priv fn ts_skip_line_comment(src: str, start: u64) -> u64 {
+    let n = src.len()
+    let i = start + 2
+    while i < n && src.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// Skips a `/* ... */` block comment starting at `start`, returning `(end, saw_newline)`.
+priv fn ts_skip_block_comment(src: str, start: u64) -> (u64, bool) {
+    let n = src.len()
+    let i = start + 2
+    let saw_nl = false
+    while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') {
+        if src.byte(i) == '\n' { saw_nl = true }
+        i += 1
+    }
+    (if i + 1 < n { i + 2 } else { n }, saw_nl)
+}
+
 priv fn ts_skip_ws_comments(src: str, start: u64) -> u64 {
     let n = src.len()
     let i = start
@@ -74,12 +94,9 @@ priv fn ts_skip_ws_comments(src: str, start: u64) -> u64 {
         if ts_is_ws(b) {
             i += 1
         } else if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
-            i += 2
-            while i < n && src.byte(i) != '\n' { i += 1 }
+            i = ts_skip_line_comment(src, i)
         } else if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
-            i += 2
-            while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') { i += 1 }
-            i = if i + 1 < n { i + 2 } else { n }
+            i = ts_skip_block_comment(src, i).0
         } else {
             break
         }
@@ -165,26 +182,46 @@ priv fn ts_skip_balanced(src: str, start: u64, open: u8, close: u8) -> u64 {
     if start >= n || src.byte(start) != open { return start }
     let depth: u64 = 1
     let i = start + 1
+    let can_regex = true
     while i < n && depth > 0 {
         let b = src.byte(i)
-        if b == TS_SQUOTE || b == TS_DQUOTE {
+        if ts_is_ws(b) {
+            i += 1
+        } else if b == TS_SQUOTE || b == TS_DQUOTE {
             i = ts_skip_string(src, i)
+            can_regex = false
         } else if b == TS_BTICK {
             i = ts_skip_template(src, i)
+            can_regex = false
         } else if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
-            i += 2
-            while i < n && src.byte(i) != '\n' { i += 1 }
+            i = ts_skip_line_comment(src, i)
         } else if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
-            i += 2
-            while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') { i += 1 }
-            i = if i + 1 < n { i + 2 } else { n }
+            i = ts_skip_block_comment(src, i).0
+        } else if b == '/' && can_regex {
+            let re = ts_skip_regex(src, i)
+            if re > i + 1 {
+                i = re
+                can_regex = false
+            } else {
+                i += 1
+            }
         } else if b == open {
             depth += 1
             i += 1
+            can_regex = true
         } else if b == close {
             depth -= 1
             i += 1
+            can_regex = false
+        } else if ts_is_ident_start(b) {
+            let ie = ts_read_ident_end(src, i)
+            can_regex = ts_kw_allows_regex(src[i..ie])
+            i = ie
+        } else if ts_is_digit(b) {
+            while i < n && (ts_is_ident_cont(src.byte(i)) || src.byte(i) == '.') { i += 1 }
+            can_regex = false
         } else {
+            can_regex = b != ')' && b != ']' && b != '}' && b != '.'
             i += 1
         }
     }

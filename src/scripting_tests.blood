@@ -311,3 +311,64 @@ const after = 1
     assert ts_strip_module("bad.ts", "export type { A } from 123\n", true) is .Err
     assert ts_strip_module("bad.ts", "export type * from 123\n", true) is .Err
 }
+
+test "ts_strip rewrites value export * and export * as ns, rejects malformed forms, and skips regex in balanced spans" {
+    let src = r#"export * from "./all"
+export * as utils from './utils';
+export * as "kebab-ns" from "./kebab"
+export *
+  from "./multi";
+export type * from "./types-only"
+const f = (re = /[)]/, x: string): string => `${x.replace(/}/g, "")}:${re.source}`
+const div = (a: number, b: number): number => (a / b) / 2
+"#
+    let res = ts_strip_module("barrel.ts", src, true)
+    assert res is .Ok
+    if res is .Ok(sm) {
+        assert sm.imports.len() == 4
+        assert sm.imports[0] == "./all"
+        assert sm.imports[1] == "./utils"
+        assert sm.imports[2] == "./kebab"
+        assert sm.imports[3] == "./multi"
+        assert !sm.code.contains("export *")
+        assert !sm.code.contains("./types-only")
+        assert sm.code.contains("const __hex_m0 = __hex_import(\"./all\");")
+        assert sm.code.contains("__hex_k !== \"default\"")
+        assert sm.code.contains("__hex_exports.utils = __hex_import('./utils');")
+        assert sm.code.contains("__hex_exports[\"kebab-ns\"] = __hex_import(\"./kebab\");")
+        assert sm.code.contains("const __hex_m1 = __hex_import(\"./multi\");")
+        assert sm.code.contains("const f = (re = /[)]/, x) =>")
+        assert sm.code.contains("const div = (a, b) => (a / b) / 2")
+        assert sm.code.lines().len() == src.lines().len()
+    }
+
+    // Plain JS modules also rewrite value export *.
+    let js_res = ts_strip_module("barrel.js", "export * from \"./a\"\n", false)
+    assert js_res is .Ok(js) && js.imports.len() == 1 && js.imports[0] == "./a" && !js.code.contains("export *")
+
+    // Malformed value export * clauses are rejected with line/col diagnostics.
+    assert ts_strip_module("bad.ts", "export *;\n", true) is .Err
+    assert ts_strip_module("bad.ts", "export * from 123\n", true) is .Err
+    assert ts_strip_module("bad.ts", "export * as 123 from \"./a\"\n", true) is .Err
+    assert ts_strip_module("bad.ts", "export * as from \"./a\"\n", true) is .Err
+
+    // Bundler follows value export * imports and enforces config-dir containment.
+    provide { std.sys.MemFs } {
+        let dir = "/virtual/barrel"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("${dir}/hex.config.ts", "export * from './sub'\nexport default {}\n")?
+        std.sys.write_text("${dir}/sub.ts", "export const ok: boolean = true\n")?
+        let b = scripting_build_bundle(dir, "hex.config.ts")
+        assert b is .Ok(json) && json.contains("sub.ts")
+        std.sys.write_text("${dir}/hex.config.ts", "export * from '../escape'\n")?
+        assert scripting_build_bundle(dir, "hex.config.ts") is .Err
+    }
+
+    // Built-in IDs constant stays in sync with builtin_transformations().
+    let builtins = builtin_transformations()
+    assert builtins.len() == BUILTIN_TRANSFORM_IDS.len()
+    for i in 0..builtins.len() {
+        assert builtins[i].id == BUILTIN_TRANSFORM_IDS[i]
+        assert is_builtin_transformation(BUILTIN_TRANSFORM_IDS[i])
+    }
+}

@@ -1,5 +1,6 @@
 /// Pure-Blood TypeScript type-annotation stripper and ESM-to-factory module rewriter.
-/// Uses lexical/type-skipping and import helpers from `src/ts_lex.blood`.
+/// Uses lexical/type-skipping and import helpers from `src/ts_lex.blood` and
+/// export rewriting from `src/ts_export.blood`.
 namespace hex
 
 /// Checks whether `(` at `open_pos` begins a function/arrow/method parameter list.
@@ -36,35 +37,6 @@ priv fn ts_skip_interface(src: str, start: u64) -> u64 {
         i += 1
     }
     n
-}
-
-/// Skips `export type { ... } [from "..."]` or `export type * [as ns] from "..."` starting at `{` or `*`.
-priv fn ts_skip_export_type(file: str, src: str, after: u64) -> Result<u64, str> {
-    let n = src.len()
-    let is_star = src.byte(after) == '*'
-    let p = if is_star { after + 1 } else { ts_skip_balanced(src, after, '{', '}') }
-    let af = ts_skip_ws_comments(src, p)
-    let afe = ts_read_ident_end(src, af)
-    if is_star && af < n && src[af..afe] == "as" {
-        let ns = ts_skip_ws_comments(src, afe)
-        let nse = if ns < n && (src.byte(ns) == TS_SQUOTE || src.byte(ns) == TS_DQUOTE) {
-            ts_skip_string(src, ns)
-        } else {
-            ts_read_ident_end(src, ns)
-        }
-        af = ts_skip_ws_comments(src, nse)
-        afe = ts_read_ident_end(src, af)
-    }
-    if af < n && src[af..afe] == "from" {
-        let qs = ts_skip_ws_comments(src, afe)
-        if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
-            return .Err(ts_err(file, src, qs, "expected module specifier string"))
-        }
-        p = ts_skip_string(src, qs)
-    } else if is_star {
-        return .Err(ts_err(file, src, af, "expected 'from' in export type *"))
-    }
-    .Ok(ts_skip_stmt_end(src, p))
 }
 
 /// Strips `declare ...` ambient statement starting at `start`.
@@ -108,155 +80,6 @@ priv fn ts_emit_template_chunk(src: str, start: u64, mut out: std.bytes.Bytes) -
     (i, false)
 }
 
-/// Skips an initializer or default expression to depth-0 `,`, `;`, `)`, `]`, `}` (or ASI newline).
-priv fn ts_skip_init_expr(src: str, start: u64, scan: TsInitScan) -> u64 {
-    let n = src.len()
-    let i = start
-    let can_regex = true
-    let expr_end = false
-    while i < n {
-        let b = src.byte(i)
-        if b == ' ' || b == '\t' || b == '\r' {
-            i += 1
-        } else if b == '\n' {
-            if scan.stop_at_nl && expr_end {
-                let nxt = ts_skip_ws_comments(src, i + 1)
-                let nb: u8 = if nxt < n { src.byte(nxt) } else { 0u8 }
-                if nb == ',' || nb == '.' || nb == '?' || nb == ':' { i = nxt }
-                else { return if nb == TS_SEMI { nxt } else { i } }
-            } else { i += 1 }
-        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
-            i += 2
-            while i < n && src.byte(i) != '\n' { i += 1 }
-        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
-            i = ts_skip_ws_comments(src, i)
-        } else if b == ',' || b == TS_SEMI || b == ')' || b == ']' || b == '}' {
-            return i
-        } else if b == TS_SQUOTE || b == TS_DQUOTE || b == TS_BTICK || b == '(' || b == '[' || b == '{' || (b == '/' && can_regex) {
-            i = if b == TS_SQUOTE || b == TS_DQUOTE { ts_skip_string(src, i) }
-                else if b == TS_BTICK { ts_skip_template(src, i) }
-                else if b == '/' { ts_skip_regex(src, i) }
-                else { ts_skip_balanced(src, i, b, if b == '(' { ')' } else if b == '[' { ']' } else { '}' }) }
-            can_regex = false
-            expr_end = true
-        } else if scan.is_ts && b == '<' && (expr_end || can_regex) && ts_find_angle_end(src, i) is .Some(ae) {
-            let after = ts_skip_ws_comments(src, ae)
-            if after < n && src.byte(after) == '(' { i = ae }
-            else {
-                i += 1
-                can_regex = true
-                expr_end = false
-            }
-        } else if ts_is_ident_start(b) {
-            let ie = ts_read_ident_end(src, i)
-            let w = src[i..ie]
-            if scan.is_ts && expr_end && (w == "as" || w == "satisfies") {
-                i = ts_skip_type(src, ie, TsTypeStop { newline: true })
-                can_regex = false
-                expr_end = true
-            } else {
-                can_regex = ts_kw_allows_regex(w)
-                expr_end = !can_regex
-                i = ie
-            }
-        } else if ts_is_digit(b) {
-            while i < n && (ts_is_ident_cont(src.byte(i)) || src.byte(i) == '.') { i += 1 }
-            can_regex = false
-            expr_end = true
-        } else {
-            i += if b == '=' && i + 1 < n && src.byte(i + 1) == '>' { 2 } else { 1 }
-            can_regex = b != '.'
-            expr_end = false
-        }
-    }
-    i
-}
-
-priv fn ts_is_assign_eq(src: str, pos: u64, lim: u64) -> bool {
-    pos < lim && src.byte(pos) == '=' && !(pos + 1 < lim && (src.byte(pos + 1) == '=' || src.byte(pos + 1) == '>'))
-}
-
-/// Collects every bound identifier from an identifier, object, or array destructuring pattern.
-priv fn ts_collect_binding_pattern(src: str, start: u64, is_ts: bool, depth: u64, mut out: Vec<str>) -> u64 {
-    let i = ts_skip_ws_comments(src, start)
-    if i >= src.len() { return i }
-    let b = src.byte(i)
-    if ts_is_ident_start(b) {
-        let ie = ts_read_ident_end(src, i)
-        ts_push_unique(mut out, src[i..ie].clone())
-        return ie
-    }
-    if b != '{' && b != '[' { return i }
-    let is_obj = b == '{'
-    let close: u8 = if is_obj { '}' } else { ']' }
-    let end = ts_skip_balanced(src, i, b, close)
-    if depth >= 32 { return end }
-    let lim = if end > i && src.byte(end - 1) == close { end - 1 } else { end }
-    let p = i + 1
-    while p < lim {
-        p = ts_skip_ws_comments(src, p)
-        if p >= lim { break }
-        let pb = src.byte(p)
-        if pb == ',' {
-            p += 1
-            continue
-        }
-        if p + 2 < lim && pb == '.' && src.byte(p + 1) == '.' && src.byte(p + 2) == '.' {
-            p = ts_collect_binding_pattern(src, p + 3, is_ts, depth + 1, mut out)
-        } else if is_obj && (pb == '[' || pb == TS_SQUOTE || pb == TS_DQUOTE || ts_is_digit(pb)) {
-            if pb == '[' { p = ts_skip_balanced(src, p, '[', ']') }
-            else if pb == TS_SQUOTE || pb == TS_DQUOTE { p = ts_skip_string(src, p) }
-            else { while p < lim && (ts_is_ident_cont(src.byte(p)) || src.byte(p) == '.') { p += 1 } }
-            p = ts_skip_ws_comments(src, p)
-            if p >= lim || src.byte(p) != ':' { break }
-            p = ts_collect_binding_pattern(src, p + 1, is_ts, depth + 1, mut out)
-        } else if is_obj && ts_is_ident_start(pb) {
-            let ke = ts_read_ident_end(src, p)
-            let after = ts_skip_ws_comments(src, ke)
-            if after < lim && src.byte(after) == ':' {
-                p = ts_collect_binding_pattern(src, after + 1, is_ts, depth + 1, mut out)
-            } else {
-                ts_push_unique(mut out, src[p..ke].clone())
-                p = after
-            }
-        } else if !is_obj {
-            let next_p = ts_collect_binding_pattern(src, p, is_ts, depth + 1, mut out)
-            if next_p <= p { break }
-            p = next_p
-        } else { break }
-        p = ts_skip_ws_comments(src, p)
-        if ts_is_assign_eq(src, p, lim) { p = ts_skip_ws_comments(src, ts_skip_init_expr(src, p + 1, TsInitScan { is_ts })) }
-        if p < lim && src.byte(p) == ',' { p += 1 } else { break }
-    }
-    end
-}
-
-/// Collects every exported binding across a `const`/`let`/`var` comma-separated declarator list.
-priv fn ts_collect_var_exports(src: str, start: u64, is_ts: bool, mut out: Vec<str>) {
-    let n = src.len()
-    let p = start
-    while p < n {
-        let cur = ts_skip_ws_comments(src, p)
-        let after = ts_collect_binding_pattern(src, cur, is_ts, 0, mut out)
-        if after <= cur { break }
-        p = ts_skip_ws_comments(src, after)
-        if is_ts && p < n && src.byte(p) == '!' {
-            let nxt = ts_skip_ws_comments(src, p + 1)
-            if nxt < n && src.byte(nxt) == ':' { p = nxt }
-        }
-        if is_ts && p < n && src.byte(p) == ':' {
-            p = ts_skip_ws_comments(src, ts_skip_type(src, p + 1, TsTypeStop { newline: true }))
-        }
-        if ts_is_assign_eq(src, p, n) { p = ts_skip_init_expr(src, p + 1, TsInitScan { is_ts, stop_at_nl: true }) }
-        p = ts_skip_hws(src, p)
-        if p < n && src.byte(p) == '\n' {
-            let nxt = ts_skip_ws_comments(src, p + 1)
-            if nxt < n && src.byte(nxt) == ',' { p = nxt }
-        }
-        if p < n && src.byte(p) == ',' { p += 1 } else { break }
-    }
-}
-
 @derive(Copy)
 priv struct TsParenFrame {
     is_params: bool
@@ -270,11 +93,9 @@ priv struct TsParenFrame {
 priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModule, str> {
     let n = src.len()
     let out = std.bytes.Bytes.with_capacity(n + 64)
-    let imports: Vec<str> = []
-    let exported: Vec<str> = []
+    let mod_state = TsModuleExports {}
     let parens: Vec<TsParenFrame> = []
     let tmpl_braces: Vec<u64> = []
-    let mod_seq: u64 = 0
     let brace_depth: u64 = 0
     let bracket_depth: u64 = 0
     let stmt_start = true
@@ -311,21 +132,16 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
             continue
         }
         if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
-            let s = i
-            i += 2
-            while i < n && src.byte(i) != '\n' { i += 1 }
-            out.push_str(src[s..i])
+            let e = ts_skip_line_comment(src, i)
+            out.push_str(src[i..e])
+            i = e
             continue
         }
         if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
-            let s = i
-            i += 2
-            while i + 1 < n && !(src.byte(i) == '*' && src.byte(i + 1) == '/') {
-                if src.byte(i) == '\n' { had_nl = true }
-                i += 1
-            }
-            i = if i + 1 < n { i + 2 } else { n }
-            out.push_str(src[s..i])
+            let (e, saw_nl) = ts_skip_block_comment(src, i)
+            if saw_nl { had_nl = true }
+            out.push_str(src[i..e])
+            i = e
             continue
         }
         if b == TS_SQUOTE || b == TS_DQUOTE {
@@ -383,7 +199,7 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
             if at_top && w == "import" {
                 let nxt = ts_skip_ws_comments(src, ie)
                 if nxt < n && src.byte(nxt) != '(' && src.byte(nxt) != '.' {
-                    i = ts_handle_import(file, src, i, mut mod_seq, mut imports, mut out)?
+                    i = ts_handle_import(file, src, i, mut mod_state.mod_seq, mut mod_state.imports, mut out)?
                     stmt_start = true
                     can_regex = true
                     expr_end = false
@@ -394,98 +210,22 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
                 }
             }
             if at_top && w == "export" {
-                let nxt = ts_skip_ws_comments(src, ie)
-                if nxt < n && src.byte(nxt) == '{' {
-                    let (ne, ps) = ts_parse_named_list(src, nxt)
-                    let af = ts_skip_ws_comments(src, ne)
-                    let afe = ts_read_ident_end(src, af)
-                    if af < n && src[af..afe] == "from" {
-                        let qs = ts_skip_ws_comments(src, afe)
-                        if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
-                            return .Err(ts_err(file, src, qs, "expected module specifier string"))
-                        }
-                        let qe = ts_skip_string(src, qs)
-                        let spec = ts_unquote_spec(src, qs, qe)
-                        let end = ts_skip_stmt_end(src, qe)
-                        if ps.len() > 0 {
-                            ts_push_unique(mut imports, spec)
-                            let tmp = "__hex_m${mod_seq}"
-                            mod_seq += 1
-                            out.push_str("const ${tmp} = __hex_import(${src[qs..qe]});")
-                            for p in ps { out.push_str(" __hex_exports.${p.1} = ${tmp}.${p.0};") }
-                        }
-                        ts_emit_newlines(mut out, src, i, end)
-                        i = end
-                    } else {
-                        let end = ts_skip_stmt_end(src, ne)
-                        for p in ps { out.push_str("__hex_exports.${p.1} = ${p.0}; ") }
-                        ts_emit_newlines(mut out, src, i, end)
-                        i = end
-                    }
-                    stmt_start = true
-                    continue
-                }
-                let ne = ts_read_ident_end(src, nxt)
-                let nw = src[nxt..ne]
-                if nw == "default" {
-                    out.push_str("__hex_exports.default = ")
-                    ts_emit_newlines(mut out, src, i, ne)
-                    i = ne
-                    stmt_start = false
-                    can_regex = true
-                    expr_end = false
-                    prev_word = "default"
-                    prev_is_ident = false
-                    continue
-                }
-                if is_ts && nw == "type" {
-                    let after = ts_skip_ws_comments(src, ne)
-                    if after < n && (src.byte(after) == '{' || src.byte(after) == '*') {
-                        let end = ts_skip_export_type(file, src, after)?
-                        ts_emit_newlines(mut out, src, i, end)
-                        i = end
+                match ts_handle_export(file, src, i, is_ts, mut mod_state, mut out)? {
+                    .Stmt { next } => {
+                        i = next
                         stmt_start = true
                         continue
                     }
-                }
-                if is_ts && (nw == "type" || nw == "interface" || nw == "declare") {
-                    ts_emit_newlines(mut out, src, i, nxt)
-                    i = nxt
-                    stmt_start = true
-                    continue
-                }
-                if is_ts && nw == "enum" {
-                    return .Err(ts_err(file, src, nxt, "TypeScript enums are not supported"))
-                }
-                if is_ts && nw == "namespace" {
-                    return .Err(ts_err(file, src, nxt, "TypeScript namespaces are not supported"))
-                }
-                if nw == "function" || nw == "class" || nw == "const" || nw == "let" || nw == "var" || nw == "async" {
-                    let nm_pos = ts_skip_ws_comments(src, ne)
-                    if nw == "const" || nw == "let" || nw == "var" {
-                        if nw == "const" && is_ts && src[nm_pos..ts_read_ident_end(src, nm_pos)] == "enum" {
-                            return .Err(ts_err(file, src, nm_pos, "TypeScript enums are not supported"))
-                        }
-                        ts_collect_var_exports(src, nm_pos, is_ts, mut exported)
-                    } else {
-                        let is_fn = nw == "function"
-                        if nw == "async" {
-                            let fe = ts_read_ident_end(src, nm_pos)
-                            if src[nm_pos..fe] == "function" {
-                                is_fn = true
-                                nm_pos = ts_skip_ws_comments(src, fe)
-                            }
-                        }
-                        if is_fn && nm_pos < n && src.byte(nm_pos) == '*' {
-                            nm_pos = ts_skip_ws_comments(src, nm_pos + 1)
-                        }
-                        let nme = ts_read_ident_end(src, nm_pos)
-                        if nme > nm_pos { ts_push_unique(mut exported, src[nm_pos..nme].clone()) }
+                    .DefaultExpr { next } => {
+                        i = next
+                        stmt_start = false
+                        can_regex = true
+                        expr_end = false
+                        prev_word = "default"
+                        prev_is_ident = false
+                        continue
                     }
-                    ts_emit_newlines(mut out, src, i, nxt)
-                    i = nxt
-                    stmt_start = true
-                    continue
+                    .Pass => {}
                 }
             }
 
@@ -779,12 +519,12 @@ priv fn ts_strip_module(file: str, src: str, is_ts: bool) -> Result<StrippedModu
         i += 1
     }
 
-    if exported.len() > 0 {
+    if mod_state.exported.len() > 0 {
         out.push_byte('\n')
-        for nm in exported {
+        for nm in mod_state.exported {
             out.push_str("__hex_exports.${nm} = ${nm};\n")
         }
     }
     let code = try { out.to_str()? } catch { Malformed { .. } => return .Err(ts_err(file, src, 0, "invalid UTF-8 after stripping")) }
-    .Ok(StrippedModule { code, imports })
+    .Ok(StrippedModule { code, imports: mod_state.imports })
 }

@@ -229,28 +229,36 @@ priv fn router_list_retries(router_dir: str) -> Vec<RouterDeliveryRecord> needs 
     out
 }
 
-priv fn router_take_undo(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, str> needs { std.sys.Fs } {
-    if !rst_valid_root(router_dir) || !rst_safe_capture_id(capture_id) { return .Err("gone") }
+priv fn router_take_undo_typed(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, RouterError> needs { std.sys.Fs } {
+    if !rst_valid_root(router_dir) || !rst_safe_capture_id(capture_id) { return .Err(.UndoGone) }
     let udir: str = path_join(router_dir, "undo")
-    if rst_is_symlink(udir) { return .Err("gone") }
+    if rst_is_symlink(udir) { return .Err(.UndoGone) }
     let path: str = path_join(udir, "${capture_id}.json")
-    if rst_is_symlink(path) { return .Err("gone") }
+    if rst_is_symlink(path) { return .Err(.UndoGone) }
     let raw_opt: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
-    let .Some(raw) = raw_opt else { return .Err("gone") }
-    let .Some(rec) = rst_parse_record(raw) else { return .Err("gone") }
+    let .Some(raw) = raw_opt else { return .Err(.UndoGone) }
+    let .Some(rec) = rst_parse_record(raw) else { return .Err(.UndoGone) }
     if now_ms > rec.undo_until_ms {
         let _ = try {
             std.sys.Fs.remove(path)?
             true
         } catch { std.sys.IoError { .. } => false }
-        return .Err("too-old")
+        return .Err(.UndoTooOld)
     }
     let removed: bool = try {
         std.sys.Fs.remove(path)?
         true
     } catch { std.sys.IoError { .. } => false }
-    if !removed { return .Err("gone") }
+    if !removed { return .Err(.UndoGone) }
     .Ok(rec)
+}
+
+/// Thin string-error boundary wrapper for callers in `src/annotate/`.
+priv fn router_take_undo(router_dir: str, capture_id: str, now_ms: u64) -> Result<RouterDeliveryRecord, str> needs { std.sys.Fs } {
+    match router_take_undo_typed(router_dir, capture_id, now_ms) {
+        .Ok(rec) => .Ok(rec)
+        .Err(err) => .Err(err.message())
+    }
 }
 
 priv struct RouterLogEntry {

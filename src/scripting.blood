@@ -123,16 +123,29 @@ priv struct ScriptingRuntime {
 
 // ---- Built-in transformations (exact parity with Rust Hex) ----
 
+priv const BUILTIN_TRANSFORM_LOWERCASE: str = "lowercase"
+priv const BUILTIN_TRANSFORM_SPONGEBOB: str = "spongebob-case"
+priv const BUILTIN_TRANSFORM_NO_TRAILING_PUNCT: str = "no-trailing-punctuation"
+
+priv const BUILTIN_TRANSFORM_IDS: [str; 3] = [
+    BUILTIN_TRANSFORM_LOWERCASE,
+    BUILTIN_TRANSFORM_SPONGEBOB,
+    BUILTIN_TRANSFORM_NO_TRAILING_PUNCT,
+]
+
 priv fn builtin_transformations() -> Vec<ScriptTransformInfo> {
     [
-        ScriptTransformInfo { id: "lowercase", name: "Lowercase", description: "Convert the final text to lowercase", builtin: true },
-        ScriptTransformInfo { id: "spongebob-case", name: "SpongeBob case", description: "Alternate lowercase and uppercase letters", builtin: true },
-        ScriptTransformInfo { id: "no-trailing-punctuation", name: "No final period", description: "Remove the final period, keeping ? and !", builtin: true },
+        ScriptTransformInfo { id: BUILTIN_TRANSFORM_LOWERCASE, name: "Lowercase", description: "Convert the final text to lowercase", builtin: true },
+        ScriptTransformInfo { id: BUILTIN_TRANSFORM_SPONGEBOB, name: "SpongeBob case", description: "Alternate lowercase and uppercase letters", builtin: true },
+        ScriptTransformInfo { id: BUILTIN_TRANSFORM_NO_TRAILING_PUNCT, name: "No final period", description: "Remove the final period, keeping ? and !", builtin: true },
     ]
 }
 
 priv fn is_builtin_transformation(id: str) -> bool {
-    id == "lowercase" || id == "spongebob-case" || id == "no-trailing-punctuation"
+    for builtin_id in BUILTIN_TRANSFORM_IDS {
+        if builtin_id == id { return true }
+    }
+    false
 }
 
 priv fn scr_spongebob_case(text: str) -> str {
@@ -190,9 +203,9 @@ priv fn scr_remove_trailing_punctuation(text: str) -> str {
 
 /// Applies a built-in transformation, or returns `.None` when `id` is not built in.
 priv fn apply_builtin_transformation(id: str, text: str) -> Option<str> {
-    if id == "lowercase" { return .Some(std.text.lower(text)) }
-    if id == "spongebob-case" { return .Some(scr_spongebob_case(text)) }
-    if id == "no-trailing-punctuation" { return .Some(scr_remove_trailing_punctuation(text)) }
+    if id == BUILTIN_TRANSFORM_LOWERCASE { return .Some(std.text.lower(text)) }
+    if id == BUILTIN_TRANSFORM_SPONGEBOB { return .Some(scr_spongebob_case(text)) }
+    if id == BUILTIN_TRANSFORM_NO_TRAILING_PUNCT { return .Some(scr_remove_trailing_punctuation(text)) }
     .None
 }
 

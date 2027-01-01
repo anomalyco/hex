@@ -42,6 +42,57 @@ priv struct RouterDeliveryRecord {
     sent_at_ms: u64, undo_until_ms: u64, status: str,
 }
 
+/// Typed failure returned by annotation router undo, picker refresh, and delivery APIs.
+@derive(Eq, Show)
+pub enum RouterError {
+    UndoGone
+    UndoTooOld
+    NonLoopbackHost
+    InvalidPort
+    InvalidEndpoint
+    InvalidSessionId
+    InvalidCaptureId
+    BundleSymlink
+    BundleUnresolved
+    BundleRead { detail: str }
+    DeliveryInProgress
+    RefreshBusy
+    ServerUnreachable
+    QueueFailed
+    HttpStatus { status: u64, retry_queued: bool }
+    LoopbackUnreachable { retry_queued: bool }
+}
+
+/// Formats a `RouterError` into its user-facing, CLI, or legacy sentinel message at the boundary.
+pub fn RouterError.message(err: RouterError) -> str {
+    match err {
+        .UndoGone => "gone"
+        .UndoTooOld => "too-old"
+        .NonLoopbackHost => "non-loopback host rejected"
+        .InvalidPort => "invalid port (expected 1..=65535)"
+        .InvalidEndpoint => "Invalid OpenCode endpoint"
+        .InvalidSessionId => "invalid session id"
+        .InvalidCaptureId => "invalid capture id"
+        .BundleSymlink => "bundle directory cannot be a symlink"
+        .BundleUnresolved => "cannot resolve bundle directory"
+        .BundleRead { detail } => detail.clone()
+        .DeliveryInProgress => "another delivery is already in progress"
+        .RefreshBusy => "Delivery in progress — wait before refreshing"
+        .ServerUnreachable => "Could not reach OpenCode server"
+        .QueueFailed => "failed to queue delivery"
+        .HttpStatus { status, retry_queued } => if retry_queued {
+            "delivery failed (HTTP ${status}); queued for retry"
+        } else {
+            "delivery failed (HTTP ${status}); failed to save retry record"
+        }
+        .LoopbackUnreachable { retry_queued } => if retry_queued {
+            "OpenCode loopback unreachable; queued for retry"
+        } else {
+            "OpenCode loopback unreachable; failed to save retry record"
+        }
+    }
+}
+
 pub fn RouterAutoSend.slug(mode: RouterAutoSend) -> str {
     match mode {
         RouterAutoSend.Rules => "rules"

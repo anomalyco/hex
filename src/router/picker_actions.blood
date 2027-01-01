@@ -106,7 +106,7 @@ priv fn open_router_picker_for_bundle(mut app: LiveRuntime, bundle_dir: str)
     let rdir = router_dir_for_root(capture_root_dir(app.capture))
     match router_start_picker_refresh(mut app, rdir, bundle_dir, ctx) {
         .Ok(_) => app.history.status_note = "Checking OpenCode sessions…"
-        .Err(msg) => app.history.status_note = msg
+        .Err(err) => app.history.status_note = err.message()
     }
     app.history.dirty = true
 }
@@ -134,7 +134,7 @@ priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction
             let ctx = rpa_context(app.history.captures.router_ask)
             match router_start_picker_refresh(mut app, rdir, bdir, ctx) {
                 .Ok(_) => app.history.status_note = "Refreshing OpenCode sessions…"
-                .Err(msg) => app.history.status_note = msg
+                .Err(err) => app.history.status_note = err.message()
             }
             app.history.dirty = true
         }
@@ -180,13 +180,13 @@ priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction
                 undo_until_ms: 0u64,
                 status: "pending",
             }
-            match router_deliver_async(mut app, rdir, bdir, rec, ep, cfg.delivery, now_ms, cfg.undo_window_sec, ctx, remember) {
+            match router_deliver_async_typed(mut app, rdir, bdir, rec, ep, cfg.delivery, now_ms, cfg.undo_window_sec, ctx, remember) {
                 .Ok(_) => {
                     app.history.status_note = "Sending to ${sess_title}…"
                     app.history.dirty = true
                 }
                 .Err(e) => {
-                    app.history.status_note = e
+                    app.history.status_note = e.message()
                     sync_captures_panel_data(mut app)
                     app.history.dirty = true
                 }
