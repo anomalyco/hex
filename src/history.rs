@@ -223,7 +223,8 @@ fn field_contains(field: &str, needle: &str, scratch: &mut String) -> bool {
             return false;
         }
         scratch.clear();
-        scratch.extend(field.chars().map(|c| c.to_ascii_lowercase()));
+        scratch.push_str(field);
+        scratch.make_ascii_lowercase();
         scratch.contains(needle)
     } else {
         field.to_lowercase().contains(needle)
