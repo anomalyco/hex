@@ -344,6 +344,35 @@ fn open_shares_entries_with_disk_snapshot_until_mutated() {
 }
 
 #[test]
+fn recording_after_a_save_copies_no_earlier_entry_and_an_edit_copies_only_its_own() {
+    let mut store = store("cow-entries");
+    let now = now_ms();
+    let first = store.record(draft("first", false), now).unwrap().unwrap();
+    store.record(draft("second", false), now + 1).unwrap();
+    assert!(Arc::ptr_eq(&store.entries, &store.disk_entries));
+
+    store.defer_saves = true;
+    store.record(draft("third", false), now + 2).unwrap();
+    let shared = |store: &HistoryStore| -> Vec<bool> {
+        store
+            .entries
+            .iter()
+            .zip(store.disk_entries.iter())
+            .map(|(live, disk)| Arc::ptr_eq(live, disk))
+            .collect()
+    };
+    assert_eq!(shared(&store), [true, true]);
+
+    store.entry_mut(0).final_text = "edited".into();
+    assert_eq!(shared(&store), [false, true]);
+    assert_eq!(store.entry(first).unwrap().final_text, "edited");
+    assert_eq!(
+        store.disk_entries[0].final_text, "first",
+        "an edit must not reach the disk snapshot"
+    );
+}
+
+#[test]
 fn open_async_loads_off_thread_and_blocks_early_callers_without_losing_entries() {
     let base_now = now_ms();
     let day_ms = 86_400_000_u64;
