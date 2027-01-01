@@ -221,22 +221,52 @@ priv fn hd_run_toolchain_mock(bin_dir: str, state_dir: str, extra: [str]) -> (i3
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed }
 {
     std.sys.write_text("${state_dir}/calls", "")?
+    // Prepend $state/bin *inside* bash: Git for Windows's bin/bash.exe wrapper prepends
+    // /mingw64/bin:/usr/bin ahead of the caller's PATH, which would otherwise shadow our
+    // mock uname/curl/git with the real binaries. Also keep TMPDIR/RUNNER_TEMP POSIX and
+    // run via a script file so Windows argv quoting never sees quotes or newlines.
+    let runner = r#"#!/usr/bin/env bash
+set -euo pipefail
+state="$(pwd -P)"
+export PATH="$state/bin:$PATH"
+export TMPDIR="$state/tmp"
+export RUNNER_TEMP="$state/tmp"
+export MOCK_STATE="$state"
+unset BASH_ENV ENV
+chmod +x "$state/bin/"* "$state/repo/.toolchain/live-"*/bin/blood 2>/dev/null || true
+hash -r
+for tool in uname curl gh git; do
+  resolved="$(command -v "$tool")"
+  if [[ "$resolved" != "$state/bin/$tool" ]]; then
+    printf 'mock %s did not shadow %s (PATH=%s)\n' "$tool" "$resolved" "$PATH" >&2
+    exit 97
+  fi
+done
+real_bash="$BASH"
+if [[ -x /usr/bin/bash ]]; then
+  real_bash="/usr/bin/bash"
+fi
+exec "$real_bash" --noprofile --norc "$state/repo/scripts/install-toolchain.sh"
+"#
+    std.sys.write_text("${state_dir}/run.sh", runner)?
     let bash = bash_program()
     let cmd = std.sys.command(bash)
-    // Use $PWD inside bash so TMPDIR/RUNNER_TEMP are POSIX paths on Windows Git Bash even when mocking Darwin/Linux.
-    let wrapper = r#"export TMPDIR="$PWD/tmp"
-export RUNNER_TEMP="$PWD/tmp"
-export MOCK_STATE="$PWD"
-exec "$BASH" "$1""#
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, wrapper)
-    std.sys.arg(mut cmd, "_")
-    std.sys.arg(mut cmd, "repo/scripts/install-toolchain.sh")
+    std.sys.arg(mut cmd, "--noprofile")
+    std.sys.arg(mut cmd, "--norc")
+    std.sys.arg(mut cmd, "run.sh")
     cmd.env = .Some(hd_mock_env(bash, bin_dir, state_dir, extra))
     std.sys.in_dir(mut cmd, state_dir)
     let out = std.sys.Process.run_status(cmd)?
     let calls = std.sys.Fs.read_text("${state_dir}/calls")?
     (exit_code(out.status), out.stderr, calls)
+}
+
+priv fn hd_tc_diag(ok: bool, label: str, rc: i32, err: str, calls: str) -> str {
+    if ok {
+        "ok"
+    } else {
+        "${label}: rc=${rc} calls=[${calls.trim()}] stderr=[${err.trim()}]"
+    }
 }
 
 test "scripts/install-toolchain.sh honors URL, repo, tag, and skip env precedence offline" {
@@ -305,41 +335,39 @@ exit 99
         hd_write_exec("${bin_dir}/git", mock_git)?
 
         // 1. Default falls back to DEFAULT_TOOLCHAIN_URL without invoking gh or git.
-        let (rc1, _, c1) = hd_run_toolchain_mock(bin_dir, dir, ["MOCK_OS=Darwin", "MOCK_ARCH=arm64"])?
-        assert rc1 == 22 && c1.contains("curl -fsSL --retry 3 --retry-delay 2 ${default_url}/${tc_tar} -o ")
-        assert !c1.contains("gh ") && !c1.contains("git ")
+        let (rc1, err1, c1) = hd_run_toolchain_mock(bin_dir, dir, ["MOCK_OS=Darwin", "MOCK_ARCH=arm64"])?
+        let ok1 = rc1 == 22 && c1.contains("curl -fsSL --retry 3 --retry-delay 2 ${default_url}/${tc_tar} -o ") && !c1.contains("gh ") && !c1.contains("git ")
+        assert hd_tc_diag(ok1, "default", rc1, err1, c1) == "ok"
 
         // 2. BLOOD_HEX_TOOLCHAIN_URL strips a trailing slash and overrides REPO + TAG.
-        let (rc2, _, c2) = hd_run_toolchain_mock(bin_dir, dir, [
+        let (rc2, err2, c2) = hd_run_toolchain_mock(bin_dir, dir, [
             "MOCK_OS=Darwin",
             "MOCK_ARCH=arm64",
             "BLOOD_HEX_TOOLCHAIN_URL=https://mirror.example.invalid/tc/",
             "BLOOD_HEX_TOOLCHAIN_REPO=acme/tc",
             "BLOOD_HEX_TOOLCHAIN_TAG=v9",
         ])?
-        assert rc2 == 22 && c2.contains("curl -fsSL --retry 3 --retry-delay 2 https://mirror.example.invalid/tc/${tc_tar} -o ")
-        assert !c2.contains("acme/tc") && !c2.contains("gh ") && !c2.contains("git ")
+        let ok2 = rc2 == 22 && c2.contains("curl -fsSL --retry 3 --retry-delay 2 https://mirror.example.invalid/tc/${tc_tar} -o ") && !c2.contains("acme/tc") && !c2.contains("gh ") && !c2.contains("git ")
+        assert hd_tc_diag(ok2, "url", rc2, err2, c2) == "ok"
 
         // 3. BLOOD_HEX_TOOLCHAIN_REPO defaults BLOOD_HEX_TOOLCHAIN_TAG to blood-toolchain and falls back to gh.
-        let (rc3, _, c3) = hd_run_toolchain_mock(bin_dir, dir, [
+        let (rc3, err3, c3) = hd_run_toolchain_mock(bin_dir, dir, [
             "MOCK_OS=Darwin",
             "MOCK_ARCH=arm64",
             "BLOOD_HEX_TOOLCHAIN_REPO=acme/tc",
         ])?
-        assert rc3 == 22 && c3.contains("curl -fsSL --retry 3 --retry-delay 2 https://github.com/acme/tc/releases/download/blood-toolchain/${tc_tar} -o ")
-        assert c3.contains("gh release download blood-toolchain -R acme/tc -p ${tc_tar} -D ")
-        assert !c3.contains("git ")
+        let ok3 = rc3 == 22 && c3.contains("curl -fsSL --retry 3 --retry-delay 2 https://github.com/acme/tc/releases/download/blood-toolchain/${tc_tar} -o ") && c3.contains("gh release download blood-toolchain -R acme/tc -p ${tc_tar} -D ") && !c3.contains("git ")
+        assert hd_tc_diag(ok3, "repo-default-tag", rc3, err3, c3) == "ok"
 
         // 4. BLOOD_HEX_TOOLCHAIN_TAG overrides the default release tag for both curl and gh.
-        let (rc4, _, c4) = hd_run_toolchain_mock(bin_dir, dir, [
+        let (rc4, err4, c4) = hd_run_toolchain_mock(bin_dir, dir, [
             "MOCK_OS=Darwin",
             "MOCK_ARCH=arm64",
             "BLOOD_HEX_TOOLCHAIN_REPO=acme/tc",
             "BLOOD_HEX_TOOLCHAIN_TAG=v9",
         ])?
-        assert rc4 == 22 && c4.contains("curl -fsSL --retry 3 --retry-delay 2 https://github.com/acme/tc/releases/download/v9/${tc_tar} -o ")
-        assert c4.contains("gh release download v9 -R acme/tc -p ${tc_tar} -D ")
-        assert !c4.contains("git ")
+        let ok4 = rc4 == 22 && c4.contains("curl -fsSL --retry 3 --retry-delay 2 https://github.com/acme/tc/releases/download/v9/${tc_tar} -o ") && c4.contains("gh release download v9 -R acme/tc -p ${tc_tar} -D ") && !c4.contains("git ")
+        assert hd_tc_diag(ok4, "repo-custom-tag", rc4, err4, c4) == "ok"
 
         // 5. BLOOD_HEX_SKIP_TRANSCRIBE=1 skips sidecar download even when URL is configured.
         let (rc5, err5, c5) = hd_run_toolchain_mock(bin_dir, dir, [
@@ -348,18 +376,20 @@ exit 99
             "BLOOD_HEX_TOOLCHAIN_URL=https://mirror.example.invalid/tc",
             "BLOOD_HEX_SKIP_TRANSCRIBE=1",
         ])?
-        assert rc5 == 0 && c5.is_empty() && err5.contains("BLOOD_HEX_SKIP_TRANSCRIBE=1")
+        let ok5 = rc5 == 0 && c5.is_empty() && err5.contains("BLOOD_HEX_SKIP_TRANSCRIBE=1")
+        assert hd_tc_diag(ok5, "skip-transcribe", rc5, err5, c5) == "ok"
 
         // 6. BLOOD_HEX_SKIP_WGPU=1 skips the Linux wgpu-native download (while unset attempts it).
         std.sys.write_text("${dest}/.sha256", "${linux_sha}\n")?
-        let (rc6, _, c6) = hd_run_toolchain_mock(bin_dir, dir, [
+        let (rc6, err6, c6) = hd_run_toolchain_mock(bin_dir, dir, [
             "MOCK_OS=Linux",
             "MOCK_ARCH=x86_64",
             "BLOOD_HEX_SKIP_WGPU=1",
         ])?
-        assert rc6 == 0 && c6.is_empty()
-        let (rc7, _, c7) = hd_run_toolchain_mock(bin_dir, dir, ["MOCK_OS=Linux", "MOCK_ARCH=x86_64"])?
-        assert rc7 == 22 && c7.contains("wgpu-linux-x86_64-release.zip") && !c7.contains("git ")
+        assert hd_tc_diag(rc6 == 0 && c6.is_empty(), "skip-wgpu", rc6, err6, c6) == "ok"
+        let (rc7, err7, c7) = hd_run_toolchain_mock(bin_dir, dir, ["MOCK_OS=Linux", "MOCK_ARCH=x86_64"])?
+        let ok7 = rc7 == 22 && c7.contains("wgpu-linux-x86_64-release.zip") && !c7.contains("git ")
+        assert hd_tc_diag(ok7, "wgpu-default", rc7, err7, c7) == "ok"
     }
 }
 
