@@ -83,9 +83,10 @@ static inline float4 key_sample(float2 pixel, float2 size, float3 resin, float3 
 
 static inline QuadFOut hex_keycap(device const QuadInst &q, float2 p, float pixelSize) {
     float4 params = float4(q.border);
-    float scale = params.y;
+    float scale = max(params.y, 1e-4f);
     float2 size = float2(q.rect.zw) * (.5f / scale) - 12.f;
     size.y = (size.y - 2.f) / kKeyCos;
+    size = max(size, float2(1.f));
     float4 result = 0.f;
     // A rotated grid keeps the bevel stable during sub-point key travel.
     for (int i = 0; i < 4; i++) {
@@ -97,6 +98,6 @@ static inline QuadFOut hex_keycap(device const QuadInst &q, float2 p, float pixe
                              float3(q.second_ink.rgb), params.x, params.zw, float(q.shadow.y));
     }
     result *= .25f;
-    result.rgb += ign_dither(p / pixelSize) * .42f * result.a;
+    result.rgb = max(result.rgb + ign_dither(p / pixelSize) * .42f * result.a, float3(0.f));
     return quad_over(result);
 }
