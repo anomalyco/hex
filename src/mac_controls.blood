@@ -392,6 +392,15 @@ priv fn draw_add_bar_surface(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: u
     draw_group_surface(mut fb, r, clip, DS_R_BADGE + DS_SPACE_2, pal)
 }
 
+/// Placeholder strings, focus states, and optional separator arrow for `draw_add_bar`.
+priv struct AddBarOptions {
+    left_placeholder: str
+    left_focus: ui.FieldFocus
+    right_placeholder: str
+    right_focus: ui.FieldFocus
+    has_arrow: bool = false
+}
+
 /// Shared add bar: inset surface, two fields (optionally split by an arrow glyph) and the
 /// trailing `+ Add` button.
 priv fn draw_add_bar(
@@ -400,19 +409,15 @@ priv fn draw_add_bar(
     bar: AddBar,
     clip: ui.Rect,
     left: ui.TextField,
-    left_ph: str,
-    left_focus: ui.FieldFocus,
     right: ui.TextField,
-    right_ph: str,
-    right_focus: ui.FieldFocus,
-    has_arrow: bool,
+    options: AddBarOptions,
     ptr: Pointer,
     pal: Palette,
 ) {
     draw_add_bar_surface(mut fb, bar.bar, clip, pal)
-    draw_text_field(mut fb, mut tb, bar.left, clip, left, left_ph, left_focus, ptr.on(bar.left), pal)
-    draw_text_field(mut fb, mut tb, bar.right, clip, right, right_ph, right_focus, ptr.on(bar.right), pal)
-    if has_arrow {
+    draw_text_field(mut fb, mut tb, bar.left, clip, left, options.left_placeholder, options.left_focus, ptr.on(bar.left), pal)
+    draw_text_field(mut fb, mut tb, bar.right, clip, right, options.right_placeholder, options.right_focus, ptr.on(bar.right), pal)
+    if options.has_arrow {
         push_symbol(mut fb, mut tb, ui.Rect.new(bar.arrow_x + 2.0, bar.left.y + (bar.left.h - 12.0) * 0.5, 12.0, 12.0), clip, "arrow.right", DS_FONT_MICRO, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
     }
     draw_push_button(mut fb, mut tb, bar.add_btn, clip, "plus", "Add", ButtonTone.Entry, ptr.on(bar.add_btn), pal)

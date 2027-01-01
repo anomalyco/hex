@@ -2,11 +2,18 @@
 /// Zero AppKit calls here; `status_mac.m` is a stateless renderer of the serialized menu spec.
 namespace hex
 
+/// Preference and live-activity inputs for `status_icon_shown`.
+@derive(Copy, Eq, Show)
+priv struct StatusIconVisibility {
+    hide_when_idle: bool = false
+    activity_active: bool = false
+}
+
 /// Whether the macOS menu bar icon should be shown: always, unless `Labs › Hide menu bar icon`
 /// is enabled and neither a meeting nor a screen/annotation recording clip is active.
 @budget(max_heap_allocs: 0)
-priv fn status_icon_shown(hide: bool, activity_active: bool) -> bool {
-    !hide || activity_active
+priv fn status_icon_shown(vis: StatusIconVisibility) -> bool {
+    !vis.hide_when_idle || vis.activity_active
 }
 
 /// True when a meeting (starting, recording, or transcribing) or a screen/annotation recording
@@ -60,7 +67,7 @@ priv const RECENT_CAPTURE_TAG_SLOTS: u64 = 16
 
 @derive(Copy, Eq, Show)
 priv enum MenuBarAction {
-    None
+    Idle
     ToggleDictate
     TranscribeFile
     PasteLast
@@ -105,7 +112,7 @@ priv enum MenuBarAction {
 /// Decodes a raw `NSStatusItem` tag from `hex_mac_status_poll` into a typed `MenuBarAction`.
 @budget(max_heap_allocs: 0)
 priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
-    if tag == 0 { return .None }
+    if tag == 0 { return .Idle }
     if tag == MENU_TAG_TOGGLE_DICTATE { return .ToggleDictate }
     if tag == MENU_TAG_TRANSCRIBE_FILE { return .TranscribeFile }
     if tag == MENU_TAG_MEETINGS { return .OpenMeetings }
@@ -159,7 +166,7 @@ priv fn decode_menu_bar_tag(tag: u64) -> MenuBarAction {
     if tag >= MENU_TAG_CAP_RECENT_OPEN_BASE && tag < MENU_TAG_CAP_RECENT_OPEN_BASE + RECENT_CAPTURE_TAG_SLOTS {
         return .OpenRecentCapture { index: tag - MENU_TAG_CAP_RECENT_OPEN_BASE }
     }
-    .None
+    .Idle
 }
 
 @derive(Eq, Show)

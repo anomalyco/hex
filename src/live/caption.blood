@@ -564,7 +564,7 @@ priv fn draw_live_word_loop(
                 ui.Rect.new(0.0, rect_y, 500.0, rect_h),
                 clip_left, wd.text, LIVE_CAP_FONT_PT, ui.FACE_MEDIUM, TEXT_ALIGN_RIGHT,
                 color_with_alpha(base_rgb, base_a),
-                (wx + wd.w) - 500.0, 0.0, 1.0,
+                TextShift { dx: (wx + wd.w) - 500.0, dy: 0.0, loose: 1.0 },
             )
             // Metal drops unfeathered clips when all glyphs fit. The smallest vertical
             // feather keeps the lens tag so the word fades before crossing the left rim.
@@ -576,7 +576,7 @@ priv fn draw_live_word_loop(
                 ui.Rect.new(0.0, rect_y, 500.0, rect_h),
                 clip_right, wd.text, LIVE_CAP_FONT_PT, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT,
                 color_with_alpha(base_rgb, base_a),
-                wx, 0.0, 1.0,
+                TextShift { dx: wx, dy: 0.0, loose: 1.0 },
             )
         } else {
             push_text_shifted(
@@ -584,7 +584,7 @@ priv fn draw_live_word_loop(
                 ui.Rect.new(0.0, rect_y, wd.w + 16.0, rect_h),
                 clip_mid, wd.text, LIVE_CAP_FONT_PT, ui.FACE_MEDIUM, TEXT_ALIGN_LEFT,
                 color_with_alpha(base_rgb, base_a),
-                wx, 0.0, 1.0,
+                TextShift { dx: wx, dy: 0.0, loose: 1.0 },
             )
         }
     }

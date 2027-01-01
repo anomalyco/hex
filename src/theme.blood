@@ -425,6 +425,14 @@ priv fn push_text(
     ))
 }
 
+/// Sub-pixel offset and clip slack passed to `push_text_shifted` (`TextRun.shifted`).
+@derive(Copy, Eq, Show)
+priv struct TextShift {
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+    loose: f32 = 0.0
+}
+
 /// Appends `text` bytes to `tb` and pushes a sub-pixel shifted `ui.TextRun` (`TextRun.shifted`)
 /// for silky 120 Hz critically damped spring motion with zero integer-pixel jitter.
 priv fn push_text_shifted(
@@ -437,9 +445,7 @@ priv fn push_text_shifted(
     face: u8,
     align: u8,
     col: ui.Color,
-    dx: f32,
-    dy: f32,
-    loose: f32,
+    shift: TextShift,
 ) {
     if text.len() == 0 || col.a <= 0.004 { return }
     let off = tb.len().to_u32()
@@ -456,7 +462,7 @@ priv fn push_text_shifted(
         linear_to_srgb_u8(col.g),
         linear_to_srgb_u8(col.b),
         alpha_to_u8(col.a),
-    ).shifted(dx, dy, loose))
+    ).shifted(shift.dx, shift.dy, shift.loose))
 }
 
 /// Appends an SF Symbol `name` to `tb` and pushes a `ui.IconRun` when `native_icons` is true,

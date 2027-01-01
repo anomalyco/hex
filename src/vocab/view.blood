@@ -376,7 +376,8 @@ priv fn draw_vocab_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: His
         let (left_ph, right_ph) = vocab_placeholders(st)
         let left_focus = st.blink.focus(st.window_active && st.vocab_focus is .Spoken)
         let right_focus = st.blink.focus(st.window_active && st.vocab_focus is .Replace)
-        draw_add_bar(mut fb, mut tb, vocab_add_bar(st.width), clip, st.vocab_spoken, left_ph, left_focus, st.vocab_replace, right_ph, right_focus, true, ptr, pal)
+        let options = AddBarOptions { left_placeholder: left_ph, left_focus, right_placeholder: right_ph, right_focus, has_arrow: true }
+        draw_add_bar(mut fb, mut tb, vocab_add_bar(st.width), clip, st.vocab_spoken, st.vocab_replace, options, ptr, pal)
     }
     let note = if st.status_note.len() > 0 {
         st.status_note.clone()

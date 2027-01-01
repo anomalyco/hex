@@ -190,7 +190,7 @@ test "scrollbar thumb drag preserves grab offset, track click jumps, and drag cl
         let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_MOVE, 0u32, cx, g0.track.y + g0.track.h + 200.0))
         assert std.f32.abs(st.meetings.detail_scroll_y - g0.max_scroll) < 0.5
         let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_UP, 0u32, cx, g0.track.y + g0.track.h))
-        assert st.scroll_drag.target is .None
+        assert st.scroll_drag.target is .Idle
 
         // Click track near the top (outside thumb at bottom) jumps immediately and centers thumb.
         let jump_y = g0.track.y + g0.thumb.h * 0.5
@@ -200,13 +200,13 @@ test "scrollbar thumb drag preserves grab offset, track click jumps, and drag cl
 
         // EV_BLUR clears drag.
         let _ = companion_dispatch(mut st, 0, snap, ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
-        assert st.scroll_drag.target is .None
+        assert st.scroll_drag.target is .Idle
 
         // Tab switch clears drag and detail focus.
         let _ = companion_dispatch(mut st, 0, snap, sb_ev(ui.engine.EV_DOWN, 0u32, cx, g0.track.y + 4.0))
         assert st.scroll_drag.target == .MeetingsDetail
         let _ = set_tab(mut st, .History)
-        assert st.scroll_drag.target is .None && !st.mtg_detail_focus && !st.hist_detail_focus
+        assert st.scroll_drag.target is .Idle && !st.mtg_detail_focus && !st.hist_detail_focus
     }
 }
 

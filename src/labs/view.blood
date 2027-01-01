@@ -414,28 +414,30 @@ priv fn lv_draw_toggle(
     draw_switch(mut fb, sw, clip, if on { 1.0f32 } else { 0.0f32 }, 0.0f32, ptr.on(slop(sw, 6.0)), pal)
 }
 
+priv struct LabsFieldRow {
+    symbol: str
+    title: str
+    detail: str
+    placeholder: str
+    focused: bool = false
+}
+
 priv fn lv_draw_field_row(
     mut fb: ui.engine.FrameBuffers,
     mut tb: Vec<u8>,
-    card: ui.Rect,
-    idx: u64,
+    row: ui.Rect,
     clip: ui.Rect,
-    symbol: str,
-    title: str,
-    detail: str,
+    item: LabsFieldRow,
     field: ui.TextField,
-    placeholder: str,
-    focused: bool,
     st: HistoryUiState,
     ptr: Pointer,
     pal: Palette,
 ) {
-    let row = group_row_rect(card, idx, lv_row_h)
     if row.y + row.h < clip.y || row.y > clip.y + clip.h { return }
     let fr = lv_field_rect(row)
     let text_w = hex.dsp.f32_max(fr.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
-    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, symbol, title, detail, pal)
-    draw_text_field(mut fb, mut tb, fr, clip, field, placeholder, st.blink.focus(st.window_active && focused), ptr.on(fr), pal)
+    draw_row_icon_text(mut fb, mut tb, row, text_w, clip, item.symbol, item.title, item.detail, pal)
+    draw_text_field(mut fb, mut tb, fr, clip, field, item.placeholder, st.blink.focus(st.window_active && item.focused), ptr.on(fr), pal)
 }
 
 priv fn lv_draw_hud_gap_row(
@@ -556,14 +558,16 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_period, clip, "text.cursor", "No final period", "Drops the final period on single-sentence dictations", l.strip_trailing_period, ptr, pal)
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig, clip, "signature", "Append signature", "Add a short closing line to the end of each dictation", l.signature_enabled, ptr, pal)
     if lay.r_sig_text >= 0 {
-        lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_sig_text.to_u64(), clip, "pencil", "Signature text", "Single line, up to 200 bytes", st.labs_ui.sig_field, "e.g. Thanks!", st.labs_ui.focus_slot == 1u8, st, ptr, pal)
+        let item = LabsFieldRow { symbol: "pencil", title: "Signature text", detail: "Single line, up to 200 bytes", placeholder: "e.g. Thanks!", focused: st.labs_ui.focus_slot == 1u8 }
+        lv_draw_field_row(mut fb, mut tb, group_row_rect(lay.c2, lay.r_sig_text.to_u64(), lv_row_h), clip, item, st.labs_ui.sig_field, st, ptr, pal)
     }
     if lay.r_sig_same >= 0 {
         lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_sig_same.to_u64(), clip, "arrow.right.to.line", "Keep signature on same line", "Separate with a space instead of a line break", l.signature_same_line, ptr, pal)
     }
     lv_draw_toggle(mut fb, mut tb, lay.c2, lay.r_clip, clip, "clipboard", "Clipboard phrase", "Replace a spoken phrase with the clipboard text in quotes", l.clipboard_phrase_enabled, ptr, pal)
     if lay.r_clip_text >= 0 {
-        lv_draw_field_row(mut fb, mut tb, lay.c2, lay.r_clip_text.to_u64(), clip, "text.quote", "Trigger phrase", "At least two words (e.g. paste clipboard)", st.labs_ui.clip_field, LABS_DEFAULT_CLIP_PHRASE, st.labs_ui.focus_slot == 2u8, st, ptr, pal)
+        let item = LabsFieldRow { symbol: "text.quote", title: "Trigger phrase", detail: "At least two words (e.g. paste clipboard)", placeholder: LABS_DEFAULT_CLIP_PHRASE, focused: st.labs_ui.focus_slot == 2u8 }
+        lv_draw_field_row(mut fb, mut tb, group_row_rect(lay.c2, lay.r_clip_text.to_u64(), lv_row_h), clip, item, st.labs_ui.clip_field, st, ptr, pal)
     }
 
     // Section 3: History & meetings

@@ -423,9 +423,9 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             let hud_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(32, zero_host_event())
             let comp_evs: [ui.engine.HostEvent] = std.slice.new<ui.engine.HostEvent>(if comp_open { 32 } else { 0 }, zero_host_event())
             let preview_hud = pre_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
-            let pre_eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_hud, app.history.appearance.state, app.settings.live_preview)
+            let pre_eff_mode = effective_hud_mode(app.hud.mode, HudModeOptions { hud_visible: app.settings.hud_visible, preview_now: preview_hud, preview_state: app.history.appearance.state, live_preview: app.settings.live_preview })
             let reveal_now = !(pre_eff_mode is .Hidden) && !app.hud.visible && (!app.hud.layer_shell || hud_wayland_can_retry(pre_ns, app.hud.layer_retry_after_ns))
-            let settings_live = app.history_open && (appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live || app.settings.recorder.active)
+            let settings_live = app.history_open && (appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live || app.settings.recorder.active)
             let fast = app.hud.visible || preview_hud || settings_live || is_act || app.machine.is_showing_error() || app.pending_paste is .Some || app.paste_gate.has_pending_restore() || app.auto_submit.is_pending() || app.pending_cleanup is .Some || app.router.pending is .Some || rec_send_is_busy(app.rec_send) || !(app.annot.phase is .Idle) || !(app.capture.phase is .Idle) || app.annot.result_open || app.paste_picker.gesture.held || app.paste_picker.pending_item is .Some || hk_any_chord_held(app.settings)
             let tight_handoff = app.machine.phase is .Finalizing || app.pending_cleanup is .Some
             let comp_poll = comp_open && (
@@ -491,7 +491,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
             wait_ms = clamp_wait_deadline_ms(wait_ms, pre_ns, drop_next_deadline_ns(app.drop))
             app.hud.handoff.poll_ns = host_now_ns()
             let (n_ev, n_comp) = if comp_open {
-                poll_hud_and_companion_live(app.panel.host_handle(), wait_ms, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label, host_epoch_ms(), appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview) || loop_st.anim_live)
+                poll_hud_and_companion_live(app.panel.host_handle(), wait_ms, mut hud_evs, mut comp_evs, mut app.companion, mut app.history, mut loop_st.hist_tb, mut loop_st.preview_scope, snap, app.settings.model_label, host_epoch_ms(), appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview }) || loop_st.anim_live)
             } else {
                 (app.panel.poll(wait_ms, mut hud_evs), 0u64)
             }
@@ -681,7 +681,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         live_step_post_paste(mut app, mut loop_st.corr_watch, now_ns, mut db)
         if std.os.linux() && app.hud.layer_shell {
             let wl_preview = now_ns < app.hud.preview_until_ns && app.hud.mode is .Hidden
-            let wl_eff = effective_hud_mode(app.hud.mode, app.settings.hud_visible, wl_preview, app.history.appearance.state, app.settings.live_preview)
+            let wl_eff = effective_hud_mode(app.hud.mode, HudModeOptions { hud_visible: app.settings.hud_visible, preview_now: wl_preview, preview_state: app.history.appearance.state, live_preview: app.settings.live_preview })
             let wl_reveal = !(wl_eff is .Hidden) && !app.hud.visible
             let wl_anchor_flip = !(wl_eff is .Hidden) && app.hud.visible && app.hud.layer_top != hud_wayland_is_top(app.hud.anchor_pref)
             if wl_reveal || wl_anchor_flip {

@@ -177,22 +177,44 @@ priv fn mdv_draw_empty(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui
     push_text(mut fb, mut tb, text_line(card.x, cy - 10.0, card.w, DS_FONT_BODY), clip, title, DS_FONT_BODY, ui.FACE_MEDIUM, TEXT_ALIGN_CENTER, pal.label_secondary)
     push_text(mut fb, mut tb, text_line(card.x, cy + 10.0, card.w, DS_FONT_SUB), clip, detail, DS_FONT_SUB, ui.FACE_REGULAR, TEXT_ALIGN_CENTER, pal.label_tertiary)
 }
-priv fn mdv_draw_add_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, height: f32, window_active: bool, blink: ui.FieldBlink, pointer: Pointer, status_note: str, subtab: ModesSubTab, left: ui.TextField, right: ui.TextField, focus_right: bool, pal: Palette) {
-    let bar = mdv_add_bar(width)
-    let clip = page_clip(width, height)
-    let is_modes = subtab is .Modes
+@derive(Copy)
+priv struct ModesPaneFrame {
+    width: f32
+    height: f32
+    scroll_y: f32 = 0.0
+    window_active: bool = true
+    blink: ui.FieldBlink = ui.FieldBlink {}
+    pointer: Pointer = Pointer {}
+}
+
+@derive(Copy, Eq, Show)
+priv struct SwitchRowState {
+    on: bool = false
+    disabled: bool = false
+}
+
+priv fn mdv_draw_add_bar(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, frame: ModesPaneFrame, status_note: str, ms: ModesUiState, pal: Palette) {
+    let bar = mdv_add_bar(frame.width)
+    let clip = page_clip(frame.width, frame.height)
+    let is_modes = ms.subtab is .Modes
     let left_ph = if is_modes { "Mode name" } else { "Say this" }
     let right_ph = if is_modes { "Apps or sites, like Slack or github.com" } else { "Insert this" }
-    draw_add_bar(mut fb, mut tb, bar, clip, left, left_ph, blink.focus(window_active && !focus_right), right, right_ph, blink.focus(window_active && focus_right), false, pointer, pal)
+    let options = AddBarOptions {
+        left_placeholder: left_ph,
+        left_focus: frame.blink.focus(frame.window_active && !ms.focus_right),
+        right_placeholder: right_ph,
+        right_focus: frame.blink.focus(frame.window_active && ms.focus_right),
+    }
+    draw_add_bar(mut fb, mut tb, bar, clip, ms.left, ms.right, options, frame.pointer, pal)
     let hint = if is_modes { "Give each app or site its own style and output rules." } else { "Say a short phrase to insert text you use often." }
     let note = if status_note.len() > 0 { status_note.clone() } else { hint }
     draw_card_note(mut fb, mut tb, bar.bar, clip, note, pal.label_tertiary)
 }
-priv fn mdv_draw_switch_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, sw: ui.Rect, clip: ui.Rect, title: str, detail: str, on: bool, disabled: bool, pointer: Pointer, pal: Palette) {
+priv fn mdv_draw_switch_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, sw: ui.Rect, clip: ui.Rect, title: str, detail: str, state: SwitchRowState, pointer: Pointer, pal: Palette) {
     let text_w = hex.dsp.f32_max(sw.x - (row.x + DS_ROW_PX) - DS_SPACE_3, 40.0)
     draw_row_text(mut fb, mut tb, row, text_w, clip, title, detail, pal)
-    let fx = if disabled { Interact.Idle } else { pointer.on(slop(sw, 4.0)) }
-    draw_switch(mut fb, sw, clip, if on && !disabled { 1.0 } else { 0.0 }, 0.0, fx, pal)
+    let fx = if state.disabled { Interact.Idle } else { pointer.on(slop(sw, 4.0)) }
+    draw_switch(mut fb, sw, clip, if state.on && !state.disabled { 1.0 } else { 0.0 }, 0.0, fx, pal)
 }
 
 priv fn mdv_draw_mode_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card: ui.Rect, clip: ui.Rect, pointer: Pointer, m: DictationMode, pal: Palette) {
@@ -228,11 +250,11 @@ priv fn mdv_draw_mode_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, card
     if has_clean {
         let verbatim = m.style is .Verbatim
         let detail = if verbatim { "Skipped in Verbatim style" } else { "" }
-        mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, 1, DS_ROW_H), clean, clip, "Clean up speech", detail, m.cleanup_enabled, verbatim, pointer, pal)
+        mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, 1, DS_ROW_H), clean, clip, "Clean up speech", detail, SwitchRowState { on: m.cleanup_enabled, disabled: verbatim }, pointer, pal)
     }
     let send_i: u64 = if has_clean { 2u64 } else { 1u64 }
-    mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i, DS_ROW_H), send, clip, "Auto-submit", "", m.auto_submit, false, pointer, pal)
-    mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i + 1u64, DS_ROW_H), cjk, clip, "CJK spacing", "", m.cjk_spacing, false, pointer, pal)
+    mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i, DS_ROW_H), send, clip, "Auto-submit", "", SwitchRowState { on: m.auto_submit }, pointer, pal)
+    mdv_draw_switch_row(mut fb, mut tb, group_row_rect(card, send_i + 1u64, DS_ROW_H), cjk, clip, "CJK spacing", "", SwitchRowState { on: m.cjk_spacing }, pointer, pal)
 }
 
 priv fn mdv_draw_command_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, clip: ui.Rect, pointer: Pointer, cmd: PersonalTextCommand, pal: Palette) {
@@ -258,19 +280,22 @@ priv fn mdv_draw_command_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, ro
     draw_icon_action(mut fb, mut tb, tr, clip, "trash", tr_fx, if tr_fx is .Idle { pal.label_tertiary } else { pal.label_secondary }, pal)
     draw_switch(mut fb, sw, clip, if cmd.enabled { 1.0 } else { 0.0 }, 0.0, sw_fx, pal)
 }
-priv fn draw_modes_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, height: f32, scroll_y: f32, window_active: bool, blink: ui.FieldBlink, pointer: Pointer, status_note: str, ms: ModesUiState, full: ui.Rect, pal: Palette) {
+priv fn draw_modes_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, frame: ModesPaneFrame, status_note: str, ms: ModesUiState, full: ui.Rect, pal: Palette) {
+    let width = frame.width
+    let height = frame.height
+    let pointer = frame.pointer
     let seg_r = mdv_header_seg_rect(width)
     draw_pane_header_bounded(mut fb, mut tb, width, pane_content_x(width), seg_r.x, full, WindowTab.Modes, pal)
     let sub_i: f32 = if ms.subtab is .Commands { 1.0 } else { 0.0 }
     let seg_hov: Option<u64> = if pointer.on(seg_r) is .Idle { .None } else { segment_at(seg_r, mdv_subtab_labels(), pointer.hover_x, pointer.hover_y) }
     draw_segmented(mut fb, mut tb, seg_r, full, mdv_subtab_labels(), sub_i, Option<u64>.None, seg_hov, pal.control_well, pal)
-    mdv_draw_add_bar(mut fb, mut tb, width, height, window_active, blink, pointer, status_note, ms.subtab, ms.left, ms.right, ms.focus_right, pal)
+    mdv_draw_add_bar(mut fb, mut tb, frame, status_note, ms, pal)
     let lay = modes_add_layout(width)
     let clip = rect_intersect(page_clip(width, height), ui.Rect.new(lay.add.x - 1.0, lay.list_top - DS_SPACE_1, lay.add.w + 2.0, hex.dsp.f32_max(height - (lay.list_top - DS_SPACE_1), 0.0)))
     let lptr = if pointer.pointer_inside && rect_contains(clip, pointer.hover_x, pointer.hover_y) { pointer } else { Pointer {} }
     let x = pane_content_x(width)
     let w = pane_content_w(width)
-    let top = lay.list_top - scroll_y
+    let top = lay.list_top - frame.scroll_y
     if ms.subtab is .Modes {
         let n = ms.modes.len()
         if n == 0 {

@@ -406,7 +406,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         st.preview_sample = ""
     }
     st.preview_was = preview_now
-    let eff_mode = effective_hud_mode(app.hud.mode, app.settings.hud_visible, preview_now, app.history.appearance.state, app.settings.live_preview)
+    let eff_mode = effective_hud_mode(app.hud.mode, HudModeOptions { hud_visible: app.settings.hud_visible, preview_now, preview_state: app.history.appearance.state, live_preview: app.settings.live_preview })
     let reveal_now = !(eff_mode is .Hidden) && !app.hud.visible
     let mv = if app.hud.visible { app.hud.pending_move } else { HudMove.Unchanged }
     app.hud.pending_move = .Unchanged
@@ -444,7 +444,7 @@ priv fn live_step_hud_paint(mut app: LiveRuntime, mut st: LiveLoopState, hud_act
         hex.dsp.f32_clamp((frame_ns - st.last_hud_frame_ns).to_f32() / 1_000_000_000.0, 0.0, 0.05)
     }
     let demo_scope = preview_now && app.audio.handle == 0
-    if demo_scope && !(app.history_open && appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview)) { st.preview_clock_s = st.preview_clock_s + hud_dt_s }
+    if demo_scope && !(app.history_open && appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview })) { st.preview_clock_s = st.preview_clock_s + hud_dt_s }
     // Preview speaks with the live mic when one is open; the synthetic voice is only a fallback.
     let scope_act = if demo_scope {
         st.scope.step(hud_dt_s, eff_mode, demo_voice_level(st.preview_clock_s + 0.35))
@@ -598,7 +598,7 @@ priv fn live_step_companion(mut app: LiveRuntime, mut st: LiveLoopState, idle: b
     needs { ui.WindowHost, hex.host.AsrHost, hex.host.AudioHost, hex.host.HotkeyHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Stdio }
 {
     poll_companion_shader(mut app.history, app.companion)
-    let live_scope = appearance_scope_visible(app.history, app.settings.hud_visible, app.settings.live_preview)
+    let live_scope = appearance_scope_visible(app.history, AppearancePillMode { visible: app.settings.hud_visible, live_preview: app.settings.live_preview })
     if live_scope {
         // The always-warm mic drives the stage and every style preview from the user's real voice (demo without a mic).
         st.preview_clock_s = st.preview_clock_s + hex.dsp.f32_clamp(dt_s, 0.0, 0.05)

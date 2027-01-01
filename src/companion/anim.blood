@@ -149,7 +149,7 @@ pub fn CompanionAnim.at_rest(snap: SettingsSnap, picker: GeneralPicker) -> Compa
         cleanup: Spring { x: on_f(snap.cleanup_enabled), v: 0.0 },
         login: Spring { x: on_f(snap.login_enabled), v: 0.0 },
         dock_icon: Spring { x: on_f(snap.show_dock_icon), v: 0.0 },
-        hud_style: Spring { x: hud_style_index(snap.hud_visible, snap.live_preview).to_f32(), v: 0.0 },
+        hud_style: Spring { x: hud_style_index(appearance_pill_mode(snap)).to_f32(), v: 0.0 },
         avoid_bt_hfp: Spring { x: on_f(snap.avoid_bt_hfp), v: 0.0 },
         keep_mic_open: Spring { x: on_f(snap.keep_mic_open), v: 0.0 },
         save_audio: Spring { x: on_f(snap.save_audio_enabled), v: 0.0 },

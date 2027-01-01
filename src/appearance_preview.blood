@@ -62,12 +62,21 @@ priv fn appearance_preview_hud_mode(state: u64, live_preview: bool) -> HudMode {
     if !live_preview && state == 1 { HudMode.Processing } else { HudMode.Listening }
 }
 
+/// Visibility and Appearance-preview inputs for `effective_hud_mode`.
+@derive(Copy, Eq, Show)
+priv struct HudModeOptions {
+    hud_visible: bool = true
+    preview_now: bool = false
+    preview_state: u64 = 0
+    live_preview: bool = false
+}
+
 /// Effective HUD mode: hides non-error states when `hud_visible` is false unless the user
 /// explicitly triggered the Appearance Preview button. Errors always stay visible.
 @budget(max_heap_allocs: 0)
-priv fn effective_hud_mode(mode: HudMode, hud_visible: bool, preview_now: bool, preview_state: u64, live_preview: bool) -> HudMode {
-    if preview_now { return appearance_preview_hud_mode(preview_state, live_preview) }
-    if !hud_visible && !(mode is .Error) { return HudMode.Hidden }
+priv fn effective_hud_mode(mode: HudMode, options: HudModeOptions) -> HudMode {
+    if options.preview_now { return appearance_preview_hud_mode(options.preview_state, options.live_preview) }
+    if !options.hud_visible && !(mode is .Error) { return HudMode.Hidden }
     mode
 }
 

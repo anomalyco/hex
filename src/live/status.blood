@@ -386,7 +386,7 @@ priv fn set_status_visibility(status: u64, want: bool, mut st: LiveStatusState) 
 /// Reconciles `NSStatusItem.visible` with `hide_menu_bar_icon` and active meeting/screen recording.
 priv fn sync_live_status_visibility(mut app: LiveRuntime) needs { hex.host.StatusHost } {
     let active = status_icon_activity_active(app.meetings.menu_state, live_recording_screen(app))
-    let want = status_icon_shown(app.settings.labs.hide_menu_bar_icon, active)
+    let want = status_icon_shown(StatusIconVisibility { hide_when_idle: app.settings.labs.hide_menu_bar_icon, activity_active: active })
     set_status_visibility(app.status, want, mut app.menu)
 }
 
@@ -643,7 +643,7 @@ priv fn drain_status_menu_events(mut app: LiveRuntime, now_ns: u64, mut db: bsql
         let tag = host_status_poll_raw(app.status)
         let act = decode_menu_bar_tag(tag)
         match act {
-            MenuBarAction.None => break
+            MenuBarAction.Idle => break
             MenuBarAction.Quit => { let _ = request_live_quit(mut app, events.view_of()) }
             MenuBarAction.UpdateAction => request_updater_action(mut app)
             MenuBarAction.ToggleDictate => {

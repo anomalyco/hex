@@ -299,15 +299,19 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
     assert validate_setting_kv("hud_visible", "off") == .Ok("0")
     assert validate_setting_kv("hud_visible", "true") == .Ok("1")
     assert validate_setting_kv("hud_visible", "nope") is .Err
-    assert hud_style_index(true, true) == 0 && hud_style_index(true, false) == 1
-    assert hud_style_index(false, true) == 2 && hud_style_index(false, false) == 2
+    let pm_words = AppearancePillMode { visible: true, live_preview: true }
+    let pm_wave = AppearancePillMode { visible: true, live_preview: false }
+    let pm_off_words = AppearancePillMode { visible: false, live_preview: true }
+    let pm_off_wave = AppearancePillMode { visible: false, live_preview: false }
+    assert hud_style_index(pm_words) == 0 && hud_style_index(pm_wave) == 1
+    assert hud_style_index(pm_off_words) == 2 && hud_style_index(pm_off_wave) == 2
 
-    assert effective_hud_mode(.Listening, false, false, 0, true) is .Hidden
-    assert effective_hud_mode(.Processing, false, false, 0, false) is .Hidden
-    assert effective_hud_mode(.Error, false, false, 0, true) is .Error
-    assert effective_hud_mode(.Hidden, false, true, 0, true) is .Listening
-    assert effective_hud_mode(.Hidden, false, true, 1, false) is .Processing
-    assert effective_hud_mode(.Listening, true, false, 0, true) is .Listening
+    assert effective_hud_mode(.Listening, HudModeOptions { hud_visible: false, live_preview: true }) is .Hidden
+    assert effective_hud_mode(.Processing, HudModeOptions { hud_visible: false }) is .Hidden
+    assert effective_hud_mode(.Error, HudModeOptions { hud_visible: false, live_preview: true }) is .Error
+    assert effective_hud_mode(.Hidden, HudModeOptions { hud_visible: false, preview_now: true, live_preview: true }) is .Listening
+    assert effective_hud_mode(.Hidden, HudModeOptions { hud_visible: false, preview_now: true, preview_state: 1 }) is .Processing
+    assert effective_hud_mode(.Listening, HudModeOptions { hud_visible: true, live_preview: true }) is .Listening
 
     let top = DS_HEADER_H
     let off = AppearancePillMode { visible: false, live_preview: true }
@@ -324,10 +328,10 @@ test "hud_visible defaults true, Off collapses Appearance and preserves live_pre
     assert scope_hit_test_at(640.0, top, off, c.x + c.w - 30.0, c.y + DS_ROW_H * 1.5) == .None
     let st = HistoryUiState.new()
     st.tab = .AppIcon
-    assert !appearance_scope_visible(st, false, true) && !appearance_scope_visible(st, false, false)
-    assert st.window_active && appearance_scope_visible(st, true, true)
+    assert !appearance_scope_visible(st, pm_off_words) && !appearance_scope_visible(st, pm_off_wave)
+    assert st.window_active && appearance_scope_visible(st, pm_words)
     st.window_active = false
-    assert !appearance_scope_visible(st, true, true) && !appearance_scope_visible(st, true, false)
+    assert !appearance_scope_visible(st, pm_words) && !appearance_scope_visible(st, pm_wave)
     st.window_active = true
     assert theme_row(st, off).y == appearance_controls_rect(st.width, appearance_scope_top(st), off).y + DS_ROW_H + DS_SECTION_GAP
 
@@ -358,21 +362,23 @@ test "Appearance live preview pauses on EV_BLUR and resumes on EV_FOCUS" {
         st.tab = .AppIcon
         st.window_active = true
         st.dirty = false
-        assert appearance_scope_visible(st, true, true)
-        assert appearance_scope_visible(st, true, false)
+        let pm_words = AppearancePillMode { visible: true, live_preview: true }
+        let pm_wave = AppearancePillMode { visible: true, live_preview: false }
+        assert appearance_scope_visible(st, pm_words)
+        assert appearance_scope_visible(st, pm_wave)
 
         let blur = ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }
         assert companion_handle_event(mut st, snap, blur) == .None
         assert !st.window_active && st.dirty
-        assert !appearance_scope_visible(st, true, true)
-        assert !appearance_scope_visible(st, true, false)
+        assert !appearance_scope_visible(st, pm_words)
+        assert !appearance_scope_visible(st, pm_wave)
 
         st.dirty = false
         let focus = ui.engine.HostEvent { kind: ui.engine.EV_FOCUS, mods: 0, a: 0, b: 0, t_ns: 0 }
         assert companion_handle_event(mut st, snap, focus) == .None
         assert st.window_active && st.dirty
-        assert appearance_scope_visible(st, true, true)
-        assert appearance_scope_visible(st, true, false)
+        assert appearance_scope_visible(st, pm_words)
+        assert appearance_scope_visible(st, pm_wave)
     }
 }
 

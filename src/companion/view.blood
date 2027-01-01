@@ -368,7 +368,7 @@ priv fn build_companion_frame(
             draw_pane_header(mut fb, mut tb, st.width, full, WindowTab.Captures, pal)
             draw_captures_pane_focused(mut fb, mut tb, st.width, st.page_scroll, st.pointer, st.captures, st.blink.focus(st.editing()), page_clip(st.width, st.height), pal)
         }
-        WindowTab.Modes => draw_modes_pane(mut fb, mut tb, st.width, st.height, st.page_scroll, st.window_active, st.blink, st.pointer, st.status_note, st.modes, full, pal)
+        WindowTab.Modes => draw_modes_pane(mut fb, mut tb, ModesPaneFrame { width: st.width, height: st.height, scroll_y: st.page_scroll, window_active: st.window_active, blink: st.blink, pointer: st.pointer }, st.status_note, st.modes, full, pal)
         WindowTab.Labs => draw_labs_pane(mut fb, mut tb, st, snap, full, pal)
     }
     // Crisp 0.5 pt border around the inset content sheet so scrolled cards stay cleanly framed.

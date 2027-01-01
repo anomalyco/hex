@@ -178,10 +178,17 @@ priv fn ic_return_arrow(mut fb: ui.engine.FrameBuffers, p: IconPen) {
     ic_poly(mut fb, p, [(6.0, 6.8), (3.2, 9.6), (6.0, 12.4)], false)
 }
 
-priv fn ic_share_box(mut fb: ui.engine.FrameBuffers, p: IconPen, up: bool, shallow: bool) {
-    let top_y: f32 = if shallow { 9.6 } else { 7.6 }
+@derive(Copy, Eq)
+priv enum ShareBoxKind {
+    SquareUp
+    SquareDown
+    TrayDown
+}
+
+priv fn ic_share_box(mut fb: ui.engine.FrameBuffers, p: IconPen, kind: ShareBoxKind) {
+    let top_y: f32 = if kind is .TrayDown { 9.6 } else { 7.6 }
     ic_poly(mut fb, p, [(3.0, top_y), (3.0, 13.4), (13.0, 13.4), (13.0, top_y)], false)
-    if up {
+    if kind is .SquareUp {
         ic_line(mut fb, p, 8.0, 10.2, 8.0, 2.4)
         ic_poly(mut fb, p, [(5.2, 5.2), (8.0, 2.4), (10.8, 5.2)], false)
     } else {
@@ -331,9 +338,9 @@ priv fn ic_emit_nav(mut fb: ui.engine.FrameBuffers, p: IconPen, name: str) -> bo
             ic_uturn(mut fb, p, 4.8, 6.4, 9.4, 2.0, 1.7)
         }
         "return" | "return.left" => ic_return_arrow(mut fb, p)
-        "square.and.arrow.up" => ic_share_box(mut fb, p, true, false)
-        "square.and.arrow.down" => ic_share_box(mut fb, p, false, false)
-        "tray.and.arrow.down" => ic_share_box(mut fb, p, false, true)
+        "square.and.arrow.up" => ic_share_box(mut fb, p, .SquareUp)
+        "square.and.arrow.down" => ic_share_box(mut fb, p, .SquareDown)
+        "tray.and.arrow.down" => ic_share_box(mut fb, p, .TrayDown)
         "plus" => {
             ic_line(mut fb, p, 3.2, 8.0, 12.8, 8.0)
             ic_line(mut fb, p, 8.0, 3.2, 8.0, 12.8)
