@@ -303,6 +303,22 @@ priv fn general_content_bottom(st: HistoryUiState, snap: SettingsSnap) -> f32 {
     general_layout(st.width, snap, o).bottom + note_h
 }
 
+/// Scroll offset that centers the General → Updates row below `DS_HEADER_H` (0 when hidden).
+priv fn general_updates_scroll_for(st: HistoryUiState, snap: SettingsSnap) -> f32 {
+    if !snap.updater.enabled { return 0.0 }
+    let o = general_open_target(st)
+    o.scroll = 0.0
+    let lay = general_layout(st.width, snap, o)
+    for i in 0..general_pref_count(snap) {
+        if general_pref_kind_for(snap, i) is .Updates {
+            let row = general_pref_row(snap, lay, i)
+            let vp_h = hex.dsp.f32_max(st.height - DS_HEADER_H, row.h)
+            return hex.dsp.f32_max(row.y - DS_HEADER_H - (vp_h - row.h) * 0.5, 0.0)
+        }
+    }
+    0.0
+}
+
 /// Preference row `i` below the pickers.
 @budget(max_heap_allocs: 0)
 priv fn general_pref_row(snap: SettingsSnap, lay: GeneralLayout, i: u64) -> ui.Rect {

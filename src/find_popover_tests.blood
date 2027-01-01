@@ -663,3 +663,66 @@ test "Quick Find omits interactive capture and annotate on Linux while keeping P
     st.find.field.set("Switch light / dark appearance")
     assert find_build_entries_for(st, .Linux).len() == 1
 }
+
+test "Quick Find shows Updates only when updater is enabled" {
+    let st = HistoryUiState.new()
+    let platforms: [KeycapPlatform] = [.Mac, .Windows, .Linux]
+    st.find.field.set("update")
+    for p in platforms {
+        assert find_build_entries_for(st, p).is_empty()
+    }
+    let key_off = fp_source_key(st)
+    st.updater_enabled = true
+    assert fp_source_key(st) != key_off
+    for p in platforms {
+        let hits = find_build_entries_for(st, p)
+        assert hits.len() == 1
+        assert hits[0].title == "Updates"
+        assert hits[0].subtitle == "General"
+        assert hits[0].icon == "arrow.triangle.2.circlepath"
+        assert hits[0].action == .OpenUpdates
+    }
+    for q in ["upgrade", "version", "restart", "beta"] {
+        st.find.field.set(q)
+        let hits = find_build_entries_for(st, .Linux)
+        let found = false
+        for h in hits {
+            if h.action == .OpenUpdates { found = true }
+        }
+        assert found
+    }
+}
+
+test "general_updates_scroll_for reveals Updates row at 880x660 without starting a check" {
+    for full_prefs in [false, true] {
+        let st = HistoryUiState.new()
+        st.width = 880.0
+        st.height = 660.0
+        let snap = SettingsSnap.of(.HexPearl, HotkeyBinding.cmd_shift())
+        snap.login_available = full_prefs
+        snap.dock_icon_available = full_prefs
+        assert general_updates_scroll_for(st, snap) == 0.0
+
+        snap.updater = UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0-beta.38" }
+        let idx = general_pref_count(snap) - 1
+        assert general_pref_kind_for(snap, idx) is .Updates
+        let lay0 = general_layout(st.width, snap, general_open_target(st))
+        let row0 = general_pref_row(snap, lay0, idx)
+        assert row0.y + row0.h > st.height
+
+        let _ = set_tab(mut st, .General)
+        wheel_cancel_all(mut st.wheel)
+        st.page_scroll = general_updates_scroll_for(st, snap)
+        clamp_page_scroll(mut st, snap)
+        let settled = st.page_scroll
+        assert !companion_step_wheel_scroll(mut st, 1.0 / 60.0, snap)
+        assert st.page_scroll == settled
+
+        let lay = general_layout(st.width, snap, general_open_target(st))
+        let row = general_pref_row(snap, lay, idx)
+        assert row.y >= DS_HEADER_H
+        assert row.y + row.h <= st.height
+        assert snap.updater.phase is .Idle
+        assert !snap.updater.pending_restart
+    }
+}

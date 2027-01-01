@@ -13,6 +13,7 @@ priv const fp_max_entries: u64 = 40
 priv enum FindAction {
     SwitchTab { tab: WindowTab }
     OpenAppIcon
+    OpenUpdates
     TriggerCapture { mode: CaptureMode }
     TriggerAnnotate
     OpenPastePicker
@@ -160,6 +161,9 @@ priv fn find_build_entries_for(st: HistoryUiState, p: KeycapPlatform) -> Vec<Fin
     fp_push_kw(mut out, q_low, 3u64, "waveform", "Speech model", "General", .SwitchTab { tab: .General }, "parakeet whisper asr transcription language download")
     fp_push_kw(mut out, q_low, 3u64, "mic", "Microphone", "General", .SwitchTab { tab: .General }, "mic input device audio bluetooth")
     fp_push_kw(mut out, q_low, 3u64, "bolt", "Keep the mic ready", "General", .SwitchTab { tab: .General }, "microphone idle indicator orange dot pre-roll release")
+    if st.updater_enabled {
+        fp_push_kw(mut out, q_low, 3u64, "arrow.triangle.2.circlepath", "Updates", "General", .OpenUpdates, "update upgrade version check release restart beta")
+    }
     if p is .Mac {
         fp_push_kw(mut out, q_low, 3u64, "dock.rectangle", "Show in Dock", "General", .SwitchTab { tab: .General }, "dock menu bar hide icon")
         fp_push_kw(mut out, q_low, 3u64, "menubar.rectangle", "Hide menu bar icon", "Labs", .SwitchTab { tab: .Labs }, "menu bar status item hide icon background")
@@ -253,7 +257,8 @@ priv fn fp_source_key(st: HistoryUiState) -> u64 {
     h = hex.core.fnv1a_update_u64(h, st.captures.rows.len())
     h = hex.core.fnv1a_update_u64(h, st.meetings.items_rev)
     h = hex.core.fnv1a_update_u64(h, st.meetings.items.len())
-    hex.core.fnv1a_update_u64(h, if st.hex_import_available { 1u64 } else { 0u64 })
+    h = hex.core.fnv1a_update_u64(h, if st.hex_import_available { 1u64 } else { 0u64 })
+    hex.core.fnv1a_update_u64(h, if st.updater_enabled { 1u64 } else { 0u64 })
 }
 
 priv fn fp_cache_fresh(st: HistoryUiState) -> bool {

@@ -442,6 +442,7 @@ priv fn open_companion_window(mut app: LiveRuntime, tab: WindowTab, mut db: bsql
         refresh_devices(mut app.history, app.settings, mut app.audio, app.models, mut db)
         app.settings.hex_import_available = hex_import_source_exists(live_hex_data_dir(app.settings))
         app.history.hex_import_available = app.settings.hex_import_available
+        app.history.updater_enabled = app.settings.updater.enabled
         if tab is .General && app.history.models.len() == 0 { app.history.picker = .Model }
         app.history.rules = history_load_replacements(mut db)
         app.history.snippets = match load_text_setting(mut db, "snippets") {

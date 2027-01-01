@@ -112,6 +112,8 @@ pub struct HistoryUiState {
     priv status_note: str = ""
     /// Cached read-only presence of classic Hex `settings.json` or `history.json` (never stat in draw).
     priv hex_import_available: bool = false
+    /// Cached updater eligibility from `SettingsSnap.updater.enabled` (gates the Updates Find entry).
+    priv updater_enabled: bool = false
     priv suggestion: Option<VocabSuggestion> = Option<VocabSuggestion>.None
     /// General: expanded inline picker, discovered models and inputs, the chosen input.
     priv picker: GeneralPicker = GeneralPicker.Closed
