@@ -295,6 +295,7 @@ define_features! {
     RecordingShiftInk => labs(recording_shift_ink), "recording-shift-ink", Annotate, Everyone, MACOS, 20261223;
     RememberRedaction => labs(remember_redaction), "remember-redaction", Annotate, Everyone, MACOS, 20261230, extra: ["screenshots.redaction_style", "screenshots.redaction_strength"];
     StepMarkers => labs(step_markers), "step-markers", Annotate, Everyone, MACOS, 20261230;
+    CopyQrCodes => labs(copy_qr_codes), "copy-qr-codes", Annotate, Everyone, MACOS, 20270101;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;

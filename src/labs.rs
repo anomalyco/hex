@@ -1392,12 +1392,14 @@ mod tests {
             recording_shift_ink: true,
             remember_redaction: true,
             step_markers: true,
+            copy_qr_codes: true,
             ..LabsSettings::default()
         };
         apply(&base);
         assert!(!recording_shift_ink());
         assert!(!remember_redaction());
         assert!(!step_markers());
+        assert!(!copy_qr_codes());
         apply(&LabsSettings {
             capture: true,
             ..base
@@ -1405,6 +1407,7 @@ mod tests {
         assert_eq!(recording_shift_ink(), cfg!(hex_capture));
         assert_eq!(remember_redaction(), cfg!(hex_capture));
         assert_eq!(step_markers(), cfg!(hex_capture));
+        assert_eq!(copy_qr_codes(), cfg!(hex_capture));
         apply(&LabsSettings::default());
     }
 

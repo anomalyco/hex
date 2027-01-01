@@ -26,6 +26,7 @@ impl Feature {
                     | Self::RecordingShiftInk
                     | Self::RememberRedaction
                     | Self::StepMarkers
+                    | Self::CopyQrCodes
             )
     }
 
@@ -146,6 +147,7 @@ mod tests {
             Feature::RecordingShiftInk,
             Feature::RememberRedaction,
             Feature::StepMarkers,
+            Feature::CopyQrCodes,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

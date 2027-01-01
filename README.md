@@ -149,6 +149,9 @@ it pastes.
   reading, it preserves the newer clipboard and keeps the recognized text
   for 30 seconds. Press the Copy Text shortcut again during that time to
   copy the recognized text.
+  With Labs › Copy QR codes on (off by default), a selection containing QR
+  codes copies what they contain, one per line, instead of the text. Hex
+  never opens a link it finds.
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
 - Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)

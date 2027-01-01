@@ -65,6 +65,57 @@ public func hexVisionText(
     }
 }
 
+/// Reads the QR codes in the image on this Mac: their payloads in reading
+/// order, one per line, without repeats. Returns an empty string when there
+/// are none, or nil with an owned `strdup` `domain:code` in `errorOut` when
+/// Vision fails. Never logs or opens a payload.
+@_cdecl("hex_vision_qr_codes")
+public func hexVisionQRCodes(
+    _ bytes: UnsafePointer<UInt8>,
+    _ count: Int,
+    _ errorOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> UnsafeMutablePointer<CChar>? {
+    autoreleasepool { () -> UnsafeMutablePointer<CChar>? in
+        errorOut?.pointee = nil
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(data: Data(bytes: bytes, count: count), options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            errorOut?.pointee = strdup("default=\(formatError(error))")
+            return nil
+        }
+        var payloads: [String] = []
+        for code in inReadingOrder(request.results ?? []) {
+            guard let payload = code.payloadStringValue, !payload.isEmpty,
+                  !payloads.contains(payload)
+            else {
+                continue
+            }
+            payloads.append(payload)
+        }
+        return strdup(payloads.joined(separator: "\n"))
+    }
+}
+
+/// Top to bottom, then left to right. Codes whose middle falls within the
+/// first code of a row share that row, so a few pixels of offset between
+/// neighbours don't reorder them. Vision's origin is the bottom left.
+private func inReadingOrder(_ codes: [VNBarcodeObservation]) -> [VNBarcodeObservation] {
+    var rows: [[VNBarcodeObservation]] = []
+    for code in codes.sorted(by: { $0.boundingBox.midY > $1.boundingBox.midY }) {
+        if let first = rows.last?.first, code.boundingBox.midY > first.boundingBox.minY {
+            rows[rows.count - 1].append(code)
+        } else {
+            rows.append([code])
+        }
+    }
+    return rows.flatMap { row in
+        row.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+    }
+}
+
 /// Warms Vision once in the background on a synthetic PNG rendered here in
 /// code. It never reads the screen or clipboard and sends nothing over the
 /// network. Does not fall back to GPU/CPU so callers learn whether the default

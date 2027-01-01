@@ -110,6 +110,7 @@ impl Feature {
             Self::RecordingShiftInk => "Draw with Shift alone",
             Self::RememberRedaction => "Remember redaction style",
             Self::StepMarkers => "Numbered step markers",
+            Self::CopyQrCodes => "Copy QR codes",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
@@ -458,6 +459,9 @@ impl Feature {
             }
             Self::StepMarkers => {
                 "Click a screenshot in the editor to place 1, 2, 3 in filled circles. Needs Capture."
+            }
+            Self::CopyQrCodes => {
+                "When Copy text finds QR codes in the selected area, copy what they contain instead of the text. Needs Capture."
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"

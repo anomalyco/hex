@@ -685,6 +685,13 @@ pub fn step_markers() -> bool {
     capture() && feature_on(Feature::StepMarkers)
 }
 
+/// Labs › Copy QR codes: Copy text prefers the QR codes in its selection over
+/// the text (macOS; read as each Copy text request starts).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn copy_qr_codes() -> bool {
+    capture() && feature_on(Feature::CopyQrCodes)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).
