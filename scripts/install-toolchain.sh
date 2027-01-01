@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Download, SHA-256-verify, and unpack the Blood Hex toolchain
 # (macOS arm64, Linux x86_64, Linux arm64, Windows x86_64):
-#   - pinned Blood 0.0.29 compiler + bundled std-store from public anomalyco/blood (v0.0.29)
+#   - pinned Blood 0.0.30 compiler + bundled std-store from public anomalyco/blood (v0.0.30)
 #   - pinned upstream pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image} from public anomalyco/blood
-#     (e81cbcb1b714fe58b5f7105029795fb684385674), verified against pinned SHA-256 tree digests
+#     (c28f09053cb2fdabfd3bd6ee6aa8222ad3614309), verified against pinned SHA-256 tree digests
 #     (no GH_TOKEN required)
 #   - (on macOS arm64 and Windows x86_64) pinned transcribe.cpp sidecar static libs, downloaded
 #     and SHA-256-verified from BLOOD_HEX_TOOLCHAIN_URL or BLOOD_HEX_TOOLCHAIN_REPO
@@ -12,7 +12,7 @@
 #     VULKAN_SDK and cmake are available (skip with BLOOD_HEX_SKIP_TRANSCRIBE=1)
 #   - (on Linux) pinned wgpu-native v29.0.1.1 headers + lib from gfx-rs/wgpu-native (skip with
 #     BLOOD_HEX_SKIP_WGPU=1) into .toolchain/wgpu-native-v29.0.1.1/
-# into .toolchain/live-e81cbcb1b/ and (on macOS arm64 and Windows x86_64) libs/hex/host/vendor/transcribe/.
+# into .toolchain/live-c28f09053/ and (on macOS arm64 and Windows x86_64) libs/hex/host/vendor/transcribe/.
 # The `release` auto-updater package is vendored directly in vendor/release/.
 #
 # Usage:
@@ -20,14 +20,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BLOOD_VER="0.0.29"
-REV="e81cbcb1b"
+BLOOD_VER="0.0.30"
+REV="c28f09053"
 BLOOD_REPO="anomalyco/blood"
 BLOOD_GIT_URL="${BLOOD_GIT_URL:-https://github.com/${BLOOD_REPO}.git}"
 BLOOD_TAG="v${BLOOD_VER}"
 
 # Pinned public anomalyco/blood commit + deterministic SHA-256 tree digests.
-BLOOD_PKG_COMMIT="e81cbcb1b714fe58b5f7105029795fb684385674"
+BLOOD_PKG_COMMIT="c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
 PKG_TREE_SHA256="8c7b94a2ef618acce5038afb06e45febab2f4dbcc59334dab5fad7ab16da2312"
 IMAGE_TREE_SHA256="0d83675981d46edb7e17a044a049739e587a789d70c78e747b2deac888c7854c"
 
@@ -88,19 +88,19 @@ COMPILER_SYSROOT_REL="std-store/sysroot.k2"
 case "${HOST_OS}/${HOST_ARCH}" in
   Darwin/arm64)
     PLATFORM="macos-arm64"
-    EXPECTED_SHA256="f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86"
+    EXPECTED_SHA256="302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
     WGPU_ZIP_NAME=""
     WGPU_SHA256=""
     ;;
   Linux/x86_64)
     PLATFORM="linux-x86_64"
-    EXPECTED_SHA256="9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
+    EXPECTED_SHA256="634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
     WGPU_ZIP_NAME="wgpu-linux-x86_64-release.zip"
     WGPU_SHA256="95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
     ;;
   Linux/aarch64|Linux/arm64)
     PLATFORM="linux-arm64"
-    EXPECTED_SHA256="7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025"
+    EXPECTED_SHA256="db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
     WGPU_ZIP_NAME="wgpu-linux-aarch64-release.zip"
     WGPU_SHA256="015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a"
     ;;
@@ -112,7 +112,7 @@ case "${HOST_OS}/${HOST_ARCH}" in
     COMPILER_DIR="$DEST/blood"
     COMPILER_BIN_REL="bin/blood.exe"
     COMPILER_SYSROOT_REL="share/blood/std-store/sysroot.k2"
-    EXPECTED_SHA256="d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb"
+    EXPECTED_SHA256="cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
     WGPU_ZIP_NAME=""
     WGPU_SHA256=""
     ;;
@@ -547,7 +547,7 @@ if [[ ! -x "$COMPILER_DIR.new/$COMPILER_BIN_REL" || ! -s "$COMPILER_DIR.new/$COM
   exit 1
 fi
 if [[ "$PLATFORM" != "windows-x86_64" ]]; then
-  # Blood 0.0.29 rejects group/other-writable compiler dirs when opening bundled share/ (e.g. umask 0002).
+  # Blood 0.0.30 rejects group/other-writable compiler dirs when opening bundled share/ (e.g. umask 0002).
   chmod go-w "$COMPILER_DIR.new"
   chmod +x "$COMPILER_DIR.new/$COMPILER_BIN_REL"
 fi
