@@ -117,21 +117,46 @@ priv fn host_hud_set_glass_style(preset: u64) -> bool needs { hex.host.StatusHos
     hex.host.StatusHost.set_hud_glass_style(preset) != 0
 }
 
-/// Returns 0 when unavailable, 1 when ok and unchanged, 2 when native glass mutated this frame.
-priv fn host_hud_set_glass_slot_code(
-    slot: u64, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32,
-    style_val: u64, tint_alpha: f32, border_w: f32, border_a: f32, inset_pt: f32, inset_a: f32, border_rgb: u32,
-) -> u64 needs { hex.host.StatusHost } {
-    hex.host.StatusHost.set_hud_glass_slot(slot, x, y, w, h, r, a, style_val, tint_alpha,
-        border_w, border_a, inset_pt, inset_a, border_rgb.to_u64())
+@derive(Copy)
+priv struct HudGlassSlot {
+    slot: u64
+    style: u64
+    rect: ui.Rect
+    radius: f32
+    alpha: f32
+    tint_alpha: f32
+    border_w: f32 = 0.0
+    border_a: f32 = 0.0
+    inset_pt: f32 = 0.0
+    inset_a: f32 = 0.0
+    border_rgb: u32 = 0
+}
+
+@derive(Copy)
+priv struct HudGlassPills {
+    px: f32 = 0.0
+    py: f32 = 0.0
+    pw: f32 = 0.0
+    ph: f32 = 0.0
+    pr: f32 = 0.0
+    pa: f32 = 0.0
+    cx: f32 = 0.0
+    cy: f32 = 0.0
+    cw: f32 = 0.0
+    ch: f32 = 0.0
+    cr: f32 = 0.0
+    ca: f32 = 0.0
 }
 
 /// Returns 0 when unavailable, 1 when ok and unchanged, 2 when native glass mutated this frame.
-priv fn host_hud_set_glass_pills_code(
-    px: f32, py: f32, pw: f32, ph: f32, pr: f32, pa: f32,
-    cx: f32, cy: f32, cw: f32, ch: f32, cr: f32, ca: f32,
-) -> u64 needs { hex.host.StatusHost } {
-    hex.host.StatusHost.set_hud_glass_pills(px, py, pw, ph, pr, pa, cx, cy, cw, ch, cr, ca)
+priv fn host_hud_set_glass_slot_code(s: HudGlassSlot) -> u64 needs { hex.host.StatusHost } {
+    hex.host.StatusHost.set_hud_glass_slot(s.slot, s.rect.x, s.rect.y, s.rect.w, s.rect.h, s.radius, s.alpha,
+        s.style, s.tint_alpha, s.border_w, s.border_a, s.inset_pt, s.inset_a, s.border_rgb.to_u64())
+}
+
+/// Returns 0 when unavailable, 1 when ok and unchanged, 2 when native glass mutated this frame.
+priv fn host_hud_set_glass_pills_code(p: HudGlassPills) -> u64 needs { hex.host.StatusHost } {
+    hex.host.StatusHost.set_hud_glass_pills(p.px, p.py, p.pw, p.ph, p.pr, p.pa, p.cx, p.cy, p.cw, p.ch, p.cr, p.ca)
 }
 
 @derive(Copy)

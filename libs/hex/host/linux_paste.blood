@@ -431,14 +431,22 @@ pub fn linux_pb_write_file(path: [u8]) -> u64 {
 
 // ---- Key injection (wtype / RemoteDesktop portal / ydotool / XTest / xdotool) ----
 
+@derive(Copy)
+priv enum LinuxChordMods {
+    Plain
+    Ctrl
+    CtrlShift
+}
+
 priv fn linux_send_chord(
-    ctrl: bool,
-    shift: bool,
+    mods: LinuxChordMods,
     xkeysym: u64,
     evdev_code: u64,
     wtype_key: str,
     xdotool_spec: str,
 ) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, LinuxShim } {
+    let ctrl = !(mods is .Plain)
+    let shift = mods is .CtrlShift
     let c_flag: u64 = if ctrl { 1 } else { 0 }
     let s_flag: u64 = if shift { 1 } else { 0 }
     if linux_is_wayland() {
@@ -498,9 +506,9 @@ priv fn linux_send_chord(
 pub fn linux_send_cmd_v() -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
         if linux_should_paste_with_shift() {
-            linux_send_chord(true, true, 0x0076, 47, "v", "ctrl+shift+v")
+            linux_send_chord(.CtrlShift, 0x0076, 47, "v", "ctrl+shift+v")
         } else {
-            linux_send_chord(true, false, 0x0076, 47, "v", "ctrl+v")
+            linux_send_chord(.Ctrl, 0x0076, 47, "v", "ctrl+v")
         }
     }
 }
@@ -509,7 +517,7 @@ pub fn linux_send_cmd_v() -> u64 {
 @export("hex_mac_send_undo")
 pub fn linux_send_undo() -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
-        linux_send_chord(true, false, 0x007a, 44, "z", "ctrl+z")
+        linux_send_chord(.Ctrl, 0x007a, 44, "z", "ctrl+z")
     }
 }
 
@@ -517,7 +525,7 @@ pub fn linux_send_undo() -> u64 {
 @export("hex_mac_send_return")
 pub fn linux_send_return() -> u64 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, LinuxShim } {
-        linux_send_chord(false, false, 0xff0d, 28, "Return", "Return")
+        linux_send_chord(.Plain, 0xff0d, 28, "Return", "Return")
     }
 }
 

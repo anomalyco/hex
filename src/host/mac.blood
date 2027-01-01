@@ -169,7 +169,10 @@ priv fn host_asr_last_error() -> str needs { hex.host.AsrHost } {
 }
 
 priv fn host_asr_offline(handle: u64, pcm: [f32]) -> Result<str, str> needs { hex.host.AsrHost } {
-    hex.host.asr_run_offline(handle, pcm)
+    match hex.host.asr_run_offline(handle, pcm) {
+        .Ok(text) => .Ok(text)
+        .Err(err) => .Err(err.message)
+    }
 }
 
 priv fn host_asr_stream_wav(handle: u64, pcm: [f32], chunk_samples: u64) -> Result<(str, u64), str> needs { hex.host.AsrHost } {

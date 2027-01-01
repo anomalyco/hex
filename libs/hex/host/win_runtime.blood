@@ -40,16 +40,22 @@ priv fn win_dest_is_replaceable(path: str) -> bool needs { std.sys.Fs, WinShim }
     }
 }
 
+@derive(Copy)
+priv enum WinAtomicWriteMode {
+    Standard
+    FollowParent
+    Private
+}
+
 priv fn win_write_file_atomic_impl(
     path: str,
     data: [u8],
     max_bytes: u64,
-    follow_parent: bool,
-    private_dacl: bool,
+    mode: WinAtomicWriteMode,
 ) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Process, WinShim } {
     if data.len() > max_bytes { return false }
     let .Some((dir, _base)) = win_split_parent_leaf(path) else { return false }
-    if follow_parent {
+    if mode is .FollowParent {
         if !win_is_dir(dir) { return false }
     } else {
         if WinShim.is_reparse(dir) != 0 { return false }
@@ -68,6 +74,7 @@ priv fn win_write_file_atomic_impl(
     }
     // Close the staging handle before renaming on NTFS.
     let close_ok = (try std.sys.Fs.close(move fd)) is .Ok
+    let private_dacl = mode is .Private
     let acl_ok = if write_ok && close_ok && private_dacl {
         WinShim.chmod_private(tmp) == 1
     } else {
@@ -95,7 +102,7 @@ priv fn win_write_worker_run(move ch: std.sync.Channel<WinWriteJob>)
                 }
             }
         }
-        let _ = win_write_file_atomic_impl(job.path, job.data.view_of(), std.u64.MAX, true, false)
+        let _ = win_write_file_atomic_impl(job.path, job.data.view_of(), std.u64.MAX, .FollowParent)
     }
     std.sync.Channel.close_drain(move ch) { move _left => {} }
 }
@@ -560,8 +567,9 @@ pub fn win_realpath(path: [u8], mut out: [u8]) -> u64 {
 @export("hex_mac_write_file_atomic")
 pub fn win_write_file_atomic(path: [u8], data: [u8], max_bytes: u64, follow_parent: u64) -> u64 {
     let .Some(p) = win_decode_cstr(path, WIN_PATH_MAX) else { return 0 }
+    let mode = if follow_parent != 0 { WinAtomicWriteMode.FollowParent } else { WinAtomicWriteMode.Standard }
     provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.SystemProcess, WinShim } {
-        if win_write_file_atomic_impl(p, data, max_bytes, follow_parent != 0, false) { 1 } else { 0 }
+        if win_write_file_atomic_impl(p, data, max_bytes, mode) { 1 } else { 0 }
     }
 }
 
@@ -570,7 +578,7 @@ pub fn win_write_file_atomic(path: [u8], data: [u8], max_bytes: u64, follow_pare
 pub fn win_write_file_private(path: [u8], data: [u8]) -> u64 {
     let .Some(p) = win_decode_cstr(path, WIN_PATH_MAX) else { return 0 }
     provide { std.sys.SystemFs, std.sys.Random.Live, std.sys.SystemProcess, WinShim } {
-        if win_write_file_atomic_impl(p, data, WIN_PRIVATE_FILE_MAX, false, true) { 1 } else { 0 }
+        if win_write_file_atomic_impl(p, data, WIN_PRIVATE_FILE_MAX, .Private) { 1 } else { 0 }
     }
 }
 

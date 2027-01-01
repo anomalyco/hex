@@ -265,7 +265,7 @@ priv fn cell_glass_slot_code(slot: u64, r: ui.Rect, alpha: f32, style: u64, tint
     needs { hex.host.StatusHost }
 {
     let radius = (if r.w < r.h { r.w } else { r.h }) * 0.5
-    host_hud_set_glass_slot_code(slot, r.x, r.y, r.w, r.h, radius, alpha, style, tint, 0.0, 0.0, 0.0, 0.0, 0)
+    host_hud_set_glass_slot_code(HudGlassSlot { slot, style, rect: r, radius, alpha, tint_alpha: tint })
 }
 
 /// Holds the Live Words orb steady while listening and applies a restrained symmetric exit tuck
@@ -401,9 +401,10 @@ priv fn paint_hud_content(
         ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     }
     let radius = (if pw < ph { pw } else { ph }) * 0.5
-    let pills_rc = host_hud_set_glass_pills_code(
-        pill.x, pill.y, pw, ph, radius, pill_a, words.x, words.y, words.w, words.h, words.h * 0.5, cap_a,
-    )
+    let pills_rc = host_hud_set_glass_pills_code(HudGlassPills {
+        px: pill.x, py: pill.y, pw, ph, pr: radius, pa: pill_a,
+        cx: words.x, cy: words.y, cw: words.w, ch: words.h, cr: words.h * 0.5, ca: cap_a,
+    })
     let native_words = pills_rc != 0u64
     let surface = if hud.caption_above { PillSurface.OverlayCaptionAbove } else { PillSurface.OverlayCaptionBelow }
     let err_txt: str = if hud.mode is .Error { hud.shown_text } else { "" }
