@@ -12,7 +12,7 @@ priv const MEETING_STICKY_H: f32 = 24.0
 
 @derive(Copy, Eq, Show)
 priv enum ScrollDragTarget {
-    None
+    Idle
     MeetingsList
     MeetingsDetail
     HistoryList
@@ -21,7 +21,7 @@ priv enum ScrollDragTarget {
 
 @derive(Copy, Eq, Show)
 priv struct ScrollDragState {
-    target: ScrollDragTarget = .None
+    target: ScrollDragTarget = .Idle
     grab_offset: f32 = 0.0
 }
 
@@ -74,7 +74,7 @@ priv fn scrollbar_gutter_track(left: f32, right: f32, vp_y: f32, vp_h: f32) -> u
 @budget(max_heap_allocs: 0)
 priv fn scrollbar_track_for(st: HistoryUiState, target: ScrollDragTarget) -> Option<ui.Rect> {
     match target {
-        ScrollDragTarget.None => .None
+        ScrollDragTarget.Idle => .None
         ScrollDragTarget.MeetingsList => {
             if !meetings_uses_list_scroll(st) || st.meetings.items.len() == 0 || meeting_visible_row_count(st) == 0 {
                 return .None
@@ -140,7 +140,7 @@ priv fn scrollbar_track_for(st: HistoryUiState, target: ScrollDragTarget) -> Opt
 priv fn scrollbar_geom_for(st: HistoryUiState, target: ScrollDragTarget) -> Option<ScrollbarGeom> {
     let .Some(track) = scrollbar_track_for(st, target) else { return .None }
     match target {
-        ScrollDragTarget.None => .None
+        ScrollDragTarget.Idle => .None
         ScrollDragTarget.MeetingsList => scrollbar_geom(track, meeting_list_viewport_h(st), meeting_list_content_h(st), st.meetings.list_scroll_y)
         ScrollDragTarget.MeetingsDetail => {
             let vp_h = hex.dsp.f32_max(meeting_detail_body_clip(st).h, 40.0)
@@ -158,7 +158,7 @@ priv fn scrollbar_geom_for(st: HistoryUiState, target: ScrollDragTarget) -> Opti
 priv fn companion_scrollbar_apply(mut st: HistoryUiState, target: ScrollDragTarget, scroll_y: f32) {
     wheel_cancel_all(mut st.wheel)
     match target {
-        ScrollDragTarget.None => {}
+        ScrollDragTarget.Idle => {}
         ScrollDragTarget.MeetingsList => {
             st.meetings.list_scroll_y = scroll_y
             clamp_meetings_list_scroll(mut st)
@@ -196,7 +196,7 @@ priv fn companion_scrollbar_try_down(mut st: HistoryUiState, target: ScrollDragT
             if st.search_focus { st.focus_search(false) }
             st.hist_detail_focus = true
         }
-        ScrollDragTarget.None => {}
+        ScrollDragTarget.Idle => {}
     }
     if !on_thumb {
         companion_scrollbar_apply(mut st, target, scrollbar_scroll_for_y(g, y, grab))
@@ -223,7 +223,7 @@ priv fn companion_scrollbar_down(mut st: HistoryUiState, x: f32, y: f32) -> bool
 /// Updates the active scrollbar drag from pointer `y` (clamped, independent of horizontal drift).
 priv fn companion_scrollbar_drag(mut st: HistoryUiState, y: f32) {
     let target = st.scroll_drag.target
-    if target is .None { return }
+    if target is .Idle { return }
     let .Some(g) = scrollbar_geom_for(st, target) else { return }
     companion_scrollbar_apply(mut st, target, scrollbar_scroll_for_y(g, y, st.scroll_drag.grab_offset))
     st.dirty = true

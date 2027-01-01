@@ -203,7 +203,7 @@ test "labs load_labs_settings and la_persist_all_tx round-trip and fall back on 
             signature_enabled: true,
         }
         let custom_t = LabsTexts { signature_text: "Cheers", clipboard_phrase_text: "insert clip" }
-        assert la_persist_all_tx(mut db, custom_l, custom_t, true, true, "over and out")
+        assert la_persist_all_tx(mut db, custom_l, custom_t, LabsLiveExtras { spoken_symbols: true, stop_phrase_enabled: true, stop_phrase_text: "over and out" })
         let (loaded_l, loaded_t) = load_labs_settings(mut db)
         assert loaded_l == custom_l
         assert loaded_t.signature_text == "Cheers"

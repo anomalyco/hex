@@ -62,7 +62,7 @@ priv const APPEARANCE_NOTE_H: f32 = DS_SPACE_6
 /// Language-specific note rendered below the Appearance controls card in Live Words mode.
 @derive(Copy, Eq, Show)
 priv enum LiveWordsNote {
-    None
+    Hidden
     EnglishOnlyDraft
     UnavailableForLanguage
 }
@@ -73,7 +73,7 @@ priv struct AppearancePillMode {
     visible: bool = true
     live_preview: bool = false
     live_words_available: bool = true
-    live_words_note: LiveWordsNote = LiveWordsNote.None
+    live_words_note: LiveWordsNote = LiveWordsNote.Hidden
 }
 
 @budget(max_heap_allocs: 0)
@@ -88,8 +88,8 @@ priv fn appearance_pill_mode(snap: SettingsSnap) -> AppearancePillMode {
 
 /// Active segment index for `style_labels()`: 0 Live Words, 1 Waveform, 2 Off.
 @budget(max_heap_allocs: 0)
-priv fn hud_style_index(hud_visible: bool, live_preview: bool) -> u64 {
-    if !hud_visible { 2 } else if live_preview { 0 } else { 1 }
+priv fn hud_style_index(pm: AppearancePillMode) -> u64 {
+    if !pm.visible { 2 } else if pm.live_preview { 0 } else { 1 }
 }
 
 @budget(max_heap_allocs: 0)
@@ -230,7 +230,7 @@ priv fn scope_hit_test_at(w_pt: f32, top: f32, pm: AppearancePillMode, x: f32, y
     }
     let c = appearance_controls_rect(w_pt, top, pm)
     let styles = style_labels()
-    let cur = hud_style_index(pm.visible, pm.live_preview)
+    let cur = hud_style_index(pm)
     if segment_at(row_segmented_rect(group_row_rect(c, 0, DS_ROW_H), styles), styles, x, y) is .Some(i) {
         return if i != cur { .SetHudStyle { index: i } } else { .None }
     }

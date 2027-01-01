@@ -71,10 +71,10 @@ priv fn appearance_scope_top(st: HistoryUiState) -> f32 {
 /// Words, or the stage/style rows with the waveform (no 120 Hz ticks when Off, unfocused/minimized,
 /// or scrolled past).
 @budget(max_heap_allocs: 0)
-priv fn appearance_scope_visible(st: HistoryUiState, hud_visible: bool, live_preview: bool) -> bool {
-    if !hud_visible || !st.window_active || !(st.tab is .AppIcon) { return false }
+priv fn appearance_scope_visible(st: HistoryUiState, pm: AppearancePillMode) -> bool {
+    if !pm.visible || !st.window_active || !(st.tab is .AppIcon) { return false }
     let top = appearance_scope_top(st)
-    let bottom = if live_preview {
+    let bottom = if pm.live_preview {
         top + appearance_stage_h(true)
     } else {
         appearance_pill_bottom(st.width, top, AppearancePillMode { visible: true, live_preview: false })

@@ -48,7 +48,7 @@ priv fn status_spec_shape(spec: str) -> (u64, u64, bool) {
 }
 
 test "status menu tag decoder maps static commands, captures, recents, models and microphones cleanly" {
-    assert decode_menu_bar_tag(0) == .None
+    assert decode_menu_bar_tag(0) == .Idle
     assert decode_menu_bar_tag(MENU_TAG_TOGGLE_DICTATE) == .ToggleDictate
     assert decode_menu_bar_tag(MENU_TAG_PASTE_LAST) == .PasteLast
     assert decode_menu_bar_tag(MENU_TAG_COPY_LAST) == .CopyLast
@@ -85,7 +85,7 @@ test "status menu tag decoder maps static commands, captures, recents, models an
     assert decode_menu_bar_tag(MENU_TAG_MIC_DEFAULT) == .SelectMicDefault
     assert decode_menu_bar_tag(MENU_TAG_MIC_BASE + 3) == .SelectMic { index: 3 }
     assert decode_menu_bar_tag(MENU_TAG_QUIT) == .Quit
-    assert decode_menu_bar_tag(999_999) == .None
+    assert decode_menu_bar_tag(999_999) == .Idle
 }
 
 test "status menu header hides healthy idle and keeps abnormal states" {
@@ -391,9 +391,9 @@ test "status menu recent capture tag slots round-trip across 0..15 and survive l
         assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_PIN_BASE + s) == .PinRecentCapture { index: s }
         assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_OPEN_BASE + s) == .OpenRecentCapture { index: s }
     }
-    assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_COPY_BASE + RECENT_CAPTURE_TAG_SLOTS) == .None
-    assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_PIN_BASE + RECENT_CAPTURE_TAG_SLOTS) == .None
-    assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_OPEN_BASE + RECENT_CAPTURE_TAG_SLOTS) == .None
+    assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_COPY_BASE + RECENT_CAPTURE_TAG_SLOTS) == .Idle
+    assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_PIN_BASE + RECENT_CAPTURE_TAG_SLOTS) == .Idle
+    assert decode_menu_bar_tag(MENU_TAG_CAP_RECENT_OPEN_BASE + RECENT_CAPTURE_TAG_SLOTS) == .Idle
 
     let st = LiveStatusState.new()
     assert status_lookup_recent_capture(st, 0) is .None
@@ -428,10 +428,10 @@ test "status menu recent capture tag slots round-trip across 0..15 and survive l
 }
 
 test "status_icon_shown matrix matches Hex 3.9.1 and keeps active meetings/clips visible" {
-    assert status_icon_shown(false, false)
-    assert status_icon_shown(false, true)
-    assert !status_icon_shown(true, false)
-    assert status_icon_shown(true, true)
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: false, activity_active: false })
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: false, activity_active: true })
+    assert !status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: false })
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: true })
 
     let idle = MeetingMenuState.Idle
     let starting = MeetingMenuState.Starting { stopping: false }
@@ -454,11 +454,11 @@ test "status_icon_shown matrix matches Hex 3.9.1 and keeps active meetings/clips
     assert status_icon_activity_active(transcribing, false)
     assert status_icon_activity_active(rec, true)
 
-    assert !status_icon_shown(true, status_icon_activity_active(idle, false))
-    assert status_icon_shown(true, status_icon_activity_active(idle, true))
-    assert status_icon_shown(true, status_icon_activity_active(starting, false))
-    assert status_icon_shown(true, status_icon_activity_active(rec, false))
-    assert status_icon_shown(true, status_icon_activity_active(transcribing, false))
+    assert !status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: status_icon_activity_active(idle, false) })
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: status_icon_activity_active(idle, true) })
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: status_icon_activity_active(starting, false) })
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: status_icon_activity_active(rec, false) })
+    assert status_icon_shown(StatusIconVisibility { hide_when_idle: true, activity_active: status_icon_activity_active(transcribing, false) })
 
     // Hidden status item stays installed (status_item_available = true), so both menu bar
     // and Dock icons may be hidden while no window is open; reopening shows the window.

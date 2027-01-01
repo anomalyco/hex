@@ -470,25 +470,25 @@ test "live words note reflects draft and language pairing" {
     pool.draft_path = en_draft.clone()
     assert resolve_live_words_note(true, pool, "auto") is .EnglishOnlyDraft
     assert resolve_live_words_note(true, pool, "") is .EnglishOnlyDraft
-    assert resolve_live_words_note(true, pool, "en-US") is .None
+    assert resolve_live_words_note(true, pool, "en-US") is .Hidden
     pool.draft_path = "/m/nemotron-unified-0.6b-Q8_0.gguf"
-    assert resolve_live_words_note(true, pool, "auto") is .None
+    assert resolve_live_words_note(true, pool, "auto") is .Hidden
     pool.draft_path = ""
     assert resolve_live_words_note(false, pool, "de") is .UnavailableForLanguage
     assert resolve_live_words_note(false, pool, "eng") is .UnavailableForLanguage
-    assert resolve_live_words_note(false, pool, "auto") is .None
-    assert resolve_live_words_note(false, pool, "en") is .None
+    assert resolve_live_words_note(false, pool, "auto") is .Hidden
+    assert resolve_live_words_note(false, pool, "en") is .Hidden
 
     let en_final = WarmModelPool.new(11, "/m/parakeet-tdt-0.6b-v2-Q8_0.gguf", .Auto, "auto")
     en_final.draft_path = en_draft.clone()
-    assert resolve_live_words_note(true, en_final, "auto") is .None
+    assert resolve_live_words_note(true, en_final, "auto") is .Hidden
 
     let streaming_final = WarmModelPool.new(12, en_draft, .Auto, "auto")
-    assert resolve_live_words_note(true, streaming_final, "auto") is .None
-    assert resolve_live_words_note(false, streaming_final, "de") is .None
+    assert resolve_live_words_note(true, streaming_final, "auto") is .Hidden
+    assert resolve_live_words_note(false, streaming_final, "de") is .Hidden
 
     let no_model = WarmModelPool.new(0, "", .Auto, "de")
-    assert resolve_live_words_note(false, no_model, "de") is .None
+    assert resolve_live_words_note(false, no_model, "de") is .Hidden
 
     // Discovery skips an English-only draft for explicit non-English and picks a multilingual one.
     provide { std.sys.SystemFs, std.sys.SystemEnv } {

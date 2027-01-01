@@ -168,7 +168,7 @@ test "modes card clicks set style, toggle options, delete custom modes, and guar
     }
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
-    draw_modes_pane(mut fb, mut tb, w, h, 0.0, true, ui.FieldBlink {}, Pointer {}, "", ms, ui.Rect.new(0.0, 0.0, w, h), Palette.dark())
+    draw_modes_pane(mut fb, mut tb, ModesPaneFrame { width: w, height: h }, "", ms, ui.Rect.new(0.0, 0.0, w, h), Palette.dark())
     let drawn = std.text.from_utf8(tb) ?? ""
     assert drawn.contains("Clean up speech") == cleanup_model_download_supported()
 }

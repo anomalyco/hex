@@ -620,21 +620,27 @@ priv fn draw_mic_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histor
     }
 }
 
+@derive(Copy, Eq, Show)
+priv struct BackupButtonState {
+    is_off: bool = false
+    is_open: bool = false
+}
+
 /// Draws the `Backup` popup button inside the drawer footer (uses `chevron.down`, present on all 3 OSes).
-priv fn draw_mic_backup_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, btn: ui.Rect, clip: ui.Rect, bl: BackupMicLabel, is_off: bool, is_open: bool, fx: Interact, pal: Palette) {
+priv fn draw_mic_backup_button(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, btn: ui.Rect, clip: ui.Rect, bl: BackupMicLabel, state: BackupButtonState, fx: Interact, pal: Palette) {
     let fill = if fx is .Press {
         pal.button_press
-    } else if is_open || fx is .Hover {
+    } else if state.is_open || fx is .Hover {
         pal.button_hover
     } else {
         pal.button_fill
     }
-    let rim = if is_open || !(fx is .Idle) { pal.modal_rim } else { pal.group_border }
+    let rim = if state.is_open || !(fx is .Idle) { pal.modal_rim } else { pal.group_border }
     fb.quads.push(ui.engine.quad(btn, clip, ui.engine.QUAD_RECT, 0u32, DS_R_CONTROL, 0.75, fill, rim, 0.0, 0.0, 0.0, 1.0))
     let text_w = hex.dsp.f32_max(btn.w - 34.0, 16.0)
     let shown = mic_fit_ellipsis(bl.text, text_w, DS_FONT_CONTROL, 1.06)
-    let ink = if is_off || !bl.connected { pal.label_secondary } else { pal.label_primary }
-    let face = if is_off { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }
+    let ink = if state.is_off || !bl.connected { pal.label_secondary } else { pal.label_primary }
+    let face = if state.is_off { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }
     let cy = btn.y + btn.h * 0.5
     push_text(mut fb, mut tb, text_line(btn.x + 10.0, cy, text_w, DS_FONT_CONTROL), clip, shown, DS_FONT_CONTROL, face, TEXT_ALIGN_LEFT, ink)
     push_symbol(mut fb, mut tb, ui.Rect.new(btn.x + btn.w - 18.0, cy - 5.0, 10.0, 10.0), clip, "chevron.down", 8.5, ICON_WEIGHT_MEDIUM, pal.label_tertiary)
@@ -687,7 +693,7 @@ priv fn draw_mic_picker_list(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, li
         push_text(mut fb, mut tb, ui.Rect.new(tx, top + 31.0, avail_w, 14.0), clip, line2, DS_FONT_MICRO, ui.FACE_REGULAR, TEXT_ALIGN_LEFT, sub_ink)
     }
     let bfx = if inside { ptr.on(btn) } else { Interact.Idle }
-    draw_mic_backup_button(mut fb, mut tb, btn, clip, bl, st.backup_mic_uid.len() == 0, st.backup_menu.open, bfx, pal)
+    draw_mic_backup_button(mut fb, mut tb, btn, clip, bl, BackupButtonState { is_off: st.backup_mic_uid.len() == 0, is_open: st.backup_menu.open }, bfx, pal)
 }
 
 /// Draws the overlay `Backup` popup menu inside `build_companion_frame`'s `promote_frame_overlay`

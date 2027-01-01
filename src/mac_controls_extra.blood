@@ -68,20 +68,27 @@ priv fn checkbox_rect_centered(cx: f32, cy: f32) -> ui.Rect {
     ui.Rect.new(cx - DS_RADIO_D * 0.5, cy - DS_RADIO_D * 0.5, DS_RADIO_D, DS_RADIO_D)
 }
 
+/// Checked and enabled state for `draw_checkbox`.
+@derive(Copy, Eq, Show)
+priv struct CheckboxState {
+    checked: bool = false
+    disabled: bool = false
+}
+
 /// Compact checkbox drawn centered in `r`: accent fill with a white check when on, a quiet well
 /// when off. Disabled boxes mute and ignore the pointer.
-priv fn draw_checkbox(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, checked: bool, disabled: bool, fx: Interact, pal: Palette) {
+priv fn draw_checkbox(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, state: CheckboxState, fx: Interact, pal: Palette) {
     if mce_culled(r, clip) { return }
     let b = checkbox_rect_centered(r.x + r.w * 0.5, r.y + r.h * 0.5)
     let well = if pal_is_light(pal) { pal.button_fill } else { pal.control_well }
-    if disabled {
-        let fill = if checked { ui.Color.mix_srgb(pal.group_bg, pal.accent, 0.4) } else { ui.Color.mix_srgb(pal.group_bg, well, 0.5) }
-        let rim = if checked { fill } else { pal.group_border }
+    if state.disabled {
+        let fill = if state.checked { ui.Color.mix_srgb(pal.group_bg, pal.accent, 0.4) } else { ui.Color.mix_srgb(pal.group_bg, well, 0.5) }
+        let rim = if state.checked { fill } else { pal.group_border }
         mce_box(mut fb, b, clip, MCE_CHECK_R, 1.0, fill, rim)
-        if checked { mce_check(mut fb, mut tb, b, clip, 12.0, 10.0, color_with_alpha(pal.knob, 0.6)) }
+        if state.checked { mce_check(mut fb, mut tb, b, clip, 12.0, 10.0, color_with_alpha(pal.knob, 0.6)) }
         return
     }
-    if checked {
+    if state.checked {
         let fill = mce_lift(pal.accent, fx, pal)
         mce_box(mut fb, b, clip, MCE_CHECK_R, 1.0, fill, fill)
         mce_check(mut fb, mut tb, b, clip, 12.0, 10.0, pal.knob)
@@ -421,9 +428,16 @@ priv fn mce_draw_mini_window(mut fb: ui.engine.FrameBuffers, w: ui.Rect, clip: u
     fill_rect(mut fb, ui.Rect.new(w.x + 6.0, body + 13.0, line_w * 0.45, 3.0), clip, 1.5, pal.meter_off)
 }
 
+/// Backdrop rendered behind the mini window in `draw_preview_choice_card`.
+@derive(Copy, Eq, Show)
+priv enum PreviewBackdrop {
+    Transparent
+    Wallpaper
+}
+
 /// Choice card for what sits behind a window capture: a tinted wallpaper or a transparency
 /// checkerboard behind a mini window, with a centered label below.
-priv fn draw_preview_choice_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, wallpaper: bool, selected: bool, fx: Interact, pal: Palette) {
+priv fn draw_preview_choice_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect, clip: ui.Rect, label: str, backdrop: PreviewBackdrop, selected: bool, fx: Interact, pal: Palette) {
     if mce_culled(r, clip) { return }
     let fill = match fx {
         Interact.Idle => pal.button_fill
@@ -435,7 +449,7 @@ priv fn draw_preview_choice_card(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>
     mce_box(mut fb, r, clip, MCE_CARD_R, bw, fill, rim)
     let t = mce_thumb_rect(r)
     if t.w >= 32.0 && t.h >= 32.0 {
-        if wallpaper { mce_draw_wallpaper(mut fb, t, clip, pal) } else { mce_draw_checker(mut fb, t, clip, pal) }
+        if backdrop is .Wallpaper { mce_draw_wallpaper(mut fb, t, clip, pal) } else { mce_draw_checker(mut fb, t, clip, pal) }
         mce_draw_mini_window(mut fb, mce_mini_window_rect(t), clip, pal)
         mce_box(mut fb, t, clip, MCE_THUMB_R, 0.75, ui.Color.clear(), pal.group_border)
         if selected {

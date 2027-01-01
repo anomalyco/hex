@@ -424,7 +424,7 @@ priv fn discover_models_with_home(active_path: str, home_dir: str, blood_hex_hom
 }
 
 /// Live model-ownership and in-use paths checked before allowing a model file to be trashed.
-priv struct ModelDeleteCtx {
+priv struct ModelDeleteContext {
     active_path: str = ""
     staging_path: str = ""
     draft_path: str = ""
@@ -500,7 +500,7 @@ priv fn model_delete_allowed_dir(path: str, blood_hex_home: str, hex_models_dir:
 }
 
 /// Pure eligibility check (no filesystem I/O) before verifying symlink/regular-file status on disk.
-priv fn can_delete_installed_model_pure(m: InstalledModel, ctx: ModelDeleteCtx) -> bool {
+priv fn can_delete_installed_model_pure(m: InstalledModel, ctx: ModelDeleteContext) -> bool {
     if m.active || m.path.len() == 0 { return false }
     if ctx.active_path.len() > 0 && path_eq(m.path, ctx.active_path) { return false }
     if ctx.staging_path.len() > 0 && path_eq(m.path, ctx.staging_path) { return false }
@@ -529,7 +529,7 @@ priv fn model_file_is_regular_deletable(path: str, blood_hex_home: str, hex_mode
 /// True when `m` is unused (not active, staging, loaded draft, or actively downloading) and lives
 /// as a non-symlink regular catalog speech model file directly inside `blood_hex_home/models` or
 /// the shared `hex_models_dir`.
-priv fn can_delete_installed_model(m: InstalledModel, ctx: ModelDeleteCtx) -> bool needs { std.sys.Fs } {
+priv fn can_delete_installed_model(m: InstalledModel, ctx: ModelDeleteContext) -> bool needs { std.sys.Fs } {
     can_delete_installed_model_pure(m, ctx)
         && model_file_is_regular_deletable(m.path, ctx.blood_hex_home, ctx.hex_models_dir)
 }

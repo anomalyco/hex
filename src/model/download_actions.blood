@@ -193,12 +193,12 @@ priv fn dl_finalize(
 }
 
 /// Builds the live deletion-eligibility context from persisted settings and the warm ASR pool.
-priv fn live_model_delete_ctx(ls: LiveSettings, pool: WarmModelPool) -> ModelDeleteCtx {
+priv fn live_model_delete_ctx(ls: LiveSettings, pool: WarmModelPool) -> ModelDeleteContext {
     let hex_dir = live_hex_models_dir(ls)
     let active = if pool.active_path.len() > 0 { pool.active_path.clone() } else { ls.model_path.clone() }
     let staging = if pool.is_warming() || pool.staging_path.len() > 0 { pool.staging_path.clone() } else { "" }
     let draft = if pool.draft_handle != 0 { pool.draft_path.clone() } else { "" }
-    ModelDeleteCtx {
+    ModelDeleteContext {
         active_path: active,
         staging_path: staging,
         draft_path: draft,

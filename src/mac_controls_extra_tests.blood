@@ -98,33 +98,33 @@ test "mce checkbox geometry and states" {
     for light in [false, true] {
         let pal = mce_t_pal(light)
         fb.clear()
-        draw_checkbox(mut fb, mut tb, r, clip, false, false, Interact.Idle, pal)
+        draw_checkbox(mut fb, mut tb, r, clip, CheckboxState {}, Interact.Idle, pal)
         assert fb.quads.len() == 1 && mce_t_glyphs(fb) == 0
         assert mce_t_radius(fb, 0) == 4.0 && mce_t_border(fb, 0) > 0.0
         let q = mce_t_quad(fb, 0)
         assert q.x == r.x && q.y == r.y && q.w == 16.0 && q.h == 16.0
 
         fb.clear()
-        draw_checkbox(mut fb, mut tb, r, clip, false, false, Interact.Hover, pal)
+        draw_checkbox(mut fb, mut tb, r, clip, CheckboxState {}, Interact.Hover, pal)
         assert mce_t_fill_is(fb, 0, pal.button_hover)
         fb.clear()
-        draw_checkbox(mut fb, mut tb, r, clip, false, false, Interact.Press, pal)
+        draw_checkbox(mut fb, mut tb, r, clip, CheckboxState {}, Interact.Press, pal)
         assert mce_t_fill_is(fb, 0, pal.button_press)
 
         fb.clear()
-        draw_checkbox(mut fb, mut tb, slop(r, 10.0), clip, true, false, Interact.Idle, pal)
+        draw_checkbox(mut fb, mut tb, slop(r, 10.0), clip, CheckboxState { checked: true }, Interact.Idle, pal)
         assert mce_t_fill_is(fb, 0, pal.accent) && mce_t_glyphs(fb) > 0
         assert mce_t_quad(fb, 0).w == 16.0
 
         fb.clear()
-        draw_checkbox(mut fb, mut tb, r, clip, true, true, Interact.Hover, pal)
+        draw_checkbox(mut fb, mut tb, r, clip, CheckboxState { checked: true, disabled: true }, Interact.Hover, pal)
         assert !mce_t_fill_is(fb, 0, pal.accent) && mce_t_glyphs(fb) > 0
         fb.clear()
-        draw_checkbox(mut fb, mut tb, r, clip, false, true, Interact.Hover, pal)
+        draw_checkbox(mut fb, mut tb, r, clip, CheckboxState { disabled: true }, Interact.Hover, pal)
         assert !mce_t_fill_is(fb, 0, pal.button_hover) && mce_t_rim_is(fb, 0, pal.group_border)
     }
     fb.clear()
-    draw_checkbox(mut fb, mut tb, checkbox_rect_centered(100.0, 900.0), clip, true, false, Interact.Idle, Palette.dark())
+    draw_checkbox(mut fb, mut tb, checkbox_rect_centered(100.0, 900.0), clip, CheckboxState { checked: true }, Interact.Idle, Palette.dark())
     assert fb.quads.is_empty() && mce_t_glyphs(fb) == 0
 }
 
@@ -365,7 +365,7 @@ test "mce preview choice cards draw wallpaper, checker and selection" {
         let pal = mce_t_pal(light)
         fb.clear()
         tb.clear()
-        draw_preview_choice_card(mut fb, mut tb, r, clip, "Transparent", false, false, Interact.Idle, pal)
+        draw_preview_choice_card(mut fb, mut tb, r, clip, "Transparent", .Transparent, false, Interact.Idle, pal)
         assert mce_t_count_fill(fb, pal.group_bg) == 1
         assert mce_t_count_fill(fb, pal.control_well) == (cols * rows) / 2
         assert mce_t_glyphs(fb) == 0 && mce_t_border(fb, 0) == 1.0
@@ -376,7 +376,7 @@ test "mce preview choice cards draw wallpaper, checker and selection" {
 
         fb.clear()
         tb.clear()
-        draw_preview_choice_card(mut fb, mut tb, r, clip, "Wallpaper", true, true, Interact.Hover, pal)
+        draw_preview_choice_card(mut fb, mut tb, r, clip, "Wallpaper", .Wallpaper, true, Interact.Hover, pal)
         assert mce_t_border(fb, 0) == 1.5 && mce_t_rim_is(fb, 0, pal.accent)
         assert fb.quads[1].kind == ui.engine.QUAD_GRADIENT
         assert mce_t_count_fill(fb, pal.accent) == 1 && mce_t_glyphs(fb) > 0
@@ -390,7 +390,7 @@ test "mce preview choice cards draw wallpaper, checker and selection" {
     }
     fb.clear()
     tb.clear()
-    draw_preview_choice_card(mut fb, mut tb, ui.Rect.new(0.0, 0.0, 80.0, 30.0), clip, "Tiny", true, true, Interact.Idle, Palette.dark())
+    draw_preview_choice_card(mut fb, mut tb, ui.Rect.new(0.0, 0.0, 80.0, 30.0), clip, "Tiny", .Wallpaper, true, Interact.Idle, Palette.dark())
     assert fb.quads.len() == 1 && fb.runs.len() == 1
 }
 

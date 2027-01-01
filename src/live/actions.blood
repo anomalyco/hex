@@ -518,19 +518,19 @@ priv fn resolve_live_words_mode(base: StreamMode, stream_ready: bool, supports_s
 
 /// Selects the Appearance note for Live Words when a non-streaming final model relies on a draft.
 priv fn resolve_live_words_note(avail: bool, models: WarmModelPool, model_lang: str) -> LiveWordsNote {
-    if models.active_handle == 0 || models.active_streams { return .None }
+    if models.active_handle == 0 || models.active_streams { return .Hidden }
     if avail {
         if models.draft_path.len() > 0 && hex.core.model_is_english_only(models.draft_path)
             && hex.core.lang_is_auto_or_empty(model_lang) && !hex.core.model_is_english_only(models.active_path)
         {
             return .EnglishOnlyDraft
         }
-        return .None
+        return .Hidden
     }
     if !hex.core.lang_allows_english_only_draft(model_lang) {
         return .UnavailableForLanguage
     }
-    .None
+    .Hidden
 }
 
 /// Resolves the language hint requested for a streaming draft worker, honoring single-language final models.

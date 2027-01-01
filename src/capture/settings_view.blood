@@ -411,8 +411,8 @@ priv fn csv_draw_background_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>,
     csv_main_draw_text(mut fb, mut tb, head, CsvMainRow.WindowWallpaper, cfg.format, row.x + row.w, clip, pal)
     let wall_r = csv_background_card_rect(row, true)
     let clear = csv_background_card_rect(row, false)
-    draw_preview_choice_card(mut fb, mut tb, wall_r, clip, csv_background_label(true), true, cfg.window_wallpaper, p.on(wall_r), pal)
-    draw_preview_choice_card(mut fb, mut tb, clear, clip, csv_background_label(false), false, !cfg.window_wallpaper, p.on(clear), pal)
+    draw_preview_choice_card(mut fb, mut tb, wall_r, clip, csv_background_label(true), .Wallpaper, cfg.window_wallpaper, p.on(wall_r), pal)
+    draw_preview_choice_card(mut fb, mut tb, clear, clip, csv_background_label(false), .Transparent, !cfg.window_wallpaper, p.on(clear), pal)
 }
 
 priv fn csv_main_draw_row(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, row: ui.Rect, r: CsvMainRow, data: CaptureSettingsPanelData, p: Pointer, clip: ui.Rect, pal: Palette) {
