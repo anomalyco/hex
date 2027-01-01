@@ -129,8 +129,8 @@ test "annot safe paths, dir names, atomic publish, discovery and retention" {
         }
         assert manifest == path_join(pub_dir, "annotation.json")
         let has_manifest: bool = try { std.sys.Fs.exists(manifest)? } catch { std.sys.IoError { .. } => false }
-        let has_tmp: bool = try { std.sys.Fs.exists("${pub_dir}/annotation.json.tmp")? } catch { std.sys.IoError { .. } => false }
-        assert has_manifest && !has_tmp
+        assert has_manifest
+        for e in std.sys.Fs.list(pub_dir)? { assert !e.name.ends_with(".tmp") }
         let (read_pkg, read_legacy): (AnnotationPackage, bool) = match annot_read_dir(pub_dir) {
             .Ok(v) => v
             .Err(e) => {

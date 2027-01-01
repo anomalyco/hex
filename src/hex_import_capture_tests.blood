@@ -584,3 +584,30 @@ test "hex import: nested labs keys do not shadow root screen_vocabulary or captu
     assert p.save_audio == .Some(true)
     assert p.hide_menu_bar_icon == .Some(true)
 }
+
+test "HIMP_ALL_CAPTURE_SCALARS entries and keys are unique and keep first-seen semantics" {
+    assert HIMP_ALL_CAPTURE_SCALARS.len() == HIMP_CAPTURE_SCALAR_COUNT
+    let seen_json: Vec<str> = []
+    let seen_db: Vec<str> = []
+    for i in 0..HIMP_ALL_CAPTURE_SCALARS.len() {
+        let f = HIMP_ALL_CAPTURE_SCALARS[i]
+        let (jkey, dkey) = himp_cap_scalar_keys(f)
+        assert dkey.len() > 0
+        assert !seen_db.contains(dkey)
+        seen_db.push(dkey)
+        if jkey.len() > 0 {
+            assert !seen_json.contains(jkey)
+            seen_json.push(jkey)
+        } else {
+            assert f == .ShowOverlaysInRecordings
+        }
+        for j in (i + 1)..HIMP_ALL_CAPTURE_SCALARS.len() {
+            assert f != HIMP_ALL_CAPTURE_SCALARS[j]
+        }
+    }
+    assert seen_json.len() == 51
+    // `show_overlays_in_recordings` is only accepted under `capture.*`, and duplicates stay first-seen.
+    let p = parse_hex_settings_json(r#"{"screenshots":{"format":"jpeg","format":"png","show_overlays_in_recordings":true}}"#)
+    assert p.capture.format == .Some(.Jpeg)
+    assert p.capture.show_overlays_in_recordings is .None
+}
