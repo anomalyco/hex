@@ -309,8 +309,14 @@ priv fn meeting_enrich_browser_apps(mut rt: LiveMeetingRuntime, mut apps: Vec<Ac
     let has_browser = false
     for app in mut apps {
         if !app.is_browser { continue }
-        has_browser = true
         let raw_bundle = app.canonical_key.clone()
+        if !app.on_mic {
+            if is_rec {
+                meeting_pin_recorded_browser(mut rt.browser_page, raw_bundle, rt.detector.rec_watch_key, mut app)
+            }
+            continue
+        }
+        has_browser = true
         let raw_tsv = host_browser_call_pages_tsv(raw_bundle)
         let (url, title) = meeting_recall_browser_page(mut rt.browser_page, raw_bundle, raw_tsv, now_ms)
         if meeting_extract_url_host(url) is .Some(host) {
@@ -595,4 +601,43 @@ test "meeting_offer: recorded browser call stays pinned across other call-site t
     for step in 3..9u64 {
         assert det.observe(empty.view_of(), settings, true, step * 5_000) is .None
     }
+}
+
+test "meeting_detect: output-only rows keep seen calls alive on mute without offering or stalling locked browsers" {
+    let tsv = "10\tus.zoom.xos\tZoom\tout\n11\tcom.google.Chrome.helper\tChrome\tout_locked\n12\tcom.tinyspeck.slackmacgap\tSlack\tout_locked\n13\tus.zoom.xos.helper\tZoom\n"
+    let parsed = parse_active_mic_apps_tsv(tsv)
+    // Chrome out_locked is dropped; Zoom out is upgraded to on_mic by its mic-active helper; Slack native out_locked stays.
+    assert parsed.len() == 2
+    assert parsed[0].canonical_key == "us.zoom.xos" && parsed[0].on_mic
+    assert parsed[1].canonical_key == "com.tinyspeck.slackmacgap" && !parsed[1].on_mic
+
+    let unlocked = parse_active_mic_apps_tsv("11\tcom.google.Chrome.helper\tChrome\tout\n")
+    assert unlocked.len() == 1 && unlocked[0].canonical_key == "com.google.Chrome" && !unlocked[0].on_mic
+
+    let zoom_out = parse_active_mic_apps_tsv("10\tus.zoom.xos\tZoom\tout\n")
+    let zoom_in = parse_active_mic_apps_tsv("10\tus.zoom.xos\tZoom\n")
+    let empty: Vec<ActiveMicApp> = []
+    let settings = MeetingSettings { enabled: true, stop_when_call_ends: true }
+    let det = MeetingDetector.new()
+
+    // Output-only never offers a call.
+    assert det.observe(zoom_out.view_of(), settings, false, 1_000) is .None
+    assert det.observe(zoom_out.view_of(), settings, false, 5_000) is .None
+
+    // Output-only never marks a late-joining recording as seen on mic.
+    det.begin_recording_watch("us.zoom.xos", "Zoom")
+    assert det.observe(zoom_out.view_of(), settings, true, 10_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 11_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 16_000) is .None
+
+    // Once seen on mic, output-only keeps the call alive past 3 s + 30 s.
+    assert det.observe(zoom_in.view_of(), settings, true, 20_000) is .None
+    for s in 1..9u64 {
+        assert det.observe(zoom_out.view_of(), settings, true, 20_000 + s * 5_000) is .None
+    }
+
+    // Both mic and output gone -> CallEnded; output returning withdraws it.
+    assert det.observe(empty.view_of(), settings, true, 61_000) is .None
+    assert det.observe(empty.view_of(), settings, true, 64_500) is MeetingDetectEvent.CallEnded
+    assert det.observe(zoom_out.view_of(), settings, true, 66_000) is MeetingDetectEvent.CallReturned
 }
