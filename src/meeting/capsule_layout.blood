@@ -1,0 +1,308 @@
+/// Shared pure-Blood Meeting Capsule layout and hit-testing (single source of truth for
+/// `mcap_paint_body` and pointer dispatch). Zero `hex.host` calls and zero `ui.WindowHost` needs.
+namespace hex
+
+@derive(Copy)
+priv struct CapHit {
+    rect: ui.Rect
+    tag: u64
+}
+
+@derive(Copy)
+priv struct CapRowSpec {
+    rect: ui.Rect
+    tag: u64
+    icon: CapIconKind
+    lead: bool = false
+    highlighted: bool = false
+    success: bool = false
+    warning: bool = false
+}
+
+@derive(Copy)
+priv struct CapRecRow {
+    spec: CapRowSpec
+    alpha: f32
+}
+
+priv struct CapRecLayout {
+    hdr_y: f32
+    rows: Vec<CapRecRow>
+}
+
+@derive(Copy)
+priv struct CapSavedLayout {
+    open: ui.Rect
+    dismiss: ui.Rect
+    copy_prompt: ui.Rect
+    copy: ui.Rect
+}
+
+@derive(Copy)
+priv enum CapOfferPage {
+    Prompt { record: ui.Rect, dismiss: ui.Rect, more: Option<ui.Rect> }
+    Rules { always: Option<ui.Rect>, never: ui.Rect, cancel: ui.Rect }
+}
+
+priv struct CapOfferLayout {
+    alpha: f32
+    mark: ui.Rect
+    label_x: f32
+    label_w: f32
+    page: CapOfferPage
+}
+
+priv struct CapCallEndedLayout {
+    has_countdown: bool
+    ring: Option<ui.Rect>
+    tile: ui.Rect
+    tile_rad: f32
+    stop: ui.Rect
+    keep: ui.Rect
+    label_x: f32
+    label_w: f32
+}
+
+priv struct CapReminderLayout {
+    dot: ui.Rect
+    dismiss: ui.Rect
+    record: ui.Rect
+    join: Option<ui.Rect>
+    label_x: f32
+    label_w: f32
+}
+
+@derive(Copy)
+priv struct CapAutoRecLayout {
+    tile: ui.Rect
+    dismiss: ui.Rect
+    stop: ui.Rect
+    label_x: f32
+    label_w: f32
+}
+
+priv enum CapBodyLayout {
+    Hidden
+    Recording { layout: CapRecLayout }
+    Saved { layout: CapSavedLayout }
+    Offer { layout: CapOfferLayout }
+    CallEnded { layout: CapCallEndedLayout }
+    Reminder { layout: CapReminderLayout }
+    AutoRec { layout: CapAutoRecLayout }
+}
+
+priv struct CapLayout {
+    scale: f32
+    body: CapBodyLayout
+}
+
+priv fn mcap_rec_row_label(tag: u64, flags: u64) -> str {
+    if tag == MCAP_TAG_STOP { return "Stop" }
+    if tag == MCAP_TAG_PAUSE { return if (flags & CAPSULE_FLAG_PAUSED) != 0 { "Resume" } else { "Pause" } }
+    if tag == MCAP_TAG_MUTE { return if (flags & CAPSULE_FLAG_MIC_MUTED) != 0 { "Unmute mic" } else { "Mute mic" } }
+    if tag == MCAP_TAG_COPY_PROMPT { return if (flags & CAPSULE_FLAG_COPIED_PROMPT) != 0 { "Copied agent prompt" } else { "Copy agent prompt" } }
+    if tag == MCAP_TAG_COPY { return if (flags & CAPSULE_FLAG_COPIED_MD) != 0 { "Copied transcript" } else { "Copy transcript" } }
+    "Open in Hex"
+}
+
+priv fn mcap_rec_rows(pr: ui.Rect, corner: CapsuleCorner, flags: u64) -> Vec<CapRowSpec> {
+    let paused = (flags & CAPSULE_FLAG_PAUSED) != 0
+    let muted = (flags & CAPSULE_FLAG_MIC_MUTED) != 0
+    let c_md = (flags & CAPSULE_FLAG_COPIED_MD) != 0
+    let c_pr = (flags & CAPSULE_FLAG_COPIED_PROMPT) != 0
+    let sw = paused || muted || (flags & CAPSULE_FLAG_SHOW_SWITCHES) != 0
+    let n: u64 = if sw { 6 } else { 4 }
+    let full_h = MCAP_HEADER_H + n.to_f32() * MCAP_ROW_H + (n - 1).to_f32() * MCAP_ROW_GAP + MCAP_PAD
+    let rx0 = if mcap_corner_is_right(corner) { pr.x + pr.w - MCAP_PANEL_W + MCAP_PAD } else { pr.x + MCAP_PAD }
+    let rw = MCAP_PANEL_W - 2.0 * MCAP_PAD
+    let y = if mcap_corner_is_bottom(corner) { pr.y + pr.h - full_h + MCAP_PAD } else { pr.y + MCAP_HEADER_H }
+    let step = MCAP_ROW_H + MCAP_ROW_GAP
+    let out: Vec<CapRowSpec> = Vec.with_capacity(n)
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_STOP, icon: .Stop, lead: true })
+    y += step
+    if sw {
+        out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_PAUSE, icon: if paused { .Play } else { .Pause }, lead: true, warning: paused })
+        y += step
+        out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_MUTE, icon: if muted { .Mic } else { .MicOff }, lead: true, warning: muted })
+        y += step
+    }
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY_PROMPT, icon: if c_pr { .Check } else { .Terminal }, success: c_pr })
+    y += step
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_COPY, icon: if c_md { .Check } else { .Copy }, success: c_md })
+    y += step
+    out.push(CapRowSpec { rect: ui.Rect.new(rx0, y, rw, MCAP_ROW_H), tag: MCAP_TAG_OPEN, icon: .OpenSquare })
+    out
+}
+
+priv fn mcap_take_right(mut rx: f32, y: f32, w: f32, h: f32, gap: f32) -> ui.Rect {
+    rx -= w
+    let r = ui.Rect.new(rx, y, w, h)
+    rx -= gap
+    r
+}
+
+/// Computes the shared body geometry for `st` inside its resolved pill rect `pr`.
+priv fn mcap_layout_in_pill(st: MeetingCapsuleState, pr: ui.Rect) -> CapLayout {
+    let right = mcap_corner_is_right(st.corner)
+    let bottom = mcap_corner_is_bottom(st.corner)
+    let m = st.metrics
+    let sc = if m.scale_hint > 0.5 { m.scale_hint } else { 1.12 }
+    let body: CapBodyLayout = if st.kind == MCAP_KIND_RECORDING {
+        let hdr_y = if bottom { pr.y + pr.h - MCAP_HEADER_H } else { pr.y }
+        let rows: Vec<CapRecRow> = []
+        if pr.h > MCAP_HEADER_H + 1.0 {
+            let specs = mcap_rec_rows(pr, st.corner, st.flags)
+            let n = specs.len()
+            let step = MCAP_ROW_H + MCAP_ROW_GAP
+            for i in 0..n {
+                let ord = if bottom { n - 1 - i } else { i }
+                let alpha = mcap_stage_row_alpha(st.stage, ord, MCAP_PANEL_W, MCAP_HEADER_H + ord.to_f32() * step, MCAP_ROW_H)
+                rows.push(CapRecRow { spec: specs[i], alpha })
+            }
+        }
+        .Recording { layout: CapRecLayout { hdr_y, rows } }
+    } else if st.kind == MCAP_KIND_SAVED {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let cy0 = if bottom { pr.y + pr.h - st.target_h } else { pr.y }
+        let hdr_y = if bottom { cy0 + st.target_h - MCAP_PAD - MCAP_SAVED_HDR_H } else { cy0 + MCAP_PAD }
+        let rows_y = if bottom { cy0 + MCAP_PAD } else { cy0 + MCAP_PAD + MCAP_SAVED_HDR_H + MCAP_ROW_GAP }
+        let rw = st.target_w - 2.0 * MCAP_PAD
+        .Saved { layout: CapSavedLayout {
+            open: ui.Rect.new(cx0 + MCAP_PAD, hdr_y, rw - MCAP_CLOSE_BOX - MCAP_ROW_GAP, MCAP_SAVED_HDR_H),
+            dismiss: ui.Rect.new(cx0 + st.target_w - MCAP_PAD - MCAP_CLOSE_BOX, hdr_y, MCAP_CLOSE_BOX, MCAP_CLOSE_BOX),
+            copy_prompt: ui.Rect.new(cx0 + MCAP_PAD, rows_y, rw, MCAP_ROW_H),
+            copy: ui.Rect.new(cx0 + MCAP_PAD, rows_y + MCAP_ROW_H + MCAP_ROW_GAP, rw, MCAP_ROW_H),
+        } }
+    } else if st.kind == MCAP_KIND_OFFER {
+        let (rules, alpha) = mcap_stage_offer_page(st.stage)
+        let (page_w, _) = mcap_compute_size(MCAP_KIND_OFFER, rules, st.flags, 0, st.title, st.subtitle, m)
+        let cx0 = if right { pr.x + pr.w - page_w } else { pr.x }
+        let mark = ui.Rect.new(pr.x + MCAP_OFFER_MARK_X, pr.y + (MCAP_BANNER_H - MCAP_OFFER_MARK_SZ) * 0.5, MCAP_OFFER_MARK_SZ, MCAP_OFFER_MARK_SZ)
+        let label_x = cx0 + MCAP_OFFER_MARK_X + MCAP_OFFER_MARK_SZ + MCAP_OFFER_MARK_GAP
+        let rx = cx0 + page_w - MCAP_OFFER_PR
+        let by = pr.y + (MCAP_BANNER_H - MCAP_OFFER_BTN_H) * 0.5
+        let page: CapOfferPage = if !rules {
+            let record = mcap_take_right(mut rx, by, mcap_btn_w("Record", m.btn_record_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+            let dismiss = mcap_take_right(mut rx, by, mcap_btn_w("Not now", m.btn_not_now_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+            let more: Option<ui.Rect> = if !st.subtitle.is_empty() {
+                .Some(mcap_take_right(mut rx, by, MCAP_OFFER_MORE_W, MCAP_OFFER_BTN_H, MCAP_OFFER_GAP))
+            } else { .None }
+            .Prompt { record, dismiss, more }
+        } else {
+            let always: Option<ui.Rect> = if (st.flags & CAP_FLAG_OFFER_CAN_ALWAYS) != 0 {
+                .Some(mcap_take_right(mut rx, by, mcap_btn_w("Always record", m.btn_always_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP))
+            } else { .None }
+            let never = mcap_take_right(mut rx, by, mcap_btn_w("Don’t offer", m.btn_never_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+            let cancel = mcap_take_right(mut rx, by, mcap_btn_w("Cancel", m.btn_cancel_w, 22.0, sc), MCAP_OFFER_BTN_H, MCAP_OFFER_GAP)
+            .Rules { always, never, cancel }
+        }
+        let label_w = hex.dsp.f32_max(20.0, rx + MCAP_OFFER_GAP - MCAP_OFFER_GROUP_GAP - label_x)
+        .Offer { layout: CapOfferLayout { alpha, mark, label_x, label_w, page } }
+    } else if st.kind == MCAP_KIND_CALL_ENDED {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let has_countdown = st.countdown_rem > 0.0
+        let (ring, label_x): (Option<ui.Rect>, f32) = if has_countdown {
+            let pl = (MCAP_BANNER_H - MCAP_RING_SIZE) * 0.5
+            (.Some(ui.Rect.new(cx0 + pl, pr.y + pl, MCAP_RING_SIZE, MCAP_RING_SIZE)), cx0 + pl + MCAP_RING_SIZE + MCAP_BODY_GAP)
+        } else {
+            (.None, cx0 + MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP)
+        }
+        let (ti, ts, tile_rad): (f32, f32, f32) = if has_countdown { (10.0, 24.0, MCAP_RADIUS - 10.0) } else { (MCAP_ICON_INSET, MCAP_ICON_TILE, 6.0) }
+        let tile = ui.Rect.new(cx0 + ti, pr.y + ti, ts, ts)
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let stop_w = if has_countdown { mcap_btn_w("Stop now", m.btn_stop_now_w, 24.0, sc) } else { mcap_btn_w("Stop & transcribe", m.btn_stop_tx_w, 24.0, sc) }
+        let stop = mcap_take_right(mut rx, pr.y + MCAP_PAD, stop_w, MCAP_ROW_H, MCAP_PAD)
+        let keep = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Keep recording", m.btn_keep_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+        let label_w = hex.dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - label_x)
+        .CallEnded { layout: CapCallEndedLayout { has_countdown, ring, tile, tile_rad, stop, keep, label_x, label_w } }
+    } else if st.kind == MCAP_KIND_REMINDER {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let dot = ui.Rect.new(cx0 + 16.0, pr.y + (MCAP_BANNER_H - 6.0) * 0.5, 6.0, 6.0)
+        let label_x = cx0 + 16.0 + 6.0 + MCAP_BODY_GAP
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let dismiss = mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD)
+        let record = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Record", m.btn_rec_banner_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+        let join: Option<ui.Rect> = if !st.url.is_empty() {
+            .Some(mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Join", m.btn_join_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD))
+        } else { .None }
+        let label_w = hex.dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - label_x)
+        .Reminder { layout: CapReminderLayout { dot, dismiss, record, join, label_x, label_w } }
+    } else if st.kind == MCAP_KIND_AUTO_REC {
+        let cx0 = if right { pr.x + pr.w - st.target_w } else { pr.x }
+        let tile = ui.Rect.new(cx0 + MCAP_ICON_INSET, pr.y + MCAP_ICON_INSET, MCAP_ICON_TILE, MCAP_ICON_TILE)
+        let rx = cx0 + st.target_w - MCAP_PAD
+        let dismiss = mcap_take_right(mut rx, pr.y + MCAP_PAD, MCAP_ROW_H, MCAP_ROW_H, MCAP_PAD)
+        let stop = mcap_take_right(mut rx, pr.y + MCAP_PAD, mcap_btn_w("Stop", m.btn_stop_w, 24.0, sc), MCAP_ROW_H, MCAP_PAD)
+        let label_x = cx0 + MCAP_ICON_INSET + MCAP_ICON_TILE + MCAP_BODY_GAP
+        let label_w = hex.dsp.f32_max(20.0, rx + MCAP_PAD - MCAP_BODY_GAP - label_x)
+        .AutoRec { layout: CapAutoRecLayout { tile, dismiss, stop, label_x, label_w } }
+    } else {
+        .Hidden
+    }
+    CapLayout { scale: sc, body }
+}
+
+/// Computes every interactive hit rectangle for `st` inside `(bw, bh)`.
+priv fn mcap_collect_hits(st: MeetingCapsuleState, bw: f32, bh: f32, centered: bool) -> Vec<CapHit> {
+    let hits: Vec<CapHit> = []
+    if st.kind == MCAP_KIND_HIDDEN || st.exiting { return hits }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, centered)
+    let lay = mcap_layout_in_pill(st, pr)
+    match move lay.body {
+        .Hidden => {}
+        .Recording { layout } => {
+            for row in layout.rows {
+                if row.alpha > 0.25 { hits.push(CapHit { rect: row.spec.rect, tag: row.spec.tag }) }
+            }
+        }
+        .Saved { layout } => {
+            hits.push(CapHit { rect: layout.open, tag: MCAP_TAG_OPEN })
+            hits.push(CapHit { rect: layout.dismiss, tag: MCAP_TAG_DISMISS })
+            hits.push(CapHit { rect: layout.copy_prompt, tag: MCAP_TAG_COPY_PROMPT })
+            hits.push(CapHit { rect: layout.copy, tag: MCAP_TAG_COPY })
+        }
+        .Offer { layout } => {
+            if layout.alpha > 0.35 {
+                match layout.page {
+                    .Prompt { record, dismiss, more } => {
+                        hits.push(CapHit { rect: record, tag: MCAP_TAG_RECORD })
+                        hits.push(CapHit { rect: dismiss, tag: MCAP_TAG_DISMISS })
+                        if more is .Some(mr) { hits.push(CapHit { rect: mr, tag: MCAP_TAG_OFFER_MORE }) }
+                    }
+                    .Rules { always, never, cancel } => {
+                        if always is .Some(ar) { hits.push(CapHit { rect: ar, tag: MCAP_TAG_ALWAYS }) }
+                        hits.push(CapHit { rect: never, tag: MCAP_TAG_NEVER })
+                        hits.push(CapHit { rect: cancel, tag: MCAP_TAG_OFFER_CANCEL })
+                    }
+                }
+            }
+        }
+        .CallEnded { layout } => {
+            hits.push(CapHit { rect: layout.stop, tag: MCAP_TAG_STOP })
+            hits.push(CapHit { rect: layout.keep, tag: MCAP_TAG_KEEP })
+        }
+        .Reminder { layout } => {
+            hits.push(CapHit { rect: layout.dismiss, tag: MCAP_TAG_DISMISS })
+            hits.push(CapHit { rect: layout.record, tag: MCAP_TAG_RECORD })
+            if layout.join is .Some(jr) { hits.push(CapHit { rect: jr, tag: MCAP_TAG_JOIN }) }
+        }
+        .AutoRec { layout } => {
+            hits.push(CapHit { rect: layout.dismiss, tag: MCAP_TAG_DISMISS })
+            hits.push(CapHit { rect: layout.stop, tag: MCAP_TAG_STOP })
+        }
+    }
+    hits
+}
+
+priv fn mcap_hit_tag_at(st: MeetingCapsuleState, bw: f32, bh: f32, x: f32, y: f32, centered: bool) -> u64 {
+    if st.kind == MCAP_KIND_HIDDEN || st.exiting { return 0 }
+    let pr = mcap_pill_in_bounds(bw, bh, st.anim_w(), st.anim_h(), st.corner, centered)
+    if !rect_contains(pr, x, y) { return 0 }
+    let hits = mcap_collect_hits(st, bw, bh, centered)
+    let i = hits.len()
+    while i > 0 {
+        i -= 1
+        if rect_contains(hits[i].rect, x, y) { return hits[i].tag }
+    }
+    0
+}
