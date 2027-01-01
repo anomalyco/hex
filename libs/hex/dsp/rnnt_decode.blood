@@ -243,15 +243,15 @@ priv fn rnnt_config_and_offset_ok(cfg: RnntConfig, frame_offset: i32) -> bool {
 
 @inline
 @budget(max_heap_allocs: 0)
-pub fn rnnt_cursor_new(cfg: RnntConfig, t_enc: u64) -> RnntGreedyCursor {
-    let is_tdt = cfg.head_kind == RNNT_HEAD_TDT
-    let global_budget = is_tdt && cfg.tdt_global_budget != 0u32
-    let budget_sym: u32 = if cfg.tdt_max_symbols > 0u32 { cfg.tdt_max_symbols } else { 10u32 }
+pub fn rnnt_cursor_new(config: RnntConfig, t_enc: u64) -> RnntGreedyCursor {
+    let is_tdt = config.head_kind == RNNT_HEAD_TDT
+    let global_budget = is_tdt && config.tdt_global_budget != 0u32
+    let budget_sym: u32 = if config.tdt_max_symbols > 0u32 { config.tdt_max_symbols } else { 10u32 }
     RnntGreedyCursor {
         step: 0,
         t_enc,
         new_symbols: 0u32,
-        max_symbols: cfg.tdt_max_symbols,
+        max_symbols: config.tdt_max_symbols,
         iter: 0,
         max_iters: 16 * t_enc + 1024,
         is_tdt,
