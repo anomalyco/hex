@@ -1,4 +1,4 @@
-/// Deterministic `FakeEngine` harness and multi-threaded `AsrWorker` tests
+/// Deterministic `FakeEngine` harness and multi-threaded `Worker` tests
 /// (load, spawn failure, offline/timed, streaming coalescing, geometry, QoS, wakes).
 namespace hex.asr
 
@@ -134,7 +134,7 @@ priv fn release_fake_gates(move g: std.sync.Shared<FakeGates>) {
 priv layer FakeEngine(
     move st: std.sync.Shared<std.sync.Mutex<FakeState>>,
     move gates: std.sync.Shared<FakeGates>,
-): AsrEngine {
+): Engine {
     defer release_fake_state(move st)
     defer release_fake_gates(move gates)
 
@@ -142,7 +142,7 @@ priv layer FakeEngine(
         std.sync.Shared.with_mutex(st) { mut f => f.qos_calls.push(qos) }
     }
 
-    fn load_model(_path: str, _use_gpu: bool, n_threads: u64) -> Result<LoadedModel, str> {
+    fn load_model(_path: str, _use_gpu: bool, n_threads: u64) -> Result<LoadedModel, Error> {
         if (gates.with { g => g.block_load.load(.Acquire) }) {
             gates.with { g =>
                 g.load_entered.release(1)
@@ -152,7 +152,7 @@ priv layer FakeEngine(
         std.sync.Shared.with_mutex(st) { mut f =>
             f.loaded_threads.push(n_threads)
             if f.fail_load is .Some(msg) {
-                .Err(msg.clone())
+                .Err(Error.new(msg.clone()))
             } else if f.return_null_handle {
                 .Ok(LoadedModel { handle: 0, caps: f.caps })
             } else {
@@ -220,7 +220,7 @@ priv layer FakeEngine(
         out
     }
 
-    fn stream_begin(_handle: u64, params: RunParams, policy: StreamPolicy) -> Result<(), str> {
+    fn stream_begin(_handle: u64, params: RunParams, policy: StreamPolicy) -> Result<(), Error> {
         if (gates.with { g => g.block_begin.swap(false, .AcqRel) }) {
             gates.with { g =>
                 g.begin_entered.release(1)
@@ -233,7 +233,7 @@ priv layer FakeEngine(
             match policy {
                 .ParakeetBuffered { .. } => {
                     if f.reject_buffered {
-                        .Err("buffered rejected")
+                        .Err(Error.new("buffered rejected"))
                     } else {
                         f.stream_active = true
                         .Ok(())
@@ -241,7 +241,7 @@ priv layer FakeEngine(
                 }
                 .ParakeetCache { .. } => {
                     if f.reject_cache {
-                        .Err("cache rejected")
+                        .Err(Error.new("cache rejected"))
                     } else {
                         f.stream_active = true
                         .Ok(())
@@ -255,7 +255,7 @@ priv layer FakeEngine(
         }
     }
 
-    fn stream_feed(_handle: u64, pcm: [f32]) -> Result<StreamFeedOutput, str> {
+    fn stream_feed(_handle: u64, pcm: [f32]) -> Result<StreamFeedOutput, Error> {
         if (gates.with { g => g.wait_abort_in_feed.swap(false, .AcqRel) }) {
             gates.with { g =>
                 g.feed_entered.release(1)
@@ -265,7 +265,7 @@ priv layer FakeEngine(
         std.sync.Shared.with_mutex(st) { mut f =>
             f.seen_feed_pcm.push(copy_f32_slice(pcm))
             if f.feed_error is .Some(msg) {
-                .Err(msg.clone())
+                .Err(Error.new(msg.clone()))
             } else {
                 f.feed_seq += 1
                 let txt = "part:${f.feed_seq}:${pcm.len()}"
@@ -274,10 +274,10 @@ priv layer FakeEngine(
         }
     }
 
-    fn stream_finish(_handle: u64) -> Result<str, str> {
+    fn stream_finish(_handle: u64) -> Result<str, Error> {
         std.sync.Shared.with_mutex(st) { mut f =>
             if f.finish_error is .Some(msg) {
-                .Err(msg.clone())
+                .Err(Error.new(msg.clone()))
             } else {
                 .Ok("final:${f.feed_seq}")
             }
@@ -307,9 +307,9 @@ priv layer FakeEngine(
     }
 }
 
-priv layer StatelessEngine: AsrEngine {
+priv layer StatelessEngine: Engine {
     fn set_worker_qos(_qos: WorkerQos) {}
-    fn load_model(_path: str, _use_gpu: bool, _n_threads: u64) -> Result<LoadedModel, str> {
+    fn load_model(_path: str, _use_gpu: bool, _n_threads: u64) -> Result<LoadedModel, Error> {
         .Ok(LoadedModel { handle: 7, caps: ModelCaps { supports_streaming: true } })
     }
     fn free_model(_handle: u64) {}
@@ -317,11 +317,11 @@ priv layer StatelessEngine: AsrEngine {
     fn transcribe(_handle: u64, pcm: [f32], _params: RunParams) -> OfflineOutcome {
         .Ok(OfflineOutput { text: "ok:${pcm.len()}" })
     }
-    fn stream_begin(_handle: u64, _params: RunParams, _policy: StreamPolicy) -> Result<(), str> { .Ok(()) }
-    fn stream_feed(_handle: u64, _pcm: [f32]) -> Result<StreamFeedOutput, str> {
+    fn stream_begin(_handle: u64, _params: RunParams, _policy: StreamPolicy) -> Result<(), Error> { .Ok(()) }
+    fn stream_feed(_handle: u64, _pcm: [f32]) -> Result<StreamFeedOutput, Error> {
         .Ok(StreamFeedOutput { result_changed: false, text: .None })
     }
-    fn stream_finish(_handle: u64) -> Result<str, str> { .Ok("done") }
+    fn stream_finish(_handle: u64) -> Result<str, Error> { .Ok("done") }
     fn stream_reset(_handle: u64) {}
     fn stream_is_active(_handle: u64) -> bool { false }
     fn wake_ui() {}
@@ -358,8 +358,8 @@ priv fn open_fake_worker(
     gates: std.sync.Shared<FakeGates>,
     move cfg: ModelConfig,
     async_load: bool,
-) -> Result<AsrWorker, str> needs { std.sys.Threads, AsrEngine, std.sys.Clock } {
-    AsrWorker.open_with_spawner(move cfg, async_load) { move wl, opts =>
+) -> Result<Worker, Error> needs { std.sys.Threads, Engine, std.sys.Clock } {
+    Worker.open_with_spawner(move cfg, async_load) { move wl, opts =>
         let arg = FakeWorkerArg { st: st.share(), gates: gates.share(), wl: move wl }
         match std.sys.Thread.spawn(move arg, opts, { move a => run_fake_worker(move a) }) {
             .Ok(th) => .Ok(move th)
@@ -378,8 +378,8 @@ priv fn open_fake_worker(
 priv fn start_fake_retirer(
     st: std.sync.Shared<std.sync.Mutex<FakeState>>,
     gates: std.sync.Shared<FakeGates>,
-) -> Result<AsrRetirer, std.sys.IoError> needs { std.sys.Threads, AsrEngine } {
-    AsrRetirer.start_with_spawner { move rl, opts =>
+) -> Result<Retirer, std.sys.IoError> needs { std.sys.Threads, Engine } {
+    Retirer.start_with_spawner { move rl, opts =>
         let arg = FakeRetireArg { st: st.share(), gates: gates.share(), rl: move rl }
         match std.sys.Thread.spawn(move arg, opts, { move a => run_fake_retire(move a) }) {
             .Ok(th) => .Ok(move th)
@@ -395,7 +395,7 @@ priv fn start_fake_retirer(
     }
 }
 
-priv fn wait_poll(w: AsrWorker, gates: std.sync.Shared<FakeGates>) -> Option<AsrResult> needs { std.sys.Clock } {
+priv fn wait_poll(w: Worker, gates: std.sync.Shared<FakeGates>) -> Option<AsrResult> needs { std.sys.Clock } {
     for _ in 0..200u64 {
         if w.poll() is .Some(r) {
             return .Some(move r)
@@ -405,20 +405,20 @@ priv fn wait_poll(w: AsrWorker, gates: std.sync.Shared<FakeGates>) -> Option<Asr
     w.poll()
 }
 
-priv fn expect_worker_err(move r: Result<AsrWorker, str>) -> bool needs { AsrEngine } {
+priv fn expect_worker_err(move r: Result<Worker, Error>) -> bool needs { Engine } {
     match move r {
         .Ok(w) => {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             false
         }
         .Err(_e) => true
     }
 }
 
-priv fn expect_retirer_err(move r: Result<AsrRetirer, std.sys.IoError>) -> bool {
+priv fn expect_retirer_err(move r: Result<Retirer, std.sys.IoError>) -> bool {
     match move r {
         .Ok(ret) => {
-            AsrRetirer.shutdown(move ret)
+            Retirer.shutdown(move ret)
             false
         }
         .Err(_e) => true
@@ -435,14 +435,14 @@ priv fn wait_wakes(gates: std.sync.Shared<FakeGates>, target: u64) -> bool {
     (gates.with { g => g.wake_count.load(.Acquire) }) >= target
 }
 
-test "worker: stateless AsrEngine via load, load_async, and AsrRetirer.start" {
+test "worker: stateless Engine via load, load_async, and Retirer.start" {
     provide { std.sys.Host, std.sys.Threads.Live, StatelessEngine } {
-        let .Ok(ret) = AsrRetirer.start() else {
+        let .Ok(ret) = Retirer.start() else {
             assert false
             return
         }
-        let .Ok(w1) = AsrWorker.load(ModelConfig { path: "m1.gguf", n_threads: 4 }) else {
-            AsrRetirer.shutdown(move ret)
+        let .Ok(w1) = Worker.load(ModelConfig { path: "m1.gguf", n_threads: 4 }) else {
+            Retirer.shutdown(move ret)
             assert false
             return
         }
@@ -452,8 +452,8 @@ test "worker: stateless AsrEngine via load, load_async, and AsrRetirer.start" {
         let id1 = w1.id()
         ret.retire(move w1)
 
-        let .Ok(w2) = AsrWorker.load_async(ModelConfig { path: "m2.gguf" }) else {
-            AsrRetirer.shutdown(move ret)
+        let .Ok(w2) = Worker.load_async(ModelConfig { path: "m2.gguf" }) else {
+            Retirer.shutdown(move ret)
             assert false
             return
         }
@@ -470,7 +470,7 @@ test "worker: stateless AsrEngine via load, load_async, and AsrRetirer.start" {
         }
         assert got_ready
         ret.retire(move w2)
-        AsrRetirer.shutdown(move ret)
+        Retirer.shutdown(move ret)
     }
 }
 
@@ -496,12 +496,12 @@ test "worker: invalid path, thread clamp, null handle, and failed loads" {
             assert false
             return
         }
-        AsrWorker.close(move wt1)
+        Worker.close(move wt1)
         let .Ok(wt2) = open_fake_worker(st, gates, ModelConfig { path: "b.gguf", n_threads: 65 }, false) else {
             assert false
             return
         }
-        AsrWorker.close(move wt2)
+        Worker.close(move wt2)
         let threads = std.sync.Shared.with_mutex(st) { mut f => f.loaded_threads.clone() }
         assert threads == [64u64, 0]
 
@@ -513,13 +513,13 @@ test "worker: invalid path, thread clamp, null handle, and failed loads" {
             return
         }
         let .Some(rn) = wait_poll(wn, gates) else {
-            AsrWorker.close(move wn)
+            Worker.close(move wn)
             assert false
             return
         }
         assert rn.kind == .ModelError && wn.ready_state() == .Failed
         assert wn.last_error() == "load_model returned null handle"
-        AsrWorker.close(move wn)
+        Worker.close(move wn)
         std.sync.Shared.with_mutex(st) { mut f =>
             f.return_null_handle = false
             f.fail_load = .Some("bad gguf")
@@ -542,7 +542,7 @@ test "worker: invalid path, thread clamp, null handle, and failed loads" {
             g.load_release.release(1)
         }
         let .Some(r0) = wait_poll(wf, gates) else {
-            AsrWorker.close(move wf)
+            Worker.close(move wf)
             assert false
             return
         }
@@ -550,13 +550,13 @@ test "worker: invalid path, thread clamp, null handle, and failed loads" {
         assert wf.ready_state() == .Failed
         assert wf.last_error() == "bad gguf"
         let .Some(r1) = wait_poll(wf, gates) else {
-            AsrWorker.close(move wf)
+            Worker.close(move wf)
             assert false
             return
         }
         assert r1.kind == .OfflineError && r1.job_id == 1 && r1.text == "model not ready"
         let .Some(r2) = wait_poll(wf, gates) else {
-            AsrWorker.close(move wf)
+            Worker.close(move wf)
             assert false
             return
         }
@@ -564,20 +564,20 @@ test "worker: invalid path, thread clamp, null handle, and failed loads" {
         assert !wf.submit_offline(3, [0.5f32])
         assert !wf.submit_stream_begin(4)
         // Sync bridge returns "model not ready" without leaving session mutex locked.
-        assert wf.run_offline([0.5f32]) == .Err("model not ready")
-        assert wf.stream_begin() == .Err("model not ready")
-        assert wf.stream_feed([0.5f32]) == .Err("model not ready")
-        assert wf.stream_finalize() == .Err("model not ready")
+        assert wf.run_offline([0.5f32]) == .Err(Error.new("model not ready"))
+        assert wf.stream_begin() == .Err(Error.new("model not ready"))
+        assert wf.stream_feed([0.5f32]) == .Err(Error.new("model not ready"))
+        assert wf.stream_finalize() == .Err(Error.new("model not ready"))
         wf.stream_reset()
-        AsrWorker.close(move wf)
+        Worker.close(move wf)
     }
 }
 
 test "worker: spawn failure frees sync-loaded model cleanly" {
     provide { std.sys.Host, std.sys.Threads.Denied, StatelessEngine } {
-        assert expect_worker_err(AsrWorker.load(ModelConfig { path: "m.gguf" }))
-        assert expect_worker_err(AsrWorker.load_async(ModelConfig { path: "m.gguf" }))
-        assert expect_retirer_err(AsrRetirer.start())
+        assert expect_worker_err(Worker.load(ModelConfig { path: "m.gguf" }))
+        assert expect_worker_err(Worker.load_async(ModelConfig { path: "m.gguf" }))
+        assert expect_retirer_err(Retirer.start())
     }
 
     let st = std.sync.Shared.new_mutex(new_fake_state())
@@ -613,7 +613,7 @@ test "worker: offline, offline_timed, sanitization, and aborted outcome" {
             return
         }
         let .Some(rm) = wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -630,7 +630,7 @@ test "worker: offline, offline_timed, sanitization, and aborted outcome" {
         let dirty: Vec<f32> = [0.25, std.f32.NAN, std.f32.NEG_INFINITY]
         assert w.submit_offline_timed(10, dirty.view_of())
         let .Some(r1) = wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -642,7 +642,7 @@ test "worker: offline, offline_timed, sanitization, and aborted outcome" {
         std.sync.Shared.with_mutex(st) { mut f => f.offline_error = .Some("") }
         assert w.submit_offline(11, [1.0f32])
         let .Some(r2) = wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -663,7 +663,7 @@ test "worker: offline, offline_timed, sanitization, and aborted outcome" {
         assert w.active_job() is .None
         assert w.poll() is .None
         assert (gates.with { g => g.wake_count.load(.Acquire) }) == wakes_before
-        AsrWorker.close(move w)
+        Worker.close(move w)
     }
     let (first_pcm, qos, resets) = std.sync.Shared.with_mutex(st) { mut f =>
         (f.seen_offline_pcm[0].clone(), f.qos_calls.clone(), f.reset_count)
@@ -673,7 +673,7 @@ test "worker: offline, offline_timed, sanitization, and aborted outcome" {
     assert resets >= 3
 }
 
-priv fn wait_until_parked(w: AsrWorker) -> bool {
+priv fn wait_until_parked(w: Worker) -> bool {
     let pause = std.sync.Semaphore.new(0)
     for _ in 0..500 {
         let parked = std.sync.Shared.with_mutex(w.state) { mut st => st.waiter_parked }
@@ -700,7 +700,7 @@ test "worker: parked idle worker wakes on submit and exits cleanly on close" {
         // Wake a parked worker with a job, then let it park again before closing.
         assert w.submit_offline(1, [0.5f32])
         let .Some(r1) = wait_poll(w, gates) else {
-            AsrWorker.close(move w)
+            Worker.close(move w)
             assert false
             return
         }
@@ -709,7 +709,7 @@ test "worker: parked idle worker wakes on submit and exits cleanly on close" {
         // Idempotent request_stop before close must still wake and join cleanly.
         w.request_stop()
         assert !w.submit_offline(2, [0.5f32])
-        AsrWorker.close(move w)
+        Worker.close(move w)
 
         // Direct close (without prior request_stop) also wakes a parked worker.
         let .Ok(w2) = open_fake_worker(st, gates, ModelConfig { path: "idle2.gguf" }, false) else {
@@ -717,6 +717,6 @@ test "worker: parked idle worker wakes on submit and exits cleanly on close" {
             return
         }
         assert wait_until_parked(w2)
-        AsrWorker.close(move w2)
+        Worker.close(move w2)
     }
 }

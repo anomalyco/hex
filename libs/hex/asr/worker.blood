@@ -17,9 +17,9 @@ priv struct WorkerSignals {
 
 /// Short-lived lock protecting the queue, settings, error text, and the
 /// `active_handle` <-> `cancelled_upto` <-> `set_abort` handshake.
-/// Lock order: `session` (`sync_mu`) -> `state` -> `AsrEngine.set_abort`.
+/// Lock order: `session` (`sync_mu`) -> `state` -> `Engine.set_abort`.
 priv struct SharedState {
-    queue: AsrQueue
+    queue: Queue
     waiter_parked: bool
     language: str
     vocab: PackedVocab
@@ -38,7 +38,7 @@ priv struct SharedState {
     last_error: str
 }
 
-/// Long-lived lock (`sync_mu`) serializing all `AsrEngine` model/session calls.
+/// Long-lived lock (`sync_mu`) serializing all `Engine` model/session calls.
 priv struct SessionSlot {
     handle: u64
     caps: ModelCaps
@@ -50,11 +50,11 @@ priv struct SessionSlot {
 priv enum TakeStep {
     Stopped
     Wait
-    Job(AsrJob)
+    Job(Job)
 }
 
-/// Linear worker-thread entry token passed to `AsrWorker.load_with_spawner` so
-/// callers with stateful `AsrEngine` layers (such as test fakes) can `provide`
+/// Linear worker-thread entry token passed to `Worker.load_with_spawner` so
+/// callers with stateful `Engine` layers (such as test fakes) can `provide`
 /// the layer inside the spawned OS thread.
 pub linear struct WorkerLoop {
     priv state: std.sync.Shared<std.sync.Mutex<SharedState>>
@@ -64,18 +64,18 @@ pub linear struct WorkerLoop {
     priv wake_rx: std.sync.Channel<u8>
 }
 
-/// Shared handle for running synchronous `AsrEngine` calls outside an outer
-/// slot mutex while `AsrWorker` stays cancellable, pollable, and closeable.
-/// Must be consumed via `AsrSyncHandle.release`.
-pub linear struct AsrSyncHandle {
+/// Shared handle for running synchronous `Engine` calls outside an outer
+/// slot mutex while `Worker` stays cancellable, pollable, and closeable.
+/// Must be consumed via `SyncHandle.release`.
+pub linear struct SyncHandle {
     priv state: std.sync.Shared<std.sync.Mutex<SharedState>>
     priv session: std.sync.Shared<std.sync.Mutex<SessionSlot>>
     priv sig: std.sync.Shared<WorkerSignals>
 }
 
 /// Owned handle to one loaded (or loading) ASR model and its dedicated OS thread.
-/// Must be consumed via `AsrWorker.close` or `AsrRetirer.retire`.
-pub linear struct AsrWorker {
+/// Must be consumed via `Worker.close` or `Retirer.retire`.
+pub linear struct Worker {
     priv id: u64
     priv max_pcm_bytes: u64
     priv state: std.sync.Shared<std.sync.Mutex<SharedState>>
@@ -85,7 +85,7 @@ pub linear struct AsrWorker {
     priv thread: std.sys.Thread<()>
 }
 
-priv fn new_signals(initial: AsrReadyState, caps: ModelCaps) -> WorkerSignals {
+priv fn new_signals(initial: ReadyState, caps: ModelCaps) -> WorkerSignals {
     WorkerSignals {
         has_result: std.sync.Atomic.new(false),
         ready_state: std.sync.Atomic.new(initial.to_u64()),
@@ -100,7 +100,7 @@ priv fn new_shared_state(caps: ModelCaps, max_pcm_bytes: u64, max_timings_bytes:
     let empty = PackedVocab.empty()
     let eh = empty.content_hash()
     SharedState {
-        queue: AsrQueue.with_limits(max_pcm_bytes, max_timings_bytes),
+        queue: Queue.with_limits(max_pcm_bytes, max_timings_bytes),
         waiter_parked: false,
         language: "",
         vocab: move empty,
@@ -168,7 +168,7 @@ priv fn store_caps(
     }
     sig.with { s =>
         s.supports_streaming.store(caps.supports_streaming, .Release)
-        s.ready_state.store(AsrReadyState.Ready.to_u64(), .Release)
+        s.ready_state.store(ReadyState.Ready.to_u64(), .Release)
     }
 }
 
@@ -176,25 +176,34 @@ priv fn publish_and_wake(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     sig: std.sync.Shared<WorkerSignals>,
     job_id: u64,
-    kind: AsrResultKind,
+    kind: ResultKind,
     elapsed_us: u64,
     move text: str,
     move timings: Option<str>,
-) needs { AsrEngine, std.sys.Clock } {
+) needs { Engine, std.sys.Clock } {
     std.sync.Shared.with_mutex(state) { mut st =>
         let now_ns = std.sys.Clock.now()
-        let _ = st.queue.publish_timed(job_id, kind, elapsed_us, move text, move timings, now_ns)
+        let _ = st.queue.publish(job_id, kind, elapsed_us, move text, now_ns, move timings)
         sig.with { s => s.has_result.store(true, .Release) }
     }
-    AsrEngine.wake_ui()
+    Engine.wake_ui()
+}
+
+@derive(Copy, Eq, Show)
+priv enum RunMode {
+    Offline { timed: bool }
+    Stream
 }
 
 priv fn snapshot_run_params(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     vocab_support: VocabSupport,
-    is_stream: bool,
-    timed: bool,
+    run_mode: RunMode,
 ) -> RunParams {
+    let (is_stream, timed) = match run_mode {
+        .Offline { timed } => (false, timed)
+        .Stream => (true, false)
+    }
     std.sync.Shared.with_mutex(state) { mut st =>
         let lang = st.language.clone()
         let mode = vocab_apply_mode(vocab_support, st.vocab.term_count(), is_stream)
@@ -211,7 +220,7 @@ priv fn begin_active_job(
     handle: u64,
     is_stream: bool,
     job_id: u64,
-) -> bool needs { AsrEngine } {
+) -> bool needs { Engine } {
     std.sync.Shared.with_mutex(state) { mut st =>
         if job_cancelled_locked(st, is_stream, job_id) {
             false
@@ -219,7 +228,7 @@ priv fn begin_active_job(
             st.active_is_stream = is_stream
             st.active_job_id = job_id
             st.active_handle = handle
-            AsrEngine.set_abort(handle, false)
+            Engine.set_abort(handle, false)
             true
         }
     }
@@ -238,7 +247,7 @@ priv fn end_active_job(state: std.sync.Shared<std.sync.Mutex<SharedState>>) {
 priv fn begin_prewarm(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     handle: u64,
-) -> bool needs { AsrEngine } {
+) -> bool needs { Engine } {
     std.sync.Shared.with_mutex(state) { mut st =>
         if st.queue.is_stopped() || st.queue.pending_jobs() > 0 {
             false
@@ -247,7 +256,7 @@ priv fn begin_prewarm(
             st.active_is_prewarm = true
             st.active_job_id = 0
             st.active_handle = handle
-            AsrEngine.set_abort(handle, false)
+            Engine.set_abort(handle, false)
             true
         }
     }
@@ -257,7 +266,7 @@ priv fn run_prewarm_pass(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     mut slot: SessionSlot,
     n_samples: u64,
-) -> bool needs { AsrEngine } {
+) -> bool needs { Engine } {
     let handle = slot.handle
     if !begin_prewarm(state, handle) {
         return false
@@ -271,18 +280,18 @@ priv fn run_prewarm_pass(
         vocab_mode: .Skip,
         vocab: PackedVocab.empty(),
     }
-    AsrEngine.stream_reset(handle)
-    let outcome = AsrEngine.transcribe(handle, silence.view_of(), params)
+    Engine.stream_reset(handle)
+    let outcome = Engine.transcribe(handle, silence.view_of(), params)
     if outcome is .Err(err) {
         let _ = note_backend_error(mut slot, err)
     }
-    AsrEngine.stream_reset(handle)
+    Engine.stream_reset(handle)
     std.sync.Shared.with_mutex(state) { mut st =>
         st.active_job_id = 0
         st.active_is_prewarm = false
         st.active_handle = 0
         if !st.queue.is_stopped() {
-            AsrEngine.set_abort(handle, false)
+            Engine.set_abort(handle, false)
         }
     }
     outcome is .Ok
@@ -295,7 +304,7 @@ priv fn run_vulkan_prewarm(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     mut slot: SessionSlot,
     max_audio_ms: u64,
-) needs { AsrEngine } {
+) needs { Engine } {
     if max_audio_ms > 0 && max_audio_ms < VULKAN_PREWARM_SHORT_MS {
         return
     }
@@ -312,10 +321,10 @@ priv fn begin_stream_with_policy(
     caps: ModelCaps,
     geom: StreamGeometry,
     params: RunParams,
-) -> Result<(), str> needs { AsrEngine } {
+) -> Result<(), Error> needs { Engine } {
     if geom.cache_right_frames >= 0 {
         // Explicit comparison latency must never silently fall back.
-        return AsrEngine.stream_begin(handle, params, .ParakeetCache { right_frames: geom.cache_right_frames })
+        return Engine.stream_begin(handle, params, .ParakeetCache { right_frames: geom.cache_right_frames })
     }
     if caps.accepts_parakeet_buffered_stream {
         let policy = StreamPolicy.ParakeetBuffered {
@@ -323,25 +332,25 @@ priv fn begin_stream_with_policy(
             chunk_ms: geom.chunk_ms,
             right_ms: geom.right_ms,
         }
-        let first = AsrEngine.stream_begin(handle, params, policy)
+        let first = Engine.stream_begin(handle, params, policy)
         match move first {
             .Ok(()) => { return .Ok(()) }
             .Err(err) => {
-                if is_backend_error(err) {
+                if is_backend_error(err.message) {
                     return .Err(move err)
                 }
             }
         }
         // Fall back once to model-default geometry (e.g. non-80 ms frame rate).
-        AsrEngine.stream_reset(handle)
+        Engine.stream_reset(handle)
     }
-    AsrEngine.stream_begin(handle, params, .Default)
+    Engine.stream_begin(handle, params, .Default)
 }
 
 priv fn take_blocking(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     wake_rx: std.sync.Channel<u8>,
-) -> Option<AsrJob> {
+) -> Option<Job> {
     loop {
         let step = std.sync.Shared.with_mutex(state) { mut st =>
             if st.queue.is_stopped() {
@@ -371,19 +380,19 @@ priv fn run_load_job(
     sig: std.sync.Shared<WorkerSignals>,
     mut slot: SessionSlot,
     t0: u64,
-) needs { AsrEngine, std.sys.Clock } {
+) needs { Engine, std.sys.Clock } {
     let shutting_down = std.sync.Shared.with_mutex(state) { mut st => st.queue.is_stopped() }
     if shutting_down {
         return
     }
-    let res = AsrEngine.load_model(slot.config.path, slot.config.use_gpu, slot.eff_threads)
+    let res = Engine.load_model(slot.config.path, slot.config.use_gpu, slot.eff_threads)
     let us = elapsed_us_between(t0, std.sys.Clock.now())
     match move res {
         .Ok(loaded) => {
             if loaded.handle == 0 {
                 let msg = "load_model returned null handle"
                 set_last_error(state, msg)
-                sig.with { s => s.ready_state.store(AsrReadyState.Failed.to_u64(), .Release) }
+                sig.with { s => s.ready_state.store(ReadyState.Failed.to_u64(), .Release) }
                 publish_and_wake(state, sig, 0, .ModelError, us, msg, .None)
             } else {
                 slot.handle = loaded.handle
@@ -402,10 +411,10 @@ priv fn run_load_job(
                 publish_and_wake(state, sig, 0, .ModelReady, ready_us, tag, .None)
             }
         }
-        .Err(err) => {
+        .Err(Error { message: err }) => {
             let msg = if err.is_empty() { "model load failed" } else { move err }
             set_last_error(state, msg)
-            sig.with { s => s.ready_state.store(AsrReadyState.Failed.to_u64(), .Release) }
+            sig.with { s => s.ready_state.store(ReadyState.Failed.to_u64(), .Release) }
             publish_and_wake(state, sig, 0, .ModelError, us, move msg, .None)
         }
     }
@@ -415,9 +424,9 @@ priv fn run_active_job(
     state: std.sync.Shared<std.sync.Mutex<SharedState>>,
     sig: std.sync.Shared<WorkerSignals>,
     mut slot: SessionSlot,
-    job: AsrJob,
+    job: Job,
     t0: u64,
-) -> bool needs { AsrEngine, std.sys.Clock } {
+) -> bool needs { Engine, std.sys.Clock } {
     match job.kind {
         .Offline | .OfflineTimed => { return run_offline_job(state, sig, mut slot, job, t0) }
         .StreamBegin => { return run_stream_begin_job(state, sig, mut slot, job.job_id) }
@@ -433,15 +442,15 @@ priv fn run_active_job(
             // A feed while inactive is stale (cancelled, finalized, or begin failed).
             // Finalize publishes "stream inactive"; avoid duplicating errors here.
             if slot.backend_poisoned {
-                if AsrEngine.stream_is_active(handle) {
-                    AsrEngine.stream_reset(handle)
+                if Engine.stream_is_active(handle) {
+                    Engine.stream_reset(handle)
                 }
-            } else if AsrEngine.stream_is_active(handle) {
-                let res = AsrEngine.stream_feed(handle, job.pcm.view_of())
+            } else if Engine.stream_is_active(handle) {
+                let res = Engine.stream_feed(handle, job.pcm.view_of())
                 // Poison before checking cancellation so a cancelled in-flight
                 // GPU failure still triggers a reload on the next dictation.
                 if res is .Err(err) {
-                    let _ = note_backend_error(mut slot, err)
+                    let _ = note_backend_error(mut slot, err.message)
                 }
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
@@ -453,38 +462,38 @@ priv fn run_active_job(
                                 }
                             }
                         }
-                        .Err(err) => {
-                            AsrEngine.stream_reset(handle)
+                        .Err(Error { message: err }) => {
+                            Engine.stream_reset(handle)
                             let msg = if err.is_empty() { "stream feed failed" } else { move err }
                             publish_and_wake(state, sig, job.job_id, .StreamError, us, move msg, .None)
                         }
                     }
                 } else if res is .Err {
-                    AsrEngine.stream_reset(handle)
+                    Engine.stream_reset(handle)
                 }
             }
         }
         .StreamFinalize => {
-            if !AsrEngine.stream_is_active(handle) {
+            if !Engine.stream_is_active(handle) {
                 if !job_cancelled_sig(sig, true, job.job_id) {
                     publish_and_wake(state, sig, job.job_id, .StreamError, 0, "stream inactive", .None)
                 }
             } else {
-                let res = AsrEngine.stream_finish(handle)
+                let res = Engine.stream_finish(handle)
                 if res is .Err(err) {
-                    let _ = note_backend_error(mut slot, err)
+                    let _ = note_backend_error(mut slot, err.message)
                 }
                 let us = elapsed_us_between(t0, std.sys.Clock.now())
                 if !job_cancelled_sig(sig, true, job.job_id) {
                     match move res {
                         .Ok(txt) => publish_and_wake(state, sig, job.job_id, .StreamFinal, us, move txt, .None)
-                        .Err(err) => {
+                        .Err(Error { message: err }) => {
                             let msg = if err.is_empty() { "stream finalize failed" } else { move err }
                             publish_and_wake(state, sig, job.job_id, .StreamError, us, move msg, .None)
                         }
                     }
                 }
-                AsrEngine.stream_reset(handle)
+                Engine.stream_reset(handle)
             }
         }
         .Offline | .OfflineTimed | .StreamBegin | .LoadModel => {}
@@ -503,8 +512,8 @@ pub fn WorkerLoop.discard(move wl: WorkerLoop) {
 }
 
 /// Runs the dedicated ASR worker loop until the queue is stopped.
-pub fn WorkerLoop.run(move wl: WorkerLoop) needs { AsrEngine, std.sys.Clock } {
-    AsrEngine.set_worker_qos(.UserInteractive)
+pub fn WorkerLoop.run(move wl: WorkerLoop) needs { Engine, std.sys.Clock } {
+    Engine.set_worker_qos(.UserInteractive)
     loop {
         let .Some(job) = take_blocking(wl.state, wl.wake_rx) else {
             break
@@ -521,7 +530,7 @@ pub fn WorkerLoop.run(move wl: WorkerLoop) needs { AsrEngine, std.sys.Clock } {
             } else if slot.handle == 0 && !(slot.backend_poisoned && can_recover_gpu(slot) && can_start_recovery(job.kind)) {
                 let is_stream = job.kind.is_stream()
                 if !job_cancelled_sig(wl.sig, is_stream, job.job_id) {
-                    let ek = if is_stream { AsrResultKind.StreamError } else { AsrResultKind.OfflineError }
+                    let ek = if is_stream { ResultKind.StreamError } else { ResultKind.OfflineError }
                     publish_and_wake(wl.state, wl.sig, job.job_id, ek, 0, "model not ready", .None)
                 }
                 false
@@ -538,7 +547,7 @@ pub fn WorkerLoop.run(move wl: WorkerLoop) needs { AsrEngine, std.sys.Clock } {
                 n_samples: job.pcm.len(),
             }
             if job.kind is .StreamFinalize || timing.is_slow() {
-                AsrEngine.on_job_timing(timing)
+                Engine.on_job_timing(timing)
             }
         }
     }
@@ -553,33 +562,33 @@ priv fn normalize_threads(n_threads: u64) -> u64 {
     if n_threads > 0 && n_threads <= MAX_ENGINE_THREADS { n_threads } else { 0 }
 }
 
-/// Opens an `AsrWorker` (synchronously or asynchronously) using a caller-supplied
-/// thread spawner so stateful `AsrEngine` or `Clock` layers may be provided inside
+/// Opens an `Worker` (synchronously or asynchronously) using a caller-supplied
+/// thread spawner so stateful `Engine` or `Clock` layers may be provided inside
 /// the spawned thread.
-pub fn AsrWorker.open_with_spawner(
+pub fn Worker.open_with_spawner(
     move config: ModelConfig,
     async_load: bool,
     spawn: (move WorkerLoop, std.sys.Thread.Options) -> Result<std.sys.Thread<()>, std.sys.IoError>,
-) -> Result<AsrWorker, str> needs { AsrEngine, std.sys.Clock } {
+) -> Result<Worker, Error> needs { Engine, std.sys.Clock } {
     if !validate_model_path(config.path) {
-        return .Err("invalid model path")
+        return .Err(Error.new("invalid model path"))
     }
     let eff_threads = normalize_threads(config.n_threads)
     let init_handle: u64 = 0
     let init_caps = ModelCaps {}
-    let init_state = AsrReadyState.Loading
+    let init_state = ReadyState.Loading
     if !async_load {
-        match AsrEngine.load_model(config.path, config.use_gpu, eff_threads) {
+        match Engine.load_model(config.path, config.use_gpu, eff_threads) {
             .Ok(loaded) => {
                 if loaded.handle == 0 {
-                    return .Err("load_model returned null handle")
+                    return .Err(Error.new("load_model returned null handle"))
                 }
                 init_handle = loaded.handle
                 init_caps = loaded.caps
                 init_state = .Ready
             }
             .Err(err) => {
-                return .Err(if err.is_empty() { "model load failed" } else { move err })
+                return .Err(if err.message.is_empty() { Error.new("model load failed") } else { move err })
             }
         }
     }
@@ -587,7 +596,7 @@ pub fn AsrWorker.open_with_spawner(
     let shared = new_shared_state(init_caps, max_pcm, MAX_TIMINGS_BYTES)
     if async_load {
         let now_ns = std.sys.Clock.now()
-        let _ = shared.queue.enqueue(AsrJobKind.LoadModel, 0, [], now_ns)
+        let _ = shared.queue.enqueue(JobKind.LoadModel, 0, [], now_ns)
     }
     let state = std.sync.Shared.new_mutex(move shared)
     let session = std.sync.Shared.new_mutex(SessionSlot {
@@ -607,7 +616,7 @@ pub fn AsrWorker.open_with_spawner(
     }
     let opts = std.sys.Thread.Options { name: .Some("hex-asr") }
     match spawn(move wl, opts) {
-        .Ok(th) => .Ok(AsrWorker {
+        .Ok(th) => .Ok(Worker {
             id: std.sync.next_unique_id(),
             max_pcm_bytes: max_pcm,
             state: move state,
@@ -618,13 +627,13 @@ pub fn AsrWorker.open_with_spawner(
         })
         .Err(err) => {
             if init_handle != 0 {
-                AsrEngine.free_model(init_handle)
+                Engine.free_model(init_handle)
             }
             std.sync.Sink.release(move wake_tx)
             std.sync.Shared.release_mutex(move state)
             std.sync.Shared.release_mutex(move session)
             std.sync.Shared.release(move sig)
-            .Err("failed to spawn ASR worker: $err")
+            .Err(Error.new("failed to spawn ASR worker: $err"))
         }
     }
 }
@@ -632,7 +641,7 @@ pub fn AsrWorker.open_with_spawner(
 priv fn spawn_default_worker(
     move wl: WorkerLoop,
     opts: std.sys.Thread.Options,
-) -> Result<std.sys.Thread<()>, std.sys.IoError> needs { std.sys.Threads, AsrEngine, std.sys.Clock } {
+) -> Result<std.sys.Thread<()>, std.sys.IoError> needs { std.sys.Threads, Engine, std.sys.Clock } {
     match std.sys.Thread.spawn(move wl, opts, { move w => WorkerLoop.run(move w) }) {
         .Ok(th) => .Ok(move th)
         .Err(err) => {
@@ -644,17 +653,17 @@ priv fn spawn_default_worker(
 }
 
 /// Loads a model synchronously and starts its dedicated ASR worker thread.
-/// Requires a stateless `AsrEngine` layer (such as the live C-shim layer).
-pub fn AsrWorker.load(move config: ModelConfig) -> Result<AsrWorker, str> needs { std.sys.Threads, AsrEngine, std.sys.Clock } {
-    AsrWorker.open_with_spawner(move config, false) { move wl, opts =>
+/// Requires a stateless `Engine` layer (such as the live C-shim layer).
+pub fn Worker.load(move config: ModelConfig) -> Result<Worker, Error> needs { std.sys.Threads, Engine, std.sys.Clock } {
+    Worker.open_with_spawner(move config, false) { move wl, opts =>
         spawn_default_worker(move wl, opts)
     }
 }
 
 /// Starts a dedicated ASR worker thread and enqueues an asynchronous model load.
 /// Publishes `.ModelReady` or `.ModelError` (with `job_id = 0`) upon completion.
-pub fn AsrWorker.load_async(move config: ModelConfig) -> Result<AsrWorker, str> needs { std.sys.Threads, AsrEngine, std.sys.Clock } {
-    AsrWorker.open_with_spawner(move config, true) { move wl, opts =>
+pub fn Worker.load_async(move config: ModelConfig) -> Result<Worker, Error> needs { std.sys.Threads, Engine, std.sys.Clock } {
+    Worker.open_with_spawner(move config, true) { move wl, opts =>
         spawn_default_worker(move wl, opts)
     }
 }
@@ -662,7 +671,7 @@ pub fn AsrWorker.load_async(move config: ModelConfig) -> Result<AsrWorker, str> 
 /// Non-blocking stop: cancels all stream and offline jobs up to `u64.MAX`,
 /// marks the queue stopped, signals `set_abort` on any active run, and wakes
 /// the worker if parked.
-pub fn AsrWorker.request_stop(w: AsrWorker) needs { AsrEngine } {
+pub fn Worker.request_stop(w: Worker) needs { Engine } {
     std.sync.Shared.with_mutex(w.state) { mut st =>
         st.stream_cancelled_upto = std.u64.MAX
         st.offline_cancelled_upto = std.u64.MAX
@@ -672,7 +681,7 @@ pub fn AsrWorker.request_stop(w: AsrWorker) needs { AsrEngine } {
         }
         st.queue.stop()
         if st.active_handle != 0 {
-            AsrEngine.set_abort(st.active_handle, true)
+            Engine.set_abort(st.active_handle, true)
         }
         st.waiter_parked = false
     }
@@ -681,9 +690,9 @@ pub fn AsrWorker.request_stop(w: AsrWorker) needs { AsrEngine } {
 
 /// Stops the worker, joins its dedicated OS thread, frees the backend model if
 /// loaded, and releases all shared state.
-pub fn AsrWorker.close(move w: AsrWorker) needs { AsrEngine } {
+pub fn Worker.close(move w: Worker) needs { Engine } {
     w.request_stop()
-    let AsrWorker { id: _id, max_pcm_bytes: _max, state, session, sig, wake_tx, thread } = move w
+    let Worker { id: _id, max_pcm_bytes: _max, state, session, sig, wake_tx, thread } = move w
     std.sync.Sink.release(move wake_tx)
     std.sys.Thread.join(move thread)
     let handle = std.sync.Shared.with_mutex(session) { mut slot =>
@@ -692,7 +701,7 @@ pub fn AsrWorker.close(move w: AsrWorker) needs { AsrEngine } {
         h
     }
     if handle != 0 {
-        AsrEngine.free_model(handle)
+        Engine.free_model(handle)
     }
     std.sync.Shared.release_mutex(move state)
     std.sync.Shared.release_mutex(move session)
