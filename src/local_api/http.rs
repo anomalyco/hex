@@ -106,17 +106,20 @@ pub(super) fn write_stream_headers(
     stream: &mut TcpStream,
     content_type: &str,
 ) -> std::io::Result<()> {
-    write!(
-        stream,
+    let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
-    )?;
+    );
+    stream.write_all(head.as_bytes())?;
     stream.flush()
 }
 
-pub(super) fn write_sse(stream: &mut TcpStream, value: &impl Serialize) -> std::io::Result<()> {
-    stream.write_all(b"data: ")?;
-    serde_json::to_writer(&mut *stream, value)?;
-    stream.write_all(b"\n\n")?;
+/// Sends one event in one write: connections are unbuffered with `TCP_NODELAY`, so
+/// serializing straight to the socket would cost a system call per JSON token.
+pub(super) fn write_sse(stream: &mut impl Write, value: &impl Serialize) -> std::io::Result<()> {
+    let mut event = b"data: ".to_vec();
+    serde_json::to_writer(&mut event, value)?;
+    event.extend_from_slice(b"\n\n");
+    stream.write_all(&event)?;
     stream.flush()
 }
 
@@ -316,21 +319,73 @@ pub(super) fn read_request_until(
     })
 }
 
+/// Sends the head and body in one write, for the same reason as [`write_sse`].
 pub(super) fn write_response(
-    stream: &mut TcpStream,
+    stream: &mut impl Write,
     response: HttpResponse,
 ) -> std::io::Result<()> {
-    write!(
-        stream,
+    let mut message = format!(
         "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n",
         response.status,
         response.reason,
         response.body.len()
-    )?;
+    );
     if let Some(content_type) = response.content_type {
-        write!(stream, "Content-Type: {content_type}\r\n")?;
+        message.push_str("Content-Type: ");
+        message.push_str(content_type);
+        message.push_str("\r\n");
     }
-    stream.write_all(b"\r\n")?;
-    stream.write_all(&response.body)?;
+    message.push_str("\r\n");
+    let mut message = message.into_bytes();
+    message.extend_from_slice(&response.body);
+    stream.write_all(&message)?;
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Records each write separately, as an unbuffered socket would send it.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_event_is_one_write() {
+        let mut writes = Writes::default();
+        write_sse(
+            &mut writes,
+            &serde_json::json!({ "words": ["so", "the \"plan\""] }),
+        )
+        .unwrap();
+        assert_eq!(
+            writes.0,
+            [b"data: {\"words\":[\"so\",\"the \\\"plan\\\"\"]}\n\n".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_response_is_one_write() {
+        let mut writes = Writes::default();
+        write_response(&mut writes, HttpResponse::code(404, "gone")).unwrap();
+        write_response(&mut writes, HttpResponse::empty(204)).unwrap();
+        assert_eq!(
+            writes.0,
+            [
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 15\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Type: application/json\r\n\r\n{\"code\":\"gone\"}".to_vec(),
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n".to_vec(),
+            ]
+        );
+    }
 }
