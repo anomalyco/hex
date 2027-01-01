@@ -1,0 +1,332 @@
+/// Zero-latency screen vocabulary extraction and phonetic/identifier snapping.
+/// Consumes the off-thread AX snapshot (focused window title + nearby text) captured at recording
+/// start and snaps near-miss ASR words (`"dot scope"` -> `DotScope`, `"hex dsp"` -> `hex_dsp`,
+/// `"parakit"` -> `Parakeet`) in pure Blood (< 1 ms, zero cloud, zero OS imports).
+namespace hex.core
+
+@inline
+priv fn sv_is_sep(b: u8) -> bool {
+    b == '_' || b == '-'
+}
+
+@inline
+priv fn sv_is_ident_char(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || sv_is_sep(b)
+}
+
+priv fn sv_is_stopword(low: str) -> bool {
+    match low {
+        "the" | "this" | "that" | "with" | "from" | "have" | "will" | "your" | "just" | "into" |
+        "when" | "then" | "what" | "where" | "which" | "about" | "there" | "their" | "these" |
+        "those" | "would" | "could" | "should" | "after" | "before" | "right" | "still" |
+        "think" | "really" | "please" | "thanks" | "hello" | "make" | "also" | "some" | "more" |
+        "only" | "very" | "good" | "well" | "here" | "file" | "code" | "text" | "line" | "open" |
+        "close" | "save" | "edit" | "view" | "window" | "help" | "settings" | "general" |
+        "history" | "untitled" | "document" | "search" | "default" => true
+        _ => false
+    }
+}
+
+/// True when `tok` looks like a distinctive code identifier, versioned name, or proper noun.
+priv fn is_distinctive_term(tok: str) -> bool {
+    if tok.len() < 4 || tok.len() > 48 { return false }
+    let has_upper = false
+    let has_lower = false
+    let shaped = false
+    for i in 0..tok.len() {
+        let b = tok.byte(i)
+        if std.text.is_ascii_upper(b) {
+            has_upper = true
+            if i > 0 && (std.text.is_ascii_lower(tok.byte(i - 1)) || std.text.is_ascii_digit(tok.byte(i - 1))) { shaped = true }
+        } else if std.text.is_ascii_lower(b) {
+            has_lower = true
+        } else if std.text.is_ascii_digit(b) || (sv_is_sep(b) && i > 0 && i + 1 < tok.len()) {
+            shaped = true
+        }
+    }
+    if !(has_upper || has_lower) { return false }
+    // Code identifiers: CamelCase, snake_case, kebab-case, or alpha+digit (`hex-v4`, `f32x4`).
+    if shaped { return true }
+    // Capitalized proper noun (not ALLCAPS noise and not a stopword).
+    std.text.is_ascii_upper(tok.byte(0)) && has_lower && !sv_is_stopword(lower_ascii_key(tok, 8))
+}
+
+/// Extracts up to 48 unique distinctive identifiers and proper nouns from an AX screen context.
+pub fn extract_screen_terms(context: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = context
+    let i: u64 = 0
+    while i < b.len() && out.len() < 48 {
+        while i < b.len() && !sv_is_ident_char(b[i]) { i += 1 }
+        let start = i
+        while i < b.len() && sv_is_ident_char(b[i]) { i += 1 }
+        // Trim leading/trailing hyphens or underscores.
+        let core = peel_span(context, start, i, "-_", "-_")
+        let tok = context[core.start..core.end]
+        if is_distinctive_term(tok) && index_of_str(out.view_of(), tok).is_none() { out.push(tok.clone()) }
+    }
+    out
+}
+
+/// Splits a distinctive identifier into lowercase spoken sub-words:
+/// `"DotScope"` -> `["dot", "scope"]`, `"hex_dsp"` -> `["hex", "dsp"]`, `"hex-v4"` -> `["hex", "v4"]`.
+pub fn split_identifier_parts(term: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..term.len() {
+        let b = term.byte(i)
+        if sv_is_sep(b) {
+            if i > start { parts.push(std.text.lower(term[start..i])) }
+            start = i + 1
+        } else if std.text.is_ascii_upper(b) && i > start {
+            let prev = term.byte(i - 1)
+            let next_lower = i + 1 < term.len() && std.text.is_ascii_lower(term.byte(i + 1))
+            if std.text.is_ascii_lower(prev) || std.text.is_ascii_digit(prev) || (std.text.is_ascii_upper(prev) && next_lower) {
+                parts.push(std.text.lower(term[start..i]))
+                start = i
+            }
+        }
+    }
+    if term.len() > start { parts.push(std.text.lower(term[start..term.len()])) }
+    parts
+}
+
+/// Bounded Levenshtein edit distance on lowercase ASCII bytes (returns `max_d + 1` on early exit).
+priv fn bounded_edit_dist(a: str, b: str, max_d: u64) -> u64 {
+    let diff = if a.len() > b.len() { a.len() - b.len() } else { b.len() - a.len() }
+    if diff > max_d { return max_d + 1 }
+    if a.len() == 0 { return b.len() }
+    if b.len() == 0 { return a.len() }
+    if b.len() < 64 {
+        let row: [u64; 64] = [0; 64]
+        return edit_dist_rows(a, b, max_d, mut row)
+    }
+    let row = Vec.filled<u64>(b.len() + 1, 0)
+    edit_dist_rows(a, b, max_d, mut row)
+}
+
+/// One rolling dynamic-programming row over `b`.
+priv fn edit_dist_rows(a: [u8], b: [u8], max_d: u64, mut row: [u64]) -> u64 {
+    for j in 0..(b.len() + 1) { row[j] = j }
+    for i in 1..(a.len() + 1) {
+        let diag = row[0]
+        row[0] = i
+        let row_min = i
+        let ca = std.text.ascii_lower(a[i - 1])
+        for j in 1..(b.len() + 1) {
+            let cost: u64 = if ca == std.text.ascii_lower(b[j - 1]) { 0 } else { 1 }
+            let best = std.num.min(std.num.min(row[j], row[j - 1]) + 1, diag + cost)
+            diag = row[j]
+            row[j] = best
+            if best < row_min { row_min = best }
+        }
+        if row_min > max_d { return max_d + 1 }
+    }
+    row[b.len()]
+}
+
+priv const SV_EDGE_PUNCT: str = ".,?!:;\"()[]"
+
+/// One space-delimited token and the core left after peeling edge punctuation.
+@derive(Copy)
+priv struct SvWord {
+    tok: TextSpan
+    core: TextSpan
+}
+
+/// One screen term prepared for matching.
+priv struct SvTerm {
+    low: str
+    parts: Vec<str>
+    first: u32
+}
+
+/// Whether the words from `wi` spell every part of `term` across plain spaces with no punctuation inside.
+priv fn sv_parts_match(text: str, words: [SvWord], wi: u64, parts: [str]) -> bool {
+    for k in 0..parts.len() {
+        let w = words[wi + k]
+        if k > 0 {
+            if w.core.start > w.tok.start { return false }
+            let prev_end = words[wi + k - 1].tok.end
+            for bi in prev_end..w.tok.start {
+                if text.byte(bi) != ' ' { return false }
+            }
+        }
+        if k + 1 < parts.len() && w.core.end < w.tok.end { return false }
+        if !std.text.eq_fold(text[w.core.start..w.core.end], parts[k]) { return false }
+    }
+    true
+}
+
+/// Index of the best single-word snap for `core`: exact case-fold, or a near miss for terms of 5+ bytes.
+priv fn sv_single_match(core: str, terms: [str], prepared: [SvTerm]) -> Option<u64> {
+    if core.len() < 4 { return .None }
+    let low = std.text.lower(core)
+    if sv_is_stopword(low) { return .None }
+    let best: Option<u64> = .None
+    let best_d: u64 = 99
+    for ti in 0..terms.len() {
+        let tl = prepared[ti].low
+        if low == tl { return .Some(ti) }
+        let tlen = terms[ti].len()
+        if tlen >= 5 && low.len() >= 5 && low.byte(0) == tl.byte(0) {
+            let max_d: u64 = if tlen >= 8 { 2 } else { 1 }
+            let d = bounded_edit_dist(low, tl, max_d)
+            if d <= max_d && d < best_d {
+                best_d = d
+                best = .Some(ti)
+            }
+        }
+    }
+    best
+}
+
+/// Snaps spoken multi-word identifiers and near-phonetic ASR misses in `text` against `terms`
+/// extracted from the focused window and caret context. Preserves all surrounding whitespace,
+/// separators, and punctuation byte-for-byte, returning `text` unchanged when nothing rewrites.
+pub fn apply_screen_vocab(text: str, terms: [str]) -> str {
+    if text.len() == 0 || terms.len() == 0 { return text.clone() }
+    let words: Vec<SvWord> = Vec.with_capacity(text.len() / 5 + 1)
+    let at: u64 = 0
+    while at < text.len() {
+        let tok = next_space_word(text, at)
+        if tok.start == tok.end { break }
+        at = tok.end
+        words.push(SvWord { tok, core: peel_span(text, tok.start, tok.end, SV_EDGE_PUNCT, SV_EDGE_PUNCT) })
+    }
+    if words.len() == 0 { return text.clone() }
+
+    let prepared: Vec<SvTerm> = Vec.with_capacity(terms.len())
+    for t in terms {
+        let parts = split_identifier_parts(t)
+        let first = if parts.len() >= 2 {
+            let (cp, _) = folded_scalar_at(parts[0], 0)
+            cp
+        } else {
+            std.u32.MAX
+        }
+        prepared.push(SvTerm { low: std.text.lower(t), parts, first })
+    }
+
+    let out = ""
+    let copied: u64 = 0
+    let changed = false
+    let wi: u64 = 0
+    while wi < words.len() {
+        let w = words[wi]
+        let core = text[w.core.start..w.core.end]
+        // Pass 1: multi-word spoken identifier collapse (`"dot scope"` -> `"DotScope"`).
+        let hit: Option<u64> = .None
+        let used: u64 = 1
+        if core.len() > 0 && w.core.end == w.tok.end {
+            let (first, _) = folded_scalar_at(core, 0)
+            let best_score: u64 = 0
+            for ti in 0..terms.len() {
+                if prepared[ti].first != first { continue }
+                let plen = prepared[ti].parts.len()
+                if wi + plen > words.len() { continue }
+                let score: u64 = if std.text.is_ascii_upper(terms[ti].byte(0)) { 2 } else { 1 }
+                if hit.is_some() && (plen < used || (plen == used && score <= best_score)) { continue }
+                if sv_parts_match(text, words.view_of(), wi, prepared[ti].parts.view_of()) {
+                    hit = .Some(ti)
+                    used = plen
+                    best_score = score
+                }
+            }
+        }
+        // Pass 2: single-word exact case-fold or near-miss snap.
+        if hit.is_none() { hit = sv_single_match(core, terms, prepared.view_of()) }
+        if hit is .Some(ti) {
+            let last = words[wi + used - 1]
+            let repl = terms[ti]
+            if text[w.core.start..last.core.end] != repl {
+                if !changed {
+                    out = std.text.with_capacity(text.len() + 8)
+                    changed = true
+                }
+                out.push(text[copied..w.core.start])
+                out.push(repl)
+                copied = last.core.end
+            }
+        }
+        wi += used
+    }
+    if !changed { return text.clone() }
+    out.push(text[copied..text.len()])
+    out
+}
+
+priv fn sanitize_tsv_cell(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let copied: u64 = 0
+    for i in 0..s.len() {
+        if byte_in(s.byte(i), "\t\n\r|") {
+            out.push(s[copied..i])
+            out.push_byte(' ')
+            copied = i + 1
+        }
+    }
+    out.push(s[copied..s.len()])
+    out.trim()
+}
+
+priv struct SvTsvRow {
+    term: str
+    contextual: bool = false
+    sounds: Vec<str> = []
+}
+
+/// Builds the newline-delimited TSV payload (`term\tcontextual\tsounds_like1|sounds_like2`) for
+/// Parakeet's in-decoder vocabulary tree rescorer (`hex_asr_set_vocabulary`).
+/// Combines user vocabulary rules (grouping aliases under canonical target terms) with live
+/// screen-vocabulary corroboration (`contextual = 1` when visible on screen).
+pub fn build_asr_vocab_tsv(rules: [Replacement], screen_terms: [str]) -> str {
+    let rows: Vec<SvTsvRow> = []
+    let index: Map<str, u64> = Map.new()
+
+    for r in rules {
+        let term = sanitize_tsv_cell(r.replace)
+        if term.len() < 2 || term.len() > 64 { continue }
+        let low = std.text.lower(term)
+        let idx = rows.len()
+        if index.get_view_str(low) is .Some(found) {
+            idx = found
+        } else {
+            if idx >= 256 { continue }
+            index.insert(low, idx)
+            rows.push(SvTsvRow { term: term.clone() })
+        }
+        let alias = sanitize_tsv_cell(r.find)
+        if alias.len() >= 2 && rows[idx].sounds.len() < 8 && !std.text.eq_fold(alias, term)
+            && !contains_fold(rows[idx].sounds.view_of(), alias) {
+            rows[idx].sounds.push(alias)
+        }
+    }
+
+    for raw in screen_terms {
+        let st = sanitize_tsv_cell(raw)
+        if st.len() < 3 || st.len() > 48 { continue }
+        let low = std.text.lower(st)
+        if index.get_view_str(low) is .Some(found) {
+            rows[found].contextual = true
+        } else if rows.len() < 320 {
+            index.insert(low, rows.len())
+            let row = SvTsvRow { term: st.clone(), contextual: true }
+            let parts = split_identifier_parts(st)
+            if parts.len() >= 2 {
+                let spoken = std.text.join(parts, " ")
+                if spoken.len() >= 3 { row.sounds.push(spoken) }
+            }
+            rows.push(row)
+        }
+    }
+
+    let out = ""
+    for i in 0..rows.len() {
+        if i > 0 { out.push_byte('\n') }
+        out.push(rows[i].term)
+        out.push(if rows[i].contextual { "\t1\t" } else { "\t0\t" })
+        out.push(std.text.join(rows[i].sounds, "|"))
+    }
+    out
+}

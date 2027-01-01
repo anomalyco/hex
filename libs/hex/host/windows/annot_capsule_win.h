@@ -615,5 +615,7 @@ static inline void ac_view_set_press(AcView *cv, int h) {
             cv->groups[i].elems[j].press.to = (!cv->groups[i].leaving && h != AC_HIT_NONE && cv->groups[i].elems[j].el == h) ? 1.0 : 0.0;
 }
 
-#include "annot_capsule_draw_win.h"
+// Defined in annot_capsule_draw_win.c.
+void hx_ac_draw_pen_btn(HgGfx *g, HgRect r, const AcPen *pen, float hov, float prs, bool dark, float alpha);
+void hx_ac_view_draw(const AcView *cv, HgGfx *g, float win_w, float win_h, float dpi, bool shadow);
 #endif

@@ -1,0 +1,152 @@
+namespace hex.mobile
+
+// Configuration is untrusted even when the transcript came from the local ASR.
+// Keep the expansion budget independent of the caller's output capacity.
+priv const TEXT_LIMIT: u64 = 262_144
+priv const EXPANDED_LIMIT: u64 = 4_194_304
+
+priv struct TextOptions {
+    rules: Vec<hex.core.Replacement> = []
+    style: Option<hex.core.DictationStyle> = .None
+    cjk_spacing: bool = false
+    app: Option<hex.core.AppDictationMode> = .None
+    caret: str = ""
+    commands: bool = false
+    symbols: bool = false
+    formatting: bool = false
+    fillers: bool = false
+    tech_words: bool = false
+    strip_period: bool = false
+}
+
+priv fn text_rules(value: std.json.Cursor, bytes: u64) -> Option<Vec<hex.core.Replacement>> fails { std.json.Bad } {
+    let list = value
+    let rules: Vec<hex.core.Replacement> = []
+    while list.next_elem()? is .Some(item) {
+        let pair = item
+        let .Some(lhs) = pair.next_elem()? else { return .None }
+        let .Some(rhs) = pair.next_elem()? else { return .None }
+        if pair.next_elem()? is .Some(_) { return .None }
+        let find = lhs.as_str()?
+        let replace = rhs.as_str()?
+        // A match consumes at least one input byte. Core replacements never cascade.
+        if find.trim_view().len() == 0 || rules.len() >= 1024 || bytes * replace.len() > EXPANDED_LIMIT {
+            return .None
+        }
+        rules.push(hex.core.Replacement { find, replace })
+    }
+    .Some(rules)
+}
+
+priv fn text_options(json: [u8], bytes: u64) -> Option<TextOptions> fails { std.json.Bad } {
+    let opts = TextOptions {}
+    if json.len() == 0 { return .Some(opts) }
+    let fields = std.json.Cursor.new(json)
+    let seen: Set<str> = Set.new()
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        let v = field.value
+        match key {
+            "replacements" => {
+                let .Some(rules) = text_rules(v, bytes)? else { return .None }
+                opts.rules = move rules
+            }
+            "style" => {
+                let .Some(style) = hex.core.DictationStyle.from_slug(v.as_str()?) else { return .None }
+                opts.style = .Some(style)
+            }
+            "app_mode" => {
+                opts.app = match v.as_str()? {
+                    "code" => .Some(.Code)
+                    "prose" => .Some(.Prose)
+                    "casual" => .Some(.Casual)
+                    _ => return .None
+                }
+            }
+            "cjk_spacing" => { opts.cjk_spacing = v.as_bool()? }
+            "caret_prefix" => { opts.caret = v.as_str()? }
+            "commands" => { opts.commands = v.as_bool()? }
+            "spoken_symbols" => { opts.symbols = v.as_bool()? }
+            "spoken_formatting" => { opts.formatting = v.as_bool()? }
+            "remove_fillers" => { opts.fillers = v.as_bool()? }
+            "tech_words" => { opts.tech_words = v.as_bool()? }
+            "strip_period" => { opts.strip_period = v.as_bool()? }
+            _ => return .None
+        }
+        if !seen.insert(move key) { return .None }
+    }
+    if !fields.at_end() { return .None }
+    .Some(opts)
+}
+
+priv fn process_text(raw: [u8], json: [u8]) -> Option<hex.core.VoiceAction> {
+    let input = std.text.from_utf8_slice(raw) ?? return .None
+    if !std.bytes.is_valid_utf8(json) { return .None }
+    let parsed = text_options(json, raw.len()) ?? return .None
+    let .Some(opts) = parsed else { return .None }
+    let text = hex.core.process_transcript(input, opts.rules.view_of(), hex.core.ContinuationState.new(), 0, "")
+    let action = hex.core.apply_voice_commands_and_snippets(text, [], opts.commands)
+    let hex.core.VoiceAction.Dictate { text: shaped } = move action else { return .Some(.ScratchLast) }
+    // A standalone line break is an insertion. Styling would trim it away.
+    if shaped.trim_view().len() == 0 { return .Some(.Dictate { text: shaped }) }
+    if opts.symbols { shaped = hex.core.apply_spoken_symbols(shaped) }
+    if opts.app is .Some(mode) { shaped = hex.core.apply_app_mode_formatting(shaped, mode) }
+    let labs = hex.core.LabsTextOptions {
+        spoken_formatting_enabled: opts.formatting, filler_words_enabled: opts.fillers,
+        tech_words_enabled: opts.tech_words, strip_trailing_period: opts.strip_period,
+        clipboard_phrase_enabled: false, signature_enabled: false, signature_same_line: false,
+    }
+    shaped = hex.core.labs_apply_text_pipeline(shaped, labs, "", "", "", opts.commands)
+    if opts.style is .Some(style) {
+        shaped = hex.core.apply_dictation_style(shaped, style, opts.cjk_spacing)
+    }
+    if shaped.len() > 0 && shaped.byte(0) != '\n' {
+        shaped = hex.core.caret_continuation_join(opts.caret, shaped)
+    }
+    .Some(.Dictate { text: shaped })
+}
+
+// The generated slice wrappers trap before the function sees null or overflowing
+// ranges. Use nullable byte pointers here so invalid spans get a normal error.
+priv fn text_input(ptr: Option<std.ffi.Ptr<u8>>, n: u64) -> Option<Vec<u8>> needs { std.Unsafe } {
+    if n == 0 { return .Some([]) }
+    let .Some(src) = ptr else { return .None }
+    if n > TEXT_LIMIT || src.raw() > std.u64.MAX - n { return .None }
+    let bytes: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { bytes.push(src.read_at(i)) }
+    .Some(bytes)
+}
+
+/// Returns required byte count. No partial writes on retry. Action 1 requests undo.
+@export("hex_text_process")
+pub fn c_text_process(
+    raw: Option<std.ffi.Ptr<u8>>, raw_len: u64,
+    config: Option<std.ffi.Ptr<u8>>, config_len: u64,
+    out: Option<std.ffi.MutPtr<u8>>, capacity: u64,
+    action: Option<std.ffi.MutPtr<u8>>,
+) -> i64 {
+    provide { std.Unsafe } {
+        let .Some(code) = action else { return API_ERR_INPUT }
+        if code.raw() == std.u64.MAX || capacity > std.i64.MAX.to_u64() { return API_ERR_INPUT }
+        if capacity > 0 {
+            let .Some(dst) = out else { return API_ERR_INPUT }
+            if dst.raw() > std.u64.MAX - capacity { return API_ERR_INPUT }
+        }
+        let .Some(input) = text_input(raw, raw_len) else { return API_ERR_INPUT }
+        let .Some(options) = text_input(config, config_len) else { return API_ERR_INPUT }
+        let .Some(result) = process_text(input.view_of(), options.view_of()) else { return API_ERR_INPUT }
+        match result {
+            .ScratchLast => {
+                code.write(1)
+                0
+            }
+            .Dictate { text } => {
+                code.write(0)
+                if text.len() <= capacity && out is .Some(dst) {
+                    for i in 0..text.len() { dst.write_at(i, text.byte(i)) }
+                }
+                text.len().to_i64()
+            }
+        }
+    }
+}

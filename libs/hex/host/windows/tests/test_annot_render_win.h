@@ -74,7 +74,7 @@ static void draw_cap_tile(HgGfx *g, uint8_t *bg, int bw, int bh, float dpi, floa
     float sc = dpi / 96.0f, wh = (float)cv->stage.h.x + AC_PAD_TOP + AC_PAD_BOT;
     HgSurface sf = { 0 };
     CHECK(hg_surf_ensure(&sf, (int)lroundf(box_w * sc), (int)lroundf(wh * sc)) && hg_gfx_begin(g, &sf, dpi));
-    ac_view_draw(cv, g, box_w, wh, dpi, true);
+    hx_ac_view_draw(cv, g, box_w, wh, dpi, true);
     if (cap) hg_draw_text(g, cap, hg_rc(0, 4, box_w, 14), 10.0f, 600u,
                           cv->dark ? hg_rgba(0xFFFFFFu, 0.62f) : hg_rgba(0x0A0A10u, 0.58f), 2, 2, 0, 0);
     CHECK(hg_gfx_end(g)); GdiFlush();
@@ -186,7 +186,7 @@ static void render_canvas_preview(const char *out, const char *card_png, float d
     cv.pen.on = hg_at(1); cv.pen.depth = hg_at(0.85); seed_meter(&cv.meter, 0.08);
     cv.stage.alpha = cv.stage.scale = hg_at(1); cv.stage.rise = hg_at(0);
     (void)ac_view_layout(&cv, &g, AC_SAVED_MAX_W, false);
-    ac_view_draw(&cv, &g, W, 120, dpi, true);
+    hx_ac_view_draw(&cv, &g, W, 120, dpi, true);
     ac_view_free(&cv);
     CHECK(hg_gfx_end(&g)); GdiFlush();
     CHECK(save_png_u8(out, sf.bits, (uint32_t)bw, (uint32_t)bh, true));

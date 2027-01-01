@@ -210,7 +210,7 @@ priv layer FakeEngine(
             if f.offline_abort {
                 OfflineOutcome.Aborted
             } else if f.offline_error is .Some(msg) {
-                OfflineOutcome.Err(msg.clone())
+                OfflineOutcome.Err(Error.new(msg.clone()))
             } else {
                 let tm: Option<Timings> = if params.timed { f.offline_timings.clone() } else { .None }
                 OfflineOutcome.Ok(OfflineOutput { text: "off:${pcm.len()}", timings: move tm })
@@ -564,10 +564,10 @@ test "worker: invalid path, thread clamp, null handle, and failed loads" {
         assert !wf.submit_offline(3, [0.5f32])
         assert !wf.submit_stream_begin(4)
         // Sync bridge returns "model not ready" without leaving session mutex locked.
-        assert wf.run_offline([0.5f32]) == .Err(Error.new("model not ready"))
-        assert wf.stream_begin() == .Err(Error.new("model not ready"))
-        assert wf.stream_feed([0.5f32]) == .Err(Error.new("model not ready"))
-        assert wf.stream_finalize() == .Err(Error.new("model not ready"))
+        assert wf.run_offline([0.5f32]) == .Err(Error.with_kind(.NotLoaded, "model not ready"))
+        assert wf.stream_begin() == .Err(Error.with_kind(.NotLoaded, "model not ready"))
+        assert wf.stream_feed([0.5f32]) == .Err(Error.with_kind(.NotLoaded, "model not ready"))
+        assert wf.stream_finalize() == .Err(Error.with_kind(.NotLoaded, "model not ready"))
         wf.stream_reset()
         Worker.close(move wf)
     }

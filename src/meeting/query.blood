@@ -400,7 +400,7 @@ priv fn meeting_search_library(
                     speaker_label: "Summary",
                     start_ms: 0,
                     end_ms: 0,
-                    snippet: format_single_line(hdr_txt, 140),
+                    snippet: hex.core.format_single_line(hdr_txt, 140),
                     raw_toks: move hdr_toks,
                     stem_toks: move hdr_stems,
                 })
@@ -423,7 +423,7 @@ priv fn meeting_search_library(
                         speaker_label: turn.label.clone(),
                         start_ms: turn.start_ms,
                         end_ms: turn.end_ms,
-                        snippet: format_single_line(turn.text, 160),
+                        snippet: hex.core.format_single_line(turn.text, 160),
                         raw_toks: move rtoks,
                         stem_toks: move stoks,
                     })

@@ -1,0 +1,90 @@
+/// Shared pure-Blood UTF-8, hex, hash, filesystem, and model-magic helpers
+/// used across the Linux and Windows `hex.host` bridge modules.
+namespace hex.host
+
+priv fn host_decode_cstr(raw: [u8], max_len: u64) -> Option<str> {
+    if raw.is_empty() || raw.len() > max_len || has_nul_byte(raw) { return .None }
+    slice_to_str_exact(raw, raw.len())
+}
+
+priv fn host_write_utf8(s: str, mut out: [u8]) -> u64 {
+    if s.is_empty() || out.is_empty() { return 0 }
+    let n = if s.len() <= out.len() { s.len() } else { s.floor_char_boundary(out.len()) }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn host_fnv1a(bytes: [u8]) -> u64 {
+    let h: u64 = 14_695_981_039_346_656_037
+    for b in bytes {
+        h = (h ^ b.to_u64()) * 1_099_511_628_211
+    }
+    h
+}
+
+priv fn host_hex_digit(nibble: u8) -> u8 {
+    if nibble < 10u8 { '0' + nibble } else { 'a' + (nibble - 10u8) }
+}
+
+priv fn host_hex_u64_padded(v: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(16)
+    for i in 0..16u64 {
+        let shift = (15 - i) * 4
+        let nib = ((v >> shift) & 0x0Fu64).to_u8()
+        out.push_byte(host_hex_digit(nib))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn host_random_u64_impl() -> u64 needs { std.sys.Random } {
+    let .Ok(raw) = try std.sys.Random.bytes(8) else { return 0 }
+    if raw.len() < 8 { return 0 }
+    let v: u64 = 0
+    for i in 0..8u64 {
+        v = v | (raw[i].to_u64() << (i * 8))
+    }
+    v
+}
+
+priv fn host_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(st) => .Some(st)
+        .Err(_) => .None
+    }
+}
+
+priv fn host_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match host_stat_follow(path) {
+        .Some(st) => st.kind is .Dir
+        .None => false
+    }
+}
+
+priv fn host_remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn host_ends_with_bin_ci(name: str) -> bool {
+    if name.len() < 4 || !name.is_char_boundary(name.len() - 4) { return false }
+    std.text.eq_ignore_ascii_case(name[(name.len() - 4)..name.len()], ".bin")
+}
+
+priv fn host_has_gguf_magic_bytes(b: [u8]) -> bool {
+    b.len() >= 4 && b[0] == 'G' && b[1] == 'G' && b[2] == 'U' && b[3] == 'F'
+}
+
+priv fn host_has_model_magic_bytes(b: [u8], name: str) -> bool {
+    if host_ends_with_bin_ci(name) {
+        b.len() >= 4 && b[0] == 'l' && b[1] == 'm' && b[2] == 'g' && b[3] == 'g'
+    } else {
+        host_has_gguf_magic_bytes(b)
+    }
+}

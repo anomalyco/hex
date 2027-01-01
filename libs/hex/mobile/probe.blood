@@ -1,0 +1,24 @@
+namespace hex.mobile
+
+/// Stack probe using real core readers and Viterbi decode with deterministic synthetic logits.
+@export("hex_core_probe")
+pub fn core_probe(words: [u8], text: [u8], mut out: [u8]) -> i64 {
+    let .Ok(f) = hex.core.hexwords_read(words) else { return -1 }
+    if f.version != 1 || f.vocabulary.len() == 0 { return -2 }
+    let raw = std.text.from_utf8_slice(text) ?? ""
+    let atoms = hex.core.CleanupAtoms.split(raw)
+    let n = atoms.len()
+    if n == 0 || n > 512 { return -3 }
+    let logits = hex.core.CleanupLogits.zeros(n)
+    let cfg = hex.core.CleanupConfig {
+        max_seq_len: 512, prefix_tokens: false, crf_start: Vec.filled(15, 0.0),
+        crf_end: Vec.filled(15, 0.0), crf_trans: Vec.filled(225, 0.0),
+        pair_weight: Vec.filled(9 * 131, 0.0), pair_bias: Vec.filled(9, 0.0),
+        decode_parakeet: hex.core.CleanupDecodeConfig {},
+        decode_qwen3: hex.core.CleanupDecodeConfig {}, decode_apple: hex.core.CleanupDecodeConfig {},
+    }
+    let .Ok(s) = hex.core.cleanup_v3_decode(atoms, logits, cfg, .Parakeet) else { return -4 }
+    if s.len() > out.len() { return -5 }
+    for i in 0..s.len() { out[i] = s.byte(i) }
+    s.len().to_i64()
+}

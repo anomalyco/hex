@@ -354,14 +354,14 @@ priv fn cancel_live_capture_with(mut app: LiveRuntime, mut picker: CapturePicker
     true
 }
 
-/// Applies one `host_picker_poll()` tuple; returns `true` only when a new screen recording started.
+/// Applies one `host_picker_poll()` result; returns `true` only when a new screen recording started.
 priv fn cap_apply_picker_result_with(
     mut app: LiveRuntime,
-    polled: (u64, u64, u64, f64, f64, f64, f64, u64, u64),
+    polled: PickerPollResult,
     now_ms: u64,
     mut picker: CapturePicker,
 ) -> bool needs { hex.host.AsrHost, hex.host.AudioHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs } {
-    let (st, m_code, tid, x, y, w, h, flags, timer_word) = polled
+    let (st, m_code, tid, x, y, w, h, flags, timer_word) = (polled.status, polled.mode, polled.target_id, polled.x, polled.y, polled.w, polled.h, polled.flags, polled.timer_word)
     let rec_busy = cap_phase_rec_active(app.capture.phase)
     if st == 2 || st == 3 {
         let was_picking = app.capture.still_picking || app.capture.phase is .Picking
@@ -761,7 +761,7 @@ priv fn sync_captures_panel_mem(mut app: LiveRuntime) {
     app.history.captures.settings_data.cfg = app.capture.settings.clone()
     app.history.captures.settings_data.auto_close = app.capture.settings.auto_close
     app.history.captures.settings_data.confirm_delete = app.settings.labs.confirm_quick_access_delete
-    app.history.captures.settings_data.folder_label = format_single_line(folder, 34)
+    app.history.captures.settings_data.folder_label = hex.core.format_single_line(folder, 34)
     app.history.captures.settings_data.recording_hotkey = app.settings.recorder.active
     app.history.captures.settings_data.recording_slot = app.settings.recording_slot
     app.history.captures.settings_data.sym_hotkeys_available = app.capture.sym_hotkeys_available

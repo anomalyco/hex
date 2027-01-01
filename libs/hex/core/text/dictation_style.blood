@@ -1,0 +1,189 @@
+/// Pure-Blood dictation style and CJK spacing processor.
+namespace hex.core
+
+@derive(Copy, Eq, Show)
+pub enum DictationStyle {
+    Verbatim
+    Polished
+    Casual
+    Notes
+}
+
+pub fn DictationStyle.slug(style: DictationStyle) -> str {
+    match style {
+        DictationStyle.Verbatim => "verbatim"
+        DictationStyle.Polished => "polished"
+        DictationStyle.Casual => "casual"
+        DictationStyle.Notes => "notes"
+    }
+}
+
+pub fn DictationStyle.label(style: DictationStyle) -> str {
+    match style {
+        DictationStyle.Verbatim => "Verbatim"
+        DictationStyle.Polished => "Polished"
+        DictationStyle.Casual => "Casual"
+        DictationStyle.Notes => "Notes"
+    }
+}
+
+priv const DICTATION_STYLES: [DictationStyle; 4] = [.Verbatim, .Polished, .Casual, .Notes]
+
+pub fn DictationStyle.from_slug(raw: str) -> Option<DictationStyle> {
+    let t = std.text.lower(raw.trim_view())
+    for style in DICTATION_STYLES {
+        if style.slug() == t { return .Some(style) }
+    }
+    .None
+}
+
+pub fn DictationStyle.next(style: DictationStyle) -> DictationStyle {
+    match style {
+        DictationStyle.Verbatim => DictationStyle.Polished
+        DictationStyle.Polished => DictationStyle.Casual
+        DictationStyle.Casual => DictationStyle.Notes
+        DictationStyle.Notes => DictationStyle.Verbatim
+    }
+}
+
+/// Han, kana, and Hangul blocks.
+priv const DST_CJK_RANGES: [(u32, u32); 11] = [
+    (0x1100, 0x11ff), (0x3040, 0x30ff), (0x3130, 0x318f), (0x31f0, 0x31ff), (0x3400, 0x4dbf),
+    (0x4e00, 0x9fff), (0xa960, 0xa97f), (0xac00, 0xd7ff), (0xf900, 0xfaff), (0xff66, 0xff9d),
+    (0x20000, 0x323af),
+]
+
+priv const DST_URL_PREFIXES: [str; 4] = ["https://", "http://", "ftp://", "www."]
+
+priv fn dst_is_url_start(s: str, at: u64) -> bool {
+    if !(std.text.ascii_lower(s.byte(at)) is 'h' | 'f' | 'w') { return false }
+    if at > 0 && std.text.is_ascii_alnum(s.byte(at - 1)) { return false }
+    for prefix in DST_URL_PREFIXES {
+        if matches_ci_at(s, at, prefix) { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+priv enum DstScript {
+    Other
+    Latin
+    Cjk
+}
+
+priv fn apply_cjk_spacing(text: str) -> str {
+    if std.text.is_ascii(text) { return text.clone() }
+    let bytes: [u8] = text
+    let out = std.text.with_capacity(text.len() + 16)
+    let copied: u64 = 0
+    let i: u64 = 0
+    let prev = DstScript.Other
+    while i < bytes.len() {
+        let b = bytes[i]
+        let kind = DstScript.Other
+        let end = i + 1
+        if b < 0x80 {
+            if std.text.is_ascii_alnum(b) {
+                kind = .Latin
+                if dst_is_url_start(text, i) { end = next_space_word(text, i).end }
+            }
+        } else {
+            let d = std.text.decode_char(text, i)
+            end = i + d.len
+            let cp: u32 = d.c
+            if (cp >= 0x4e00 && cp <= 0x9fff) || cp_in_ranges(cp, DST_CJK_RANGES) { kind = .Cjk }
+        }
+        if kind != .Other && prev != .Other && kind != prev {
+            out.push(text[copied..i])
+            out.push_byte(' ')
+            copied = i
+        }
+        prev = kind
+        i = end
+    }
+    out.push(text[copied..text.len()])
+    out
+}
+
+priv fn apply_casual_style(text: str) -> str {
+    let lower = !should_preserve_initial_cap(text)
+    // Shares `apply_app_mode_formatting`'s single-sentence trailing-period rule.
+    let strip = has_lone_trailing_period(text) && !text.contains("\r")
+    if !lower && !strip { return text.clone() }
+    let end = if strip { text.len() - 1 } else { text.len() }
+    join_with_case(JoinCase { lower }, text[0..end])
+}
+
+/// Spoken bullet markers; longer phrases come before their prefixes.
+priv const DST_BULLET_MARKERS: [str; 4] = ["next point", "bullet point", "next bullet", "bullet"]
+
+/// End of the Notes separator starting at `at`, or `at` when there is none.
+priv fn dst_separator_end(s: str, at: u64) -> u64 {
+    let b = s.byte(at)
+    if b == '\n' || b == '\r' { return at + 1 }
+    if b == ';' && at + 1 < s.len() && is_blank_byte(s.byte(at + 1)) {
+        return s.skip_bytes(at + 1, is_blank_byte)
+    }
+    if !(b is 'b' | 'B' | 'n' | 'N') || (at > 0 && !is_space_byte(s.byte(at - 1))) { return at }
+    for marker in DST_BULLET_MARKERS {
+        let end = at + marker.len()
+        if matches_ci_at(s, at, marker) && (end == s.len() || !std.text.is_ascii_alnum(s.byte(end))) {
+            return s.skip_bytes(end, |c| byte_in(c, ":,- \t"))
+        }
+    }
+    at
+}
+
+priv fn dst_push_item(mut out: str, seg: str) {
+    let item = seg.trim_view()
+    if item.len() == 0 { return }
+    if out.len() > 0 { out.push_byte('\n') }
+    out.push("- ")
+    out.push(item)
+}
+
+priv fn apply_notes_style(text: str) -> str {
+    let trimmed = text.trim_view()
+    let out = ""
+    let saw_separator = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < trimmed.len() {
+        if !(trimmed.byte(i) is '\n' | '\r' | ';' | 'b' | 'B' | 'n' | 'N') {
+            i += 1
+            continue
+        }
+        let end = dst_separator_end(trimmed, i)
+        if end == i {
+            i += 1
+            continue
+        }
+        if !saw_separator { out.reserve(trimmed.len() + 16) }
+        saw_separator = true
+        dst_push_item(mut out, trimmed[start..i])
+        start = end
+        i = end
+    }
+    if !saw_separator { return trimmed.to_owned() }
+    dst_push_item(mut out, trimmed[start..i])
+    out
+}
+
+priv fn apply_style_trimmed(text: str, style: DictationStyle, space: bool) -> str {
+    match style {
+        .Verbatim => text.clone()
+        .Polished => if space { apply_cjk_spacing(text) } else { text.clone() }
+        .Casual => if space { apply_casual_style(apply_cjk_spacing(text)) } else { apply_casual_style(text) }
+        .Notes => if space { apply_notes_style(apply_cjk_spacing(text)) } else { apply_notes_style(text) }
+    }
+}
+
+pub fn apply_dictation_style(text: str, style: DictationStyle, cjk_spacing: bool) -> str {
+    let trimmed = text.trim_view()
+    let tlen = trimmed.len()
+    if tlen == 0 { return "" }
+    let space = cjk_spacing && !std.text.is_ascii(trimmed)
+    if tlen == text.len() { return apply_style_trimmed(text, style, space) }
+    let owned = trimmed.to_owned()
+    apply_style_trimmed(owned, style, space)
+}

@@ -6,8 +6,7 @@
 #ifndef HEX_REC_HUD_VIEWS_H
 #define HEX_REC_HUD_VIEWS_H
 
-#define HG_PANES HexRhPanes
-#include "hex_glass_panes.h"
+#import "hex_glass_kit.h"
 #include "rec_hud_placement.h"
 
 // ---- Public FFI enums & bitmask (matches hex_host.h / src/host/parity_mac.blood) ----

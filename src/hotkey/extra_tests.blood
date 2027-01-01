@@ -133,8 +133,9 @@ test "Fn primary + End extra (hold_or_double_tap) ownership, double-tap, Esc, id
     assert ls.extra_hotkeys.owner == HK_OWNER_NONE
     hk_reset_idle(mut ls)
     assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 2150 * ms }, HotkeyStepState {}).0 is .Start
-    assert ls.extra_hotkeys.owner == 2u8 && hk_active_matcher(ls).locked_hands_free
+    assert ls.extra_hotkeys.owner == 2u8 && !hk_active_matcher(ls).locked_hands_free
     assert hk_step_bank(mut ls, .KeyUp { code: 119u16, mask: MOD_FN, t_ns: 2200 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
+    assert hk_active_matcher(ls).locked_hands_free
     assert hk_step_bank(mut ls, .ModifiersChanged { mask: MOD_FN, t_ns: 2400 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
     assert hk_step_bank(mut ls, .ModifiersChanged { mask: 0, t_ns: 2450 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
     assert hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 3000 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Stop
@@ -482,8 +483,9 @@ test "primary hotkey conflicting with an extra never blocks stop and prunes on r
     assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: 0, t_ns: 150 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Cancel
     hk_reset_idle(mut ls_opt)
     assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 220 * ms }, HotkeyStepState {}).0 is .Start
-    assert ls_opt.matcher.locked_hands_free && ls_opt.extra_hotkeys.owner == HK_OWNER_PRIMARY
+    assert !ls_opt.matcher.locked_hands_free && ls_opt.extra_hotkeys.owner == HK_OWNER_PRIMARY
     assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: 0, t_ns: 270 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
+    assert ls_opt.matcher.locked_hands_free
     assert hk_step_bank(mut ls_opt, .ModifiersChanged { mask: MOD_R_OPT, t_ns: 600 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Stop
     assert ls_opt.extra_hotkeys.owner == HK_OWNER_NONE
 
@@ -631,15 +633,34 @@ test "unlocked bare-modifier hold hands off to a more specific dictation chord" 
     assert hk_step_bank(mut ls_sym, .ModifiersChanged { mask: 0, t_ns: 220 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
     assert ls_sym.extra_hotkeys.owner == HK_OWNER_PRIMARY
 
-    // 6. Locked hands-free Option does NOT hand off on Option+Space.
+    // 6. Locked hands-free Option (after second tap release or HUD lock while held) does NOT hand off on Option+Space.
     let ls_lk = ehk_test_ls(any_opt, [opt_space_tap])
     assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, HotkeyStepState {}).0 is .Start
     assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: 0, t_ns: 150 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Cancel
     hk_reset_idle(mut ls_lk)
     assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 220 * ms }, HotkeyStepState {}).0 is .Start
+    assert hk_step_bank(mut ls_lk, .ModifiersChanged { mask: 0, t_ns: 250 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
     assert ls_lk.matcher.locked_hands_free && ls_lk.extra_hotkeys.owner == HK_OWNER_PRIMARY
-    assert hk_step_bank(mut ls_lk, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 260 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
+    assert hk_step_bank(mut ls_lk, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 280 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
     assert ls_lk.extra_hotkeys.owner == HK_OWNER_PRIMARY && ls_lk.matcher.locked_hands_free && !ls_lk.extra_hotkeys.matchers[0].toggled_on
+
+    let ls_hud = ehk_test_ls(any_opt, [opt_space_tap])
+    assert hk_step_bank(mut ls_hud, .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms }, HotkeyStepState {}).0 is .Start
+    ls_hud.matcher.lock_hands_free()
+    assert hk_step_bank(mut ls_hud, .KeyDown { code: 49u16, mask: MOD_L_OPT, is_repeat: false, t_ns: 160 * ms }, HotkeyStepState { step_active: true, session_active: true }).0 is .Noop
+    assert ls_hud.extra_hotkeys.owner == HK_OWNER_PRIMARY && ls_hud.matcher.locked_hands_free && !ls_hud.extra_hotkeys.matchers[0].toggled_on
+
+    // 7. Key-chord HoldOrDoubleTap: tap-then-hold stops on release; modifier released first on short 2nd tap still locks.
+    let kc_auto = HotkeyBinding { ctrl: .Any, key_code: .Some(49u16), mode: .HoldOrDoubleTap }
+    let km = HotkeyMatcher.new(kc_auto)
+    assert km.step(.KeyDown { code: 49u16, mask: MOD_L_CTRL, is_repeat: false, t_ns: 100 * ms }, false) is .Start
+    assert km.step(.KeyUp { code: 49u16, mask: MOD_L_CTRL, t_ns: 160 * ms }, true) is .Cancel
+    assert km.step(.KeyDown { code: 49u16, mask: MOD_L_CTRL, is_repeat: false, t_ns: 280 * ms }, false) is .Start
+    assert km.step(.KeyUp { code: 49u16, mask: MOD_L_CTRL, t_ns: 900 * ms }, true) is .Stop && !km.locked_hands_free
+    assert km.step(.KeyDown { code: 49u16, mask: MOD_L_CTRL, is_repeat: false, t_ns: 2000 * ms }, false) is .Start
+    assert km.step(.KeyUp { code: 49u16, mask: MOD_L_CTRL, t_ns: 2050 * ms }, true) is .Cancel
+    assert km.step(.KeyDown { code: 49u16, mask: MOD_L_CTRL, is_repeat: false, t_ns: 2150 * ms }, false) is .Start
+    assert km.step(.ModifiersChanged { mask: 0, t_ns: 2210 * ms }, true) is .Noop && km.locked_hands_free
 }
 
 test "drain_hotkeys suppresses bare-Option Start while Annotate is recording" {

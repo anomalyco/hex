@@ -82,9 +82,9 @@ priv struct LiveSettings {
     commands_enabled: bool = true
     spoken_symbols_enabled: bool = false
     stop_phrase_enabled: bool = false
-    stop_phrase_text: str = DEFAULT_STOP_PHRASE
+    stop_phrase_text: str = hex.core.DEFAULT_STOP_PHRASE
     dictation_transform: str = ""
-    stop_detector: StopPhraseDetector = StopPhraseDetector.new()
+    stop_detector: hex.core.StopPhraseDetector = hex.core.StopPhraseDetector.new()
     stop_phrase_armed_gen: Option<u64> = .None
     stop_phrase_armed_text: str = ""
     pause: ShortcutPauseMachine = ShortcutPauseMachine.new()
@@ -95,7 +95,7 @@ priv struct LiveSettings {
     hk_wake: HotkeyWakeFilter = HotkeyWakeFilter {}
     hk_swallow: HotkeySwallowChords = HotkeySwallowChords {}
     ax_continuation_enabled: bool = true
-    snippets: Vec<VoiceSnippet> = []
+    snippets: Vec<hex.core.VoiceSnippet> = []
     recordings_dir: str = ""
     save_audio_enabled: bool = false
     avoid_bt_hfp: bool = true
@@ -344,11 +344,11 @@ priv fn load_live_startup_settings(
         stop_phrase_enabled: load_bool_setting(mut db, "stop_phrase_enabled", false),
         caps_lock_dictation: load_bool_setting(mut db, "caps_lock_dictation", false),
         middle_mouse_dictation: load_bool_setting(mut db, "middle_mouse_dictation", false),
-        stop_phrase_text: match load_text_setting(mut db, "stop_phrase_text") { .Some(v) => stop_phrase_accepted(v), .None => DEFAULT_STOP_PHRASE.clone() },
+        stop_phrase_text: match load_text_setting(mut db, "stop_phrase_text") { .Some(v) => hex.core.stop_phrase_accepted(v), .None => hex.core.DEFAULT_STOP_PHRASE.clone() },
         dictation_transform: load_text_setting(mut db, "dictation_transform") ?? "",
         ax_continuation_enabled: load_bool_setting(mut db, "ax_continuation_enabled", true),
         snippets: match load_text_setting(mut db, "snippets") {
-            .Some(raw) => parse_snippets_setting(raw)
+            .Some(raw) => hex.core.parse_snippets_setting(raw)
             .None => []
         },
         recordings_dir: recordings_dir.clone(),

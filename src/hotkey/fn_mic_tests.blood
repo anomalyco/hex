@@ -256,8 +256,9 @@ test "HotkeyMatcher supports bare Fn in Tap, HoldOrDoubleTap, and DoubleTap with
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1000 * ms }, false) is .Start
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1080 * ms }, true) == .Cancel { swallow: false }
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1220 * ms }, false) is .Start
-    assert am.locked_hands_free
+    assert !am.locked_hands_free
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .Noop
+    assert am.locked_hands_free
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 2000 * ms }, true) == .Stop { swallow: false }
 
     // Wake filter: idle bare Fn watches MOD_FN; wake_all is true while held and drops back to
@@ -331,9 +332,9 @@ test "HotkeyMatcher clears press_ns on release/cancel so wake_all returns to fal
     let wf_a1 = compute_hotkey_wake_filter(ls_a, HotkeyWakeFlags {}, cap_off)
     assert ls_a.matcher.press_ns == 0 && !wf_a1.wake_all && wf_a1.bare_mod_spec == ropt_spec
     assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 300 * ms }, false) is .Start
-    assert ls_a.matcher.locked_hands_free
+    assert !ls_a.matcher.locked_hands_free
     assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 360 * ms }, true) is .Noop
-    assert ls_a.matcher.press_ns == 0
+    assert ls_a.matcher.locked_hands_free && ls_a.matcher.press_ns == 0
     assert ls_a.matcher.step(.ModifiersChanged { mask: MOD_R_OPT, t_ns: 900 * ms }, true) is .Stop
     assert ls_a.matcher.step(.ModifiersChanged { mask: 0, t_ns: 960 * ms }, false) is .Noop
     let wf_a2 = compute_hotkey_wake_filter(ls_a, HotkeyWakeFlags {}, cap_off)
@@ -427,10 +428,11 @@ test "KEY_GLOBE (179) is ignored for bare Fn and recorder, but still dirties bar
     assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 1020 * ms }, true) is .Noop
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1080 * ms }, true) == .Cancel { swallow: false }
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 1220 * ms }, false) is .Start
-    assert am.locked_hands_free
+    assert !am.locked_hands_free
     assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 1230 * ms }, true) is .Noop
     assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 1240 * ms }, true) is .Noop
     assert am.step(.ModifiersChanged { mask: 0, t_ns: 1280 * ms }, true) is .Noop
+    assert am.locked_hands_free
     assert am.step(.ModifiersChanged { mask: MOD_FN, t_ns: 2000 * ms }, true) == .Stop { swallow: false }
     assert am.step(.KeyDown { code: KEY_GLOBE, mask: MOD_FN, is_repeat: false, t_ns: 2010 * ms }, false) is .Noop
     assert am.step(.KeyUp { code: KEY_GLOBE, mask: MOD_FN, t_ns: 2020 * ms }, false) is .Noop

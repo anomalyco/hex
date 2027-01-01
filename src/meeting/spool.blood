@@ -68,7 +68,7 @@ priv fn meeting_clean_decoded_chunk(
     raw_text: str,
     mut prev_sys: str,
     mut prev_mic: str,
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
 ) -> Option<str> {
     let filtered = filter_quiet_hallucination(samples, raw_text)
     let prev = if source is .System { prev_sys.clone() } else { prev_mic.clone() }
@@ -84,7 +84,7 @@ priv fn meeting_clean_decoded_chunk(
             prev_mic = filtered.trim().clone()
         }
     }
-    let cleaned = process_transcript(deduped, rules, ContinuationState.new(), 0, "meeting")
+    let cleaned = hex.core.process_transcript(deduped, rules, hex.core.ContinuationState.new(), 0, "meeting")
     let trimmed = cleaned.trim()
     if trimmed.len() > 0 { .Some(trimmed.clone()) } else { .None }
 }

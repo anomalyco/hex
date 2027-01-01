@@ -148,7 +148,7 @@ priv fn apply_router_picker_action(mut app: LiveRuntime, act: RouterPickerAction
                 let cfg = router_load_config(rdir)
                 router_record_refusal(mut cfg, ctx, sug)
                 if router_save_config(rdir, cfg) {
-                    app.history.status_note = "Won't suggest that session for ${format_single_line(label, 36)}"
+                    app.history.status_note = "Won't suggest that session for ${hex.core.format_single_line(label, 36)}"
                 } else {
                     app.history.status_note = "Could not save routing preference"
                 }

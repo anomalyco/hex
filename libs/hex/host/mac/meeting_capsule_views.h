@@ -5,7 +5,7 @@
 
 #import "hex_glass_kit.h"
 #import "hex_glass_rim.h"
-#include "meeting_capsule_motion.h"
+#import "meeting_capsule_internal.h"
 
 static inline NSString *cap_string(const uint8_t *bytes, uint64_t len) {
     if (!bytes || len == 0) return @"";
@@ -108,34 +108,6 @@ static inline NSSize mb_compute_size(uint64_t kind, BOOL expanded, uint64_t flag
     return NSMakeSize(mb_group_span(mode, flags, elapsed_sec, has_countdown, title, subtitle, url), MB_BAR_H);
 }
 
-static inline NSPoint cap_corner_origin(uint64_t corner, NSSize size, NSRect vf) {
-    BOOL right = (corner == 1 || corner == 3);
-    BOOL bottom = (corner >= 2);
-    CGFloat x = right ? (NSMaxX(vf) - MB_SCREEN_INSET - size.width) : (NSMinX(vf) + MB_SCREEN_INSET);
-    CGFloat y = bottom ? (NSMinY(vf) + MB_SCREEN_INSET) : (NSMaxY(vf) - MB_SCREEN_INSET - size.height);
-    return NSMakePoint(round(x), round(y));
-}
-
-static inline NSScreen *cap_screen_at(NSPoint mid) {
-    NSArray<NSScreen *> *screens = [NSScreen screens];
-    for (NSScreen *s in screens) {
-        if (NSPointInRect(mid, s.frame)) return s;
-    }
-    NSScreen *best = nil;
-    CGFloat bestD = CGFLOAT_MAX;
-    for (NSScreen *s in screens) {
-        NSRect f = s.frame;
-        CGFloat cx = fmax(NSMinX(f), fmin(NSMaxX(f), mid.x));
-        CGFloat cy = fmax(NSMinY(f), fmin(NSMaxY(f), mid.y));
-        CGFloat d = (mid.x - cx) * (mid.x - cx) + (mid.y - cy) * (mid.y - cy);
-        if (d < bestD) {
-            bestD = d;
-            best = s;
-        }
-    }
-    return best ?: ([NSScreen mainScreen] ?: screens.firstObject);
-}
-
 static inline NSRect cap_pill_in_bounds(NSSize bounds, NSSize pill, uint64_t corner, BOOL snapshot) {
     if (snapshot) return NSMakeRect(0.0, 0.0, bounds.width, bounds.height);
     BOOL right = (corner == 1 || corner == 3);
@@ -201,18 +173,11 @@ static inline void mb_draw_badge(CGContextRef ctx, CGFloat cx, CGFloat cy, doubl
 }
 
 // ---- Panel, display-link proxy, and glass shell ----
-@interface HexCapsulePanel : NSPanel
-@end
 @implementation HexCapsulePanel
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-@interface HexCapLinkProxy : NSObject
-@property (nonatomic, weak) id target;
-@property (nonatomic, assign) SEL action;
-- (void)tick:(id)sender;
-@end
 @implementation HexCapLinkProxy
 - (void)tick:(id)sender {
     id t = _target;
@@ -338,65 +303,6 @@ static inline void mb_draw_badge(CGContextRef ctx, CGFloat cx, CGFloat cy, doubl
 @end
 
 // ---- Surface view ----
-typedef struct {
-    CGRect rect;
-    uint32_t tag;
-} CapHit;
-
-@protocol HexCapsuleSurfaceDelegate <NSObject>
-- (void)capsuleSurfaceHoverChanged:(BOOL)inside;
-- (void)capsuleSurfaceControlTouched;
-- (void)capsuleSurfaceDragBeganAt:(CFTimeInterval)now;
-- (void)capsuleSurfaceDraggedTo:(NSPoint)winOrigin at:(CFTimeInterval)now;
-- (void)capsuleSurfaceDragEndedAt:(CFTimeInterval)now;
-- (void)capsuleSurfaceClickedBackground;
-- (void)capsuleSurfaceAction:(uint32_t)tag;
-@end
-
-@interface HexCapsuleSurfaceView : NSView {
-@public
-    MbStage stage;
-    HgTrack q[MB_GROUPS];
-    double wait[MB_GROUPS];
-    HgTrack pz, mz, cp, ct;
-    HgTrack hov[kCapTagCount];
-    HgTrack prs[kCapTagCount];
-    HgMeter you, call;
-    HexRimMotion rim;
-    double act, clock;
-    int rimStatus;
-    BOOL meterActive;
-    HexMeetShell *shell;
-    CapHit hits[16];
-    int hitCount;
-    CGAffineTransform hitToPill;
-    BOOL recordHits;
-}
-@property (nonatomic, weak) id<HexCapsuleSurfaceDelegate> delegate;
-@property (nonatomic, assign) uint64_t kind, corner, flags, elapsedSec, countdownSec;
-@property (nonatomic, assign) BOOL expanded, snapshotMode, pointerInside, pointerInTarget;
-@property (nonatomic, assign) double countdownRem, stayLeft;
-@property (nonatomic, assign) NSSize targetSize;
-@property (nonatomic, copy) NSString *titleText, *subtitleText, *urlText;
-@property (nonatomic, assign, readonly) BOOL dragging;
-@property (nonatomic, assign) uint32_t hoveredTag, pressedTag;
-- (void)installGlass:(BOOL)liquidOK;
-- (int)activeMode;
-- (void)aimControls;
-- (void)snapAll;
-- (BOOL)stepBy:(double)dt reduced:(BOOL)reduced;
-- (void)syncShell;
-- (void)markInkDirty;
-- (NSRect)currentPillRect;
-- (NSRect)currentShellRect;
-- (NSRect)targetPillRect;
-- (CGRect)hitRectForTag:(uint32_t)tag;
-- (uint32_t)hitTagAt:(NSPoint)pt;
-- (void)handlePointerAt:(NSPoint)pt;
-- (void)handlePointerOutside;
-- (void)cancelDrag;
-@end
-
 @interface HexCapsuleSurfaceView ()
 @property (nonatomic, assign) BOOL dragging, moved;
 @property (nonatomic, assign) NSPoint downMouse, downOrigin;

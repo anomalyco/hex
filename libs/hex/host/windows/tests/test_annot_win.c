@@ -61,7 +61,7 @@ static bool save_png_u8(const char *path, const uint8_t *bgra, uint32_t w, uint3
     IWICImagingFactory *fac = aw_make_factory();
     wchar_t *pw = aw_path_wide((const uint8_t *)path, strlen(path));
     AwImg im = { (uint8_t *)bgra, w, h };
-    bool ok = fac && pw && aw_write_png(fac, &im, opaque, pw, (const uint8_t *)path, strlen(path), &g_am_tmp_seq);
+    bool ok = fac && pw && aw_write_png(fac, &im, opaque, pw, (const uint8_t *)path, strlen(path), &hx_am_tmp_seq);
     free(pw); AW_REL(fac);
     return ok;
 }
@@ -212,26 +212,26 @@ static void test_picker_and_capsule(void) {
     ac_picker_free(&pk);
 
     // Deadlines & undo hold stretch cap
-    CHECK(ao_next_deadline(5000) == 0);
-    ac_view_init(&g_ao.cv, true); g_ao.has_cap = true;
-    g_ao.cv.stage.alpha = hg_at(1.0); g_ao.cv.mode = AC_SAVED;
-    g_ao.res_shown_at = g_ao.hover_left_at = 5000;
-    CHECK(ao_next_deadline(6000) == 30000);
-    g_ao.copied_until = 7000; CHECK(ao_next_deadline(6000) == 7000); g_ao.copied_until = 0;
-    g_ao.held = true; CHECK(ao_next_deadline(6000) == 0); g_ao.held = false;
-    g_ao.cv.drop_open = true; g_ao.cv.picker.caret_origin_sec = 6.0;
-    CHECK(ao_next_deadline(6100) == 6530 && ao_next_deadline(66000) == 0);
-    g_ao.cv.drop_open = false; g_ao.cv.mode = AC_SENT;
-    g_ao.cv.undo_window_ms = 12000; g_ao.cv.undo_until_ms = 100000; g_ao.undo_limit = 100000 + AO_UNDO_STRETCH_MS;
-    ao_hold_undo(true, 91000);
-    CHECK(g_ao.cv.undo_held && g_ao.cv.undo_held_left_ms == 9000 && ac_undo_active(&g_ao.cv, 110000));
-    ao_hold_undo(false, 97000);
-    CHECK(!g_ao.cv.undo_held && g_ao.cv.undo_until_ms == 106000);
-    ao_hold_undo(true, 104000);
-    CHECK(ao_next_deadline(104000) == 123000);
-    ao_run_deadlines(123000);
-    CHECK(!g_ao.cv.undo_held && g_ao.cv.undo_until_ms == 125000 && !ac_undo_active(&g_ao.cv, 125000));
-    ac_view_free(&g_ao.cv); memset(&g_ao, 0, sizeof(g_ao)); g_ao.cv.laid_mode = -1;
+    CHECK(hx_ao_next_deadline(5000) == 0);
+    ac_view_init(&hx_ao_state.cv, true); hx_ao_state.has_cap = true;
+    hx_ao_state.cv.stage.alpha = hg_at(1.0); hx_ao_state.cv.mode = AC_SAVED;
+    hx_ao_state.res_shown_at = hx_ao_state.hover_left_at = 5000;
+    CHECK(hx_ao_next_deadline(6000) == 30000);
+    hx_ao_state.copied_until = 7000; CHECK(hx_ao_next_deadline(6000) == 7000); hx_ao_state.copied_until = 0;
+    hx_ao_state.held = true; CHECK(hx_ao_next_deadline(6000) == 0); hx_ao_state.held = false;
+    hx_ao_state.cv.drop_open = true; hx_ao_state.cv.picker.caret_origin_sec = 6.0;
+    CHECK(hx_ao_next_deadline(6100) == 6530 && hx_ao_next_deadline(66000) == 0);
+    hx_ao_state.cv.drop_open = false; hx_ao_state.cv.mode = AC_SENT;
+    hx_ao_state.cv.undo_window_ms = 12000; hx_ao_state.cv.undo_until_ms = 100000; hx_ao_state.undo_limit = 100000 + AO_UNDO_STRETCH_MS;
+    hx_ao_hold_undo(true, 91000);
+    CHECK(hx_ao_state.cv.undo_held && hx_ao_state.cv.undo_held_left_ms == 9000 && ac_undo_active(&hx_ao_state.cv, 110000));
+    hx_ao_hold_undo(false, 97000);
+    CHECK(!hx_ao_state.cv.undo_held && hx_ao_state.cv.undo_until_ms == 106000);
+    hx_ao_hold_undo(true, 104000);
+    CHECK(hx_ao_next_deadline(104000) == 123000);
+    hx_ao_run_deadlines(123000);
+    CHECK(!hx_ao_state.cv.undo_held && hx_ao_state.cv.undo_until_ms == 125000 && !ac_undo_active(&hx_ao_state.cv, 125000));
+    ac_view_free(&hx_ao_state.cv); memset(&hx_ao_state, 0, sizeof(hx_ao_state)); hx_ao_state.cv.laid_mode = -1;
 }
 
 static void test_picker_500_and_pen_pixels(void) {
@@ -329,39 +329,39 @@ static void test_picker_500_and_pen_pixels(void) {
     CHECK(hex_mac_annot_capsule_set_result(AC_SAVED, (const uint8_t *)"Saved", 5, NULL, 0, NULL, 0,
                                            (const uint8_t *)big, (uint64_t)pos) == 1);
     free(big);
-    CHECK(g_ao.cv.picker.all_n == 500);
-    ao_capsule_hit(AC_HIT_CHEVRON, false);
-    CHECK(g_ao.cv.drop_open);
-    g_ao.cv.scroll_by = 0.5f;
-    (void)SendMessageW(g_ao_cap_hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, 120), 0);
-    CHECK(g_ao.cv.picker.scroll_top == 0 && g_ao.cv.scroll_by == 0.0f);
-    (void)SendMessageW(g_ao_cap_hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(short)-240), 0);
-    CHECK(g_ao.cv.picker.scroll_top == 2);
+    CHECK(hx_ao_state.cv.picker.all_n == 500);
+    hx_ao_capsule_hit(AC_HIT_CHEVRON, false);
+    CHECK(hx_ao_state.cv.drop_open);
+    hx_ao_state.cv.scroll_by = 0.5f;
+    (void)SendMessageW(hx_ao_cap_hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, 120), 0);
+    CHECK(hx_ao_state.cv.picker.scroll_top == 0 && hx_ao_state.cv.scroll_by == 0.0f);
+    (void)SendMessageW(hx_ao_cap_hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(short)-240), 0);
+    CHECK(hx_ao_state.cv.picker.scroll_top == 2);
     while (hex_mac_annot_overlay_poll_action() != 0u) {}
-    ao_send_session(250u, false);
-    ao_send_session(250u, true);
-    ao_send_session(499u, false);
-    ao_send_session(499u, true);
-    ao_send_session(ANNOT_ACT_SEND_SPAN, false);
-    ao_send_session(ANNOT_ACT_SEND_SPAN, true);
+    hx_ao_send_session(250u, false);
+    hx_ao_send_session(250u, true);
+    hx_ao_send_session(499u, false);
+    hx_ao_send_session(499u, true);
+    hx_ao_send_session(ANNOT_ACT_SEND_SPAN, false);
+    hx_ao_send_session(ANNOT_ACT_SEND_SPAN, true);
     CHECK(hex_mac_annot_overlay_poll_action() == 350u);
     CHECK(hex_mac_annot_overlay_poll_action() == 10250u);
     CHECK(hex_mac_annot_overlay_poll_action() == 599u);
     CHECK(hex_mac_annot_overlay_poll_action() == 10499u);
     CHECK(hex_mac_annot_overlay_poll_action() == 0u);
     CHECK(hex_mac_annot_capsule_set_result(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 1);
-    CHECK(g_ao_cap_hwnd == NULL && g_ao_tid == 0);
+    CHECK(hx_ao_cap_hwnd == NULL && hx_ao_tid == 0);
 
     // Standalone countdown pill (kind=1) without an active recording is capture-excluded and dismisses cleanly.
     CHECK(hex_mac_annot_capsule_set_result(AC_PROCESSING, (const uint8_t *)"Capturing in 3s", 15, NULL, 0, NULL, 0, NULL, 0) == 1);
     DWORD aff = 0;
-    CHECK(g_ao_cvs_hwnd == NULL && g_ao_cap_hwnd != NULL && !g_ao.rec_active && g_ao.cv.mode == AC_PROCESSING);
-    CHECK(GetWindowDisplayAffinity(g_ao_cap_hwnd, &aff) && aff == HG_WDA_EXCLUDE);
-    CHECK(g_ao_kb_hook == NULL && g_ao_ms_hook == NULL && !wcscmp(g_ao.cv.title, L"Capturing in 3s"));
+    CHECK(hx_ao_cvs_hwnd == NULL && hx_ao_cap_hwnd != NULL && !hx_ao_state.rec_active && hx_ao_state.cv.mode == AC_PROCESSING);
+    CHECK(GetWindowDisplayAffinity(hx_ao_cap_hwnd, &aff) && aff == HG_WDA_EXCLUDE);
+    CHECK(hx_ao_kb_hook == NULL && hx_ao_ms_hook == NULL && !wcscmp(hx_ao_state.cv.title, L"Capturing in 3s"));
     CHECK(hex_mac_annot_capsule_set_result(AC_PROCESSING, (const uint8_t *)"Capturing in 2s", 15, NULL, 0, NULL, 0, NULL, 0) == 1);
-    CHECK(!wcscmp(g_ao.cv.title, L"Capturing in 2s"));
+    CHECK(!wcscmp(hx_ao_state.cv.title, L"Capturing in 2s"));
     CHECK(hex_mac_annot_capsule_set_result(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 1);
-    CHECK(g_ao_cap_hwnd == NULL && g_ao_tid == 0 && g_ao_gfx.d2d == NULL);
+    CHECK(hx_ao_cap_hwnd == NULL && hx_ao_tid == 0 && hx_ao_gfx.d2d == NULL);
 
     // Quiet pen button: neutral frosted well on Shift/held (darker under top lip), subtle clipped crimson on laser, zero outer spill.
     CHECK(hg_surf_ensure(&sf, 80, 80));
@@ -373,7 +373,7 @@ static void test_picker_500_and_pen_pixels(void) {
         if (st == 2) pen.laser = hg_at(1.0);
         CHECK(hg_gfx_begin(&g, &sf, 96.0f));
         hg_fill_rect(&g, hg_rc(0.0f, 0.0f, 80.0f, 80.0f), hg_rgba(0x141414u, 1.0f));
-        ac_draw_pen_btn(&g, pr, &pen, 0.0f, 0.0f, true, 1.0f);
+        hx_ac_draw_pen_btn(&g, pr, &pen, 0.0f, 0.0f, true, 1.0f);
         CHECK(hg_gfx_end(&g)); GdiFlush();
         memcpy(px_low[st], sf.bits + (51u * 80u + 40u) * 4u, 4u);
         memcpy(px_top[st], sf.bits + (26u * 80u + 40u) * 4u, 4u);
@@ -394,122 +394,122 @@ static DWORD WINAPI close_worker(LPVOID p) { (void)p; return (DWORD)hex_mac_anno
 static void test_overlay_lifecycle(void) {
     CHECK(hex_mac_annot_overlay_open(NAN, 0, 100, 100, 0) == 0);
     CHECK(hex_mac_annot_overlay_open(1e8, 0, 100, 100, 0) == 0);
-    CHECK(g_ao_close_seq == g_ao_open_seq);
+    CHECK(hx_ao_close_seq == hx_ao_open_seq);
     CHECK(hex_mac_annot_overlay_update(100, 0.2f) == 0);
     CHECK(hex_mac_annot_capsule_set_result(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 1);
-    CHECK(!ao_build_capsule(999999u) && g_ao_cap_hwnd == NULL);
+    CHECK(!hx_ao_build_capsule(999999u) && hx_ao_cap_hwnd == NULL);
     CHECK(hex_mac_annot_overlay_poll_action() == 0);
     CHECK(hex_mac_annot_overlay_drain_strokes_tsv(NULL, 64) == 0);
     CHECK(hex_mac_annot_capsule_set_result(99, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 0);
 
     // Flags 3: passthrough + hide_from_rec
     CHECK(hex_mac_annot_overlay_open(0, 0, 0, 0, 3u) == 1);
-    CHECK(g_ao_cvs_hwnd && g_ao_cap_hwnd && !IsWindowVisible(g_ao_cvs_hwnd) && !IsWindowVisible(g_ao_cap_hwnd));
-    CHECK(g_ao_kb_hook == NULL && g_ao_ms_hook == NULL);
-    CHECK((GetWindowLongPtrW(g_ao_cvs_hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0);
+    CHECK(hx_ao_cvs_hwnd && hx_ao_cap_hwnd && !IsWindowVisible(hx_ao_cvs_hwnd) && !IsWindowVisible(hx_ao_cap_hwnd));
+    CHECK(hx_ao_kb_hook == NULL && hx_ao_ms_hook == NULL);
+    CHECK((GetWindowLongPtrW(hx_ao_cvs_hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0);
     DWORD aff_c = 0, aff_p = 0;
-    CHECK(GetWindowDisplayAffinity(g_ao_cvs_hwnd, &aff_c) && aff_c == HG_WDA_EXCLUDE);
-    CHECK(GetWindowDisplayAffinity(g_ao_cap_hwnd, &aff_p) && aff_p == HG_WDA_EXCLUDE);
-    CHECK(hex_mac_annot_overlay_update(4200, 0.08f) == 1 && g_ao.cv.elapsed_ms == 4200);
+    CHECK(GetWindowDisplayAffinity(hx_ao_cvs_hwnd, &aff_c) && aff_c == HG_WDA_EXCLUDE);
+    CHECK(GetWindowDisplayAffinity(hx_ao_cap_hwnd, &aff_p) && aff_p == HG_WDA_EXCLUDE);
+    CHECK(hex_mac_annot_overlay_update(4200, 0.08f) == 1 && hx_ao_state.cv.elapsed_ms == 4200);
 
     // Toggle pen mode -> removes WS_EX_TRANSPARENT, emits action 3, draws stroke, drains TSV
-    ao_capsule_hit(AC_HIT_PEN, false);
-    CHECK(g_ao.pen_toggle && (GetWindowLongPtrW(g_ao_cvs_hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == 0);
+    hx_ao_capsule_hit(AC_HIT_PEN, false);
+    CHECK(hx_ao_state.pen_toggle && (GetWindowLongPtrW(hx_ao_cvs_hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == 0);
     CHECK(hex_mac_annot_overlay_poll_action() == ANNOT_ACT_PEN);
     // Synthetic hook skip check (Esc in pen mode would otherwise be swallowed)
     KBDLLHOOKSTRUCT ks = { .vkCode = VK_ESCAPE, .dwExtraInfo = (ULONG_PTR)HEX_SYNTHETIC_EVENT_TAG };
-    (void)ao_kb_proc(HC_ACTION, WM_KEYDOWN, (LPARAM)&ks);
-    CHECK(g_ao_swallowed[0] == 0);
+    (void)hx_ao_kb_proc(HC_ACTION, WM_KEYDOWN, (LPARAM)&ks);
+    CHECK(hx_ao_swallowed[0] == 0);
     MSLLHOOKSTRUCT ms = { .pt = { 50, 50 }, .dwExtraInfo = (ULONG_PTR)HEX_SYNTHETIC_EVENT_TAG };
-    (void)ao_ms_proc(HC_ACTION, WM_LBUTTONDOWN, (LPARAM)&ms);
+    (void)hx_ao_ms_proc(HC_ACTION, WM_LBUTTONDOWN, (LPARAM)&ms);
 
     // Draw a stroke and verify WM_CAPTURECHANGED ends it cleanly + whole-line drain
-    HgPt p0 = { g_ao.target_rc.l + 10, g_ao.target_rc.t + 10 }, p1 = { p0.x + 40, p0.y + 20 };
-    ao_canvas_down(p0, false); ao_canvas_drag(p1);
-    CHECK(g_ao.active != NULL);
-    (void)SendMessageW(g_ao_cvs_hwnd, WM_CAPTURECHANGED, 0, 0);
-    CHECK(g_ao.active == NULL && g_ao.stroke_n == 1);
-    ao_canvas_down(p0, true); ao_canvas_up(p1);
+    HgPt p0 = { hx_ao_state.target_rc.l + 10, hx_ao_state.target_rc.t + 10 }, p1 = { p0.x + 40, p0.y + 20 };
+    hx_ao_canvas_down(p0, false); hx_ao_canvas_drag(p1);
+    CHECK(hx_ao_state.active != NULL);
+    (void)SendMessageW(hx_ao_cvs_hwnd, WM_CAPTURECHANGED, 0, 0);
+    CHECK(hx_ao_state.active == NULL && hx_ao_state.stroke_n == 1);
+    hx_ao_canvas_down(p0, true); hx_ao_canvas_up(p1);
     uint8_t buf[512] = { 0 };
     uint64_t dn = hex_mac_annot_overlay_drain_strokes_tsv(buf, sizeof(buf) - 1);
     CHECK(dn > 20 && strstr((char *)buf, "\t0\t#FF3B30\t4.5\t") && strstr((char *)buf, "\t5\t#FF2930\t4.5\t"));
     CHECK(hex_mac_annot_overlay_drain_strokes_tsv(buf, sizeof(buf)) == 0);
     // Tiny buffer drops an oversized leading line when total == 0 (matches macOS).
-    ao_canvas_down(p0, false); ao_canvas_up(p1);
+    hx_ao_canvas_down(p0, false); hx_ao_canvas_up(p1);
     CHECK(hex_mac_annot_overlay_drain_strokes_tsv(buf, 4) == 0);
     CHECK(hex_mac_annot_overlay_drain_strokes_tsv(buf, sizeof(buf)) == 0);
 
     // Canvas paints alpha>=1 inside target_rc when drawing (UpdateLayeredWindow hit-test) and 0 in passthrough.
     {
         HgSurface cs = { 0 };
-        uint64_t saved_open = g_ao.opened_at; g_ao.opened_at = 0; // past start glow
-        CHECK(hg_surf_ensure(&cs, 128, 128) && hg_gfx_begin(&g_ao_gfx, &cs, 96.0f));
-        ao_draw_canvas_scene(&g_ao_gfx, 128, 128, saved_open + 5000u);
-        CHECK(hg_gfx_end(&g_ao_gfx)); GdiFlush();
+        uint64_t saved_open = hx_ao_state.opened_at; hx_ao_state.opened_at = 0; // past start glow
+        CHECK(hg_surf_ensure(&cs, 128, 128) && hg_gfx_begin(&hx_ao_gfx, &cs, 96.0f));
+        hx_ao_draw_canvas_scene(&hx_ao_gfx, 128, 128, saved_open + 5000u);
+        CHECK(hg_gfx_end(&hx_ao_gfx)); GdiFlush();
         CHECK(cs.bits[(100 * 128 + 100) * 4 + 3] >= 1 && cs.bits[(100 * 128 + 100) * 4 + 3] <= 2);
-        g_ao.pen_toggle = false;
-        CHECK(hg_gfx_begin(&g_ao_gfx, &cs, 96.0f));
-        ao_draw_canvas_scene(&g_ao_gfx, 128, 128, saved_open + 5000u);
-        CHECK(hg_gfx_end(&g_ao_gfx)); GdiFlush();
+        hx_ao_state.pen_toggle = false;
+        CHECK(hg_gfx_begin(&hx_ao_gfx, &cs, 96.0f));
+        hx_ao_draw_canvas_scene(&hx_ao_gfx, 128, 128, saved_open + 5000u);
+        CHECK(hg_gfx_end(&hx_ao_gfx)); GdiFlush();
         CHECK(cs.bits[(100 * 128 + 100) * 4 + 3] == 0);
-        g_ao.pen_toggle = true; g_ao.opened_at = saved_open;
+        hx_ao_state.pen_toggle = true; hx_ao_state.opened_at = saved_open;
         hg_surf_free(&cs);
     }
 
     // Esc exits pen mode without cancelling recording; hold_draw arms pointer
-    CHECK(ao_handle_esc() && !g_ao.pen_toggle && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_PEN);
-    CHECK(hex_mac_annot_overlay_set_hold_draw(1) == 1 && g_ao.ptr_armed);
-    CHECK(hex_mac_annot_overlay_set_hold_draw(0) == 1 && !g_ao.ptr_armed);
+    CHECK(hx_ao_handle_esc() && !hx_ao_state.pen_toggle && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_PEN);
+    CHECK(hex_mac_annot_overlay_set_hold_draw(1) == 1 && hx_ao_state.ptr_armed);
+    CHECK(hex_mac_annot_overlay_set_hold_draw(0) == 1 && !hx_ao_state.ptr_armed);
 
     // Stop latches terminal action; close() purges rec actions (<10), keeps result capsule & >=10 actions
-    ao_capsule_hit(AC_HIT_STOP, false);
-    ao_push_result_action(ANNOT_ACT_COPY);
+    hx_ao_capsule_hit(AC_HIT_STOP, false);
+    hx_ao_push_result_action(ANNOT_ACT_COPY);
     CHECK(hex_mac_annot_overlay_close() == 1);
-    CHECK(g_ao_cvs_hwnd == NULL && g_ao_cap_hwnd != NULL && g_ao.cv.mode == AC_PROCESSING);
+    CHECK(hx_ao_cvs_hwnd == NULL && hx_ao_cap_hwnd != NULL && hx_ao_state.cv.mode == AC_PROCESSING);
     CHECK(hex_mac_annot_overlay_poll_action() == ANNOT_ACT_COPY && hex_mac_annot_overlay_poll_action() == 0);
 
     // Saved result + send picker + send/send-always actions + dismiss via set_result(0)
     const char *sess = "#meta\tscope=github.com\ns1\tHex\tD:\\hex\t1\tActive\ns2\tDocs\tD:\\docs\t0\t\n";
     CHECK(hex_mac_annot_capsule_set_result(AC_SAVED, (const uint8_t *)"Fix rim", 7, NULL, 0, NULL, 0,
                                            (const uint8_t *)sess, strlen(sess)) == 1);
-    ao_capsule_hit(AC_HIT_CHEVRON, false); CHECK(g_ao.cv.drop_open);
-    ao_capsule_hit(AC_HIT_ROW + 1, true);
-    CHECK(!g_ao.cv.drop_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_SEND_ALWAYS + 1u);
-    ao_capsule_hit(AC_HIT_SEND, false);
+    hx_ao_capsule_hit(AC_HIT_CHEVRON, false); CHECK(hx_ao_state.cv.drop_open);
+    hx_ao_capsule_hit(AC_HIT_ROW + 1, true);
+    CHECK(!hx_ao_state.cv.drop_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_SEND_ALWAYS + 1u);
+    hx_ao_capsule_hit(AC_HIT_SEND, false);
     CHECK(hex_mac_annot_overlay_poll_action() == ANNOT_ACT_SEND + 0u);
     // Idle saved capsule settles to AC_FRAMES_NONE (0% CPU)
     double t = 10.0; int need = AC_FRAMES_SPRING;
-    for (int i = 0; i < 300 && need != AC_FRAMES_NONE; i++) { t += 1.0 / 120.0; need = ac_view_step(&g_ao.cv, t); }
+    for (int i = 0; i < 300 && need != AC_FRAMES_NONE; i++) { t += 1.0 / 120.0; need = ac_view_step(&hx_ao_state.cv, t); }
     CHECK(need == AC_FRAMES_NONE);
     // WM_CAPTURECHANGED clears capsule press/drag
-    g_ao.cap_dragging = true; ac_view_set_press(&g_ao.cv, AC_HIT_COPY);
-    (void)SendMessageW(g_ao_cap_hwnd, WM_CAPTURECHANGED, 0, 0);
-    CHECK(!g_ao.cap_dragging && g_ao.cv.pressed == AC_HIT_NONE);
+    hx_ao_state.cap_dragging = true; ac_view_set_press(&hx_ao_state.cv, AC_HIT_COPY);
+    (void)SendMessageW(hx_ao_cap_hwnd, WM_CAPTURECHANGED, 0, 0);
+    CHECK(!hx_ao_state.cap_dragging && hx_ao_state.cv.pressed == AC_HIT_NONE);
     CHECK(hex_mac_annot_capsule_set_result(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 1);
-    CHECK(g_ao_cap_hwnd == NULL && g_ao_tid == 0);
+    CHECK(hx_ao_cap_hwnd == NULL && hx_ao_tid == 0);
 
     // Flags 4: canvas_only, visible to screen recording (affinity == 0), Esc cancels & clears strokes
     CHECK(hex_mac_annot_overlay_open(0, 0, 0, 0, 4u) == 1);
-    CHECK(g_ao_cvs_hwnd && !g_ao_cap_hwnd);
-    CHECK(GetWindowDisplayAffinity(g_ao_cvs_hwnd, &aff_c) && aff_c == 0u);
-    CHECK((GetWindowLongPtrW(g_ao_cvs_hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == 0);
-    ao_canvas_down(p0, false); ao_canvas_up(p1);
-    CHECK(ao_handle_esc() && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_CANCEL);
+    CHECK(hx_ao_cvs_hwnd && !hx_ao_cap_hwnd);
+    CHECK(GetWindowDisplayAffinity(hx_ao_cvs_hwnd, &aff_c) && aff_c == 0u);
+    CHECK((GetWindowLongPtrW(hx_ao_cvs_hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) == 0);
+    hx_ao_canvas_down(p0, false); hx_ao_canvas_up(p1);
+    CHECK(hx_ao_handle_esc() && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_CANCEL);
     CHECK(hex_mac_annot_overlay_drain_strokes_tsv(buf, sizeof(buf)) == 0);
-    (void)SendMessageW(g_ao_cvs_hwnd, WM_CLOSE, 0, 0);
-    CHECK(g_ao_cvs_hwnd == NULL && g_ao_tid == 0 && g_ao_gfx.d2d == NULL);
+    (void)SendMessageW(hx_ao_cvs_hwnd, WM_CLOSE, 0, 0);
+    CHECK(hx_ao_cvs_hwnd == NULL && hx_ao_tid == 0 && hx_ao_gfx.d2d == NULL);
 
     // External DestroyWindow cleans up both windows without leaking
     CHECK(hex_mac_annot_overlay_open(0, 0, 0, 0, 3u) == 1);
-    CHECK(DestroyWindow(g_ao_cvs_hwnd) && g_ao_cvs_hwnd == NULL && g_ao_cap_hwnd != NULL);
-    CHECK(DestroyWindow(g_ao_cap_hwnd) && g_ao_cap_hwnd == NULL && g_ao_tid == 0 && g_ao_gfx.d2d == NULL);
+    CHECK(DestroyWindow(hx_ao_cvs_hwnd) && hx_ao_cvs_hwnd == NULL && hx_ao_cap_hwnd != NULL);
+    CHECK(DestroyWindow(hx_ao_cap_hwnd) && hx_ao_cap_hwnd == NULL && hx_ao_tid == 0 && hx_ao_gfx.d2d == NULL);
 
     // Cross-thread close posts AO_WM_CLOSE and tears down cleanly when pumped
     CHECK(hex_mac_annot_overlay_open(0, 0, 0, 0, 3u) == 1);
     HANDLE th = CreateThread(NULL, 0, close_worker, NULL, 0, NULL);
     CHECK(th != NULL); WaitForSingleObject(th, 5000); CloseHandle(th);
     MSG m; while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
-    CHECK(g_ao_cvs_hwnd == NULL && g_ao_cap_hwnd == NULL && g_ao_tid == 0);
+    CHECK(hx_ao_cvs_hwnd == NULL && hx_ao_cap_hwnd == NULL && hx_ao_tid == 0);
 }
 
 // ---- 4. Synthetic H.264 MP4 + annot_media (render_frame, badges, sheet, batch) ----
@@ -714,9 +714,9 @@ static void test_handle_leaks(const char *dir) {
     for (int i = 0; i < 24; i++) {
         if (i == 4) { g0 = GetGuiResources(proc, GR_GDIOBJECTS); u0 = GetGuiResources(proc, GR_USEROBJECTS); }
         CHECK(hex_mac_annot_overlay_open(0, 0, 0, 0, 3u) == 1);
-        CHECK(hg_surf_ensure(&g_ao_cap_surf, 624, 104) && hg_gfx_begin(&g_ao_gfx, &g_ao_cap_surf, 96));
-        ac_view_draw(&g_ao.cv, &g_ao_gfx, 624, 104, 96, true); CHECK(hg_gfx_end(&g_ao_gfx));
-        g_ao.pen_cur = ao_make_pen_cursor(&g_ao_gfx, 96); CHECK(g_ao.pen_cur != NULL);
+        CHECK(hg_surf_ensure(&hx_ao_cap_surf, 624, 104) && hg_gfx_begin(&hx_ao_gfx, &hx_ao_cap_surf, 96));
+        hx_ac_view_draw(&hx_ao_state.cv, &hx_ao_gfx, 624, 104, 96, true); CHECK(hg_gfx_end(&hx_ao_gfx));
+        hx_ao_state.pen_cur = ao_make_pen_cursor(&hx_ao_gfx, 96); CHECK(hx_ao_state.pen_cur != NULL);
         CHECK(hex_mac_annot_capsule_set_result(AC_SAVED, (const uint8_t *)"Saved", 5, NULL, 0,
                                                (const uint8_t *)bg, strlen(bg), NULL, 0) == 1);
         CHECK(hex_mac_annot_capsule_set_result(0, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 1);
@@ -743,28 +743,28 @@ static void test_always_popover(void) {
     AcParsedSessions ps; ac_parse_sessions_tsv(tsv, &ps);
     CHECK(ps.scope_kind == AC_SK_SITE && ps.scope_n == 3 && ps.dest_n == 2 && ps.count == 1 && ps.rows[0].orig_index == 0u);
     CHECK(ps.scopes[2].kind == AC_SK_APP && !wcscmp(ps.scopes[2].bundle_id, L"brave.exe") && ps.dests[1].kind == AC_DK_PROJECT);
-    ac_view_init(&g_ao.cv, true); g_ao.has_cap = true; g_ao.cv.stage.alpha = hg_at(1.0); g_ao.cv.mode = AC_SENT; g_ao.cv.always_state = 1;
-    ao_capsule_hit(AC_HIT_ALWAYS_POST, false); CHECK(!g_ao.cv.always_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_ALWAYS);
-    ac_always_take(&g_ao.cv.always_pop, &ps); ac_parsed_free(&ps);
-    uint64_t now = ao_now_ms();
-    g_ao.cv.undo_window_ms = 12000u; g_ao.cv.undo_until_ms = now + 9000u; g_ao.undo_limit = now + 34000u;
-    ao_capsule_hit(AC_HIT_ALWAYS_POST, false);
-    CHECK(g_ao.cv.always_open && g_ao.cv.undo_held && ao_next_deadline(now + 50000u) == 0u);
-    float ah = ac_always_layout(&g_ao.cv.always_pop, NULL, 340.0f);
-    HgRect sr1 = g_ao.cv.always_pop.scope_r[1], sv = g_ao.cv.always_pop.save_btn_r;
-    CHECK(ac_always_hit_local(&g_ao.cv.always_pop, 40.0f, (sr1.t + sr1.b) * 0.5f, ah) == AC_HIT_ALWAYS_SCOPE + 1);
-    CHECK(ac_always_hit_local(&g_ao.cv.always_pop, (sv.l + sv.r) * 0.5f, (sv.t + sv.b) * 0.5f, ah) == AC_HIT_ALWAYS_SAVE);
-    ao_handle_picker_vk(VK_DOWN, false, false); ao_capsule_hit(AC_HIT_ALWAYS_DEST + 1, false);
-    ao_handle_picker_vk(VK_RETURN, false, false);
-    CHECK(!g_ao.cv.always_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_ALWAYS_SAVE_BASE + 5u);
-    g_ao.cv.always_state = 2; g_ao.cv.always_pop.saved_scope = 1; g_ao.cv.always_pop.saved_dest = 1;
-    ao_capsule_hit(AC_HIT_ALWAYS_POST, false);
-    CHECK(!wcscmp(ac_always_save_label(&g_ao.cv.always_pop), L"Done") && !wcscmp(ac_always_left_label(&g_ao.cv.always_pop), L"Remove rule"));
-    ao_capsule_hit(AC_HIT_ALWAYS_SAVE, false); CHECK(!g_ao.cv.always_open && hex_mac_annot_overlay_poll_action() == 0u);
-    ao_capsule_hit(AC_HIT_ALWAYS_POST, false); ao_handle_picker_vk(VK_UP, false, false);
-    CHECK(!wcscmp(ac_always_save_label(&g_ao.cv.always_pop), L"Update rule"));
-    ao_capsule_hit(AC_HIT_ALWAYS_LEFT, false); CHECK(!g_ao.cv.always_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_ALWAYS_REMOVE);
-    ac_view_free(&g_ao.cv); hg_gfx_free(&g_ao_gfx); memset(&g_ao, 0, sizeof(g_ao)); g_ao.cv.laid_mode = -1;
+    ac_view_init(&hx_ao_state.cv, true); hx_ao_state.has_cap = true; hx_ao_state.cv.stage.alpha = hg_at(1.0); hx_ao_state.cv.mode = AC_SENT; hx_ao_state.cv.always_state = 1;
+    hx_ao_capsule_hit(AC_HIT_ALWAYS_POST, false); CHECK(!hx_ao_state.cv.always_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_ALWAYS);
+    ac_always_take(&hx_ao_state.cv.always_pop, &ps); ac_parsed_free(&ps);
+    uint64_t now = hx_ao_now_ms();
+    hx_ao_state.cv.undo_window_ms = 12000u; hx_ao_state.cv.undo_until_ms = now + 9000u; hx_ao_state.undo_limit = now + 34000u;
+    hx_ao_capsule_hit(AC_HIT_ALWAYS_POST, false);
+    CHECK(hx_ao_state.cv.always_open && hx_ao_state.cv.undo_held && hx_ao_next_deadline(now + 50000u) == 0u);
+    float ah = ac_always_layout(&hx_ao_state.cv.always_pop, NULL, 340.0f);
+    HgRect sr1 = hx_ao_state.cv.always_pop.scope_r[1], sv = hx_ao_state.cv.always_pop.save_btn_r;
+    CHECK(ac_always_hit_local(&hx_ao_state.cv.always_pop, 40.0f, (sr1.t + sr1.b) * 0.5f, ah) == AC_HIT_ALWAYS_SCOPE + 1);
+    CHECK(ac_always_hit_local(&hx_ao_state.cv.always_pop, (sv.l + sv.r) * 0.5f, (sv.t + sv.b) * 0.5f, ah) == AC_HIT_ALWAYS_SAVE);
+    hx_ao_handle_picker_vk(VK_DOWN, false, false); hx_ao_capsule_hit(AC_HIT_ALWAYS_DEST + 1, false);
+    hx_ao_handle_picker_vk(VK_RETURN, false, false);
+    CHECK(!hx_ao_state.cv.always_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_ALWAYS_SAVE_BASE + 5u);
+    hx_ao_state.cv.always_state = 2; hx_ao_state.cv.always_pop.saved_scope = 1; hx_ao_state.cv.always_pop.saved_dest = 1;
+    hx_ao_capsule_hit(AC_HIT_ALWAYS_POST, false);
+    CHECK(!wcscmp(ac_always_save_label(&hx_ao_state.cv.always_pop), L"Done") && !wcscmp(ac_always_left_label(&hx_ao_state.cv.always_pop), L"Remove rule"));
+    hx_ao_capsule_hit(AC_HIT_ALWAYS_SAVE, false); CHECK(!hx_ao_state.cv.always_open && hex_mac_annot_overlay_poll_action() == 0u);
+    hx_ao_capsule_hit(AC_HIT_ALWAYS_POST, false); hx_ao_handle_picker_vk(VK_UP, false, false);
+    CHECK(!wcscmp(ac_always_save_label(&hx_ao_state.cv.always_pop), L"Update rule"));
+    hx_ao_capsule_hit(AC_HIT_ALWAYS_LEFT, false); CHECK(!hx_ao_state.cv.always_open && hex_mac_annot_overlay_poll_action() == ANNOT_ACT_ALWAYS_REMOVE);
+    ac_view_free(&hx_ao_state.cv); hg_gfx_free(&hx_ao_gfx); memset(&hx_ao_state, 0, sizeof(hx_ao_state)); hx_ao_state.cv.laid_mode = -1;
 }
 
 #include "test_annot_render_win.h"

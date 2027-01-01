@@ -267,18 +267,6 @@ test "host_jsc_decode_result rejects truncated and invalid UTF-8 buffers" {
     assert host_jsc_decode_result(true, bad.view_of(), 2, 2) is .Err(m4) && m4.contains("UTF-8")
 }
 
-test "apply_casual_style preserves trailing period on multi-sentence, newline, and abbreviation text" {
-    assert apply_dictation_style("Sounds good to me.", .Casual, false) == "sounds good to me"
-    assert apply_dictation_style("First sentence. Second sentence.", .Casual, false) == "first sentence. Second sentence."
-    assert apply_dictation_style("Wait! Really.", .Casual, false) == "wait! Really."
-    assert apply_dictation_style("Ready? Let us go.", .Casual, false) == "ready? Let us go."
-    assert apply_dictation_style("Line one\nLine two.", .Casual, false) == "line one\nLine two."
-    assert apply_dictation_style("Line one\rLine two.", .Casual, false) == "line one\rLine two."
-    assert apply_dictation_style("Use e.g.", .Casual, false) == "use e.g."
-    assert apply_dictation_style("Wait...", .Casual, false) == "wait..."
-    assert apply_dictation_style(".", .Casual, false) == "."
-}
-
 test "ts_strip erases export type re-exports with from clauses while preserving line count" {
     let src = r#"export type { Foo, Bar as Baz } from "./types";
 export type { Single } from './single'

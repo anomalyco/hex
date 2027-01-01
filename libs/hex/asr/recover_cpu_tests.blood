@@ -15,7 +15,7 @@ priv fn rec_gpu_flags_joined(st: std.sync.Shared<std.sync.Mutex<RecState>>) -> s
 
 test "recover cpu: repeated Metal backend error falls back to CPU once and next job retries GPU" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .Some("backend error (8)"), .None, .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .Some(Error.backend("backend error (8)")), .None, .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -55,8 +55,8 @@ test "recover cpu: repeated Metal backend error falls back to CPU once and next 
 
 test "recover cpu: StreamFeed poison plus failed GPU offline retry falls back to CPU once" {
     let init = new_rec_state(.Metal)
-    init.feed_errs = [.Some("backend error (8)")]
-    init.offline_errs = [.Some("backend error (8)"), .None]
+    init.feed_errs = [.Some(Error.backend("backend error (8)"))]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -104,7 +104,7 @@ test "recover cpu: StreamFeed poison plus failed GPU offline retry falls back to
 
 test "recover cpu: explicit GPU mode without allow_cpu_fallback does not load CPU" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .Some("backend error (8)")]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .Some(Error.backend("backend error (8)"))]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -131,8 +131,8 @@ test "recover cpu: explicit GPU mode without allow_cpu_fallback does not load CP
 
 test "recover cpu: failed GPU reload falls back to CPU and clears last_error on success" {
     let init = new_rec_state(.Metal)
-    init.load_errs = [.None, .Some("metal oom"), .None, .None]
-    init.offline_errs = [.Some("backend error (8)"), .None, .None]
+    init.load_errs = [.None, .Some(Error.new("metal oom")), .None, .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .None, .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -170,12 +170,12 @@ test "recover cpu: failed GPU reload falls back to CPU and clears last_error on 
 
 test "recover cpu: CPU fallback load or transcribe failure stays clean and leaves slot recoverable" {
     let init = new_rec_state(.Metal)
-    init.load_errs = [.None, .None, .Some("cpu oom"), .None, .None, .None]
+    init.load_errs = [.None, .None, .Some(Error.new("cpu oom")), .None, .None, .None]
     init.offline_errs = [
-        .Some("backend error (8)"),
-        .Some("backend error (8)"),
-        .Some("backend error (8)"),
-        .Some("cpu decode failed"),
+        .Some(Error.backend("backend error (8)")),
+        .Some(Error.backend("backend error (8)")),
+        .Some(Error.backend("backend error (8)")),
+        .Some(Error.new("cpu decode failed")),
         .None,
     ]
     let st = std.sync.Shared.new_mutex(move init)
@@ -223,7 +223,7 @@ test "recover cpu: CPU fallback load or transcribe failure stays clean and leave
 
 test "recover cpu: cancel during CPU fallback free never aborts a freed handle and sync stream_begin reloads" {
     let init = new_rec_state(.Metal)
-    init.offline_errs = [.Some("backend error (8)"), .Some("backend error (8)"), .None]
+    init.offline_errs = [.Some(Error.backend("backend error (8)")), .Some(Error.backend("backend error (8)")), .None]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -272,7 +272,7 @@ priv fn run_rec_sync_begin(move a: RecSyncBeginArg) -> Result<(), Error> {
 
 test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts without starting stream" {
     let init = new_rec_state(.Metal)
-    init.feed_errs = [.Some("backend error (8)")]
+    init.feed_errs = [.Some(Error.backend("backend error (8)"))]
     let st = std.sync.Shared.new_mutex(move init)
     let gates = std.sync.Shared.new(new_rec_gates())
     defer release_rec_state(move st)
@@ -286,7 +286,7 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
         }
         // Poison handle 1 via a synchronous stream feed error.
         assert w.stream_begin() is .Ok
-        assert w.stream_feed([0.1f32]) == .Err(Error.new("transcribe_stream_feed: backend error (8)"))
+        assert w.stream_feed([0.1f32]) == .Err(Error.backend("transcribe_stream_feed: backend error (8)"))
         assert rec_events_joined(st) == "load:1,begin:1,feed:1"
 
         // Block free_model(1) during sync.stream_begin() recovery and cancel while active_handle == 0.
@@ -317,7 +317,7 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
         }
 
         let out = std.sys.Thread.join(move th)
-        assert out == .Err(Error.new("transcribe_stream_begin: aborted"))
+        assert out == .Err(Error.with_kind(.Cancelled, "transcribe_stream_begin: aborted"))
         assert w.last_error() == "transcribe_stream_begin: aborted"
         assert w.active_job() is .None
         // Handle 2 was reloaded, but stream_begin must not have started a stream on it.
@@ -325,7 +325,7 @@ test "recover cpu: cancel_stream(u64.MAX) during sync stream_begin reload aborts
         let active = std.sync.Shared.with_mutex(st) { mut f => f.stream_active }
         assert !active
         // Subsequent sync stream_feed stays cancelled while offline still runs on handle 2.
-        assert w.stream_feed([0.2f32]) == .Err(Error.new("transcribe_stream_feed: aborted"))
+        assert w.stream_feed([0.2f32]) == .Err(Error.with_kind(.Cancelled, "transcribe_stream_feed: aborted"))
         assert w.run_offline([0.3f32]) == .Ok("ok:2:1")
         Worker.close(move w)
     }

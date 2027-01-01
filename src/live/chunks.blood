@@ -60,7 +60,7 @@ priv fn live_feed_pauses(
     mut chunks: ChunkDecodeQueue,
     asr: u64,
     cap: [f32],
-    rules: [Replacement],
+    rules: [hex.core.Replacement],
     screen_vocab_enabled: bool,
     now_ns: u64,
     mut followups: Vec<Event>,

@@ -174,7 +174,7 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         }
         LabsAction.SaveTexts => {
             haptic = false
-            let sig = labs_validate_signature(app.history.labs_ui.sig_field.value)
+            let sig = hex.core.labs_validate_signature(app.history.labs_ui.sig_field.value)
             if sig != app.settings.labs_texts.signature_text {
                 app.settings.labs_texts.signature_text = sig.clone()
                 save_setting_quiet(mut db, LabsKey.SignatureText.key(), sig)
@@ -224,13 +224,13 @@ priv fn apply_labs_action(mut app: LiveRuntime, act: LabsAction, now_ns: u64, mu
         LabsAction.ResetDefaults => {
             let (def_l, def_t) = labs_default_state()
             def_l.confirm_quick_access_delete = app.settings.labs.confirm_quick_access_delete
-            if la_persist_all_tx(mut db, def_l, def_t, LabsLiveExtras { stop_phrase_text: DEFAULT_STOP_PHRASE }) {
+            if la_persist_all_tx(mut db, def_l, def_t, LabsLiveExtras { stop_phrase_text: hex.core.DEFAULT_STOP_PHRASE }) {
                 app.settings.labs = def_l
                 app.settings.labs_texts = def_t
                 app.settings.spoken_symbols_enabled = false
                 app.settings.stop_phrase_enabled = false
-                app.settings.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
-                app.history.stop_phrase_text = DEFAULT_STOP_PHRASE.clone()
+                app.settings.stop_phrase_text = hex.core.DEFAULT_STOP_PHRASE.clone()
+                app.history.stop_phrase_text = hex.core.DEFAULT_STOP_PHRASE.clone()
                 app.settings.stop_detector.reset()
                 app.history.labs_ui.focus_slot = 0u8
                 app.history.labs_ui.dragging_hud_gap = false
@@ -357,7 +357,7 @@ priv fn labs_record_cancelled_if_enabled(
 /// and the transcript actually mentions the trigger phrase.
 priv fn labs_read_clipboard_if_needed(text: str, settings: LiveSettings) -> str needs { hex.host.PasteHost } {
     if !settings.labs.clipboard_phrase_enabled { return "" }
-    if !labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
+    if !hex.core.labs_text_mentions_phrase(text, settings.labs_texts.clipboard_phrase_text) { return "" }
     host_paste_read_text()
 }
 

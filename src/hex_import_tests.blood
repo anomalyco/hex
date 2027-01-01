@@ -511,8 +511,8 @@ test "apply_hex_import_preview persists every parsed HexImportPreview field and 
         let db = history_open_memory()?
         defer { bsqlite.Database.close(move db) }
 
-        history_set_setting(mut db, "replacements", serialize_replacements_setting([
-            Replacement { find: "open code", replace: "ExistingOC", whole_word: true },
+        history_set_setting(mut db, "replacements", hex.core.serialize_replacements_setting([
+            hex.core.Replacement { find: "open code", replace: "ExistingOC", whole_word: true },
         ]))?
         history_set_setting(mut db, "history_retention", "7d")?
         let sample = r#"{"clean_up_what_i_say":false,"commands_enabled":false,"recording_audio_behavior":"duck","sound_effects":true,"sound_theme":"thock","history_retention":"30_days","transcription_device":"cpu","typing_wpm":88,"avoid_bluetooth_microphone":false,"keep_recordings":true,"screen_vocabulary":false,"replacements":[{"matched_phrase":"OPEN CODE","output":"OpenCode"},{"matched_phrase":"blood hacks","output":"Blood Hex"}]}"#

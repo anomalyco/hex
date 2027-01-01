@@ -11,13 +11,13 @@ priv struct DictationMode {
     is_global: bool = false,
     apps: Vec<str> = [],
     hosts: Vec<str> = [],
-    style: DictationStyle = DictationStyle.Polished,
+    style: hex.core.DictationStyle = hex.core.DictationStyle.Polished,
     cjk_spacing: bool = true,
     cleanup_enabled: bool = true,
     auto_submit: bool = false,
     model_override: str = "",
     lang_override: str = "",
-    replacements: Vec<Replacement> = [],
+    replacements: Vec<hex.core.Replacement> = [],
     transform: str = "",
 }
 
@@ -299,7 +299,7 @@ priv fn serialize_dictation_modes(modes: [DictationMode]) -> str {
         out.push("\t")
         out.push(dmd_escape_field(modes[mi].lang_override))
         out.push("\t")
-        let reps_raw = serialize_replacements_setting(modes[mi].replacements.view_of())
+        let reps_raw = hex.core.serialize_replacements_setting(modes[mi].replacements.view_of())
         let reps_enc = dmd_escape_field(reps_raw)
         out.push(reps_enc)
         // Only emit the 13th column when a transform is set so existing 12-column rows stay byte-identical.
@@ -336,7 +336,7 @@ priv fn parse_dictation_modes(raw: str) -> Vec<DictationMode> {
         }
         if fields.len() != 12 && fields.len() != 13 { continue }
         let style_raw = dmd_unescape_field(fields[5])
-        let style_opt: Option<DictationStyle> = DictationStyle.from_slug(style_raw)
+        let style_opt: Option<hex.core.DictationStyle> = hex.core.DictationStyle.from_slug(style_raw)
         let global_opt: Option<bool> = dmd_parse_bool(fields[2])
         let cjk_opt: Option<bool> = dmd_parse_bool(fields[6])
         let cleanup_opt: Option<bool> = dmd_parse_bool(fields[7])
@@ -349,7 +349,7 @@ priv fn parse_dictation_modes(raw: str) -> Vec<DictationMode> {
             let apps = dmd_split_list(fields[3])
             let hosts = dmd_split_list(fields[4])
             let reps_raw = dmd_unescape_field(fields[11])
-            let replacements = parse_replacements_setting(reps_raw)
+            let replacements = hex.core.parse_replacements_setting(reps_raw)
             out.push(DictationMode {
                 id: dmd_unescape_field(fields[0]),
                 name: dmd_unescape_field(fields[1]),
@@ -377,7 +377,7 @@ priv fn default_dictation_modes() -> Vec<DictationMode> {
         id: "global",
         name: "Global",
         is_global: true,
-        style: DictationStyle.Polished,
+        style: hex.core.DictationStyle.Polished,
     })
     out
 }

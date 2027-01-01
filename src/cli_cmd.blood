@@ -259,14 +259,14 @@ priv fn cmd_transcribe_wav(
         backend_tag, use_stream, orig_sr, orig_ch, dur_ms,
         peak_db, rms_db, mel_frames, wav_us, dsp_us, load_ms, asr_ms,
     }
-    let rules: Vec<Replacement> = []
+    let rules: Vec<hex.core.Replacement> = []
     if explicit_db is .Some(dp) {
         try {
             let db = history_open(dp)?
             defer { bsqlite.Database.close(move db) }
             rules = history_load_replacements(mut db)
-            let cont = ContinuationState.new()
-            let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
+            let cont = hex.core.ContinuationState.new()
+            let final_text = hex.core.process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
             let _ = history_record_if_retained(mut db, HistoryInsert { created_ms: host_epoch_ms(), raw_text: raw_text.clone(), final_text: final_text.clone(), app_bundle: "cli", model_name: path_basename(model_path), duration_ms: dur_ms.to_i64(), asr_ms: asr_ms.to_i64() })?
             print_transcribe_summary(final_text, meta)
             return 0u8
@@ -277,8 +277,8 @@ priv fn cmd_transcribe_wav(
         }
     }
 
-    let cont = ContinuationState.new()
-    let final_text = process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
+    let cont = hex.core.ContinuationState.new()
+    let final_text = hex.core.process_transcript(raw_text, rules.view_of(), cont, 0, "cli")
     print_transcribe_summary(final_text, meta)
     0u8
 }

@@ -1,0 +1,332 @@
+/// Deterministic pure-Blood text passes (filler removal, tech-word casing, clipboard phrase
+/// expansion, trailing-period strip, and signature appending). UTF-8-safe; skips
+/// URLs/paths/identifiers for tech casing.
+namespace hex.core
+
+priv const LABS_CLIP_MAX_BYTES: u64 = 16_384
+priv const LABS_CLIP_MAX_REPLACES: u64 = 4
+
+priv fn lt_is_filler_word(low: str) -> bool {
+    match low {
+        "um" | "umm" | "uh" | "uhh" | "uhm" | "er" | "erm" | "ah" | "ahh" | "hmm" | "hmmm" |
+        "mm" | "mhm" => true
+        _ => false
+    }
+}
+
+/// The filler core of one word: leading `,-` and trailing punctuation removed.
+priv fn lt_filler_core(w: str) -> TextSpan {
+    peel_span(w, 0, w.len(), ",-", ",.!?;:")
+}
+
+priv fn lt_is_filler(core: str) -> bool {
+    // Every filler starts with a, e, h, m, or u.
+    core.len() >= 2 && core.len() <= 4 && byte_in(std.text.ascii_lower(core.byte(0)), "aehmu")
+        && lt_is_filler_word(std.text.ascii_lower_str(core))
+}
+
+/// Whether removing fillers from this trimmed line would leave it unchanged.
+priv fn lt_line_is_clean(line: str) -> bool {
+    let b: [u8] = line
+    if b[0] == ',' { return false }
+    let start: u64 = 0
+    for i in 0..(b.len() + 1) {
+        if i < b.len() && !is_space_byte(b[i]) { continue }
+        if i == start || (i < b.len() && b[i] != ' ') { return false }
+        if i - start >= 2 {
+            let w = line[start..i]
+            let c0 = b[start]
+            if c0 == ',' || c0 == '-' || byte_in(std.text.ascii_lower(c0), "aehmu") {
+                let core = lt_filler_core(w)
+                if lt_is_filler(w[core.start..core.end]) { return false }
+            }
+        }
+        start = i + 1
+    }
+    true
+}
+
+priv fn lt_push_fillers_line(text: str, mut out: std.text.Builder) {
+    if text.len() == 0 { return }
+    let trimmed = text.trim_view()
+    if trimmed.len() == 0 {
+        out.push_str(text)
+        return
+    }
+    let lead_sp = text.byte(0) == ' '
+    if lt_line_is_clean(trimmed) {
+        if lead_sp { out.push_byte(' ') }
+        out.push_str(trimmed)
+        return
+    }
+    let base = out.len()
+    if lead_sp { out.push_byte(' ') }
+    let body = out.len()
+    let cap_next = false
+    let at: u64 = 0
+    while at < trimmed.len() {
+        let span = next_space_word(trimmed, at)
+        at = span.end
+        let w = trimmed[span.start..span.end]
+        let core = lt_filler_core(w)
+        let empty = out.len() == body
+        if lt_is_filler(w[core.start..core.end]) {
+            if empty && std.text.is_ascii_upper(w.byte(core.start)) { cap_next = true }
+            // Preserve sentence-ending punctuation onto the preceding word if the filler closed it.
+            let trail = w[core.end..w.len()]
+            if !empty && trail.len() == 1 && is_sentence_punct(trail.byte(0)) {
+                let pb = out.byte(out.len() - 1)
+                if pb == ',' { out.truncate(out.len() - 1) }
+                if !is_sentence_punct(pb) { out.push_str(trail) }
+                cap_next = true
+            }
+            continue
+        }
+        let cap = cap_next && std.text.is_ascii_lower(w.byte(0))
+        cap_next = false
+        let from: u64 = 0
+        if empty {
+            while from < w.len() && w.byte(from) == ',' { from += 1 }
+            if from == w.len() { continue }
+        } else {
+            out.push_byte(' ')
+        }
+        if cap {
+            out.push_byte(std.text.ascii_upper(w.byte(0)))
+            from = 1
+        }
+        out.push_str(w[from..w.len()])
+    }
+    // Remove trailing dangling comma if a filler was dropped right after it.
+    let n = out.len()
+    if n == body {
+        out.truncate(base)
+    } else if n - body > 1 && out.byte(n - 1) == ',' && out.byte(n - 2) != ' ' && trimmed.byte(trimmed.len() - 1) != ',' {
+        out.truncate(n - 1)
+    }
+}
+
+/// Removes standalone hesitation fillers (`um`, `uh`, `er`, `ah`, `hmm`, etc.) and any
+/// immediately attached comma, preserving line breaks, leading continuation space, and case.
+priv fn labs_remove_filler_words(text: str) -> str {
+    if text.len() == 0 { return "" }
+    let out = std.text.Builder.with_capacity(text.len())
+    let start: u64 = 0
+    loop {
+        let end = std.text.find_byte_in(text, start, text.len(), '\n')
+        lt_push_fillers_line(text[start..end], mut out)
+        if end == text.len() { break }
+        out.push_byte('\n')
+        start = end + 1
+    }
+    out.finish()
+}
+
+/// Canonical casing for a lowercase tech term, or `""`.
+priv fn lt_tech_canonical(low: str) -> str {
+    match low {
+        "github" => "GitHub", "gitlab" => "GitLab", "macos" => "macOS", "ios" => "iOS",
+        "ipados" => "iPadOS", "iphone" => "iPhone", "ipad" => "iPad", "airpods" => "AirPods",
+        "xcode" => "Xcode", "typescript" => "TypeScript", "javascript" => "JavaScript",
+        "graphql" => "GraphQL", "postgresql" => "PostgreSQL", "postgres" => "Postgres",
+        "sqlite" => "SQLite", "mysql" => "MySQL", "openai" => "OpenAI", "opencode" => "OpenCode",
+        "kubernetes" => "Kubernetes", "cloudflare" => "Cloudflare", "tailscale" => "Tailscale",
+        "nextjs" => "Next.js", "nodejs" => "Node.js", "vscode" => "VS Code", "oauth" => "OAuth",
+        "json" => "JSON", "yaml" => "YAML", "toml" => "TOML", "api" => "API", "apis" => "APIs",
+        "sdk" => "SDK", "cli" => "CLI", "sql" => "SQL", "url" => "URL", "urls" => "URLs",
+        "html" => "HTML", "css" => "CSS", "cpu" => "CPU", "gpu" => "GPU", "wasm" => "WASM",
+        "webrtc" => "WebRTC", "webgpu" => "WebGPU", "webgl" => "WebGL", "grpc" => "gRPC",
+        "llvm" => "LLVM", "pytorch" => "PyTorch", "coreml" => "CoreML"
+        _ => ""
+    }
+}
+
+priv fn lt_is_tech_boundary_char(b: u8) -> bool {
+    is_space_byte(b) || byte_in(b, ",;:!?()[]\"'")
+}
+
+/// Normalizes standalone developer/tech terms without altering URLs, paths, or snake_case IDs.
+priv fn labs_normalize_tech_words(text: str) -> str {
+    let b: [u8] = text
+    let out = std.text.with_capacity(text.len())
+    let copied: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if !std.text.is_ascii_alpha(b[i]) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < b.len() && std.text.is_ascii_alnum(b[i]) { i += 1 }
+        if i - start < 3 || i - start > 10 { continue }
+        let left_ok = start == 0 || lt_is_tech_boundary_char(b[start - 1])
+        let right_ok = i == b.len()
+            || lt_is_tech_boundary_char(b[i])
+            || (b[i] == '.' && (i + 1 == b.len() || lt_is_tech_boundary_char(b[i + 1])))
+        if !left_ok || !right_ok { continue }
+        let tok = text[start..i].clone()
+        let canon = lt_tech_canonical(std.text.ascii_lower_str(tok))
+        if canon.len() == 0 { continue }
+        out.push(text[copied..start])
+        out.push(canon)
+        copied = i
+    }
+    out.push(text[copied..text.len()])
+    out
+}
+
+priv fn lt_is_abbrev(low: str) -> bool {
+    match low {
+        "e.g" | "i.e" | "etc" | "vs" | "dr" | "mr" | "mrs" | "ms" | "prof" | "jr" | "sr" | "st" |
+        "inc" | "ltd" | "corp" | "no" => true
+        _ => false
+    }
+}
+
+/// Drops a single trailing period on single-sentence dictations; preserves ellipses,
+/// abbreviations, decimals, newlines, and multi-sentence text.
+priv fn labs_strip_trailing_period(text: str) -> str {
+    let trimmed = text.trim_view()
+    let n = trimmed.len()
+    if n < 2 || trimmed.byte(n - 1) != '.' || trimmed.byte(n - 2) == '.' { return text.clone() }
+    if trimmed.contains("\n") { return text.clone() }
+    // Keep multi-sentence inputs (sentence punctuation followed by whitespace before the end).
+    for i in 0..(n - 1) {
+        if is_sentence_punct(trimmed.byte(i)) && is_blank_byte(trimmed.byte(i + 1)) { return text.clone() }
+    }
+    let body = trimmed[0..(n - 1)]
+    let ws = body.len()
+    while ws > 0 && !is_blank_byte(body.byte(ws - 1)) { ws -= 1 }
+    let last_word = std.text.lower(body[ws..body.len()])
+    if last_word.len() == 1 || lt_is_abbrev(last_word) { return text.clone() }
+    // Preserve leading space if the original text began with a continuation space.
+    join_with_case(JoinCase { lead_space: text.byte(0) == ' ' }, body)
+}
+
+priv fn lt_has_two_words(s: str) -> bool {
+    let first = next_space_word(s, 0)
+    next_space_word(s, first.end).start < s.len()
+}
+
+/// True if `text` contains `phrase` (case-insensitive) as a quick guard before reading clipboard.
+pub fn labs_text_mentions_phrase(text: str, phrase: str) -> bool {
+    let p = std.text.lower(phrase.trim_view())
+    lt_has_two_words(p) && std.text.lower(text).contains(p)
+}
+
+/// Replaces case-insensitive whole-phrase occurrences of `phrase` with `"${clip}"` (up to 4).
+pub fn labs_expand_clipboard_phrase(text: str, phrase: str, clip: str) -> str {
+    let p = phrase.trim_view()
+    let c = clip.trim_view()
+    if !lt_has_two_words(p) || c.len() == 0 || c.len() > LABS_CLIP_MAX_BYTES { return text.clone() }
+    let b: [u8] = text
+    let out = std.text.with_capacity(text.len())
+    let copied: u64 = 0
+    let i: u64 = 0
+    let replaced: u64 = 0
+    while replaced < LABS_CLIP_MAX_REPLACES && i + p.len() <= b.len() {
+        let end = i + p.len()
+        if (i == 0 || !std.text.is_ascii_alnum(b[i - 1]))
+            && (end == b.len() || !std.text.is_ascii_alnum(b[end]))
+            && text.is_char_boundary(end) && std.text.eq_fold(text[i..end], p) {
+            out.push(text[copied..i])
+            out.push_byte('"')
+            out.push(c)
+            out.push_byte('"')
+            i = end
+            copied = end
+            replaced += 1
+        } else {
+            i += std.text.scalar_len(b[i])
+        }
+    }
+    out.push(text[copied..text.len()])
+    out
+}
+
+/// Appends the sanitized signature if `text` and `sig` are non-empty and not already suffixed.
+priv fn labs_append_signature(text: str, sig: str, same_line: bool) -> str {
+    let s = labs_validate_signature(sig)
+    let tr = text.trim_view()
+    if s.len() == 0 || tr.len() == 0 || tr.ends_with(s) { return text.clone() }
+    let out = std.text.with_capacity(text.len() + 1 + s.len())
+    out.push(text)
+    out.push_byte(if same_line { ' ' } else { '\n' })
+    out.push(s)
+    out
+}
+
+priv const LABS_SIG_MAX_BYTES: u64 = 200
+
+/// Strips CR/LF/control characters, trims outer whitespace, and caps length on a UTF-8 boundary.
+pub fn labs_sanitize_single_line(raw: str, max_bytes: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    let prev_sp = false
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 0x20 || b == 0x7F {
+            if (b == '\r' || b == '\n' || b == '\t') && !prev_sp && out.len() > 0 {
+                if out.len() + 1 <= max_bytes { out.push(" ") }
+                prev_sp = true
+            }
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(raw, i)
+        let step = if d.len > 0 { d.len } else { 1 }
+        if out.len() + step > max_bytes { break }
+        out.push(raw[i..(i + step)])
+        prev_sp = (step == 1 && b == ' ')
+        i += step
+    }
+    out.trim().clone()
+}
+
+pub fn labs_validate_signature(raw: str) -> str {
+    labs_sanitize_single_line(raw, LABS_SIG_MAX_BYTES)
+}
+
+/// Text-only options. The caller supplies clipboard contents and signature separately.
+@derive(Copy)
+pub struct LabsTextOptions {
+    spoken_formatting_enabled: bool
+    filler_words_enabled: bool
+    tech_words_enabled: bool
+    clipboard_phrase_enabled: bool
+    strip_trailing_period: bool
+    signature_enabled: bool
+    signature_same_line: bool
+}
+
+/// Runs all enabled pure-Blood Labs text transformations in canonical order.
+pub fn labs_apply_text_pipeline(
+    text: str,
+    labs: LabsTextOptions,
+    clipboard_phrase_text: str,
+    signature_text: str,
+    clip_text: str,
+    commands_enabled: bool,
+) -> str {
+    let cur = text.clone()
+    if cur.len() == 0 { return cur }
+    if labs.spoken_formatting_enabled && !commands_enabled {
+        cur = apply_spoken_formatting(cur)
+    }
+    if labs.filler_words_enabled && cur.len() > 0 {
+        cur = labs_remove_filler_words(cur)
+    }
+    if labs.tech_words_enabled && cur.len() > 0 {
+        cur = labs_normalize_tech_words(cur)
+    }
+    if labs.clipboard_phrase_enabled && cur.len() > 0 && clip_text.len() > 0 {
+        cur = labs_expand_clipboard_phrase(cur, clipboard_phrase_text, clip_text)
+    }
+    if labs.strip_trailing_period && cur.len() > 0 {
+        cur = labs_strip_trailing_period(cur)
+    }
+    if labs.signature_enabled && cur.len() > 0 {
+        cur = labs_append_signature(cur, signature_text, labs.signature_same_line)
+    }
+    cur
+}

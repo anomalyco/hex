@@ -1,0 +1,36 @@
+namespace hex.core
+
+test "dictation styles roundtrip slugs and labels and apply each style" {
+    let styles = [DictationStyle.Verbatim, DictationStyle.Polished, DictationStyle.Casual, DictationStyle.Notes]
+    let slugs = ["verbatim", "polished", "casual", "notes"]
+    let labels = ["Verbatim", "Polished", "Casual", "Notes"]
+    for i in 0..styles.len() {
+        let st = styles[i]
+        assert st.slug() == slugs[i]
+        assert st.label() == labels[i]
+        assert DictationStyle.from_slug(slugs[i]) == .Some(st)
+    }
+    assert DictationStyle.from_slug("  CASUAL ") == .Some(.Casual)
+    assert DictationStyle.from_slug("unknown") is .None
+
+    assert apply_dictation_style("  keep   me  ", .Verbatim, true) == "keep   me"
+    assert apply_dictation_style("hello中文", .Polished, true) == "hello 中文"
+    assert apply_dictation_style("hello中文", .Polished, false) == "hello中文"
+    assert apply_dictation_style("We should ship it.", .Casual, false) == "we should ship it"
+    assert apply_dictation_style("I am ready.", .Casual, false) == "I am ready"
+    assert apply_dictation_style("first; second\nthird", .Notes, false) == "- first\n- second\n- third"
+    assert apply_dictation_style("  plain notes  ", .Notes, false) == "plain notes"
+    assert apply_dictation_style("  \t ", .Polished, true) == ""
+}
+
+test "apply_casual_style preserves trailing period on multi-sentence, newline, and abbreviation text" {
+    assert apply_dictation_style("Sounds good to me.", .Casual, false) == "sounds good to me"
+    assert apply_dictation_style("First sentence. Second sentence.", .Casual, false) == "first sentence. Second sentence."
+    assert apply_dictation_style("Wait! Really.", .Casual, false) == "wait! Really."
+    assert apply_dictation_style("Ready? Let us go.", .Casual, false) == "ready? Let us go."
+    assert apply_dictation_style("Line one\nLine two.", .Casual, false) == "line one\nLine two."
+    assert apply_dictation_style("Line one\rLine two.", .Casual, false) == "line one\rLine two."
+    assert apply_dictation_style("Use e.g.", .Casual, false) == "use e.g."
+    assert apply_dictation_style("Wait...", .Casual, false) == "wait..."
+    assert apply_dictation_style(".", .Casual, false) == "."
+}

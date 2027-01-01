@@ -185,7 +185,7 @@ priv fn labs_sync_field_rects(mut st: HistoryUiState, snap: SettingsSnap) {
 }
 
 priv fn lv_stop_btn_rect(row: ui.Rect, phrase: str) -> ui.Rect {
-    let lbl = if phrase.trim().len() > 0 { phrase.clone() } else { DEFAULT_STOP_PHRASE.clone() }
+    let lbl = if phrase.trim().len() > 0 { phrase.clone() } else { hex.core.DEFAULT_STOP_PHRASE.clone() }
     let bw = hex.dsp.f32_clamp(push_button_w("", lbl), 84.0, 220.0)
     ui.Rect.new(row.x + row.w - DS_ROW_PX - bw, row.y + (row.h - DS_BUTTON_H) * 0.5, bw, DS_BUTTON_H)
 }
@@ -546,7 +546,7 @@ priv fn draw_labs_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Hist
     if lay.r_stop_phrase >= 0 {
         let row = group_row_rect(lay.c2, lay.r_stop_phrase.to_u64(), lv_row_h)
         if row.y + row.h >= clip.y && row.y <= clip.y + clip.h {
-            let lbl = if st.stop_phrase_text.trim().len() > 0 { st.stop_phrase_text.clone() } else { DEFAULT_STOP_PHRASE.clone() }
+            let lbl = if st.stop_phrase_text.trim().len() > 0 { st.stop_phrase_text.clone() } else { hex.core.DEFAULT_STOP_PHRASE.clone() }
             let btn = lv_stop_btn_rect(row, lbl)
             let tw = hex.dsp.f32_max(btn.x - row.x - DS_ROW_PX - DS_SPACE_2, 80.0)
             draw_row_icon_text(mut fb, mut tb, row, tw, clip, "quote.bubble", "Stop phrase", "Click to cycle preset phrases", pal)

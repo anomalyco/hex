@@ -34,8 +34,8 @@ while IFS= read -r f; do
 done < <(
   {
     printf '%s\n' pkg/ui/field/field_tests.blood
-    git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex/dsp/**/*_tests.blood' ':(glob)libs/hex/asr/**/*_tests.blood' ':(glob)libs/hex/core/**/*_tests.blood' ':(glob)libs/hex/net/**/*_tests.blood' ':(glob)libs/hex/host/**/*_tests.blood'
-    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/net/ libs/hex/host/ tools/bench_ledger/ tools/declick/ tools/dsp_bench/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
+    git ls-files ':(glob)cmd/**/*_tests.blood' ':(glob)src/**/*_tests.blood' ':(glob)libs/hex/dsp/**/*_tests.blood' ':(glob)libs/hex/asr/**/*_tests.blood' ':(glob)libs/hex/core/**/*_tests.blood' ':(glob)libs/hex/mobile/**/*_tests.blood' ':(glob)libs/hex/net/**/*_tests.blood' ':(glob)libs/hex/host/**/*_tests.blood'
+    grep -rl --include='*.blood' '^test "' cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/mobile/ libs/hex/net/ libs/hex/host/ tools/bench_ledger/ tools/declick/ tools/dsp_bench/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>/dev/null || true
     # vendor/release is the POSIX bundle updater (uses mkdir/lstat, unsupported on Windows MSVC).
     if ! hex_is_windows; then
       grep -rl --include='*.blood' '^test "' vendor/release/ 2>/dev/null || true
@@ -62,7 +62,7 @@ else
 fi
 
 LINT_RC=0
-LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/net/ libs/hex/host/ tools/bench_ledger/ tools/declick/ tools/dsp_bench/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
+LINT_OUT="$("$BLOOD" lint cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/mobile/ libs/hex/net/ libs/hex/host/ tools/bench_ledger/ tools/declick/ tools/dsp_bench/ tools/hot_dev/ tools/hud_bench/ tools/icon/ 2>&1)" || LINT_RC=$?
 printf '%s\n' "$LINT_OUT"
 if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
   echo "test.sh: expected 0 lint findings in src/, libs/, and tools/ (rc=$LINT_RC)" >&2
@@ -70,7 +70,7 @@ if [[ "$LINT_RC" -ne 0 || "$LINT_OUT" != *"ok: 0 lint findings"* ]]; then
 fi
 
 DEAD_RC=0
-DEAD_OUT="$("$BLOOD" lint --dead --entry hex_cmd.main cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/net/ libs/hex/host/ 2>&1)" || DEAD_RC=$?
+DEAD_OUT="$("$BLOOD" lint --dead --entry hex_cmd.main cmd/ src/ libs/hex/dsp/ libs/hex/asr/ libs/hex/core/ libs/hex/mobile/ libs/hex/net/ libs/hex/host/ 2>&1)" || DEAD_RC=$?
 if [[ "$DEAD_RC" -ne 0 || "$DEAD_OUT" != *"dead: none"* ]]; then
   printf '%s\n' "$DEAD_OUT"
   echo "test.sh: expected 0 dead definitions in cmd/, src/, and libs/hex/ (rc=$DEAD_RC)" >&2
@@ -226,7 +226,7 @@ elif hex_is_windows; then
   "$WIN_TEST_DIR/test_overlays_t1_win.exe"
 
   "$CC" "${WIN_CFLAGS[@]}" \
-    "$WIN_HOST/tests/test_overlays_t2_win.c" \
+    "$WIN_HOST/tests/test_overlays_t2_win.c" "$WIN_HOST/thumb_stack_win_helpers.c" \
     -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lwindowscodecs -ldwmapi -ld2d1 -ldwrite \
     -o "$WIN_TEST_DIR/test_overlays_t2_win.exe"
   "$WIN_TEST_DIR/test_overlays_t2_win.exe"
@@ -238,8 +238,10 @@ elif hex_is_windows; then
     -o "$WIN_TEST_DIR/test_overlays_rec_win.exe"
   "$WIN_TEST_DIR/test_overlays_rec_win.exe"
 
-  "$CC" "${WIN_CFLAGS[@]}" \
+  "$CC" "${WIN_CFLAGS[@]}" -DHEX_WIN_OVERLAY_TEST=1 \
     "$WIN_HOST/tests/test_annot_win.c" \
+    "$WIN_HOST/annot_media_batch_win.c" "$WIN_HOST/annot_capsule_draw_win.c" \
+    "$WIN_HOST/annot_overlay_input_win.c" "$WIN_HOST/annot_overlay_ctrl_win.c" \
     -luser32 -lgdi32 -lshell32 -ladvapi32 -lole32 -loleaut32 -luuid -lwindowscodecs -ldwmapi -ld2d1 -ldwrite \
     -lmfplat -lmfreadwrite -lmfuuid \
     -o "$WIN_TEST_DIR/test_annot_win.exe"

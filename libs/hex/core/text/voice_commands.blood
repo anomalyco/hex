@@ -1,0 +1,95 @@
+/// Pure-Blood spoken formatting commands, voice actions (`scratch that`), and user-defined snippets.
+namespace hex.core
+
+pub struct VoiceSnippet {
+    trigger: str
+    expansion: str
+}
+
+@derive(Eq, Show)
+pub enum VoiceAction {
+    Dictate { text: str }
+    /// User spoke standalone `"scratch that"` / `"undo last"` to retract the last dictation.
+    ScratchLast
+}
+
+/// Uses the same escaped fields as replacements; a leading tilde is literal here.
+pub fn parse_snippets_setting(raw: str) -> Vec<VoiceSnippet> {
+    let out: Vec<VoiceSnippet> = []
+    let start: u64 = 0
+    while next_rule_pair(raw, mut start) is .Some((trigger, expansion)) {
+        if expansion.len() > 0 { out.push(VoiceSnippet { trigger, expansion }) }
+    }
+    out
+}
+
+pub fn serialize_snippets_setting(snippets: [VoiceSnippet]) -> str {
+    let out = ""
+    for s in snippets {
+        let t = escape_rule_field(s.trigger)
+        let e = escape_rule_field(s.expansion)
+        if t.len() == 0 || e.len() == 0 { continue }
+        if out.len() > 0 { out.push("\n") }
+        out.push("${t}=>${e}")
+    }
+    out
+}
+
+/// `s` trimmed and without trailing `.!?,` or the whitespace between them.
+priv fn strip_trailing_punct(s: str) -> view str {
+    let t = s.trim_view()
+    let end = t.len()
+    while end > 0 && (byte_in(t.byte(end - 1), ".!?,") || std.text.is_ascii_space(t.byte(end - 1))) { end -= 1 }
+    t[0..end]
+}
+
+pub fn strip_trailing_punct_lower(s: str) -> str {
+    std.text.lower(strip_trailing_punct(s))
+}
+
+/// Replaces whole-phrase occurrences (Unicode simple case-folded) of `phrase` with `repl`.
+priv fn replace_phrase_ci(input: str, phrase: str, repl: str) -> str {
+    if input.len() == 0 || phrase.len() == 0 { return input.clone() }
+    let rules: [Replacement] = [Replacement { find: phrase.clone(), replace: repl.clone(), whole_word: true }]
+    apply_replacements(input, rules)
+}
+
+/// Applies spoken commands (`scratch that`, `new line`, `new paragraph`) and user snippets,
+/// strictly preserving any leading continuation space prepended by `apply_continuation`.
+pub fn apply_voice_commands_and_snippets(
+    input: str,
+    snippets: [VoiceSnippet],
+    commands_enabled: bool,
+) -> VoiceAction {
+    let had_lead_space = input.len() > 0 && input.byte(0) == ' '
+    let trimmed = input.trim_view()
+    if trimmed.len() == 0 { return .Dictate { text: "" } }
+    if !commands_enabled && snippets.len() == 0 { return .Dictate { text: join_with_case(JoinCase { lead_space: had_lead_space }, trimmed) } }
+
+    let norm_cmd = strip_trailing_punct_lower(trimmed)
+    if commands_enabled && (norm_cmd == "scratch that" || norm_cmd == "undo last dictation") {
+        return .ScratchLast
+    }
+
+    // Exact whole-utterance snippet trigger match (e.g. "my email" -> "kit@example.com").
+    for sn in snippets {
+        if norm_cmd == strip_trailing_punct_lower(sn.trigger) {
+            return .Dictate { text: join_with_case(JoinCase { lead_space: had_lead_space }, sn.expansion) }
+        }
+    }
+
+    // "newline" is also an ordinary noun in prose; reserve it for standalone commands.
+    if commands_enabled && norm_cmd == "newline" { return .Dictate { text: "\n" } }
+
+    let cur: str = trimmed.to_owned()
+    for sn in snippets {
+        cur = replace_phrase_ci(cur, sn.trigger, sn.expansion)
+    }
+    if commands_enabled {
+        cur = apply_spoken_formatting(cur)
+    }
+    if had_lead_space && cur.len() > 0 && cur.byte(0) != '\n' && cur.byte(0) != ' ' {
+        return .Dictate { text: join_with_case(JoinCase { lead_space: true }, cur) }
+    }
+    .Dictate { text: cur }
+}

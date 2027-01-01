@@ -27,17 +27,17 @@ priv fn vvv_contains_ci(sounds: [str], needle: str) -> bool {
 /// case-insensitive duplicates and the term itself, and caps at VOCAB_MAX_SOUNDS_LIKE.
 priv fn vocab_parse_sounds_like(term: str, raw: str) -> Vec<str> {
     let out: Vec<str> = []
-    let target = vocab_normalize_term(term)
+    let target = hex.core.vocab_normalize_term(term)
     if raw.len() == 0 { return out }
     let start: u64 = 0
     let i: u64 = 0
     while i <= raw.len() {
         if i == raw.len() || raw.byte(i) == ',' {
-            let candidate = vocab_normalize_term(raw[start..i])
+            let candidate = hex.core.vocab_normalize_term(raw[start..i])
             if candidate.len() > 0 && !vvv_eq_ci(candidate, target)
                 && !vvv_contains_ci(out.view_of(), candidate) {
                 out.push(candidate)
-                if out.len() >= VOCAB_MAX_SOUNDS_LIKE { break }
+                if out.len() >= hex.core.VOCAB_MAX_SOUNDS_LIKE { break }
             }
             start = i + 1
         }

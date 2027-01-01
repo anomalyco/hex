@@ -1,4 +1,4 @@
-/// Blood Hex workspace: pure Blood DSP (`hex.dsp`), ASR worker (`hex.asr`) & loopback IPC/HTTP (`hex.net`),
+/// Blood Hex workspace: pure Blood DSP (`hex.dsp`), ASR worker (`hex.asr`), mobile ABI (`hex.mobile`) & loopback IPC/HTTP (`hex.net`),
 /// thin OS host (`hex.host`), synced upstream `pkg/*` (gitignored, never forked),
 /// vendored updater (`vendor/release`), `.Net`-free app core (`src`), binary root (`cmd/hex`), and standalone tools.
 Workspace {
@@ -23,6 +23,7 @@ Workspace {
         "libs/hex/core",
         "libs/hex/dsp",
         "libs/hex/host",
+        "libs/hex/mobile",
         "libs/hex/net",
         "src",
         "cmd/hex",

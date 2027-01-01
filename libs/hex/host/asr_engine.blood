@@ -55,6 +55,7 @@ pub shareable extern service AsrShim {
         p0: i32,
         p1: i32,
         p2: i32,
+        mut out_meta: [u64],
         mut out_err: [u8],
     ) -> i64 = "hex_asr_shim_stream_begin"
     fn stream_feed(handle: u64, pcm: [f32], mut out_meta: [u64], mut out: [u8]) -> i64 = "hex_asr_shim_stream_feed"
@@ -62,6 +63,35 @@ pub shareable extern service AsrShim {
     fn stream_reset(handle: u64) = "hex_asr_shim_stream_reset"
     fn stream_is_active(handle: u64) -> u64 = "hex_asr_shim_stream_is_active"
     fn wake_ui() = "hex_mac_wake_ui"
+}
+
+/// `transcribe_status` codes from `transcribe.h` mapped at the FFI boundary.
+priv const TRANSCRIBE_ERR_INVALID_ARG: u64 = 1
+priv const TRANSCRIBE_ERR_BACKEND: u64 = 8
+priv const TRANSCRIBE_ERR_SAMPLE_RATE: u64 = 9
+priv const TRANSCRIBE_ERR_ABORTED: u64 = 13
+priv const TRANSCRIBE_ERR_INPUT_TOO_LONG: u64 = 17
+priv const TRANSCRIBE_ERR_INPUT_TOO_SHORT: u64 = 21
+
+/// Maps a `transcribe.cpp` numeric status code to `hex.asr.ErrorKind`.
+priv fn asr_error_kind_from_status(status: u64) -> hex.asr.ErrorKind {
+    if status == TRANSCRIBE_ERR_BACKEND {
+        .Backend
+    } else if status == TRANSCRIBE_ERR_ABORTED {
+        .Cancelled
+    } else if status == TRANSCRIBE_ERR_INVALID_ARG
+        || status == TRANSCRIBE_ERR_SAMPLE_RATE
+        || status == TRANSCRIBE_ERR_INPUT_TOO_LONG
+        || status == TRANSCRIBE_ERR_INPUT_TOO_SHORT
+    {
+        .InvalidInput
+    } else {
+        .Runtime
+    }
+}
+
+priv fn asr_shim_error(buf: [u8], len: u64, status: u64) -> hex.asr.Error {
+    hex.asr.Error.with_kind(asr_error_kind_from_status(status), slice_to_str(buf, len))
 }
 
 priv fn vocab_mode_code(m: hex.asr.VocabApplyMode) -> u32 {
@@ -147,7 +177,7 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
             let gpu: u64 = if use_gpu { 1 } else { 0 }
             let h = AsrShim.load(path, gpu, n_threads, mut caps_w, mut err_buf)
             if h == 0 {
-                return .Err(hex.asr.Error.new(slice_to_str(err_buf, caps_w[0])))
+                return .Err(asr_shim_error(err_buf, caps_w[0], caps_w[1]))
             }
             AsrShim.arm_atexit(AsrShim.shutdown_atexit_cb())
             let caps = hex.asr.ModelCaps {
@@ -173,7 +203,7 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
 
     fn transcribe(handle: u64, pcm: [f32], params: hex.asr.RunParams) -> hex.asr.OfflineOutcome {
         provide { std.mem.Arena } {
-            let meta: [u64] = std.slice.new<u64>(1, 0)
+            let meta: [u64] = std.slice.new<u64>(2, 0)
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
             let timed: u32 = if params.timed { 1u32 } else { 0u32 }
             let rc = AsrShim.transcribe(
@@ -194,7 +224,7 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
                 return .Aborted
             }
             if rc < 0 {
-                return .Err(slice_to_str(buf, meta[0]))
+                return .Err(asr_shim_error(buf, meta[0], meta[1]))
             }
             let text = read_shim_text(handle, buf, rc.to_u64())
             let timings: Option<hex.asr.Timings> = if params.timed {
@@ -213,6 +243,7 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
             .ParakeetCache { right_frames } => (2u32, right_frames, 0i32, 0i32)
         }
         provide { std.mem.Arena } {
+            let meta: [u64] = std.slice.new<u64>(2, 0)
             let err_buf: [u8] = std.slice.new<u8>(ASR_ERR_BYTES, 0u8)
             let rc = AsrShim.stream_begin(
                 handle,
@@ -227,14 +258,13 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
                 p0,
                 p1,
                 p2,
+                mut meta,
                 mut err_buf,
             )
             if rc == 0 {
                 .Ok(())
             } else {
-                let mag = std.i64.unsigned_abs(rc)
-                let elen = if mag > 0 { mag - 1 } else { 0 }
-                .Err(hex.asr.Error.new(slice_to_str(err_buf, elen)))
+                .Err(asr_shim_error(err_buf, meta[0], meta[1]))
             }
         }
     }
@@ -245,7 +275,7 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
             let rc = AsrShim.stream_feed(handle, pcm, mut meta, mut buf)
             if rc < 0 {
-                return .Err(hex.asr.Error.new(slice_to_str(buf, meta[0])))
+                return .Err(asr_shim_error(buf, meta[0], meta[1]))
             }
             let changed = meta[0] != 0
             let text: Option<str> = if meta[1] != 0 {
@@ -259,11 +289,11 @@ pub layer AsrEngineLive: hex.asr.Engine needs { AsrShim } {
 
     fn stream_finish(handle: u64) -> Result<str, hex.asr.Error> {
         provide { std.mem.Arena } {
-            let meta: [u64] = std.slice.new<u64>(1, 0)
+            let meta: [u64] = std.slice.new<u64>(2, 0)
             let buf: [u8] = std.slice.new<u8>(ASR_SCRATCH_BYTES, 0u8)
             let rc = AsrShim.stream_finish(handle, mut meta, mut buf)
             if rc < 0 {
-                return .Err(hex.asr.Error.new(slice_to_str(buf, meta[0])))
+                return .Err(asr_shim_error(buf, meta[0], meta[1]))
             }
             .Ok(read_shim_text(handle, buf, rc.to_u64()))
         }
