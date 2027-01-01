@@ -131,24 +131,6 @@ priv enum SpeakerEvidence {
     Correction { correction: SpeakerCorrection }
 }
 
-priv fn spk_json_get(obj: std.json.Value, key: str) -> std.json.Value {
-    obj.get(key) ?? std.json.Value.Null
-}
-
-priv fn spk_json_str(obj: std.json.Value, key: str) -> Option<str> {
-    match spk_json_get(obj, key) {
-        std.json.Value.Str { value } => .Some(value)
-        _ => .None
-    }
-}
-
-priv fn spk_json_bool(obj: std.json.Value, key: str) -> Option<bool> {
-    match spk_json_get(obj, key) {
-        std.json.Value.Bool { value } => .Some(value)
-        _ => .None
-    }
-}
-
 priv fn spk_parse_u64(raw: str) -> Option<u64> {
     let t = raw.trim()
     if t.len() == 0 { return .None }
@@ -160,15 +142,16 @@ priv fn spk_parse_u64(raw: str) -> Option<u64> {
     }
 }
 
+// Uses full-range `std.num.parse_u64` (unlike `meeting_json_u64`, which caps at `i64::MAX`).
 priv fn spk_json_u64(obj: std.json.Value, key: str) -> Option<u64> {
-    match spk_json_get(obj, key) {
+    match meeting_json_get(obj, key) {
         std.json.Value.Number { value } => spk_parse_u64(value.text)
         _ => .None
     }
 }
 
 priv fn spk_json_opt_key(obj: std.json.Value, key: str) -> Option<Option<ParticipantKey>> {
-    match spk_json_get(obj, key) {
+    match meeting_json_get(obj, key) {
         std.json.Value.Null => .Some(.None)
         std.json.Value.Str { value } => {
             let .Some(pk) = ParticipantKey.parse(value) else { return .None }
@@ -227,42 +210,42 @@ priv fn parse_speaker_evidence_json(raw_line: str) -> Option<SpeakerEvidence> {
     } catch {
         std.json.Bad { .. } => return .None
     }
-    let kind = spk_json_str(obj, "kind")?
+    let kind = meeting_json_str(obj, "kind")?
     if kind == "participant" {
-        let key = ParticipantKey.parse(spk_json_str(obj, "key")?)?
-        let name: Option<SpeakerName> = match spk_json_get(obj, "name") {
+        let key = ParticipantKey.parse(meeting_json_str(obj, "key")?)?
+        let name: Option<SpeakerName> = match meeting_json_get(obj, "name") {
             std.json.Value.Null => .None
             std.json.Value.Str { value } => SpeakerName.parse(value)
             _ => return .None
         }
-        let is_local = spk_json_bool(obj, "is_local")?
+        let is_local = meeting_json_bool(obj, "is_local")?
         let at_ms = spk_json_u64(obj, "at_ms")?
         return .Some(.Participant { participant: SpeakerParticipant { key, name, is_local, at_ms } })
     }
     if kind == "floor" {
         let at_ms = spk_json_u64(obj, "at_ms")?
         let holder = spk_json_opt_key(obj, "holder")?
-        let local_speaking = spk_json_bool(obj, "local_speaking") ?? false
+        let local_speaking = meeting_json_bool(obj, "local_speaking") ?? false
         let took_ms = spk_json_u64(obj, "took_ms") ?? 0
         return .Some(.Floor { at_ms, holder, local_speaking, took_ms })
     }
     if kind == "untrusted" {
         let at_ms = spk_json_u64(obj, "at_ms")?
-        let reason = SpeakerUntrusted.from_slug(spk_json_str(obj, "reason")?)?
+        let reason = SpeakerUntrusted.from_slug(meeting_json_str(obj, "reason")?)?
         return .Some(.Untrusted { at_ms, reason })
     }
     if kind == "correction" {
-        let ckind = spk_json_str(obj, "correction")?
+        let ckind = meeting_json_str(obj, "correction")?
         if ckind == "said" {
-            let dv = spk_json_get(obj, "during")
+            let dv = meeting_json_get(obj, "during")
             let s_ms = spk_json_u64(dv, "start_ms")?
             let e_ms = spk_json_u64(dv, "end_ms")?
             let by = spk_json_opt_key(obj, "by")?
             return .Some(.Correction { correction: .Said { during: SpeakerInterval.new(s_ms, e_ms), by } })
         }
         if ckind == "named" {
-            let key = ParticipantKey.parse(spk_json_str(obj, "key")?)?
-            let name = SpeakerName.parse(spk_json_str(obj, "name")?)?
+            let key = ParticipantKey.parse(meeting_json_str(obj, "key")?)?
+            let name = SpeakerName.parse(meeting_json_str(obj, "name")?)?
             return .Some(.Correction { correction: .Named { key, name } })
         }
     }
