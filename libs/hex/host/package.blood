@@ -257,11 +257,16 @@ Package {
                 "windows/meeting_capsule_win.c",
                 "windows/screen_picker_win.c",
                 "windows/thumb_stack_win.c",
+                "windows/thumb_stack_win_helpers.c",
                 "windows/shot_pin_win.c",
                 "windows/rec_hud_win.c",
                 "windows/cam_pip_win.c",
+                "windows/annot_capsule_draw_win.c",
                 "windows/annot_overlay_win.c",
+                "windows/annot_overlay_input_win.c",
+                "windows/annot_overlay_ctrl_win.c",
                 "windows/annot_media_win.c",
+                "windows/annot_media_batch_win.c",
                 "windows/shot_editor_win.c",
                 "windows/rec_editor_win.c"
             ]
