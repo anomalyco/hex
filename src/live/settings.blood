@@ -457,7 +457,7 @@ priv fn apply_live_bool_setting(mut ls: LiveSettings, key: str, enabled: bool) -
 
 /// Applies a pure boolean setting, persists it quietly, and marks affected UI surfaces dirty.
 priv fn set_live_bool_setting(mut app: LiveRuntime, key: str, enabled: bool, mut db: bsqlite.Database) needs { std.sys.Fs } {
-    let _ = apply_live_bool(mut app, key, enabled, true, mut db)
+    let _ = apply_live_bool(mut app, key, enabled, .Persist, mut db)
 }
 
 /// True while any feature actively needs the microphone input stream open.
@@ -498,8 +498,8 @@ priv fn dock_icon_supported(caps: ui.Capabilities) -> bool {
 /// With no window open, the icon stays visible when `show_dock_icon` is enabled or when no
 /// menu-bar status item is installed.
 @budget(max_heap_allocs: 0)
-priv fn dock_icon_visible(show_dock_icon: bool, window_open: bool, status_item_available: bool) -> bool {
-    window_open || show_dock_icon || !status_item_available
+priv fn dock_icon_visible(inputs: DockIconInputs) -> bool {
+    inputs.window_open || inputs.show_dock_icon || !inputs.status_item_available
 }
 
 /// Applies `visible` to the host Dock icon policy only when it differs from the last applied value.
@@ -515,7 +515,7 @@ priv fn set_live_dock_icon_visible(mut app: LiveRuntime, visible: bool) needs { 
 /// menu-bar status item availability.
 priv fn sync_live_dock_icon(mut app: LiveRuntime) needs { ui.WindowHost } {
     let window_open = app.history_open && app.companion.is_open()
-    let want = dock_icon_visible(app.settings.show_dock_icon, window_open, app.status != 0)
+    let want = dock_icon_visible(DockIconInputs { show_dock_icon: app.settings.show_dock_icon, window_open, status_item_available: app.status != 0 })
     set_live_dock_icon_visible(mut app, want)
 }
 

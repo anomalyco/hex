@@ -363,7 +363,7 @@ priv fn eval_live_ctl_outcome(
             reply_explicit_err = is_e
             line
         }
-        CtlCommand.Take48k { arm } => ctl_take_48k(mut app, arm, active, audio_sr)
+        CtlCommand.Take48k { arm } => ctl_take_48k(mut app, if arm { .Arm } else { .Disarm }, active, audio_sr)
         CtlCommand.CaptureTrigger { kind } => ctl_capture_trigger(mut app, kind, mut db)
         CtlCommand.Invalid { message } => message
         _ => "err unsupported in live mode (use --headless-daemon for mode/level/transcribe)\n"

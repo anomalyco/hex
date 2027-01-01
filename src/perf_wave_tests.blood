@@ -39,17 +39,17 @@ test "compute_hotkey_wake_filter filters idle typing and wakes on active/transie
         home_dir: "",
     }
     let cap_off = CaptureSettings { enabled: false }
-    let f_idle = compute_hotkey_wake_filter(ls, false, false, false, cap_off)
+    let f_idle = compute_hotkey_wake_filter(ls, HotkeyWakeFlags {}, cap_off)
     assert !f_idle.wake_all
     assert f_idle.bare_mod_spec == (0x03u64 | 0xC0u64 | (1u64 << 25) | (1u64 << 28))
     assert (f_idle.mod_keys_lo & (1u64 << 9)) != 0
     assert (f_idle.plain_keys_lo & (1u64 << 9)) == 0
-    assert compute_hotkey_wake_filter(ls, true, false, false, cap_off).wake_all
-    assert compute_hotkey_wake_filter(ls, false, true, false, cap_off).wake_all
-    assert compute_hotkey_wake_filter(ls, false, false, true, cap_off).wake_all
+    assert compute_hotkey_wake_filter(ls, HotkeyWakeFlags { active: true }, cap_off).wake_all
+    assert compute_hotkey_wake_filter(ls, HotkeyWakeFlags { auto_submit_pending: true }, cap_off).wake_all
+    assert compute_hotkey_wake_filter(ls, HotkeyWakeFlags { paste_held: true }, cap_off).wake_all
     ls.binding = HotkeyBinding { key_code: .Some(96u16) }
     ls.matcher = HotkeyMatcher.new(ls.binding)
-    let f_f5 = compute_hotkey_wake_filter(ls, false, false, false, cap_off)
+    let f_f5 = compute_hotkey_wake_filter(ls, HotkeyWakeFlags {}, cap_off)
     assert f_f5.bare_mod_spec == 0
     assert (f_f5.plain_keys_hi & (1u64 << 32)) != 0
 }

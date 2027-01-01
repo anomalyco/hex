@@ -6,7 +6,7 @@ namespace hex
 priv fn set_binding(nb: HotkeyBinding, active: bool, mut ls: LiveSettings, mut hist_st: HistoryUiState, mut db: bsqlite.Database) needs { std.sys.Fs } {
     ls.recorder.cancel()
     ls.shortcut_key_down = false
-    apply_live_primary_hotkey(mut ls, nb, active, true, mut db)
+    apply_live_primary_hotkey(mut ls, nb, active, .Persist, mut db)
     hist_st.status_note = ""
     hist_st.dirty = true
 }
@@ -312,18 +312,18 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.ToggleAvoidBtHfp => {
             let next = !app.settings.avoid_bt_hfp
-            set_live_avoid_bt_hfp(mut app, next, true, mut db)
+            set_live_avoid_bt_hfp(mut app, next, .Persist, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.ToggleKeepMicOpen => {
             let next = !app.settings.keep_mic_open
-            set_live_keep_mic_open(mut app, next, true, mut db)
+            set_live_keep_mic_open(mut app, next, .Persist, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.ToggleSaveAudio => {
             let next = !app.settings.save_audio_enabled
             if save_live_setting_checked(mut app, "save_audio", bool_setting_val(next), mut db) is .None {
-                let _ = apply_live_bool(mut app, "save_audio", next, false, mut db)
+                let _ = apply_live_bool(mut app, "save_audio", next, .MemoryOnly, mut db)
                 if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
             }
         }
@@ -371,7 +371,7 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
         }
         HistoryUiAction.ToggleShowDockIcon => {
             let next = !app.settings.show_dock_icon
-            set_live_show_dock_icon(mut app, next, true, mut db)
+            set_live_show_dock_icon(mut app, next, .Persist, mut db)
             if tick { let _ = app.companion.haptic(ui.HAPTIC_ALIGNMENT) }
         }
         HistoryUiAction.OpenPrivacy { pane } => {
@@ -512,8 +512,8 @@ priv fn apply_history_action(mut app: LiveRuntime, act: HistoryUiAction, now_ns:
 /// Suppresses Live Words streaming when the selected stream handle is loaded/ready on a build
 /// that reports `supports_streaming == false`.
 @budget(max_heap_allocs: 0)
-priv fn resolve_live_words_mode(base: StreamMode, stream_ready: bool, supports_streaming: bool) -> StreamMode {
-    if stream_ready && !supports_streaming { StreamMode.Off } else { base }
+priv fn resolve_live_words_mode(base: StreamMode, stream: StreamHandleStatus) -> StreamMode {
+    if stream.ready && !stream.supports_streaming { StreamMode.Off } else { base }
 }
 
 /// Selects the Appearance note for Live Words when a non-streaming final model relies on a draft.
@@ -607,7 +607,7 @@ priv fn sync_live_preview_mode(mut app: LiveRuntime) needs { hex.host.AsrHost, s
     let sh = app.models.stream_handle()
     let sh_ready = sh != 0 && host_asr_ready_state(sh) is .Ready
     let sh_streams = !sh_ready || host_asr_get_caps(sh).supports_streaming
-    let mode = resolve_live_words_mode(app.models.live_words_mode(), sh_ready, sh_streams)
+    let mode = resolve_live_words_mode(app.models.live_words_mode(), StreamHandleStatus { ready: sh_ready, supports_streaming: sh_streams })
     let avail = !(mode is .Off)
     let note = resolve_live_words_note(avail, app.models, draft_lang)
     if avail != app.settings.live_words_available || note != app.settings.live_words_note {

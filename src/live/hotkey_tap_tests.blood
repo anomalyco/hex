@@ -3,40 +3,40 @@ namespace hex
 
 test "should_reopen_hotkey_for_keys reopens once on listen false -> true transition" {
     // Healthy tap never reopens regardless of listen state.
-    assert !should_reopen_hotkey_for_keys(false, false, false)
-    assert !should_reopen_hotkey_for_keys(false, true, false)
-    assert !should_reopen_hotkey_for_keys(false, true, true)
+    assert !should_reopen_hotkey_for_keys(HotkeyKeyReopenState {})
+    assert !should_reopen_hotkey_for_keys(HotkeyKeyReopenState { listen_now: true })
+    assert !should_reopen_hotkey_for_keys(HotkeyKeyReopenState { listen_now: true, open_listen: true })
     // Missing keys while listen remains false keeps the existing tap for modifier-only shortcuts.
-    assert !should_reopen_hotkey_for_keys(true, false, false)
-    assert !should_reopen_hotkey_for_keys(true, false, true)
+    assert !should_reopen_hotkey_for_keys(HotkeyKeyReopenState { missing_keys: true })
+    assert !should_reopen_hotkey_for_keys(HotkeyKeyReopenState { missing_keys: true, open_listen: true })
     // Missing keys when listen flips false -> true triggers one reopen.
-    assert should_reopen_hotkey_for_keys(true, true, false)
+    assert should_reopen_hotkey_for_keys(HotkeyKeyReopenState { missing_keys: true, listen_now: true })
     // Missing keys after already opening with listen == true must not spin-recreate.
-    assert !should_reopen_hotkey_for_keys(true, true, true)
+    assert !should_reopen_hotkey_for_keys(HotkeyKeyReopenState { missing_keys: true, listen_now: true, open_listen: true })
 }
 
 test "step_hotkey_missing_keys_warn fires once, respects suppression, and resets on recovery" {
     // No tap or healthy tap never warns and clears any prior latch.
-    assert step_hotkey_missing_keys_warn(0, true, false, false) == (false, false)
-    assert step_hotkey_missing_keys_warn(0, true, true, false) == (false, false)
-    assert step_hotkey_missing_keys_warn(1, false, false, false) == (false, false)
-    assert step_hotkey_missing_keys_warn(1, false, true, false) == (false, false)
+    assert step_hotkey_missing_keys_warn(0, HotkeyMissingKeysWarn { missing_keys: true }) == (false, false)
+    assert step_hotkey_missing_keys_warn(0, HotkeyMissingKeysWarn { missing_keys: true, warned: true }) == (false, false)
+    assert step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn {}) == (false, false)
+    assert step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { warned: true }) == (false, false)
 
     // Suppressed during onboarding / active annotation without consuming the latch.
-    assert step_hotkey_missing_keys_warn(1, true, false, true) == (false, false)
+    assert step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { missing_keys: true, suppressed: true }) == (false, false)
 
     // First unsuppressed observation fires once and latches; subsequent ticks stay quiet.
-    let (show1, w1) = step_hotkey_missing_keys_warn(1, true, false, false)
+    let (show1, w1) = step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { missing_keys: true })
     assert show1 && w1
-    let (show2, w2) = step_hotkey_missing_keys_warn(1, true, w1, false)
+    let (show2, w2) = step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { missing_keys: true, warned: w1 })
     assert !show2 && w2
-    let (show3, w3) = step_hotkey_missing_keys_warn(1, true, w2, true)
+    let (show3, w3) = step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { missing_keys: true, warned: w2, suppressed: true })
     assert !show3 && w3
 
     // Recovery clears the latch so a later revocation warns once again.
-    let (show4, w4) = step_hotkey_missing_keys_warn(1, false, w3, false)
+    let (show4, w4) = step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { warned: w3 })
     assert !show4 && !w4
-    let (show5, w5) = step_hotkey_missing_keys_warn(1, true, w4, false)
+    let (show5, w5) = step_hotkey_missing_keys_warn(1, HotkeyMissingKeysWarn { missing_keys: true, warned: w4 })
     assert show5 && w5
 }
 

@@ -17,9 +17,9 @@ priv fn save_live_setting_checked(mut app: LiveRuntime, key: str, val: str, mut 
 
 /// Applies a pure boolean `LiveSettings` flag, optionally persists it, refreshes the menu when
 /// `cleanup_enabled` changes, and marks `app.history.dirty`. Returns `false` for non-matching keys.
-priv fn apply_live_bool(mut app: LiveRuntime, key: str, enabled: bool, persist: bool, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
+priv fn apply_live_bool(mut app: LiveRuntime, key: str, enabled: bool, persist: PersistMode, mut db: bsqlite.Database) -> bool needs { std.sys.Fs } {
     if !apply_live_bool_setting(mut app.settings, key, enabled) { return false }
-    if persist { save_bool_setting(mut db, key, enabled) }
+    if persist is .Persist { save_bool_setting(mut db, key, enabled) }
     if key == "cleanup_enabled" { app.menu.last_refresh_ns = 0 }
     app.history.dirty = true
     true
@@ -151,23 +151,23 @@ priv fn apply_live_theme_mode(
 }
 
 /// Applies `avoid_bt_hfp`, optionally persists it, and marks `app.history.dirty`.
-priv fn set_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex.host.AudioHost, hex.host.AsrHost, std.sys.Fs } {
+priv fn set_live_avoid_bt_hfp(mut app: LiveRuntime, enabled: bool, persist: PersistMode, mut db: bsqlite.Database) needs { hex.host.AudioHost, hex.host.AsrHost, std.sys.Fs } {
     apply_live_avoid_bt_hfp(mut app, enabled)
-    if persist { save_bool_setting(mut db, "avoid_bt_hfp", enabled) }
+    if persist is .Persist { save_bool_setting(mut db, "avoid_bt_hfp", enabled) }
     app.history.dirty = true
 }
 
 /// Applies `keep_mic_open`, optionally persists it, and marks `app.history.dirty`.
-priv fn set_live_keep_mic_open(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { hex.host.AudioHost, std.sys.Fs } {
+priv fn set_live_keep_mic_open(mut app: LiveRuntime, enabled: bool, persist: PersistMode, mut db: bsqlite.Database) needs { hex.host.AudioHost, std.sys.Fs } {
     apply_live_keep_mic_open(mut app, enabled)
-    if persist { save_bool_setting(mut db, "keep_mic_open", enabled) }
+    if persist is .Persist { save_bool_setting(mut db, "keep_mic_open", enabled) }
     app.history.dirty = true
 }
 
 /// Applies `show_dock_icon`, optionally persists it, and marks `app.history.dirty`.
-priv fn set_live_show_dock_icon(mut app: LiveRuntime, enabled: bool, persist: bool, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
+priv fn set_live_show_dock_icon(mut app: LiveRuntime, enabled: bool, persist: PersistMode, mut db: bsqlite.Database) needs { ui.WindowHost, std.sys.Fs } {
     apply_live_show_dock_icon(mut app, enabled)
-    if persist { save_bool_setting(mut db, "show_dock_icon", enabled) }
+    if persist is .Persist { save_bool_setting(mut db, "show_dock_icon", enabled) }
     app.history.dirty = true
 }
 
@@ -177,13 +177,13 @@ priv fn apply_live_primary_hotkey(
     mut ls: LiveSettings,
     nb: HotkeyBinding,
     active: bool,
-    persist: bool,
+    persist: PersistMode,
     mut db: bsqlite.Database,
 ) needs { std.sys.Fs } {
     ls.binding = nb
     ls.matcher = HotkeyMatcher.synced(nb, active)
     sync_matcher_flags(mut ls)
-    if persist { save_setting_quiet(mut db, "hotkey", nb.slug()) }
+    if persist is .Persist { save_setting_quiet(mut db, "hotkey", nb.slug()) }
     let _ = prune_extra_hotkeys_for_primary(mut ls, active, mut db)
 }
 

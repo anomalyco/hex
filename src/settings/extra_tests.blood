@@ -390,10 +390,10 @@ test "Live Words falls back to waveform and reserves Appearance note when stream
     let err_hud = LiveHudState { mode: .Error, live_preview: true, live_words_available: true }
     assert !err_hud.has_word_glass()
 
-    assert resolve_live_words_mode(.DraftOnly, false, false) is .DraftOnly
-    assert resolve_live_words_mode(.DraftOnly, true, true) is .DraftOnly
-    assert resolve_live_words_mode(.DraftOnly, true, false) is .Off
-    assert resolve_live_words_mode(.Off, true, true) is .Off
+    assert resolve_live_words_mode(.DraftOnly, StreamHandleStatus {}) is .DraftOnly
+    assert resolve_live_words_mode(.DraftOnly, StreamHandleStatus { ready: true, supports_streaming: true }) is .DraftOnly
+    assert resolve_live_words_mode(.DraftOnly, StreamHandleStatus { ready: true }) is .Off
+    assert resolve_live_words_mode(.Off, StreamHandleStatus { ready: true, supports_streaming: true }) is .Off
 
     let pm_ok = AppearancePillMode { visible: true, live_preview: true, live_words_available: true }
     let pm_no = AppearancePillMode { visible: true, live_preview: true, live_words_available: false }
@@ -547,13 +547,13 @@ test "show_dock_icon defaults true, validates, gates row to macOS cap, persists,
     assert validate_setting_kv("show_dock_icon", "sometimes") is .Err
 
     // Policy matrix: open window or missing status item always keeps the Dock icon visible.
-    assert dock_icon_visible(true, false, true)
-    assert dock_icon_visible(true, true, true)
-    assert dock_icon_visible(true, false, false)
-    assert !dock_icon_visible(false, false, true)
-    assert dock_icon_visible(false, true, true)
-    assert dock_icon_visible(false, false, false)
-    assert dock_icon_visible(false, true, false)
+    assert dock_icon_visible(DockIconInputs { show_dock_icon: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { show_dock_icon: true, window_open: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { show_dock_icon: true })
+    assert !dock_icon_visible(DockIconInputs { status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { window_open: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs {})
+    assert dock_icon_visible(DockIconInputs { window_open: true })
 
     // General pane row gating, ordering, hit-testing, rendering, and switch spring.
     let ui_st = HistoryUiState.new()

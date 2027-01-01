@@ -37,22 +37,17 @@ priv struct HotkeyTapState {
 /// True when a running tap lacking keyDown/keyUp should be recreated once because
 /// Input Monitoring flipped from denied (when the tap opened) to granted.
 @budget(max_heap_allocs: 0)
-priv fn should_reopen_hotkey_for_keys(missing_keys: bool, listen_now: bool, open_listen: bool) -> bool {
-    missing_keys && listen_now && !open_listen
+priv fn should_reopen_hotkey_for_keys(state: HotkeyKeyReopenState) -> bool {
+    state.missing_keys && state.listen_now && !state.open_listen
 }
 
 /// Advances the one-time warning latch for a tap missing keyDown/keyUp.
-/// Returns `(show_now, next_warned)`. Suppresses while `handle == 0` or `suppressed`
+/// Returns `(show_now, next_warned)`. Suppresses while `handle == 0` or `state.suppressed`
 /// (e.g. onboarding or active annotation), and clears once key events recover.
 @budget(max_heap_allocs: 0)
-priv fn step_hotkey_missing_keys_warn(
-    handle: u64,
-    missing_keys: bool,
-    warned: bool,
-    suppressed: bool,
-) -> (bool, bool) {
-    if handle == 0 || !missing_keys { return (false, false) }
-    if warned || suppressed { return (false, warned) }
+priv fn step_hotkey_missing_keys_warn(handle: u64, state: HotkeyMissingKeysWarn) -> (bool, bool) {
+    if handle == 0 || !state.missing_keys { return (false, false) }
+    if state.warned || state.suppressed { return (false, state.warned) }
     (true, true)
 }
 
@@ -91,17 +86,17 @@ priv fn hk_sync_key_events(handle: u64, mut ls: LiveSettings, listen_now: bool)
 
 priv fn hk_maybe_reopen_for_keys(
     state: HotkeyTapState,
-    was_active: bool,
+    kind: HotkeyTapKind,
     mut ls: LiveSettings,
     listen_now: bool,
 ) -> HotkeyTapState needs { hex.host.HotkeyHost, hex.host.PasteHost, std.sys.Stdio } {
     if !std.os.macos() { return state }
     hk_sync_key_events(state.handle, mut ls, listen_now)
-    if !should_reopen_hotkey_for_keys(ls.hk_missing_keys, listen_now, ls.hk_open_listen) {
+    if !should_reopen_hotkey_for_keys(HotkeyKeyReopenState { missing_keys: ls.hk_missing_keys, listen_now, open_listen: ls.hk_open_listen }) {
         return state
     }
     let next = host_hotkey_start()
-    if next != 0 && (!was_active || host_hotkey_is_active(next)) {
+    if next != 0 && (kind is .ListenOnly || host_hotkey_is_active(next)) {
         host_hotkey_stop(state.handle)
         hk_reset_after_open(mut ls, listen_now)
         std.sys.Stdio.eprintln("[blood-hex] global hotkey listener reopened after Input Monitoring grant")
@@ -139,7 +134,7 @@ priv fn ensure_hotkey_running(
     let listen_now = if std.os.macos() { host_hotkey_listen_access() } else { true }
     if !listen_now { ls.hk_open_listen = false }
     if host_hotkey_is_active(state.handle) {
-        let cur = hk_maybe_reopen_for_keys(state, true, mut ls, listen_now)
+        let cur = hk_maybe_reopen_for_keys(state, .Active, mut ls, listen_now)
         let fast_recheck = ls.hk_missing_keys || (std.os.macos() && first_check && !listen_now)
         ls.next_hotkey_retry_ns = now_ns + (if fast_recheck { 1_500_000_000 } else { 30_000_000_000 })
         return cur
@@ -158,13 +153,13 @@ priv fn ensure_hotkey_running(
     } else {
         ls.next_hotkey_retry_ns = now_ns + (if std.os.linux() { 5_000_000_000 } else { 500_000_000 })
     }
-    hk_maybe_reopen_for_keys(state, false, mut ls, listen_now)
+    hk_maybe_reopen_for_keys(state, .ListenOnly, mut ls, listen_now)
 }
 
-priv fn aux_take_state(active: bool, capturing: bool, is_tap_mode: bool, matcher: HotkeyMatcher) -> AuxTakeState {
-    if capturing {
+priv fn aux_take_state(take: HotkeyTakeFlags, is_tap_mode: bool, matcher: HotkeyMatcher) -> AuxTakeState {
+    if take.capturing {
         if (is_tap_mode || matcher.locked_hands_free) && !matcher.chord_held { AuxTakeState.HandsFreeRecording } else { AuxTakeState.HeldRecording }
-    } else if active { AuxTakeState.Processing } else { AuxTakeState.Idle }
+    } else if take.active { AuxTakeState.Processing } else { AuxTakeState.Idle }
 }
 
 priv fn raw_event_ts(ev: RawKeyEvent) -> u64 {
@@ -181,30 +176,25 @@ priv fn raw_event_ts(ev: RawKeyEvent) -> u64 {
 priv fn apply_aux_action(
     act: AuxTriggerAction,
     mut ls: LiveSettings,
-    mut active: bool,
-    mut capturing: bool,
-    mut esc_recording: bool,
+    take: HotkeyTakeFlags,
     mut target: str,
     t_ns: u64,
     mut events: Vec<Event>,
-) needs { hex.host.PasteHost } {
+) -> HotkeyTakeFlags needs { hex.host.PasteHost } {
     match act {
         AuxTriggerAction.StartHandsFree => {
-            active = true
-            capturing = true
-            esc_recording = true
             ls.pending_click = .None
             hk_lock_owner_hands_free(mut ls)
             target = host_frontmost_bundle()
             events.push(Event.StartRequested { is_tap_mode: true, app_bundle: target.clone(), t_ns })
+            HotkeyTakeFlags { active: true, capturing: true, esc_recording: true }
         }
         AuxTriggerAction.StopHandsFree => {
-            capturing = false
-            esc_recording = false
             hk_clear_all_locks(mut ls)
             events.push(Event.StopRequested { t_ns })
+            HotkeyTakeFlags { active: take.active, capturing: false, esc_recording: false }
         }
-        AuxTriggerAction.Noop => ()
+        AuxTriggerAction.Noop => take
     }
 }
 
@@ -439,26 +429,28 @@ priv fn drain_hotkeys_with(
                     paste_gesture.cancel()
                 }
                 AuxTriggerEvent.MiddleDown { t_ns } => ls.aux.middle.on_down(ls.middle_mouse_dictation, t_ns)
-                AuxTriggerEvent.MiddleDrag { t_ns } => {
-                    let tk = aux_take_state(active, capturing, machine.is_tap_mode, hk_active_matcher(ls))
+                AuxTriggerEvent.MiddleDrag { t_ns } | AuxTriggerEvent.MiddleUp { t_ns } => {
+                    let tf = HotkeyTakeFlags { active, capturing, esc_recording }
+                    let tk = aux_take_state(tf, machine.is_tap_mode, hk_active_matcher(ls))
                     let fired = ls.aux.middle.poll(ls.middle_mouse_dictation, t_ns, tk)
-                    apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
-                    ls.aux.middle.reset()
-                }
-                AuxTriggerEvent.MiddleUp { t_ns } => {
-                    let tk = aux_take_state(active, capturing, machine.is_tap_mode, hk_active_matcher(ls))
-                    let fired = ls.aux.middle.poll(ls.middle_mouse_dictation, t_ns, tk)
-                    apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
+                    let nt = apply_aux_action(fired, mut ls, tf, mut target, t_ns, mut events)
+                    active = nt.active
+                    capturing = nt.capturing
+                    esc_recording = nt.esc_recording
                     ls.aux.middle.reset()
                 }
                 AuxTriggerEvent.CapsLock { on, t_ns } => {
-                    let tk0 = aux_take_state(active, capturing, machine.is_tap_mode, hk_active_matcher(ls))
+                    let tf0 = HotkeyTakeFlags { active, capturing, esc_recording }
+                    let tk0 = aux_take_state(tf0, machine.is_tap_mode, hk_active_matcher(ls))
                     let fired = ls.aux.middle.poll(ls.middle_mouse_dictation, t_ns, tk0)
-                    apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
-                    let tk = aux_take_state(active, capturing, machine.is_tap_mode, hk_active_matcher(ls))
+                    let tf1 = apply_aux_action(fired, mut ls, tf0, mut target, t_ns, mut events)
+                    let tk = aux_take_state(tf1, machine.is_tap_mode, hk_active_matcher(ls))
                     let (act, reset_off) = ls.aux.caps.on_edge(ls.caps_lock_dictation, if on { CapsEdge.On } else { CapsEdge.Off }, t_ns, tk)
                     if reset_off && !host_hotkey_reset_caps_lock(hk) { triggers.caps_reset_failed = true }
-                    apply_aux_action(act, mut ls, mut active, mut capturing, mut esc_recording, mut target, t_ns, mut events)
+                    let nt = apply_aux_action(act, mut ls, tf1, mut target, t_ns, mut events)
+                    active = nt.active
+                    capturing = nt.capturing
+                    esc_recording = nt.esc_recording
                 }
             }
             continue
@@ -466,9 +458,13 @@ priv fn drain_hotkeys_with(
         let PolledHotkeyEvent.Key { ev: raw_rk } = pev else { continue }
         if aux_allowed && ls.middle_mouse_dictation {
             let ev_t = raw_event_ts(raw_rk)
-            let tk = aux_take_state(active, capturing, machine.is_tap_mode, hk_active_matcher(ls))
+            let tf = HotkeyTakeFlags { active, capturing, esc_recording }
+            let tk = aux_take_state(tf, machine.is_tap_mode, hk_active_matcher(ls))
             let fired = ls.aux.middle.poll(true, ev_t, tk)
-            apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, ev_t, mut events)
+            let nt = apply_aux_action(fired, mut ls, tf, mut target, ev_t, mut events)
+            active = nt.active
+            capturing = nt.capturing
+            esc_recording = nt.esc_recording
         }
         if raw_rk is RawKeyEvent.ModifiersChanged { mask, .. } { ls.mod_mask = mask }
         if raw_rk is RawKeyEvent.KeyDown { code, is_repeat: false, .. } { ls.held_keys.key_down(code) }
@@ -701,9 +697,13 @@ priv fn drain_hotkeys_with(
     if !aux_allowed {
         ls.aux.reset_transient()
     } else if ls.middle_mouse_dictation && !ring_saturated {
-        let tk = aux_take_state(active, capturing, machine.is_tap_mode, hk_active_matcher(ls))
+        let tf = HotkeyTakeFlags { active, capturing, esc_recording }
+        let tk = aux_take_state(tf, machine.is_tap_mode, hk_active_matcher(ls))
         let fired = ls.aux.middle.poll(true, now_ns, tk)
-        apply_aux_action(fired, mut ls, mut active, mut capturing, mut esc_recording, mut target, now_ns, mut events)
+        let nt = apply_aux_action(fired, mut ls, tf, mut target, now_ns, mut events)
+        active = nt.active
+        capturing = nt.capturing
+        esc_recording = nt.esc_recording
     }
     if ls.pause.poll(now_ns, ls.held_keys.is_neutral(ls.mod_mask)) {
         triggers.pause_changed = true
@@ -713,7 +713,7 @@ priv fn drain_hotkeys_with(
     }
     if ls.pause.take_slow_resume_warning(now_ns) { triggers.slow_resume = true }
     if hk != 0 {
-        let want_wake = compute_hotkey_wake_filter(ls, active, auto_submit.is_pending() || (modes.capture_countdown && !triggers.capture_cancel), paste_gesture.held, cap_cfg)
+        let want_wake = compute_hotkey_wake_filter(ls, HotkeyWakeFlags { active, auto_submit_pending: auto_submit.is_pending() || (modes.capture_countdown && !triggers.capture_cancel), paste_held: paste_gesture.held }, cap_cfg)
         if want_wake != ls.hk_wake {
             host_hotkey_set_wake_filter(hk, want_wake)
             ls.hk_wake = want_wake

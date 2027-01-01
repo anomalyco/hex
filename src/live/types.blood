@@ -1,0 +1,134 @@
+/// Small parameter records and mode enums shared by `src/live/` functions.
+namespace hex
+
+/// Whether a live setting mutation writes through to SQLite or updates runtime state only.
+@derive(Copy, Eq)
+priv enum PersistMode {
+    Persist
+    MemoryOnly
+}
+
+/// Readiness and streaming capability snapshot of the selected Live Words ASR handle.
+@derive(Copy, Eq)
+priv struct StreamHandleStatus {
+    ready: bool = false
+    supports_streaming: bool = false
+}
+
+/// Shared geometry, optical, and shader parameters for drawing a live caption lens ribbon.
+@derive(Copy)
+priv struct LiveCaptionLens {
+    voice_energy: f32
+    backdrop: GlassBackdrop
+    phase: CaptionPhase
+    w_pt: f32
+    cy: f32
+    pill_half_h: f32
+    caption_above: bool
+    cap_a: f32
+    full: ui.Rect
+    lens_mode: u32
+    shader_ready: bool
+}
+
+/// Runtime state consulted when deciding how to handle `ui.EV_REOPEN`.
+@derive(Copy, Eq)
+priv struct CompanionReopenState {
+    reopen: bool = false
+    running: bool = false
+    companion_open: bool = false
+}
+
+/// Host platform and DWM backdrop availability for the companion sidebar fill policy.
+@derive(Copy, Eq)
+priv struct SidebarBackdrop {
+    is_windows: bool = false
+    has_backdrop: bool = false
+}
+
+/// Active/key-event flags reported for a running native hotkey tap in `ctl permissions`.
+@derive(Copy, Eq)
+priv struct HotkeyTapFlags {
+    active: bool = false
+    has_keys: bool = false
+}
+
+/// Non-prompting boolean permission flags rendered by `ctl permissions`.
+@derive(Copy, Eq)
+priv struct CtlPermissionFlags {
+    ax: bool = false
+    listen: bool = false
+    screen: bool = false
+    secure_input: bool = false
+}
+
+/// Requested state transition for the one-shot 48 kHz archive command.
+@derive(Copy, Eq)
+priv enum Take48kAction {
+    Arm
+    Disarm
+}
+
+/// Transient activity flags that force the native hotkey tap to wake on every event.
+@derive(Copy, Eq)
+priv struct HotkeyWakeFlags {
+    active: bool = false
+    auto_submit_pending: bool = false
+    paste_held: bool = false
+}
+
+/// Input Monitoring transition snapshot for reopening a hotkey tap missing key events.
+@derive(Copy, Eq)
+priv struct HotkeyKeyReopenState {
+    missing_keys: bool = false
+    listen_now: bool = false
+    open_listen: bool = false
+}
+
+/// Latch inputs for the one-time warning when a hotkey tap lacks keyDown/keyUp events.
+@derive(Copy, Eq)
+priv struct HotkeyMissingKeysWarn {
+    missing_keys: bool = false
+    warned: bool = false
+    suppressed: bool = false
+}
+
+/// Whether an existing hotkey tap is active (swallowing) or listen-only.
+@derive(Copy, Eq)
+priv enum HotkeyTapKind {
+    Active
+    ListenOnly
+}
+
+/// Inputs governing effective macOS Dock icon visibility.
+@derive(Copy, Eq)
+priv struct DockIconInputs {
+    show_dock_icon: bool = false
+    window_open: bool = false
+    status_item_available: bool = false
+}
+
+/// Per-tick inputs for choosing status menu refresh and rebuild work.
+@derive(Copy, Eq)
+priv struct StatusMenuRefreshInputs {
+    mode_kind: u8 = 0
+    last_mode_kind: u8 = 0
+    state_changed: bool = false
+    hk_changed: bool = false
+    has_area_changed: bool = false
+    recents_dirty: bool = false
+    captures_dirty: bool = false
+    timer_ticked: bool = false
+    has_active_timer: bool = false
+    last_refresh_ns: u64 = 0
+    now_ns: u64 = 0
+}
+
+/// Capture and screen-recording state flags synced into the status menu.
+@derive(Copy, Eq)
+priv struct StatusMenuCaptureFlags {
+    has_last_area: bool = false
+    recording_screen: bool = false
+    recording_screen_paused: bool = false
+    recording_screen_can_pause: bool = false
+}

@@ -421,7 +421,7 @@ priv fn paint_hud_content(
     }
     if show_words {
         let backdrop = if native_words { GlassBackdrop.NativeLiquidGlass } else { GlassBackdrop.MetalFallback }
-        draw_live_caption_ribbon_lens(mut fb, mut tb, cap, optic_v, backdrop, cphase, w, bottom_cy, half_h, hud.caption_above, cap_a, full, pal, 2u32, hud.shader_ready)
+        draw_live_caption_ribbon_lens(mut fb, mut tb, cap, LiveCaptionLens { voice_energy: optic_v, backdrop, phase: cphase, w_pt: w, cy: bottom_cy, pill_half_h: half_h, caption_above: hud.caption_above, cap_a, full, lens_mode: 2u32, shader_ready: hud.shader_ready }, pal)
     }
     pills_rc == 2u64
 }

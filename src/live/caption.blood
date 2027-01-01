@@ -377,51 +377,41 @@ priv fn draw_live_caption_styled_lens(
     mut tb: Vec<u8>,
     cap: LiveCaptionState,
     style: LiveCaptionStyle,
-    voice_energy: f32,
-    backdrop: GlassBackdrop,
-    phase: CaptionPhase,
-    w_pt: f32,
-    cy: f32,
-    pill_half_h: f32,
-    caption_above: bool,
-    cap_a: f32,
-    full: ui.Rect,
+    lens: LiveCaptionLens,
     pal: Palette,
-    lens_mode: u32,
-    shader_ready: bool,
 ) {
+    let cap_a = lens.cap_a
     if cap.words.len() == 0 || cap_a <= 0.01 { return }
-    let toast_r = live_caption_capsule_rect(cap, w_pt, cy, pill_half_h, caption_above, cap_a, phase)
+    let toast_r = live_caption_capsule_rect(cap, lens.w_pt, lens.cy, lens.pill_half_h, lens.caption_above, cap_a, lens.phase)
     let pill_r = toast_r.h * 0.5
-    let _ = voice_energy
     // Wide clip outside outer-edge-zeroed fade bounds so NO glyph or fringe EVER hits a hard vertical cut!
     // Encode GPU edge-lens preset (1..7) in clip sub-pixel height (26.01..26.07 right rim,
     // 26.11..26.17 left rim) strictly inside single-line rect_h = 28 pt (<= 31.9 pt so metal_mac.m
     // NEVER enters multiline CTFramesetter and TEXT_ALIGN_RIGHT works to 0.000 px!).
-    let tag = live_caption_lens_tag(lens_mode, 1u32, 0.0)
+    let tag = live_caption_lens_tag(lens.lens_mode, 1u32, 0.0)
 
     if style is .FloatingGlass {
         fb.quads.push(ui.engine.glow_quad(
-            w_pt * 0.5, toast_r.y + toast_r.h * 0.5,
+            lens.w_pt * 0.5, toast_r.y + toast_r.h * 0.5,
             toast_r.w * 0.58, toast_r.h * 0.72,
-            full, 0u32, pal.pill_shadow, 0.48, cap_a * 0.52,
+            lens.full, 0u32, pal.pill_shadow, 0.48, cap_a * 0.52,
         ))
-    } else if backdrop is .MetalFallback {
+    } else if lens.backdrop is .MetalFallback {
         // Single clean continuous squircle glass capsule (zero double rim).
         // Without custom shaders, stock quad_fs treats QUAD_INSET_GLASS's packed shadow lanes as
         // a black box shadow, so draw a hairline border on the capsule itself instead.
-        let (rim_w, rim_col) = if shader_ready { (0.0f32, ui.Color.clear()) } else { (0.75f32, pal.pill_rim) }
+        let (rim_w, rim_col) = if lens.shader_ready { (0.0f32, ui.Color.clear()) } else { (0.75f32, pal.pill_rim) }
         fb.quads.push(ui.engine.quad(
-            toast_r, full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, pill_r, rim_w,
+            toast_r, lens.full, ui.engine.QUAD_RECT, ui.engine.QUAD_SQUIRCLE, pill_r, rim_w,
             color_with_alpha(pal.pill_fill, 0.84), rim_col, 8.5, 2.5, 0.34, cap_a,
         ))
-        if shader_ready {
-            fb.quads.push(glass_material(toast_r, full, GLASS_OBSIDIAN_CLEAN, voice_energy, 0.0, 1.0, cap_a, pal))
+        if lens.shader_ready {
+            fb.quads.push(glass_material(toast_r, lens.full, GLASS_OBSIDIAN_CLEAN, lens.voice_energy, 0.0, 1.0, cap_a, pal))
         }
     }
 
     let scroll_ratio = hex.dsp.f32_clamp(cap.scroll_x / 18.0, 0.0, 1.0)
-    draw_live_word_loop(mut fb, mut tb, cap, toast_r, LIVE_CAP_PAD_X, tag, scroll_ratio, cap_a, phase, pal)
+    draw_live_word_loop(mut fb, mut tb, cap, toast_r, LIVE_CAP_PAD_X, tag, scroll_ratio, cap_a, lens.phase, pal)
 
     if style is .FrostedLens {
         let frost_clip = ui.Rect.new(toast_r.x + 2.0, toast_r.y + 2.0, toast_r.w - 4.0, toast_r.h - 4.0)
@@ -451,20 +441,10 @@ priv fn draw_live_caption_ribbon_lens(
     mut fb: ui.engine.FrameBuffers,
     mut tb: Vec<u8>,
     cap: LiveCaptionState,
-    voice_energy: f32,
-    backdrop: GlassBackdrop,
-    phase: CaptionPhase,
-    w_pt: f32,
-    cy: f32,
-    pill_half_h: f32,
-    caption_above: bool,
-    cap_a: f32,
-    full: ui.Rect,
+    lens: LiveCaptionLens,
     pal: Palette,
-    lens_mode: u32,
-    shader_ready: bool,
 ) {
-    draw_live_caption_styled_lens(mut fb, mut tb, cap, LiveCaptionStyle.LiquidGlass, voice_energy, backdrop, phase, w_pt, cy, pill_half_h, caption_above, cap_a, full, pal, lens_mode, shader_ready)
+    draw_live_caption_styled_lens(mut fb, mut tb, cap, LiveCaptionStyle.LiquidGlass, lens, pal)
 }
 
 /// Draws Live Words inside an explicit capsule rect `toast_r` (used by Unified Single-Capsule & 3x2 compare grid)

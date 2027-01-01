@@ -178,7 +178,7 @@ test "wake filter and swallow chords include all extra dictation bindings" {
     let ls = ehk_test_ls(fn_b, [end_b, chord_b])
     let cap = CaptureSettings { enabled: false }
 
-    let wf = compute_hotkey_wake_filter(ls, false, false, false, cap)
+    let wf = compute_hotkey_wake_filter(ls, HotkeyWakeFlags {}, cap)
     assert wf.valid && !wf.wake_all
     assert wf.bare_mod_spec == hk_encode_bare_mod_spec(fn_b)
     assert (wf.plain_keys_hi & (1u64 << (119u64 - 64u64))) != 0u64
@@ -192,7 +192,7 @@ test "wake filter and swallow chords include all extra dictation bindings" {
 
     // Active extra hold forces wake_all; recorder clears extra swallow slots.
     let _ = hk_step_bank(mut ls, .KeyDown { code: 119u16, mask: MOD_FN, is_repeat: false, t_ns: 100 }, HotkeyStepState {})
-    assert compute_hotkey_wake_filter(ls, false, false, false, cap).wake_all
+    assert compute_hotkey_wake_filter(ls, HotkeyWakeFlags {}, cap).wake_all
     ls.recorder.active = true
     let sw_rec = compute_hotkey_swallow_chords(ls, HotkeyTakeFlags {}, false, cap)
     assert sw_rec.c8 == 0u64 && sw_rec.c9 == 0u64
@@ -200,7 +200,7 @@ test "wake filter and swallow chords include all extra dictation bindings" {
     // Two bare-modifier bindings (Fn + Right Option) widen wake filter cleanly.
     let ropt_b = HotkeyBinding { opt: .Right, mode: .Hold }
     let ls_two = ehk_test_ls(fn_b, [ropt_b])
-    let wf_two = compute_hotkey_wake_filter(ls_two, false, false, false, cap)
+    let wf_two = compute_hotkey_wake_filter(ls_two, HotkeyWakeFlags {}, cap)
     if std.os.windows() {
         assert wf_two.wake_all
     } else {
@@ -226,7 +226,7 @@ test "compute_hotkey_swallow_chords_for clears dictation slots when shared and k
         annotate_hotkey: .Some(HotkeyBinding { cmd: .Any, shift: .Any, key_code: .Some(28u16) }),
     }
 
-    let sw_off = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, cap, false)
+    let sw_off = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, cap, false)
     assert sw_off.valid
     assert sw_off.c0 != 0u64 && sw_off.c1 != 0u64 && sw_off.c2 != 0u64 && sw_off.c3 != 0u64
     assert sw_off.c4 != 0u64 && sw_off.c5 != 0u64 && sw_off.c6 != 0u64
@@ -236,13 +236,13 @@ test "compute_hotkey_swallow_chords_for clears dictation slots when shared and k
     assert sw_off.c10 == hk_encode_swallow_chord(.Some(e2)) && sw_off.c10 != 0u64
     assert sw_off.c11 == hk_encode_swallow_chord(.Some(e3)) && sw_off.c11 != 0u64
 
-    let sw_on = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, cap, true)
+    let sw_on = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, cap, true)
     assert sw_on.valid
     assert sw_on.c0 == sw_off.c0 && sw_on.c1 == sw_off.c1 && sw_on.c2 == sw_off.c2 && sw_on.c3 == sw_off.c3
     assert sw_on.c4 == sw_off.c4 && sw_on.c5 == sw_off.c5 && sw_on.c6 == sw_off.c6
     assert sw_on.c7 == 0u64 && sw_on.c8 == 0u64 && sw_on.c9 == 0u64 && sw_on.c10 == 0u64 && sw_on.c11 == 0u64
 
-    let sw_nocap = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, CaptureSettings { enabled: false }, true)
+    let sw_nocap = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, CaptureSettings { enabled: false }, true)
     assert sw_nocap.c0 == sw_off.c0
     assert sw_nocap.c7 == 0u64 && sw_nocap.c8 == 0u64 && sw_nocap.c9 == 0u64 && sw_nocap.c10 == 0u64 && sw_nocap.c11 == 0u64
 
@@ -253,7 +253,7 @@ test "compute_hotkey_swallow_chords_for clears dictation slots when shared and k
 
     // Recording a new shortcut still swallows KEY_MICROPHONE.
     ls.recorder.active = true
-    let sw_rec = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, false, cap, true)
+    let sw_rec = compute_hotkey_swallow_chords_for(ls, HotkeyTakeFlags {}, cap, true)
     assert sw_rec.c7 == hk_encode_swallow_chord(.Some(HotkeyBinding { key_code: .Some(KEY_MICROPHONE) }))
     assert sw_rec.c8 == 0u64 && sw_rec.c9 == 0u64 && sw_rec.c10 == 0u64 && sw_rec.c11 == 0u64
 }

@@ -394,7 +394,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         app.hotkey_handle = hk
         last_hk_active = hts.swallow_active
         if std.os.macos() {
-            let (warn_hk, next_warned) = step_hotkey_missing_keys_warn(hk, app.settings.hk_missing_keys, app.settings.hk_missing_keys_warned, app.history.onboarding.active || !(app.annot.phase is .Idle))
+            let (warn_hk, next_warned) = step_hotkey_missing_keys_warn(hk, HotkeyMissingKeysWarn { missing_keys: app.settings.hk_missing_keys, warned: app.settings.hk_missing_keys_warned, suppressed: app.history.onboarding.active || !(app.annot.phase is .Idle) })
             app.settings.hk_missing_keys_warned = next_warned
             if warn_hk {
                 host_annot_capsule_set_result(HostAnnotResult { kind: 5u64, title: "Key shortcuts need Input Monitoring in System Settings." })
@@ -571,7 +571,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
         if app.history_open {
             apply_history_action(mut app, hist_action, now_ns, mut db, mut events)
         }
-        match companion_reopen_action(reopen_requested, app.running, app.history_open && app.companion.is_open()) {
+        match companion_reopen_action(CompanionReopenState { reopen: reopen_requested, running: app.running, companion_open: app.history_open && app.companion.is_open() }) {
             .Open => open_companion_window(mut app, .General, mut db)
             .Focus => {
                 set_live_dock_icon_visible(mut app, true)
@@ -579,7 +579,7 @@ priv fn run_live_app(launch: LiveLaunchOptions) -> u8
                 app.history.window_active = true
                 app.history.dirty = true
             }
-            .None => {}
+            .Noop => {}
         }
         drain_status_menu_events(mut app, now_ns, mut db, mut events)
         if ctl != 0 && app.running { handle_live_ctl(mut app, ctl, now_ns, mut db, mut events) }
