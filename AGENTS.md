@@ -5,13 +5,13 @@ Native voice dictation and transcription app written in **Blood** (`anomalyco/he
 ## Quick Start
 
 ```sh
-./scripts/install-toolchain.sh  # downloads + SHA-256-verifies Blood v0.0.29 and pinned pkg/* from anomalyco/blood
-./scripts/bootstrap.sh          # links Blood v0.0.29 (bundled std-store), syncs pkg/*, checks transcribe.cpp & signing
+./scripts/install-toolchain.sh  # downloads + SHA-256-verifies Blood v0.0.30 and pinned pkg/* from anomalyco/blood
+./scripts/bootstrap.sh          # links Blood v0.0.30 (bundled std-store), syncs pkg/*, checks transcribe.cpp & signing
 ./scripts/test.sh               # line budget (<=800), optional color-lint (0), workspace tests, blood lint (0), native host suites
 ./scripts/build.sh --dev        # compiles staged binary & signs isolated Blood Hex Dev.app on macOS
 ./scripts/run.sh                # launches isolated dev build (~/.blood-hex-dev, never disturbs Hex)
 ./scripts/ctl.sh state          # headless control socket (state|mode|level|screenshot|transcribe|history|reload-shaders|quit)
-BLOOD_TOOLCHAIN=local .toolchain/blood-0.0.29 check  # semantic store inspection (check, test, lint, show, map)
+BLOOD_TOOLCHAIN=local .toolchain/blood-0.0.30 check  # semantic store inspection (check, test, lint, show, map)
 ```
 
 On Linux, also run `./scripts/build-transcribe.sh linux-x86_64 --install` (or `linux-arm64`) before testing or building. See [docs/linux-and-windows.md](docs/linux-and-windows.md) for Linux, Windows, and Intel Mac details. `evals/annotate` is a separate private-data-free Annotate evaluation package.
@@ -21,7 +21,7 @@ On Linux, also run `./scripts/build-transcribe.sh linux-x86_64 --install` (or `l
 | Repo | Role |
 |---|---|
 | `anomalyco/hex` (`dev`) | Hex 3 (Rust) UX and numerical reference (`anomaly.hex`). Local GGUF models live in `~/Library/Application Support/hex/models/` on macOS. |
-| `anomalyco/blood` | Blood compiler (`v0.0.29`), `std/`, and shared packages (`pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image}`). |
+| `anomalyco/blood` | Blood compiler (`v0.0.30`), `std/`, and shared packages (`pkg/{abi,objc,ui,bsqlite,verify,color,gpu,motion,image}`). |
 | `anomalyco/transcribe.cpp` | Local speech recognition engine (Metal, Vulkan, and CPU backends). |
 
 ## Architecture Boundaries
@@ -39,8 +39,8 @@ On Linux, also run `./scripts/build-transcribe.sh linux-x86_64 --install` (or `l
 
 ## Invariants & Conventions
 
-- **Blood `0.0.29` idioms:** strict ownership (zero `.copy()` — use `move`, views, or `.clone()`), explicit `pub`/`priv` on every def, `.len()` (never field `.len`), zero semicolon-packed lines across `cmd/`, `src/`, `libs/`, and `tools/` (enforced by `src/core_purity_tests.blood`), positional `.Some(x)` / `.None` / `.Ok(x)` / `.Err(e)`, inferred integer literals, char literals (`'\n'`, `'a'`), bare `@prelude` types, and linear handles closed via `defer`.
-- **User-cache store:** Blood `0.0.29` uses its user-cache store and auto-syncs disk edits on `check`/`test`/`build`/`lint`, honoring `BLOOD_DB` and `BLOOD_CACHE_DIR` natively.
+- **Blood `0.0.30` idioms:** strict ownership (zero `.copy()`; use `move`, views, or `.clone()`), explicit `pub`/`priv` on every def, `.len()` (never field `.len`), zero semicolon-packed lines across `cmd/`, `src/`, `libs/`, and `tools/` (enforced by `src/core_purity_tests.blood`), positional `.Some(x)` / `.None` / `.Ok(x)` / `.Err(e)`, inferred integer literals, char literals (`'\n'`, `'a'`), bare `@prelude` types, and linear handles closed via `defer`.
+- **User-cache store:** Blood `0.0.30` uses its user-cache store and auto-syncs disk edits on `check`/`test`/`build`/`lint`, honoring `BLOOD_DB` and `BLOOD_CACHE_DIR` natively.
 - **Persistent macOS codesigning (TCC rule):** never launch an unsigned or ad-hoc `.app` locally — ad-hoc CDHashes force macOS to re-prompt for Microphone, Accessibility, and Input Monitoring on every rebuild. Set `BLOOD_HEX_CODESIGN_ID` (or `BLOOD_HEX_SIGN_IDENTITY` / `CODESIGN_IDENTITY`), or create a local `"Blood Hex Local Dev"` certificate in Keychain; `build.sh` falls back to `"Blood Hex Local Dev"` and then the first available `Developer ID Application:` identity. Pass `--unsigned` only for non-launched CI artifacts. Stage `blood build` outside `.app/Contents/MacOS/` so `.publish.lock` never breaks `codesign`.
 - **Isolated Dev build:** `Blood Hex Dev.app` (`com.kitlangton.blood-hex.dev`, `~/.blood-hex-dev`, separate control socket and hotkey) leaves installed `Hex` (`anomaly.hex`) untouched.
 - **Headless debugging & silent audio:** never wake displays, steal focus, or play real audio in tests. Use `--headless-daemon --socket ...` with `scripts/ctl.sh` and `--audio-fixture clip.wav`.

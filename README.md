@@ -54,7 +54,7 @@ Each pair used the same final model and differed by at most 250 ms of audio. The
 
 ## Build from source
 
-`scripts/install-toolchain.sh` downloads and SHA-256-verifies Blood `0.0.29` and the pinned `pkg/*` packages directly from [anomalyco/blood](https://github.com/anomalyco/blood) (no GitHub token required). The `release` auto-updater package is vendored in `vendor/release/`.
+`scripts/install-toolchain.sh` downloads and SHA-256-verifies Blood `0.0.30` and the pinned `pkg/*` packages directly from [anomalyco/blood](https://github.com/anomalyco/blood) (no GitHub token required). The `release` auto-updater package is vendored in `vendor/release/`.
 
 ### Linux (`x86_64` / `arm64`)
 
@@ -82,6 +82,8 @@ bash scripts/build.sh --release --fast
 PowerShell wrappers (`scripts/install-toolchain.ps1`, `scripts/build.ps1`, `scripts/ctl.ps1`) forward directly to Git Bash.
 
 ### macOS (Apple silicon, macOS 15+)
+
+Use Apple Clang 17 or newer, or upstream Clang 18 or newer.
 
 Set `BLOOD_HEX_CODESIGN_ID` to a persistent local code-signing identity (or create a `"Blood Hex Local Dev"` certificate in Keychain) so macOS keeps your TCC permissions across rebuilds. The macOS host links the pinned `transcribe.cpp` sidecar with Parakeet Mel/decoder hooks and pruned `.metallib`s; point `BLOOD_HEX_TOOLCHAIN_URL` (or `BLOOD_HEX_TOOLCHAIN_REPO` + `BLOOD_HEX_TOOLCHAIN_TAG`) at a mirror serving that SHA-256-pinned archive, or install a local build via `./scripts/build-transcribe.sh macos-arm64 --src <dir> --install`:
 
