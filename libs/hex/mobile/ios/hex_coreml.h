@@ -15,16 +15,20 @@ extern "C" {
 // Lengths, targets, token_id and duration are int32. Other tensors are float32;
 // recurrent states are [2,1,640]. Choose matching graphs and vocab from the same
 // release. The blank is a graph parameter, never inferred from the JSON length.
-// No preprocessor graph, audio files or model weights are included.
+// HX_MEL_COREML also requires Preprocessor.mlmodelc: audio_signal [1,240000],
+// audio_length [1] -> mel [1,128,1501], mel_length [1]. No weights are included.
 typedef enum {
     HX_PARAKEET_V2 = 1024,
     HX_PARAKEET_V3 = 8192
 } hx_variant;
 
+typedef enum { HX_MEL_BLOOD = 0, HX_MEL_COREML = 1 } hx_mel_mode;
 typedef struct hx_model hx_model;
 
 // Serialize calls per model on one inference worker. Only hx_cancel may run
 // concurrently. Wait for it and all work to finish before reuse or destruction.
+hx_model *hx_load_with_mel(const char *directory, hx_variant variant, hx_mel_mode mel_mode);
+// Equivalent to hx_load_with_mel(directory, variant, HX_MEL_BLOOD).
 hx_model *hx_load(const char *directory, hx_variant variant); // NULL on failure
 void hx_free(hx_model *model);
 void hx_cancel(hx_model *model);

@@ -1,0 +1,51 @@
+namespace hex.mobile
+
+priv fn expect_text(raw: str, options: str, expected: str) {
+    let .Some(hex.core.VoiceAction.Dictate { text }) = process_text(raw, options) else {
+        assert false
+        return
+    }
+    assert text == expected
+}
+
+test "mobile text: defaults preserve UTF-8 and handle empty input" {
+    expect_text("", "", "")
+    expect_text("   \t ", "{}", "")
+    expect_text("  hello    日本語 🐈", "", "Hello 日本語 🐈")
+    expect_text("café and tea", r#"{"replacements":[["café","Café noir"],["tea","茶"]]}"#, "Café noir and 茶")
+}
+
+test "mobile text: shared spoken formatting and Labs" {
+    expect_text("Hello. New line. Next", r#"{"spoken_formatting":true}"#, "Hello.\nNext")
+    expect_text("done comma thanks", r#"{"spoken_symbols":true}"#, "Done, thanks")
+    expect_text("Um, push typescript.", r#"{"remove_fillers":true,"tech_words":true,"strip_period":true}"#, "Push TypeScript")
+    expect_text("Thanks.", r#"{"app_mode":"casual"}"#, "Thanks")
+    expect_text("We should ship it.", r#"{"style":"casual"}"#, "we should ship it")
+    expect_text("hello中文", r#"{"style":"polished","cjk_spacing":true}"#, "hello 中文")
+}
+
+test "mobile text: caret follows formatting and preserves CJK boundaries" {
+    expect_text("Again", r#"{"caret_prefix":"hello"}"#, " again")
+    expect_text("Again", r#"{"caret_prefix":"hello. "}"#, "Again")
+    expect_text("世界", r#"{"caret_prefix":"你好"}"#, "世界")
+    expect_text("newline", r#"{"commands":true,"style":"polished","caret_prefix":"hello"}"#, "\n")
+}
+
+test "mobile text: commands are opt in" {
+    expect_text("scratch that", "", "Scratch that")
+    assert process_text("scratch that!", r#"{"commands":true}"#) is .Some(hex.core.VoiceAction.ScratchLast)
+}
+
+test "mobile text: reject invalid UTF-8 and malformed settings" {
+    let invalid: [u8; 2] = [0xc0, 0xaf]
+    assert process_text(invalid, "") is .None
+    assert process_text("", invalid) is .None
+    for bad in [
+        "{", "null", "[]", "{} []", r#"{"commands":1}"#, r#"{"style":"unknown"}"#,
+        r#"{"app_mode":null}"#, r#"{"remove_filler":true}"#, r#"{"commands":true,"commands":false}"#,
+        r#"{"replacements":[["x"]]}"#, r#"{"replacements":[["","x"]]}"#,
+        r#"{"replacements":[["x",0]]}"#, r#"{"replacements":[["x","y","z"]]}"#,
+    ] {
+        assert process_text("Hello", bad) is .None
+    }
+}

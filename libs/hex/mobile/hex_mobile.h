@@ -37,6 +37,7 @@ extern int64_t hex_tdt_merge(uint64_t h, uint32_t start, uint32_t end, uint32_t 
 extern uint64_t hex_tdt_new(const uint8_t *json_ptr, size_t json_len, uint32_t blank);
 extern int64_t hex_tdt_reset(uint64_t h);
 extern int64_t hex_tdt_text(uint64_t h, uint32_t merged, uint8_t *out_ptr, size_t out_len);
+extern int64_t hex_text_process(const uint8_t *raw, uint64_t raw_len, const uint8_t *config, uint64_t config_len, uint8_t *out, uint64_t capacity, uint8_t *action);
 
 /* Embedding runtime: a foreign thread registers its exit hook (its arena is adopted
    by its first allocation), and every refused call leaves a zero sentinel plus this
