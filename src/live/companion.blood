@@ -326,7 +326,7 @@ priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Dat
     st.blood_theme = load_text_setting(mut db, "theme") == .Some("blood")
     st.theme_mode = ThemeMode.from_slug(load_text_setting(mut db, "appearance") ?? "dark") ?? ThemeMode.Dark
     st.system_dark = host_system_is_dark()
-    if std.os.windows() { st.opaque_sidebar = companion_uses_opaque_sidebar(true, host_system_has_backdrop(), 0.0) }
+    if std.os.windows() { st.opaque_sidebar = companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true, has_backdrop: host_system_has_backdrop() }, 0.0) }
     st.app_icon = app_icon_index(load_text_setting(mut db, "app_icon") ?? "")
     let _ = host_apply_app_icon(status, app_icon_slug(st.app_icon))
 }
@@ -334,7 +334,7 @@ priv fn load_appearance(mut st: HistoryUiState, status: u64, mut db: bsqlite.Dat
 /// Action to take on the companion window when `ui.EV_REOPEN` arrives.
 @derive(Copy, Eq, Show)
 priv enum ReopenAction {
-    None
+    Noop
     Open
     Focus
 }
@@ -349,9 +349,9 @@ priv fn has_reopen_event(evs: [ui.engine.HostEvent], n: u64) -> bool {
 }
 
 /// Decides whether an app reopen opens Settings, focuses the open companion window, or is ignored.
-priv fn companion_reopen_action(reopen: bool, running: bool, companion_open: bool) -> ReopenAction {
-    if !reopen || !running { return .None }
-    if companion_open { .Focus } else { .Open }
+priv fn companion_reopen_action(state: CompanionReopenState) -> ReopenAction {
+    if !state.reopen || !state.running { return .Noop }
+    if state.companion_open { .Focus } else { .Open }
 }
 
 /// Minimum Windows display backing scale (150% / 144 DPI) that keeps the live DWM Mica sidebar.
@@ -365,8 +365,8 @@ priv const WIN_MICA_MIN_SCALE: f32 = 1.5
 /// or the window sits below 150% DPI where sidebar text needs an opaque fill for ClearType.
 /// Non-Windows hosts already paint the stand-in and keep `opaque_sidebar` for headless renders.
 @budget(max_heap_allocs: 0)
-priv fn companion_uses_opaque_sidebar(is_windows: bool, has_backdrop: bool, scale: f32) -> bool {
-    is_windows && (!has_backdrop || scale < WIN_MICA_MIN_SCALE)
+priv fn companion_uses_opaque_sidebar(backdrop: SidebarBackdrop, scale: f32) -> bool {
+    backdrop.is_windows && (!backdrop.has_backdrop || scale < WIN_MICA_MIN_SCALE)
 }
 
 /// Live backing scale of the monitor holding `sh`, or `0.0` when closed, headless, or unavailable.
@@ -383,7 +383,7 @@ priv fn sync_companion_opaque_sidebar(mut app: LiveRuntime) needs { ui.WindowHos
     app.history.wheel.reduce_motion = host_system_reduce_motion()
     if !std.os.windows() { return }
     let has_backdrop = scale >= WIN_MICA_MIN_SCALE && host_system_has_backdrop()
-    let op = companion_uses_opaque_sidebar(true, has_backdrop, scale)
+    let op = companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true, has_backdrop }, scale)
     if op != app.history.opaque_sidebar {
         app.history.opaque_sidebar = op
         app.history.dirty = true

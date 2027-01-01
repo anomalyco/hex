@@ -31,12 +31,12 @@ test "has_reopen_event detects ui.EV_REOPEN within polled count" {
 }
 
 test "companion_reopen_action opens when closed, focuses when open, ignores while quitting" {
-    assert companion_reopen_action(false, true, false) == .None
-    assert companion_reopen_action(false, true, true) == .None
-    assert companion_reopen_action(true, false, false) == .None
-    assert companion_reopen_action(true, false, true) == .None
-    assert companion_reopen_action(true, true, false) == .Open
-    assert companion_reopen_action(true, true, true) == .Focus
+    assert companion_reopen_action(CompanionReopenState { running: true }) == .Noop
+    assert companion_reopen_action(CompanionReopenState { running: true, companion_open: true }) == .Noop
+    assert companion_reopen_action(CompanionReopenState { reopen: true }) == .Noop
+    assert companion_reopen_action(CompanionReopenState { reopen: true, companion_open: true }) == .Noop
+    assert companion_reopen_action(CompanionReopenState { reopen: true, running: true }) == .Open
+    assert companion_reopen_action(CompanionReopenState { reopen: true, running: true, companion_open: true }) == .Focus
 }
 
 test "companion_handle_event ignores ui.EV_REOPEN" {

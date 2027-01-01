@@ -13,19 +13,19 @@ priv fn smp_plan(
     last_refresh_ns: u64,
     now_ns: u64,
 ) -> StatusMenuRefreshPlan {
-    status_menu_refresh_plan(
+    status_menu_refresh_plan(StatusMenuRefreshInputs {
         mode_kind,
         last_mode_kind,
         state_changed,
         hk_changed,
-        false,
+        has_area_changed: false,
         recents_dirty,
         captures_dirty,
         timer_ticked,
         has_active_timer,
         last_refresh_ns,
         now_ns,
-    )
+    })
 }
 
 test "status_menu_mode_kind maps each HUD mode to its sync category" {

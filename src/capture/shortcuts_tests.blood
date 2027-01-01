@@ -187,7 +187,7 @@ test "toolbar, history, and repeat-area hotkeys arm wake/swallow slots c12/c13/c
         area_hotkey: .Some(cap_default_area_hotkey()),
         repeat_area_hotkey: .Some(repeat_binding),
     }
-    let wf = compute_hotkey_wake_filter(ls, false, false, false, cap)
+    let wf = compute_hotkey_wake_filter(ls, HotkeyWakeFlags {}, cap)
     assert !wf.wake_all
     assert (wf.mod_keys_lo & (1u64 << KEY_ANSI_1.to_u64())) != 0
     assert (wf.mod_keys_lo & (1u64 << KEY_ANSI_6.to_u64())) != 0

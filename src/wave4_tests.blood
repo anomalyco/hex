@@ -588,7 +588,7 @@ test "HUD pill controls and live caption skip QUAD_INSET_GLASS when shaders are 
 
     fb.clear()
     tb.clear()
-    draw_live_caption_ribbon_lens(mut fb, mut tb, cap, 0.8, .MetalFallback, .Active, 520.0, 80.0, 15.0, true, 1.0, full, pal, 2u32, false)
+    draw_live_caption_ribbon_lens(mut fb, mut tb, cap, LiveCaptionLens { voice_energy: 0.8, backdrop: .MetalFallback, phase: .Active, w_pt: 520.0, cy: 80.0, pill_half_h: 15.0, caption_above: true, cap_a: 1.0, full, lens_mode: 2u32, shader_ready: false }, pal)
     assert fb.quads.len() == 1 && fb.quads[0].kind == ui.engine.QUAD_RECT
     assert std.simd.f16x4.to_array(fb.quads[0].border)[0].to_f32() == 0.75
     assert std.simd.f16x4.to_array(fb.quads[0].second_ink)[3].to_f32() > 0.0
@@ -596,7 +596,7 @@ test "HUD pill controls and live caption skip QUAD_INSET_GLASS when shaders are 
 
     fb.clear()
     tb.clear()
-    draw_live_caption_ribbon_lens(mut fb, mut tb, cap, 0.8, .MetalFallback, .Active, 520.0, 80.0, 15.0, true, 1.0, full, pal, 2u32, true)
+    draw_live_caption_ribbon_lens(mut fb, mut tb, cap, LiveCaptionLens { voice_energy: 0.8, backdrop: .MetalFallback, phase: .Active, w_pt: 520.0, cy: 80.0, pill_half_h: 15.0, caption_above: true, cap_a: 1.0, full, lens_mode: 2u32, shader_ready: true }, pal)
     assert fb.quads.len() == 2
     assert fb.quads[0].kind == ui.engine.QUAD_RECT && std.simd.f16x4.to_array(fb.quads[0].border)[0].to_f32() == 0.0
     assert fb.quads[1].kind == QUAD_INSET_GLASS

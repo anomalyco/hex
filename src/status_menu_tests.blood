@@ -462,9 +462,9 @@ test "status_icon_shown matrix matches Hex 3.9.1 and keeps active meetings/clips
 
     // Hidden status item stays installed (status_item_available = true), so both menu bar
     // and Dock icons may be hidden while no window is open; reopening shows the window.
-    assert !dock_icon_visible(false, false, true)
-    assert dock_icon_visible(false, true, true)
-    assert dock_icon_visible(false, false, false)
+    assert !dock_icon_visible(DockIconInputs { status_item_available: true })
+    assert dock_icon_visible(DockIconInputs { window_open: true, status_item_available: true })
+    assert dock_icon_visible(DockIconInputs {})
 
     // Without a live status handle (or off macOS), visible_applied is never faked.
     provide { hex.host.StatusHost } {

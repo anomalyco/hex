@@ -287,7 +287,7 @@ priv fn labs_idle_tick(mut app: LiveRuntime, now_ns: u64, mut db: bsqlite.Databa
     let rec_screen = live_recording_screen(app)
     let rec_paused = app.capture.phase is .Paused
     let rec_can_pause = app.capture.phase is .Recording || app.capture.phase is .Paused
-    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.audio, app.meetings, app.capture.settings, app.capture.last_area is .Some, rec_screen, rec_paused, rec_can_pause, mut app.menu, mut db)
+    sync_live_status_menu(app.status, now_ns, app.hud.mode, app.settings, app.models, app.meetings, app.capture.settings, StatusMenuCaptureFlags { has_last_area: app.capture.last_area is .Some, recording_screen: rec_screen, recording_screen_paused: rec_paused, recording_screen_can_pause: rec_can_pause }, mut app.menu, mut db)
 }
 /// Restarts async model loading ONLY if the model was intentionally unloaded while idle
 /// (so `--no-model` launches never trigger an unexpected load). Returns true if a reload started.

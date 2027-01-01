@@ -87,12 +87,10 @@ priv fn hk_encode_bare_mod_spec(b: HotkeyBinding) -> u64 {
 
 priv fn compute_hotkey_wake_filter(
     ls: LiveSettings,
-    active: bool,
-    auto_submit_pending: bool,
-    paste_held: bool,
+    flags: HotkeyWakeFlags,
     cap_cfg: CaptureSettings,
 ) -> HotkeyWakeFilter {
-    let wake_all = active || ls.recorder.active || auto_submit_pending || paste_held
+    let wake_all = flags.active || ls.recorder.active || flags.auto_submit_pending || flags.paste_held
         || (ls.pending_click is .Some)
         || (ls.pause.state is .Resuming)
         || ls.matcher.chord_held || ls.matcher.toggled_on
@@ -129,17 +127,16 @@ priv fn hk_encode_swallow_chord(ob: Option<HotkeyBinding>) -> u64 {
 }
 
 priv fn compute_hotkey_swallow_chords(ls: LiveSettings, take: HotkeyTakeFlags, paste_held: bool, cap_cfg: CaptureSettings) -> HotkeySwallowChords {
-    compute_hotkey_swallow_chords_for(ls, take, paste_held, cap_cfg, share_shortcut_lab_supported() && ls.labs.share_dictation_shortcut)
+    let _ = paste_held
+    compute_hotkey_swallow_chords_for(ls, take, cap_cfg, share_shortcut_lab_supported() && ls.labs.share_dictation_shortcut)
 }
 
 priv fn compute_hotkey_swallow_chords_for(
     ls: LiveSettings,
     take: HotkeyTakeFlags,
-    paste_held: bool,
     cap_cfg: CaptureSettings,
     share_dictation: bool,
 ) -> HotkeySwallowChords {
-    let _ = paste_held
     if ls.pause.is_suspended() { return HotkeySwallowChords { valid: true } }
     if ls.recorder.active {
         return HotkeySwallowChords { valid: true, c7: hk_encode_swallow_chord(.Some(HotkeyBinding { key_code: .Some(KEY_MICROPHONE) })) }

@@ -89,15 +89,15 @@ test "companion backdrop stays clear for live Windows Mica and opaque for ClearT
     // Live opaque-sidebar policy: only Windows opts in, when DWM Mica is unavailable or the
     // window is below 150% DPI (1.5x) so sidebar labels sit on an opaque fill for ClearType.
     for scale in [0.0f32, 1.0f32, 1.25f32, 1.5f32, 1.75f32, 2.0f32] {
-        assert companion_uses_opaque_sidebar(true, false, scale)
-        assert !companion_uses_opaque_sidebar(false, false, scale)
-        assert !companion_uses_opaque_sidebar(false, true, scale)
+        assert companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true }, scale)
+        assert !companion_uses_opaque_sidebar(SidebarBackdrop {}, scale)
+        assert !companion_uses_opaque_sidebar(SidebarBackdrop { has_backdrop: true }, scale)
     }
     for scale in [0.0f32, 1.0f32, 1.25f32] {
-        assert companion_uses_opaque_sidebar(true, true, scale)
+        assert companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true, has_backdrop: true }, scale)
     }
     for scale in [1.5f32, 1.75f32, 2.0f32] {
-        assert !companion_uses_opaque_sidebar(true, true, scale)
+        assert !companion_uses_opaque_sidebar(SidebarBackdrop { is_windows: true, has_backdrop: true }, scale)
     }
 }
 
