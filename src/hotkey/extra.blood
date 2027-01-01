@@ -279,12 +279,14 @@ priv fn hk_any_chord_held(ls: LiveSettings) -> bool {
 priv fn hk_reset_idle(mut ls: LiveSettings) {
     if !ls.matcher.chord_held {
         ls.matcher.toggled_on = false
+        ls.matcher.pending_double_tap = false
         ls.matcher.locked_hands_free = false
     }
     for i in 0..ls.extra_hotkeys.matchers.len() {
         let m = ls.extra_hotkeys.matchers[i]
         if !m.chord_held {
             m.toggled_on = false
+            m.pending_double_tap = false
             m.locked_hands_free = false
             ls.extra_hotkeys.matchers[i] = m
         }
@@ -364,6 +366,7 @@ priv fn hk_reset_pending_tap(mut m: HotkeyMatcher, keep_last_tap: bool) {
     if !keep_last_tap { m.last_tap_ns = 0 }
     m.press_ns = 0
     m.toggled_on = false
+    m.pending_double_tap = false
     m.locked_hands_free = false
     if m.chord_held && m.binding.key_code is .None {
         m.dirtied_by_other_key = true
@@ -403,6 +406,7 @@ priv fn hk_sync_non_owner(mut m: HotkeyMatcher, ev: RawKeyEvent) {
     m.last_tap_ns = 0
     m.press_ns = 0
     m.toggled_on = false
+    m.pending_double_tap = false
     m.locked_hands_free = false
     match ev {
         RawKeyEvent.ModifiersChanged { mask, .. } => {
