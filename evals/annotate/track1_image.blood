@@ -127,53 +127,63 @@ priv fn try_encode_candidate(im: image.Image, is_png: bool, quality: u32) -> Opt
 priv fn photon_norm_image(im: image.Image, mime: str, raw_bytes: u64, transparent: bool, encode_ms: f64) -> CodecResult fails { EvalError } {
     let w = im.w.to_u64()
     let h = im.h.to_u64()
-    let b64 = base64_length(raw_bytes)
-    let fits = w <= PHOTON_MAX_WIDTH && h <= PHOTON_MAX_HEIGHT && b64 <= PHOTON_MAX_BASE64_BYTES
-    let small_png = b64 <= PHOTON_PNG_PASSTHROUGH_MAX_BASE64_BYTES || w * h <= PHOTON_SMALL_PNG_MAX_PIXELS
-    if fits && (mime != "image/png" || small_png) {
-        return unchanged_result(mime, raw_bytes, w, h, encode_ms)
+    let dec = decide_photon_normalize(PhotonInput {
+        mime: mime.clone(),
+        width: w,
+        height: h,
+        raw_bytes,
+        transparent,
+    })
+    match dec {
+        .Unchanged { .. } => unchanged_result(mime, raw_bytes, w, h, encode_ms),
+        .ReencodeJpeg80 { width, height } => {
+            let jpg = enc_jpeg(im, 80)?
+            let after = decide_photon_normalize(PhotonInput {
+                mime: mime.clone(),
+                width,
+                height,
+                raw_bytes,
+                transparent,
+                jpeg80_raw_bytes: .Some(jpg.len()),
+            })
+            if after is .ReencodeJpeg80 { .. } {
+                changed_result(mime, raw_bytes, "image/jpeg", jpg.len(), width, height, encode_ms)
+            } else {
+                unchanged_result(mime, raw_bytes, w, h, encode_ms)
+            }
+        }
+        .ResizeAndEncode { sizes, png_first: first_png } => {
+            let jpeg_qs: [u32; 4] = [80, 70, 55, 40]
+            for sz in sizes {
+                let rim = if sz.width == w && sz.height == h {
+                    image.Image { w: im.w, h: im.h, pixels: im.pixels.clone() }
+                } else {
+                    try {
+                        image.resample(im, sz.width.to_u32(), sz.height.to_u32(), .Lanczos)?
+                    } catch {
+                        e => fail eval_err("resample ${sz.width}x${sz.height} failed: ${e}")
+                    }
+                }
+                let png_first = first_png || (sz.width * sz.height <= PHOTON_SMALL_PNG_MAX_PIXELS)
+                if png_first {
+                    if try_encode_candidate(rim, true, 0) is .Some(n) {
+                        return changed_result(mime, raw_bytes, "image/png", n, sz.width, sz.height, encode_ms)
+                    }
+                }
+                for q in jpeg_qs {
+                    if try_encode_candidate(rim, false, q) is .Some(n) {
+                        return changed_result(mime, raw_bytes, "image/jpeg", n, sz.width, sz.height, encode_ms)
+                    }
+                }
+                if !png_first {
+                    if try_encode_candidate(rim, true, 0) is .Some(n) {
+                        return changed_result(mime, raw_bytes, "image/png", n, sz.width, sz.height, encode_ms)
+                    }
+                }
+            }
+            unchanged_result(mime, raw_bytes, w, h, encode_ms)
+        }
     }
-    let is_tr = mime != "image/jpeg" && transparent
-    if fits {
-        if is_tr {
-            return unchanged_result(mime, raw_bytes, w, h, encode_ms)
-        }
-        let jpg = enc_jpeg(im, 80)?
-        if base64_length(jpg.len()) < b64 {
-            return changed_result(mime, raw_bytes, "image/jpeg", jpg.len(), w, h, encode_ms)
-        }
-        return unchanged_result(mime, raw_bytes, w, h, encode_ms)
-    }
-    let sizes = photon_candidate_sizes(w, h, PHOTON_MAX_WIDTH, PHOTON_MAX_HEIGHT)
-    let jpeg_qs: [u32; 4] = [80, 70, 55, 40]
-    for sz in sizes {
-        let rim = if sz.width == w && sz.height == h {
-            image.Image { w: im.w, h: im.h, pixels: im.pixels.clone() }
-        } else {
-            try {
-                image.resample(im, sz.width.to_u32(), sz.height.to_u32(), .Lanczos)?
-            } catch {
-                e => fail eval_err("resample ${sz.width}x${sz.height} failed: ${e}")
-            }
-        }
-        let png_first = is_tr || (sz.width * sz.height <= PHOTON_SMALL_PNG_MAX_PIXELS)
-        if png_first {
-            if try_encode_candidate(rim, true, 0) is .Some(n) {
-                return changed_result(mime, raw_bytes, "image/png", n, sz.width, sz.height, encode_ms)
-            }
-        }
-        for q in jpeg_qs {
-            if try_encode_candidate(rim, false, q) is .Some(n) {
-                return changed_result(mime, raw_bytes, "image/jpeg", n, sz.width, sz.height, encode_ms)
-            }
-        }
-        if !png_first {
-            if try_encode_candidate(rim, true, 0) is .Some(n) {
-                return changed_result(mime, raw_bytes, "image/png", n, sz.width, sz.height, encode_ms)
-            }
-        }
-    }
-    unchanged_result(mime, raw_bytes, w, h, encode_ms)
 }
 
 priv fn blank_stats_sheet(im: image.Image, tol: u8) -> (Vec<u8>, f64, f64) {

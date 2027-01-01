@@ -33,9 +33,13 @@ IMAGE_TREE_SHA256="0d83675981d46edb7e17a044a049739e587a789d70c78e747b2deac888c78
 
 # Prebuilt transcribe.cpp tarball source (defaults to the public anomalyco/transcribe.cpp release).
 # Override with BLOOD_HEX_TOOLCHAIN_URL (base URL) or BLOOD_HEX_TOOLCHAIN_REPO + BLOOD_HEX_TOOLCHAIN_TAG.
-TOOLCHAIN_URL="${BLOOD_HEX_TOOLCHAIN_URL:-https://github.com/anomalyco/transcribe.cpp/releases/download/hex-prebuilt-20261226}"
+DEFAULT_TOOLCHAIN_URL="https://github.com/anomalyco/transcribe.cpp/releases/download/hex-prebuilt-20261226"
+TOOLCHAIN_URL="${BLOOD_HEX_TOOLCHAIN_URL:-}"
 TOOLCHAIN_REPO="${BLOOD_HEX_TOOLCHAIN_REPO:-}"
 TOOLCHAIN_TAG="${BLOOD_HEX_TOOLCHAIN_TAG:-blood-toolchain}"
+if [[ -z "$TOOLCHAIN_URL" && -z "$TOOLCHAIN_REPO" ]]; then
+  TOOLCHAIN_URL="$DEFAULT_TOOLCHAIN_URL"
+fi
 
 TRANSCRIBE_REV="7547c1c"
 # Reachable public anomalyco/transcribe.cpp commit for Linux/Windows source builds.

@@ -256,6 +256,27 @@ test "photon-normalize resizes images exceeding 2000x2000 or 5 MiB base64" {
     assert big is .ResizeAndEncode { .. }
 }
 
+test "photon_norm_image matches decide_photon_normalize across branches" {
+    let exact = PHOTON_PNG_PASSTHROUGH_MAX_RAW_BYTES
+    let big_px = image.Image { w: 300, h: 300, pixels: Vec.filled(300 * 300 * 4, 200u8) }
+    assert !photon_norm_image(big_px, "image/png", exact, false, 0.0)?.photon_changed
+    let re = photon_norm_image(big_px, "image/png", exact + 1, false, 0.0)?
+    assert re.photon_changed && re.wire_mime == "image/jpeg" && re.wire_width == 300 && re.wire_height == 300
+    assert !photon_norm_image(big_px, "image/png", exact + 1, true, 0.0)?.photon_changed
+    assert !photon_norm_image(big_px, "image/jpeg", exact + 1, false, 0.0)?.photon_changed
+    let over_b64 = photon_norm_image(big_px, "image/jpeg", 4_500_000, false, 0.0)?
+    assert over_b64.photon_changed && over_b64.wire_mime == "image/jpeg" && over_b64.wire_base64_bytes <= PHOTON_MAX_BASE64_BYTES
+
+    let small_px = image.Image { w: 256, h: 256, pixels: Vec.filled(256 * 256 * 4, 200u8) }
+    assert !photon_norm_image(small_px, "image/png", 500_000, false, 0.0)?.photon_changed
+    let small_over = photon_norm_image(small_px, "image/png", 4_500_000, false, 0.0)?
+    assert small_over.photon_changed && small_over.wire_mime == "image/png"
+
+    let wide = image.Image { w: 2004, h: 2, pixels: Vec.filled(2004 * 2 * 4, 200u8) }
+    let resized = photon_norm_image(wide, "image/png", 100_000, false, 0.0)?
+    assert resized.photon_changed && resized.wire_width == 2000 && resized.wire_height == 2 && resized.wire_mime == "image/png"
+}
+
 // 6
 test "has_transparency_rgba uses >5% threshold on alpha < 250" {
     let w: u64 = 10
