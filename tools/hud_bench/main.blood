@@ -1,8 +1,9 @@
 /// Run from the repo root:
-///   blood --db .blood/store build hud_bench.main -o .build/hud-bench
+///   BLOOD_TOOLCHAIN=local .toolchain/blood-0.0.30 build hud_bench.main -o .build/hud-bench
 ///   .build/hud-bench HEAD~1
 ///
-/// Requires a warm Blood store and a macOS 26+ Metal worker. Both builds use the
+/// Requires a bootstrapped checkout and a macOS 26+ Metal worker. Both builds use
+/// Blood's user-cache store (honoring BLOOD_CACHE_DIR and BLOOD_TOOLCHAIN) plus the
 /// checkout's toolchain, vendor libraries and pkg/ui. No .app, hardware capture,
 /// model, real clipboard, settings DB, displayed window or live socket is used.
 namespace hud_bench
@@ -227,9 +228,7 @@ priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs
     let bundle = paths.bundle
     let here = std.path.join(root, "libs/hex/host/mac/tests")
     let work = std.path.join(tmp, name)
-    let work_blood = std.path.join(work, ".blood")
-    make_dir_all(work_blood)?
-    let _ = run_checked(root, "cp", ["-cR", ".blood/store", work_blood], true)?
+    make_dir_all(work)?
     let _ = run_checked(root, "cp", ["-cR", "pkg", "vendor", "tools", "workspace.blood", work.clone()], true)?
     if revision is .Some(rev) {
         let tar_path = std.path.join(tmp, "${name}.tar")
@@ -275,7 +274,7 @@ priv fn build_variant(paths: BuildPaths, name: str, revision: Option<str>) needs
     let default_blood = std.path.join(root, ".toolchain/blood-${ver}")
     let blood = std.sys.Env.var_non_empty("BLOOD_HEX_BLOOD") ?? default_blood
     let out_bin = std.path.join(bundle, name)
-    let _ = run_checked(work, blood, ["--db", ".blood/store", "build", "hex_cmd.main", "-o", out_bin], true)?
+    let _ = run_checked(work, blood, ["build", "hex_cmd.main", "-o", out_bin], true)?
     copy_file(std.path.join(work, "shaders/hex_hud.metal"), std.path.join(bundle, "${name}.msl"))?
 }
 
