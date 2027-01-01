@@ -5,63 +5,74 @@ priv fn zoom_key(a: i32, mods: u32) -> ui.engine.HostEvent {
     ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a, b: 0i32, t_ns: 0u64 }
 }
 
-test "companion UI zoom steps snap cleanly to 10% multiples with platform caps" {
-    assert ui_scale_max_milli_for(false) == 1600u64
-    assert ui_scale_max_milli_for(true) == 2000u64
+test "companion UI zoom steps snap cleanly to 10% multiples within document-window bounds" {
+    // Matches pkg/ui's unified document-window bounds across macOS, Linux, and Windows.
+    assert ui.UI_SCALE_MIN_MILLI == 750u64
+    assert ui.UI_SCALE_MAX_MILLI == 2000u64
 
-    // Linux/Windows: 750 -> 800 -> ... -> 1600 (clamped).
-    let up_1600: [u64; 10] = [750, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600]
+    assert ui_scale_clamp(0) == 750u64
+    assert ui_scale_clamp(749) == 750u64
+    assert ui_scale_clamp(750) == 750u64
+    assert ui_scale_clamp(1600) == 1600u64
+    assert ui_scale_clamp(2000) == 2000u64
+    assert ui_scale_clamp(2001) == 2000u64
+    assert ui_scale_clamp(2500) == 2000u64
+
+    // Stepping up: 750 -> 800 -> ... -> 1600 -> 1700 -> 1800 -> 1900 -> 2000 (clamped).
+    let up: [u64; 14] = [750, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900, 2000]
     let cur: u64 = 750
-    for i in 1..up_1600.len() {
-        cur = ui_scale_step(cur, .In, 1600)
-        assert cur == up_1600[i]
+    for i in 1..up.len() {
+        cur = ui_scale_step(cur, .In)
+        assert cur == up[i]
     }
-    assert ui_scale_step(1600, .In, 1600) == 1600u64
-
-    // macOS document window continues to 2000 (clamped).
-    let up_mac: [u64; 4] = [1700, 1800, 1900, 2000]
-    for want in up_mac {
-        cur = ui_scale_step(cur, .In, 2000)
-        assert cur == want
-    }
-    assert ui_scale_step(2000, .In, 2000) == 2000u64
-    assert ui_scale_step(2000, .Out, 2000) == 1900u64
+    assert ui_scale_step(2000, .In) == 2000u64
+    assert ui_scale_step(2001, .In) == 2000u64
+    assert ui_scale_step(2500, .In) == 2000u64
+    assert ui_scale_step(2000, .Out) == 1900u64
 
     // Stepping down from 1000 lands on 750 and clamps there.
-    assert ui_scale_step(1000, .Out, 1600) == 900u64
-    assert ui_scale_step(900, .Out, 1600) == 800u64
-    assert ui_scale_step(800, .Out, 1600) == 750u64
-    assert ui_scale_step(750, .Out, 1600) == 750u64
+    assert ui_scale_step(1000, .Out) == 900u64
+    assert ui_scale_step(900, .Out) == 800u64
+    assert ui_scale_step(800, .Out) == 750u64
+    assert ui_scale_step(750, .Out) == 750u64
 
     // Non-multiple persisted values snap to the adjacent 10% step.
-    assert ui_scale_step(1050, .In, 1600) == 1100u64
-    assert ui_scale_step(1050, .Out, 1600) == 1000u64
+    assert ui_scale_step(1050, .In) == 1100u64
+    assert ui_scale_step(1050, .Out) == 1000u64
+    assert ui_scale_step(1950, .In) == 2000u64
+    assert ui_scale_step(1950, .Out) == 1900u64
 
     // Reset always returns 1000.
-    assert ui_scale_step(750, .Reset, 1600) == 1000u64
-    assert ui_scale_step(1400, .Reset, 1600) == 1000u64
-    assert ui_scale_step(2000, .Reset, 2000) == 1000u64
+    assert ui_scale_step(750, .Reset) == 1000u64
+    assert ui_scale_step(1400, .Reset) == 1000u64
+    assert ui_scale_step(2000, .Reset) == 1000u64
 
     // Parsing, factor conversion, and status note formatting.
-    assert parse_ui_scale_milli("1200", 1600) == 1200u64
-    assert parse_ui_scale_milli(" 1250 ", 1600) == 1250u64
-    assert parse_ui_scale_milli("500", 1600) == 750u64
-    assert parse_ui_scale_milli("2500", 1600) == 1600u64
-    assert parse_ui_scale_milli("2500", 2000) == 2000u64
-    assert parse_ui_scale_milli("0", 1600) == 1000u64
-    assert parse_ui_scale_milli("", 1600) == 1000u64
-    assert parse_ui_scale_milli("   ", 1600) == 1000u64
-    assert parse_ui_scale_milli("abc", 1600) == 1000u64
-    assert parse_ui_scale_milli("-100", 1600) == 1000u64
-    assert parse_ui_scale_milli("99999999999999999999999999", 1600) == 1000u64
+    assert parse_ui_scale_milli("1200") == 1200u64
+    assert parse_ui_scale_milli(" 1250 ") == 1250u64
+    assert parse_ui_scale_milli("500") == 750u64
+    assert parse_ui_scale_milli("749") == 750u64
+    assert parse_ui_scale_milli("750") == 750u64
+    assert parse_ui_scale_milli("1600") == 1600u64
+    assert parse_ui_scale_milli("2000") == 2000u64
+    assert parse_ui_scale_milli("2001") == 2000u64
+    assert parse_ui_scale_milli("2500") == 2000u64
+    assert parse_ui_scale_milli("0") == 1000u64
+    assert parse_ui_scale_milli("") == 1000u64
+    assert parse_ui_scale_milli("   ") == 1000u64
+    assert parse_ui_scale_milli("abc") == 1000u64
+    assert parse_ui_scale_milli("-100") == 1000u64
+    assert parse_ui_scale_milli("99999999999999999999999999") == 1000u64
 
-    assert ui_scale_from_factor(1.25, 1600) == 1250u64
-    assert ui_scale_from_factor(0.5, 1600) == 750u64
-    assert ui_scale_from_factor(2.5, 1600) == 1600u64
-    assert ui_scale_from_factor(2.5, 2000) == 2000u64
-    assert ui_scale_from_factor(0.0, 1600) == 1000u64
-    assert ui_scale_from_factor(-1.0, 1600) == 1000u64
-    assert ui_scale_from_factor(std.f32.NAN, 1600) == 1000u64
+    assert ui_scale_from_factor(1.25) == 1250u64
+    assert ui_scale_from_factor(0.5) == 750u64
+    assert ui_scale_from_factor(0.75) == 750u64
+    assert ui_scale_from_factor(2.0) == 2000u64
+    assert ui_scale_from_factor(2.001) == 2000u64
+    assert ui_scale_from_factor(2.5) == 2000u64
+    assert ui_scale_from_factor(0.0) == 1000u64
+    assert ui_scale_from_factor(-1.0) == 1000u64
+    assert ui_scale_from_factor(std.f32.NAN) == 1000u64
 
     assert ui_scale_percent_note(750) == "Zoom 75%"
     assert ui_scale_percent_note(1000) == "Zoom 100%"
@@ -146,8 +157,17 @@ test "ui_scale_milli persists in SQLite and shortcuts sheet lists zoom entries" 
         save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "500")
         assert load_ui_scale_milli(mut db) == 750u64
 
+        save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "2000")
+        assert load_ui_scale_milli(mut db) == 2000u64
+
+        save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "2001")
+        assert load_ui_scale_milli(mut db) == 2000u64
+
+        save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "2500")
+        assert load_ui_scale_milli(mut db) == 2000u64
+
         save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "9999")
-        assert load_ui_scale_milli(mut db) == ui_scale_max_milli_for(std.os.macos())
+        assert load_ui_scale_milli(mut db) == 2000u64
 
         save_setting_quiet(mut db, UI_SCALE_SETTING_KEY, "bogus")
         assert load_ui_scale_milli(mut db) == 1000u64
