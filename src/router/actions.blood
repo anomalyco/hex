@@ -211,18 +211,18 @@ priv fn ract_prepare_delivery(
     queue: bool,
     now_ms: u64,
     undo_window_sec: u64,
-) -> Result<PreparedRouterDelivery, str> needs { hex.host.StatusHost, std.sys.Fs } {
-    if !router_is_loopback_host(ep.host) { return .Err("non-loopback host rejected") }
-    if !ract_valid_port(ep.port) { return .Err("invalid port (expected 1..=65535)") }
-    if !ract_is_safe_session_id(rec_in.session) { return .Err("invalid session id") }
-    if rst_is_symlink(bundle_dir) { return .Err("bundle directory cannot be a symlink") }
-    let .Some(real_bundle) = host_realpath(bundle_dir) else { return .Err("cannot resolve bundle directory") }
+) -> Result<PreparedRouterDelivery, RouterError> needs { hex.host.StatusHost, std.sys.Fs } {
+    if !router_is_loopback_host(ep.host) { return .Err(.NonLoopbackHost) }
+    if !ract_valid_port(ep.port) { return .Err(.InvalidPort) }
+    if !ract_is_safe_session_id(rec_in.session) { return .Err(.InvalidSessionId) }
+    if rst_is_symlink(bundle_dir) { return .Err(.BundleSymlink) }
+    let .Some(real_bundle) = host_realpath(bundle_dir) else { return .Err(.BundleUnresolved) }
     let (pkg, _) = match annot_read_dir(real_bundle) {
         .Ok(v) => v
-        .Err(e) => return .Err(e)
+        .Err(e) => return .Err(.BundleRead { detail: e })
     }
     let cid = if rec_in.capture_id.len() > 0 { rec_in.capture_id.clone() } else { pkg.annotation.id.clone() }
-    if !ract_is_safe_cid(cid) { return .Err("invalid capture id") }
+    if !ract_is_safe_cid(cid) { return .Err(.InvalidCaptureId) }
     let summary_cand = "${real_bundle}/summary.md"
     let summary_md = match ract_contained_real(real_bundle, summary_cand) {
         .Some(sp) => try { std.sys.Fs.read_text(sp)? } catch {
@@ -277,7 +277,7 @@ priv fn ract_finish_delivery(
     rec_in: RouterDeliveryRecord,
     created_at_ms: u64,
     status_opt: Option<u64>,
-) -> Result<RouterDeliveryDone, str> needs { hex.host.StatusHost, std.sys.Fs } {
+) -> Result<RouterDeliveryDone, RouterError> needs { hex.host.StatusHost, std.sys.Fs } {
     let cid = rec_in.capture_id
     let now_ms = rec_in.sent_at_ms
     match status_opt {
@@ -307,11 +307,7 @@ priv fn ract_finish_delivery(
                 session: rec_in.session.clone(),
                 detail: "http ${status}",
             })
-            if queued {
-                .Err("delivery failed (HTTP ${status}); queued for retry")
-            } else {
-                .Err("delivery failed (HTTP ${status}); failed to save retry record")
-            }
+            .Err(.HttpStatus { status, retry_queued: queued })
         }
         .None => {
             let queued = ract_save_retry_private(rdir, ract_clone_record(rec_in, "retry"))
@@ -322,11 +318,7 @@ priv fn ract_finish_delivery(
                 session: rec_in.session.clone(),
                 detail: "unreachable",
             })
-            if queued {
-                .Err("OpenCode loopback unreachable; queued for retry")
-            } else {
-                .Err("OpenCode loopback unreachable; failed to save retry record")
-            }
+            .Err(.LoopbackUnreachable { retry_queued: queued })
         }
     }
 }
@@ -339,11 +331,8 @@ priv fn router_deliver_bundle(
     queue: bool,
     now_ms: u64,
     undo_window_sec: u64,
-) -> Result<RouterDeliveryDone, str> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
-    let prep = match ract_prepare_delivery(bundle_dir, rec_in, ep, queue, now_ms, undo_window_sec) {
-        .Ok(p) => p
-        .Err(e) => return .Err(e)
-    }
+) -> Result<RouterDeliveryDone, RouterError> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
+    let prep = ract_prepare_delivery(bundle_dir, rec_in, ep, queue, now_ms, undo_window_sec)?
     let status_opt: Option<u64> = match host_loopback_http("POST", prep.host, prep.port, prep.api_path, prep.auth, prep.payload, 5000) {
         .Some((status, _)) => .Some(status)
         .None => .None
@@ -377,20 +366,20 @@ priv fn router_cancel_picker_pending(mut rt: RouterRuntime) {
 }
 
 /// Starts a non-blocking `/api/info` probe (followed by `/api/session`) for the router picker.
-priv fn router_start_picker_refresh(mut app: LiveRuntime, rdir: str, bundle_dir: str, ctx: RouteInput) -> Result<(), str>
+priv fn router_start_picker_refresh(mut app: LiveRuntime, rdir: str, bundle_dir: str, ctx: RouteInput) -> Result<(), RouterError>
     needs { hex.net.LoopbackHttp, hex.net.ServiceDiscovery }
 {
     if ract_has_pending_deliver(app.router) {
-        return .Err("Delivery in progress — wait before refreshing")
+        return .Err(.RefreshBusy)
     }
     let ep = router_discover_endpoint()
     if !router_is_loopback_host(ep.host) || !ract_valid_port(ep.port) {
-        return .Err("Invalid OpenCode endpoint")
+        return .Err(.InvalidEndpoint)
     }
     let chost = std.text.lower(ep.host.trim())
     let tok = host_loopback_http_submit("GET", chost, ep.port, "/api/info", ep.auth, "", 1500)
     if tok == 0 {
-        return .Err("Could not reach OpenCode server")
+        return .Err(.ServerUnreachable)
     }
     app.router.pending = .Some(RouterPendingOp.PickerProbe {
         token: tok,
@@ -402,8 +391,8 @@ priv fn router_start_picker_refresh(mut app: LiveRuntime, rdir: str, bundle_dir:
 }
 
 /// Submits a non-blocking annotation delivery from the picker. Returns `.Ok(token)` once queued,
-/// or `.Err(msg)` if validation or queueing failed (persisting a retry record on submit failure).
-priv fn router_deliver_async(
+/// or `.Err(RouterError)` if validation or queueing failed (persisting a retry record on submit failure).
+priv fn router_deliver_async_typed(
     mut app: LiveRuntime,
     rdir: str,
     bundle_dir: str,
@@ -414,19 +403,16 @@ priv fn router_deliver_async(
     undo_window_sec: u64,
     ctx: RouteInput,
     remember: bool,
-) -> Result<u64, str> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
+) -> Result<u64, RouterError> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
     if ract_has_pending_deliver(app.router) {
-        return .Err("another delivery is already in progress")
+        return .Err(.DeliveryInProgress)
     }
-    let prep = match ract_prepare_delivery(bundle_dir, rec_in, ep, mode is .Queue, now_ms, undo_window_sec) {
-        .Ok(p) => p
-        .Err(e) => return .Err(e)
-    }
+    let prep = ract_prepare_delivery(bundle_dir, rec_in, ep, mode is .Queue, now_ms, undo_window_sec)?
     let PreparedRouterDelivery { real_bundle, rec, created_at_ms, host, port, auth, api_path, payload } = prep
     let tok = host_loopback_http_submit("POST", host, port, api_path, auth, payload, 5000)
     if tok == 0 {
         return match ract_finish_delivery(rdir, real_bundle, rec, created_at_ms, .None) {
-            .Ok(_) => .Err("failed to queue delivery")
+            .Ok(_) => .Err(.QueueFailed)
             .Err(e) => .Err(e)
         }
     }
@@ -441,6 +427,18 @@ priv fn router_deliver_async(
         remember,
     })
     .Ok(tok)
+}
+
+/// Thin string-error boundary wrapper for callers in `src/annotate/`.
+priv fn router_deliver_async(
+    mut app: LiveRuntime, rdir: str, bundle_dir: str, rec_in: RouterDeliveryRecord,
+    ep: RouterEndpoint, mode: RouterDeliveryMode, now_ms: u64, undo_window_sec: u64,
+    ctx: RouteInput, remember: bool,
+) -> Result<u64, str> needs { hex.host.StatusHost, hex.net.LoopbackHttp, std.sys.Fs } {
+    match router_deliver_async_typed(mut app, rdir, bundle_dir, rec_in, ep, mode, now_ms, undo_window_sec, ctx, remember) {
+        .Ok(tok) => .Ok(tok)
+        .Err(e) => .Err(e.message())
+    }
 }
 
 priv fn ract_on_picker_probe(mut app: LiveRuntime, rdir: str, ctx: RouteInput, bundle_dir: str, res: AsyncHttpPoll)
@@ -551,9 +549,10 @@ priv fn ract_on_picker_deliver(
             if is_capsule { aact_on_capsule_delivered(mut app, rdir, picker_bundle_dir, rec_in, ctx, remember, resp_body) }
         }
         .Err(e) => {
+            let msg = e.message()
             sync_captures_panel_data(mut app)
-            if is_capsule { aact_on_capsule_failed(mut app, picker_bundle_dir, e) }
-            ract_apply_picker_deliver_note(mut app.history, e)
+            if is_capsule { aact_on_capsule_failed(mut app, picker_bundle_dir, msg) }
+            ract_apply_picker_deliver_note(mut app.history, msg)
         }
     }
 }
@@ -719,7 +718,7 @@ priv fn cmd_router_cli(args: [str], db_path: str) -> u8
                 return 0u8
             }
             .Err(e) => {
-                std.sys.Stdio.eprintln("error: ${e}")
+                std.sys.Stdio.eprintln("error: ${e.message()}")
                 return 1u8
             }
         }
@@ -736,7 +735,7 @@ priv fn cmd_router_cli(args: [str], db_path: str) -> u8
             match router_deliver_bundle(rdir, bdir, r, ep, cfg.delivery is .Queue, now_ms, cfg.undo_window_sec) {
                 .Ok(done) => println(done.msg)
                 .Err(e) => {
-                    std.sys.Stdio.eprintln("error: ${e}")
+                    std.sys.Stdio.eprintln("error: ${e.message()}")
                     errs += 1
                 }
             }
@@ -748,14 +747,14 @@ priv fn cmd_router_cli(args: [str], db_path: str) -> u8
             std.sys.Stdio.eprintln("error: expected <capture_id>")
             return 2u8
         }
-        match router_take_undo(rdir, pos[0], now_ms) {
+        match router_take_undo_typed(rdir, pos[0], now_ms) {
             .Ok(r) => {
                 let _ = ract_append_log_private(rdir, RouterLogEntry { now_ms, capture_id: r.capture_id.clone(), action: "undo_local", session: r.session.clone(), detail: "dismissed local undo token" })
                 println("undo-cleared (local only; remote message already posted) ${r.capture_id} (${r.session})")
                 return 0u8
             }
             .Err(e) => {
-                std.sys.Stdio.eprintln("error: ${e}")
+                std.sys.Stdio.eprintln("error: ${e.message()}")
                 return 1u8
             }
         }

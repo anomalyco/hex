@@ -178,23 +178,27 @@ test "router state: log, retry list/remove and undo deadlines" {
         let after = router_list_retries(dir)
         assert after.len() == 1 && after[0].capture_id == "cap-b"
         assert router_save_undo(dir, rtst_rec("cap-u", 1000, 9000))
-        match router_take_undo(dir, "cap-u", 8999) {
+        match router_take_undo_typed(dir, "cap-u", 8999) {
             .Ok(r) => { assert r.capture_id == "cap-u" && r.session == "ses_site" && r.status == "sent" }
             .Err(_) => { assert false }
         }
-        match router_take_undo(dir, "cap-u", 8999) {
-            .Err(m) => { assert m == "gone" }
+        match router_take_undo_typed(dir, "cap-u", 8999) {
+            .Err(e) => { assert e == .UndoGone && e.message() == "gone" }
             .Ok(_) => { assert false }
         }
         assert router_save_undo(dir, rtst_rec("cap-old", 1000, 4000))
-        match router_take_undo(dir, "cap-old", 4001) {
-            .Err(m) => { assert m == "too-old" }
+        match router_take_undo_typed(dir, "cap-old", 4001) {
+            .Err(e) => { assert e == .UndoTooOld && e.message() == "too-old" }
             .Ok(_) => { assert false }
         }
-        match router_take_undo(dir, "../evil", 0) {
-            .Err(m) => { assert m == "gone" }
+        match router_take_undo_typed(dir, "../evil", 0) {
+            .Err(e) => { assert e == .UndoGone }
             .Ok(_) => { assert false }
         }
+        // Boundary wrapper preserves exact sentinel strings for src/annotate/.
+        assert router_take_undo(dir, "missing", 0) is .Err(m1) && m1 == "gone"
+        assert router_save_undo(dir, rtst_rec("cap-old2", 1000, 4000))
+        assert router_take_undo(dir, "cap-old2", 4001) is .Err(m2) && m2 == "too-old"
     }
 }
 
@@ -413,9 +417,33 @@ test "ract_finish_delivery owns retry removal and picker status stays scoped to 
             .Ok(_) => {
                 assert false
             }
-            .Err(_) => ()
+            .Err(e) => {
+                assert e == .HttpStatus { status: 500u64, retry_queued: true }
+                assert e.message() == "delivery failed (HTTP 500); queued for retry"
+            }
         }
         assert router_list_retries(dir).len() == 1
+
+        match ract_finish_delivery(dir, bundle, rtst_rec("cap-down", 10, 20), 5u64, .None) {
+            .Ok(_) => { assert false }
+            .Err(e) => {
+                assert e == .LoopbackUnreachable { retry_queued: true }
+                assert e.message() == "OpenCode loopback unreachable; queued for retry"
+            }
+        }
+        assert RouterError.HttpStatus { status: 502u64, retry_queued: false }.message() == "delivery failed (HTTP 502); failed to save retry record"
+        assert RouterError.LoopbackUnreachable { retry_queued: false }.message() == "OpenCode loopback unreachable; failed to save retry record"
+
+        // ract_prepare_delivery reports typed validation errors with exact boundary messages.
+        let bad_host = RouterEndpoint { host: "example.com", port: 4096, auth: "" }
+        assert ract_prepare_delivery(bundle, rtst_rec("cap-1", 10, 20), bad_host, false, 10, 12) is .Err(eh) && eh == .NonLoopbackHost && eh.message() == "non-loopback host rejected"
+        let bad_port = RouterEndpoint { host: "127.0.0.1", port: 0, auth: "" }
+        assert ract_prepare_delivery(bundle, rtst_rec("cap-1", 10, 20), bad_port, false, 10, 12) is .Err(ep) && ep == .InvalidPort
+        let ok_ep = RouterEndpoint { host: "127.0.0.1", port: 4096, auth: "" }
+        let bad_sess = rtst_rec("cap-1", 10, 20)
+        bad_sess.session = "../bad"
+        assert ract_prepare_delivery(bundle, bad_sess, ok_ep, false, 10, 12) is .Err(es) && es == .InvalidSessionId
+        assert ract_prepare_delivery(path_join(dir, "no-such-bundle"), rtst_rec("cap-1", 10, 20), ok_ep, false, 10, 12) is .Err(eu) && eu == .BundleUnresolved
     }
 }
 

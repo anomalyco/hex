@@ -206,8 +206,9 @@ priv fn cmd_commands_cli(args: [str], db_path: str, home_dir: str, env_dir: str)
         println("state: ${rt.status.state.slug()}")
         println("dir: ${dir}")
         if rt.status.config_file.len() > 0 { println("config: ${rt.status.config_file} (gen ${rt.status.generation})") }
-        let custom_n = if rt.status.transformations.len() >= 3 { rt.status.transformations.len() - 3 } else { 0u64 }
-        println("transformations: ${custom_n} custom, 3 built-in")
+        let builtin_n = BUILTIN_TRANSFORM_IDS.len()
+        let custom_n = if rt.status.transformations.len() >= builtin_n { rt.status.transformations.len() - builtin_n } else { 0u64 }
+        println("transformations: ${custom_n} custom, ${builtin_n} built-in")
         println("commands: ${rt.status.commands.len()}")
         if rt.status.permissions is .Some(p) {
             let tag = if p.approved { "approved" } else { "needs approval" }

@@ -1,0 +1,354 @@
+/// Top-level ESM `export` rewriting and binding-pattern collection for `src/ts_strip.blood`.
+/// Uses lexical/type-skipping helpers from `src/ts_lex.blood`. Zero OS dependencies.
+namespace hex
+
+/// Accumulated module-level import/export state shared across `ts_strip_module` and `ts_handle_export`.
+priv struct TsModuleExports {
+    mod_seq: u64 = 0
+    imports: Vec<str> = []
+    exported: Vec<str> = []
+}
+
+/// Outcome of inspecting a top-level `export` keyword.
+@derive(Copy, Eq, Show)
+priv enum TsExportStep {
+    /// Consumed the export statement (or prefix before a declaration); next token starts a statement.
+    Stmt { next: u64 }
+    /// Rewrote `export default` into `__hex_exports.default = `; next token begins the expression.
+    DefaultExpr { next: u64 }
+    /// Unrecognized form; caller emits `export` verbatim.
+    Pass
+}
+
+/// Skips `export type { ... } [from "..."]` or `export type * [as ns] from "..."` starting at `{` or `*`.
+priv fn ts_skip_export_type(file: str, src: str, after: u64) -> Result<u64, str> {
+    let n = src.len()
+    let is_star = src.byte(after) == '*'
+    let p = if is_star { after + 1 } else { ts_skip_balanced(src, after, '{', '}') }
+    let af = ts_skip_ws_comments(src, p)
+    let afe = ts_read_ident_end(src, af)
+    if is_star && af < n && src[af..afe] == "as" {
+        let ns = ts_skip_ws_comments(src, afe)
+        let nse = if ns < n && (src.byte(ns) == TS_SQUOTE || src.byte(ns) == TS_DQUOTE) {
+            ts_skip_string(src, ns)
+        } else {
+            ts_read_ident_end(src, ns)
+        }
+        af = ts_skip_ws_comments(src, nse)
+        afe = ts_read_ident_end(src, af)
+    }
+    if af < n && src[af..afe] == "from" {
+        let qs = ts_skip_ws_comments(src, afe)
+        if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
+            return .Err(ts_err(file, src, qs, "expected module specifier string"))
+        }
+        p = ts_skip_string(src, qs)
+    } else if is_star {
+        return .Err(ts_err(file, src, af, "expected 'from' in export type *"))
+    }
+    .Ok(ts_skip_stmt_end(src, p))
+}
+
+/// Skips an initializer or default expression to depth-0 `,`, `;`, `)`, `]`, `}` (or ASI newline).
+priv fn ts_skip_init_expr(src: str, start: u64, scan: TsInitScan) -> u64 {
+    let n = src.len()
+    let i = start
+    let can_regex = true
+    let expr_end = false
+    while i < n {
+        let b = src.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' {
+            i += 1
+        } else if b == '\n' {
+            if scan.stop_at_nl && expr_end {
+                let nxt = ts_skip_ws_comments(src, i + 1)
+                let nb: u8 = if nxt < n { src.byte(nxt) } else { 0u8 }
+                if nb == ',' || nb == '.' || nb == '?' || nb == ':' { i = nxt }
+                else { return if nb == TS_SEMI { nxt } else { i } }
+            } else { i += 1 }
+        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '/' {
+            i = ts_skip_line_comment(src, i)
+        } else if b == '/' && i + 1 < n && src.byte(i + 1) == '*' {
+            i = ts_skip_ws_comments(src, i)
+        } else if b == ',' || b == TS_SEMI || b == ')' || b == ']' || b == '}' {
+            return i
+        } else if b == TS_SQUOTE || b == TS_DQUOTE || b == TS_BTICK || b == '(' || b == '[' || b == '{' || (b == '/' && can_regex) {
+            i = if b == TS_SQUOTE || b == TS_DQUOTE { ts_skip_string(src, i) }
+                else if b == TS_BTICK { ts_skip_template(src, i) }
+                else if b == '/' { ts_skip_regex(src, i) }
+                else { ts_skip_balanced(src, i, b, if b == '(' { ')' } else if b == '[' { ']' } else { '}' }) }
+            can_regex = false
+            expr_end = true
+        } else if scan.is_ts && b == '<' && (expr_end || can_regex) && ts_find_angle_end(src, i) is .Some(ae) {
+            let after = ts_skip_ws_comments(src, ae)
+            if after < n && src.byte(after) == '(' { i = ae }
+            else {
+                i += 1
+                can_regex = true
+                expr_end = false
+            }
+        } else if ts_is_ident_start(b) {
+            let ie = ts_read_ident_end(src, i)
+            let w = src[i..ie]
+            if scan.is_ts && expr_end && (w == "as" || w == "satisfies") {
+                i = ts_skip_type(src, ie, TsTypeStop { newline: true })
+                can_regex = false
+                expr_end = true
+            } else {
+                can_regex = ts_kw_allows_regex(w)
+                expr_end = !can_regex
+                i = ie
+            }
+        } else if ts_is_digit(b) {
+            while i < n && (ts_is_ident_cont(src.byte(i)) || src.byte(i) == '.') { i += 1 }
+            can_regex = false
+            expr_end = true
+        } else {
+            i += if b == '=' && i + 1 < n && src.byte(i + 1) == '>' { 2 } else { 1 }
+            can_regex = b != '.'
+            expr_end = false
+        }
+    }
+    i
+}
+
+priv fn ts_is_assign_eq(src: str, pos: u64, lim: u64) -> bool {
+    pos < lim && src.byte(pos) == '=' && !(pos + 1 < lim && (src.byte(pos + 1) == '=' || src.byte(pos + 1) == '>'))
+}
+
+/// Collects every bound identifier from an identifier, object, or array destructuring pattern.
+priv fn ts_collect_binding_pattern(src: str, start: u64, is_ts: bool, depth: u64, mut out: Vec<str>) -> u64 {
+    let i = ts_skip_ws_comments(src, start)
+    if i >= src.len() { return i }
+    let b = src.byte(i)
+    if ts_is_ident_start(b) {
+        let ie = ts_read_ident_end(src, i)
+        ts_push_unique(mut out, src[i..ie].clone())
+        return ie
+    }
+    if b != '{' && b != '[' { return i }
+    let is_obj = b == '{'
+    let close: u8 = if is_obj { '}' } else { ']' }
+    let end = ts_skip_balanced(src, i, b, close)
+    if depth >= 32 { return end }
+    let lim = if end > i && src.byte(end - 1) == close { end - 1 } else { end }
+    let p = i + 1
+    while p < lim {
+        p = ts_skip_ws_comments(src, p)
+        if p >= lim { break }
+        let pb = src.byte(p)
+        if pb == ',' {
+            p += 1
+            continue
+        }
+        if p + 2 < lim && pb == '.' && src.byte(p + 1) == '.' && src.byte(p + 2) == '.' {
+            p = ts_collect_binding_pattern(src, p + 3, is_ts, depth + 1, mut out)
+        } else if is_obj && (pb == '[' || pb == TS_SQUOTE || pb == TS_DQUOTE || ts_is_digit(pb)) {
+            if pb == '[' { p = ts_skip_balanced(src, p, '[', ']') }
+            else if pb == TS_SQUOTE || pb == TS_DQUOTE { p = ts_skip_string(src, p) }
+            else { while p < lim && (ts_is_ident_cont(src.byte(p)) || src.byte(p) == '.') { p += 1 } }
+            p = ts_skip_ws_comments(src, p)
+            if p >= lim || src.byte(p) != ':' { break }
+            p = ts_collect_binding_pattern(src, p + 1, is_ts, depth + 1, mut out)
+        } else if is_obj && ts_is_ident_start(pb) {
+            let ke = ts_read_ident_end(src, p)
+            let after = ts_skip_ws_comments(src, ke)
+            if after < lim && src.byte(after) == ':' {
+                p = ts_collect_binding_pattern(src, after + 1, is_ts, depth + 1, mut out)
+            } else {
+                ts_push_unique(mut out, src[p..ke].clone())
+                p = after
+            }
+        } else if !is_obj {
+            let next_p = ts_collect_binding_pattern(src, p, is_ts, depth + 1, mut out)
+            if next_p <= p { break }
+            p = next_p
+        } else { break }
+        p = ts_skip_ws_comments(src, p)
+        if ts_is_assign_eq(src, p, lim) { p = ts_skip_ws_comments(src, ts_skip_init_expr(src, p + 1, TsInitScan { is_ts })) }
+        if p < lim && src.byte(p) == ',' { p += 1 } else { break }
+    }
+    end
+}
+
+/// Collects every exported binding across a `const`/`let`/`var` comma-separated declarator list.
+priv fn ts_collect_var_exports(src: str, start: u64, is_ts: bool, mut out: Vec<str>) {
+    let n = src.len()
+    let p = start
+    while p < n {
+        let cur = ts_skip_ws_comments(src, p)
+        let after = ts_collect_binding_pattern(src, cur, is_ts, 0, mut out)
+        if after <= cur { break }
+        p = ts_skip_ws_comments(src, after)
+        if is_ts && p < n && src.byte(p) == '!' {
+            let nxt = ts_skip_ws_comments(src, p + 1)
+            if nxt < n && src.byte(nxt) == ':' { p = nxt }
+        }
+        if is_ts && p < n && src.byte(p) == ':' {
+            p = ts_skip_ws_comments(src, ts_skip_type(src, p + 1, TsTypeStop { newline: true }))
+        }
+        if ts_is_assign_eq(src, p, n) { p = ts_skip_init_expr(src, p + 1, TsInitScan { is_ts, stop_at_nl: true }) }
+        p = ts_skip_hws(src, p)
+        if p < n && src.byte(p) == '\n' {
+            let nxt = ts_skip_ws_comments(src, p + 1)
+            if nxt < n && src.byte(nxt) == ',' { p = nxt }
+        }
+        if p < n && src.byte(p) == ',' { p += 1 } else { break }
+    }
+}
+
+/// Rewrites `export * from "..."` and `export * as ns from "..."` (starting at `*`).
+priv fn ts_handle_export_star(
+    file: str,
+    src: str,
+    start: u64,
+    star_pos: u64,
+    mut state: TsModuleExports,
+    mut out: std.bytes.Bytes,
+) -> Result<u64, str> {
+    let n = src.len()
+    let af = ts_skip_ws_comments(src, star_pos + 1)
+    let afe = ts_read_ident_end(src, af)
+    let ns_name = ""
+    let ns_quoted = false
+    if af < n && src[af..afe] == "as" {
+        let ns = ts_skip_ws_comments(src, afe)
+        if ns < n && (src.byte(ns) == TS_SQUOTE || src.byte(ns) == TS_DQUOTE) {
+            let nse = ts_skip_string(src, ns)
+            if nse < ns + 2 || src.byte(nse - 1) != src.byte(ns) {
+                return .Err(ts_err(file, src, ns, "unterminated export namespace string"))
+            }
+            ns_name = src[ns..nse].clone()
+            ns_quoted = true
+            af = ts_skip_ws_comments(src, nse)
+        } else {
+            let nse = ts_read_ident_end(src, ns)
+            if nse == ns {
+                return .Err(ts_err(file, src, ns, "expected namespace identifier after 'as'"))
+            }
+            ns_name = src[ns..nse].clone()
+            af = ts_skip_ws_comments(src, nse)
+        }
+        afe = ts_read_ident_end(src, af)
+    }
+    if af >= n || src[af..afe] != "from" {
+        return .Err(ts_err(file, src, af, "expected 'from' in export *"))
+    }
+    let qs = ts_skip_ws_comments(src, afe)
+    if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
+        return .Err(ts_err(file, src, qs, "expected module specifier string"))
+    }
+    let qe = ts_skip_string(src, qs)
+    let spec = ts_unquote_spec(src, qs, qe)
+    let qstr = src[qs..qe]
+    let end = ts_skip_stmt_end(src, qe)
+    ts_push_unique(mut state.imports, spec)
+    if ns_name.len() > 0 {
+        if ns_quoted {
+            out.push_str("__hex_exports[${ns_name}] = __hex_import(${qstr});")
+        } else {
+            out.push_str("__hex_exports.${ns_name} = __hex_import(${qstr});")
+        }
+    } else {
+        let tmp = "__hex_m${state.mod_seq}"
+        state.mod_seq += 1
+        out.push_str("const ${tmp} = __hex_import(${qstr}); for (const __hex_k of Object.keys(${tmp})) { if (__hex_k !== \"default\") __hex_exports[__hex_k] = ${tmp}[__hex_k]; }")
+    }
+    ts_emit_newlines(mut out, src, start, end)
+    .Ok(end)
+}
+
+/// Rewrites a top-level `export ...` clause starting at `start` (the `e` of `export`).
+priv fn ts_handle_export(
+    file: str,
+    src: str,
+    start: u64,
+    is_ts: bool,
+    mut state: TsModuleExports,
+    mut out: std.bytes.Bytes,
+) -> Result<TsExportStep, str> {
+    let n = src.len()
+    let nxt = ts_skip_ws_comments(src, start + 6)
+    if nxt < n && src.byte(nxt) == '*' {
+        let end = ts_handle_export_star(file, src, start, nxt, mut state, mut out)?
+        return .Ok(.Stmt { next: end })
+    }
+    if nxt < n && src.byte(nxt) == '{' {
+        let (ne, ps) = ts_parse_named_list(src, nxt)
+        let af = ts_skip_ws_comments(src, ne)
+        let afe = ts_read_ident_end(src, af)
+        if af < n && src[af..afe] == "from" {
+            let qs = ts_skip_ws_comments(src, afe)
+            if qs >= n || (src.byte(qs) != TS_SQUOTE && src.byte(qs) != TS_DQUOTE) {
+                return .Err(ts_err(file, src, qs, "expected module specifier string"))
+            }
+            let qe = ts_skip_string(src, qs)
+            let spec = ts_unquote_spec(src, qs, qe)
+            let end = ts_skip_stmt_end(src, qe)
+            if ps.len() > 0 {
+                ts_push_unique(mut state.imports, spec)
+                let tmp = "__hex_m${state.mod_seq}"
+                state.mod_seq += 1
+                out.push_str("const ${tmp} = __hex_import(${src[qs..qe]});")
+                for p in ps { out.push_str(" __hex_exports.${p.1} = ${tmp}.${p.0};") }
+            }
+            ts_emit_newlines(mut out, src, start, end)
+            return .Ok(.Stmt { next: end })
+        }
+        let end = ts_skip_stmt_end(src, ne)
+        for p in ps { out.push_str("__hex_exports.${p.1} = ${p.0}; ") }
+        ts_emit_newlines(mut out, src, start, end)
+        return .Ok(.Stmt { next: end })
+    }
+    let ne = ts_read_ident_end(src, nxt)
+    let nw = src[nxt..ne]
+    if nw == "default" {
+        out.push_str("__hex_exports.default = ")
+        ts_emit_newlines(mut out, src, start, ne)
+        return .Ok(.DefaultExpr { next: ne })
+    }
+    if is_ts && nw == "type" {
+        let after = ts_skip_ws_comments(src, ne)
+        if after < n && (src.byte(after) == '{' || src.byte(after) == '*') {
+            let end = ts_skip_export_type(file, src, after)?
+            ts_emit_newlines(mut out, src, start, end)
+            return .Ok(.Stmt { next: end })
+        }
+    }
+    if is_ts && (nw == "type" || nw == "interface" || nw == "declare") {
+        ts_emit_newlines(mut out, src, start, nxt)
+        return .Ok(.Stmt { next: nxt })
+    }
+    if is_ts && nw == "enum" {
+        return .Err(ts_err(file, src, nxt, "TypeScript enums are not supported"))
+    }
+    if is_ts && nw == "namespace" {
+        return .Err(ts_err(file, src, nxt, "TypeScript namespaces are not supported"))
+    }
+    if nw == "function" || nw == "class" || nw == "const" || nw == "let" || nw == "var" || nw == "async" {
+        let nm_pos = ts_skip_ws_comments(src, ne)
+        if nw == "const" || nw == "let" || nw == "var" {
+            if nw == "const" && is_ts && src[nm_pos..ts_read_ident_end(src, nm_pos)] == "enum" {
+                return .Err(ts_err(file, src, nm_pos, "TypeScript enums are not supported"))
+            }
+            ts_collect_var_exports(src, nm_pos, is_ts, mut state.exported)
+        } else {
+            let is_fn = nw == "function"
+            if nw == "async" {
+                let fe = ts_read_ident_end(src, nm_pos)
+                if src[nm_pos..fe] == "function" {
+                    is_fn = true
+                    nm_pos = ts_skip_ws_comments(src, fe)
+                }
+            }
+            if is_fn && nm_pos < n && src.byte(nm_pos) == '*' {
+                nm_pos = ts_skip_ws_comments(src, nm_pos + 1)
+            }
+            let nme = ts_read_ident_end(src, nm_pos)
+            if nme > nm_pos { ts_push_unique(mut state.exported, src[nm_pos..nme].clone()) }
+        }
+        ts_emit_newlines(mut out, src, start, nxt)
+        return .Ok(.Stmt { next: nxt })
+    }
+    .Ok(.Pass)
+}
