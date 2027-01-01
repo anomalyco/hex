@@ -212,7 +212,7 @@ uint64_t hex_mac_sys_audio_open(void) {
             destroy_sys_tap(t);
             return 0;
         }
-        NSString *agg_uid = [NSString stringWithFormat:@"com.kitlangton.blood-hex.meeting-tap.%@", [[NSUUID UUID] UUIDString]];
+        NSString *agg_uid = [NSString stringWithFormat:@"%s%@", HEX_AUDIO_AGG_UID_MEETING_PREFIX, [[NSUUID UUID] UUIDString]];
         NSDictionary *sub_tap = @{
             @kAudioSubTapUIDKey: tap_uid,
             @kAudioSubTapDriftCompensationKey: @YES,

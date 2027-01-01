@@ -1,4 +1,5 @@
 #import "hex_host.h"
+#import "audio_processes.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
@@ -80,15 +81,6 @@ static HexAudioInputSnap g_input_snap;
 static bool              g_input_snap_seeded = false;
 static uint32_t          g_input_snap_refs = 0u;
 static uint64_t          g_input_snap_epoch = 0u;
-
-static bool hex_audio_uid_is_own_aggregate(const char *uid) {
-    if (!uid || uid[0] == '\0') return false;
-    // Must stay aligned with tap_mac.m and meeting_mac.m aggregate UID formats.
-    static const char kMufflePrefix[] = "com.kitlangton.blood-hex.muffle.";
-    static const char kMeetingPrefix[] = "com.kitlangton.blood-hex.meeting-tap.";
-    return strncmp(uid, kMufflePrefix, sizeof(kMufflePrefix) - 1u) == 0 ||
-           strncmp(uid, kMeetingPrefix, sizeof(kMeetingPrefix) - 1u) == 0;
-}
 
 static uint32_t sort_unique_audio_ids(AudioDeviceID *ids, uint32_t n) {
     for (uint32_t i = 1u; i < n; i++) {

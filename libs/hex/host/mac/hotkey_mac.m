@@ -1,4 +1,5 @@
 #import "hex_host.h"
+#import "tis_mac.h"
 #import <Carbon/Carbon.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -111,33 +112,19 @@ static uint8_t hk_ascii_to_ansi_keycode(UniChar ch) {
     }
 }
 
-static bool hk_uc_char(const UCKeyboardLayout *lay, uint16_t kc, UInt32 mods, UInt32 kb_type, UniChar *out_ch) {
-    UInt32 dead = 0;
-    UniChar chars[4] = {0};
-    UniCharCount len = 0;
-    OSStatus st = UCKeyTranslate(lay, kc, kUCKeyActionDisplay, mods, kb_type, kUCKeyTranslateNoDeadKeysMask, &dead, 4, &len, chars);
-    if (st != noErr || len != 1) {
-        dead = 0; len = 0;
-        st = UCKeyTranslate(lay, kc, kUCKeyActionDown, mods, kb_type, kUCKeyTranslateNoDeadKeysMask, &dead, 4, &len, chars);
-    }
-    if (st != noErr || len != 1) return false;
-    *out_ch = chars[0];
-    return true;
-}
-
 static uint8_t hk_uc_ansi_for_key(const UCKeyboardLayout *lay, uint16_t kc, UInt32 mod_layer, UInt32 kb_type) {
     if (!lay || !hk_is_remappable_key(kc)) return 0xFFu;
     UniChar ch = 0;
     if (hk_is_digit_key(kc)) {
-        if (hk_uc_char(lay, kc, mod_layer, kb_type, &ch) && ch >= '0' && ch <= '9') {
+        if (hex_tis_translate_char(lay, kc, mod_layer, kb_type, true, &ch) && ch >= '0' && ch <= '9') {
             return hk_ascii_to_ansi_keycode(ch);
         }
-        if (hk_uc_char(lay, kc, mod_layer | ((shiftKey >> 8) & 0xFFu), kb_type, &ch) && ch >= '0' && ch <= '9') {
+        if (hex_tis_translate_char(lay, kc, mod_layer | ((shiftKey >> 8) & 0xFFu), kb_type, true, &ch) && ch >= '0' && ch <= '9') {
             return hk_ascii_to_ansi_keycode(ch);
         }
         return 0xFFu;
     }
-    return hk_uc_char(lay, kc, mod_layer, kb_type, &ch) ? hk_ascii_to_ansi_keycode(ch) : 0xFFu;
+    return hex_tis_translate_char(lay, kc, mod_layer, kb_type, true, &ch) ? hk_ascii_to_ansi_keycode(ch) : 0xFFu;
 }
 
 static void hk_store_layout_tables(const uint8_t plain[128], const uint8_t cmd[128]) {
@@ -156,31 +143,26 @@ static void hk_refresh_layout_main(void) {
         plain[i] = (uint8_t)i;
         cmd[i] = (uint8_t)i;
     }
-    TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
-    CFDataRef data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
-    const UCKeyboardLayout *lay = data ? (const UCKeyboardLayout *)CFDataGetBytePtr(data) : NULL;
-    TISInputSourceRef ascii_src = NULL;
-    const UCKeyboardLayout *ascii_lay = NULL;
+    HexTisLayout cur = hex_tis_copy_layout(false);
+    HexTisLayout ascii = { NULL, NULL };
     bool ascii_loaded = false;
     UInt32 kb_type = LMGetKbdType();
     UInt32 cmd_layer = (cmdKey >> 8) & 0xFFu;
     for (uint16_t kc = 0; kc < 128u; kc++) {
         if (!hk_is_remappable_key(kc)) continue;
-        uint8_t mp = hk_uc_ansi_for_key(lay, kc, 0u, kb_type);
-        uint8_t mc = hk_uc_ansi_for_key(lay, kc, cmd_layer, kb_type);
+        uint8_t mp = hk_uc_ansi_for_key(cur.layout, kc, 0u, kb_type);
+        uint8_t mc = hk_uc_ansi_for_key(cur.layout, kc, cmd_layer, kb_type);
         if ((mp == 0xFFu || mc == 0xFFu) && !ascii_loaded) {
             ascii_loaded = true;
-            ascii_src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
-            CFDataRef ad = ascii_src ? (CFDataRef)TISGetInputSourceProperty(ascii_src, kTISPropertyUnicodeKeyLayoutData) : NULL;
-            ascii_lay = ad ? (const UCKeyboardLayout *)CFDataGetBytePtr(ad) : NULL;
+            ascii = hex_tis_copy_layout(true);
         }
-        if (mp == 0xFFu && ascii_lay && ascii_lay != lay) mp = hk_uc_ansi_for_key(ascii_lay, kc, 0u, kb_type);
-        if (mc == 0xFFu && ascii_lay && ascii_lay != lay) mc = hk_uc_ansi_for_key(ascii_lay, kc, cmd_layer, kb_type);
+        if (mp == 0xFFu && ascii.layout && ascii.layout != cur.layout) mp = hk_uc_ansi_for_key(ascii.layout, kc, 0u, kb_type);
+        if (mc == 0xFFu && ascii.layout && ascii.layout != cur.layout) mc = hk_uc_ansi_for_key(ascii.layout, kc, cmd_layer, kb_type);
         if (mp != 0xFFu) plain[kc] = mp;
         if (mc != 0xFFu) cmd[kc] = mc;
     }
-    if (ascii_src) CFRelease(ascii_src);
-    if (src) CFRelease(src);
+    hex_tis_layout_release(&ascii);
+    hex_tis_layout_release(&cur);
     hk_store_layout_tables(plain, cmd);
 }
 
@@ -193,14 +175,7 @@ static void hk_on_input_source_changed(CFNotificationCenterRef c, void *o, CFStr
 static void hk_init_on_main(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        CFNotificationCenterRef dist = CFNotificationCenterGetDistributedCenter();
-        if (dist) {
-            CFNotificationCenterAddObserver(
-                dist, NULL, hk_on_input_source_changed,
-                kTISNotifySelectedKeyboardInputSourceChanged, NULL,
-                CFNotificationSuspensionBehaviorDeliverImmediately
-            );
-        }
+        hex_tis_observe_input_source_changes(hk_on_input_source_changed);
     });
     hk_refresh_layout_main();
 }
