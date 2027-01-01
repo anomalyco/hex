@@ -15,10 +15,17 @@ priv enum HudInteraction {
 
 @derive(Copy, Eq, Show)
 priv enum HudPillAction {
-    None
+    Idle
     Cancel
     LockHandsFree
     StopLocked
+}
+
+/// Backing-surface flags controlling whether `draw_hud_pill_controls` emits the optical rim pass.
+@derive(Copy)
+priv struct HudControlsSurface {
+    word_glass: bool = false
+    shader_ready: bool = false
 }
 
 pub struct HudPillControls {
@@ -29,7 +36,7 @@ pub struct HudPillControls {
     priv inset_left: Spring = Spring {}
     priv inset_right: Spring = Spring {}
     priv locked: bool = false
-    priv pressed: HudPillAction = .None
+    priv pressed: HudPillAction = .Idle
     priv glass: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     priv grace_s: f32 = 0.0
     priv guard_s: f32 = 0.0
@@ -63,9 +70,9 @@ pub fn HudPillControls.hit_width(c: HudPillControls) -> f32 {
 pub fn HudPillControls.target(c: HudPillControls, x: f32, y: f32) -> HudPillAction {
     let hit = c.hit_width()
     let r = c.glass
-    if hit <= 0.0 || !rect_contains(r, x, y) { return .None }
+    if hit <= 0.0 || !rect_contains(r, x, y) { return .Idle }
     if x <= r.x + hit { return .Cancel }
-    if x < r.x + r.w - hit { return .None }
+    if x < r.x + r.w - hit { return .Idle }
     if c.locked { .StopLocked } else { .LockHandsFree }
 }
 
@@ -73,10 +80,10 @@ pub fn HudPillControls.target(c: HudPillControls, x: f32, y: f32) -> HudPillActi
 /// click of a double click) must never submit the just-locked recording.
 @budget(max_heap_allocs: 0)
 pub fn HudPillControls.pointer(mut c: HudPillControls, ev: ui.engine.HostEvent, gen: u64) -> HudPillAction {
-    if c.gen != gen || (ev.kind != ui.engine.EV_DOWN && ev.kind != ui.engine.EV_UP) { return .None }
+    if c.gen != gen || (ev.kind != ui.engine.EV_DOWN && ev.kind != ui.engine.EV_UP) { return .Idle }
     let hit = c.target(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
     if ev.kind == ui.engine.EV_DOWN {
-        c.pressed = if hit is .StopLocked && c.guard_s > 0.0 { HudPillAction.None } else { hit }
+        c.pressed = if hit is .StopLocked && c.guard_s > 0.0 { HudPillAction.Idle } else { hit }
         if hit is .LockHandsFree {
             c.locked = true
             c.guard_s = HUD_LOCK_GUARD_S
@@ -84,10 +91,10 @@ pub fn HudPillControls.pointer(mut c: HudPillControls, ev: ui.engine.HostEvent, 
         }
     } else {
         let start = c.pressed
-        c.pressed = .None
+        c.pressed = .Idle
         if start == hit && !(hit is .LockHandsFree) { return hit }
     }
-    .None
+    .Idle
 }
 
 /// Keep the aimed-at cap fixed in screen space as new words arrive. If
@@ -95,7 +102,7 @@ pub fn HudPillControls.pointer(mut c: HudPillControls, ev: ui.engine.HostEvent, 
 /// Only the text viewport is constrained; the caption clock keeps running.
 @budget(max_heap_allocs: 0)
 priv fn HudPillControls.steady(mut c: HudPillControls, dt: f32, pill: ui.Rect, hit: HudPillAction) -> bool {
-    if hit is .None {
+    if hit is .Idle {
         let a = c.inset_left.step(0.0, 32.0, dt)
         let b = c.inset_right.step(0.0, 32.0, dt)
         return a || b
@@ -130,24 +137,24 @@ pub fn HudPillControls.step(
     c.guard_s = hex.dsp.f32_max(0.0, c.guard_s - dt)
     if mode is .Inactive {
         c.grace_s = 0.0
-        c.pressed = .None
+        c.pressed = .Idle
     } else {
         c.locked = mode is .HandsFree || mode is .Tap
         c.grace_s = if over { 0.085 } else { hex.dsp.f32_max(0.0, c.grace_s - dt) }
     }
     let open = mode is .HandsFree || c.grace_s > 0.0
-    let aim = if words && open { c.target(x, y) } else { HudPillAction.None }
+    let aim = if words && open { c.target(x, y) } else { HudPillAction.Idle }
     let catchup = c.steady(dt, pill, aim)
     let moving = c.reveal.step(if open { 1.0 } else { 0.0 }, if open { 34.0 } else { 29.0 }, dt)
     let lane = c.lane(pill)
     c.glass = lane
     let wing = c.wing()
     c.glass = ui.Rect.new(lane.x - wing, lane.y, lane.w + wing * 2.0, lane.h)
-    let hit = if open { c.target(x, y) } else { HudPillAction.None }
-    if hit is .None { c.pressed = .None }
+    let hit = if open { c.target(x, y) } else { HudPillAction.Idle }
+    if hit is .Idle { c.pressed = .Idle }
     let a = c.cancel_hover.step(if hit is .Cancel { 1.0 } else { 0.0 }, 47.0, dt)
     let b = c.lock_hover.step(if hit is .StopLocked || hit is .LockHandsFree { 1.0 } else { 0.0 }, 47.0, dt)
-    let tilt = if hit is .None { 0.0 } else { hex.dsp.f32_clamp((y - cy) / 18.0, -1.0, 1.0) }
+    let tilt = if hit is .Idle { 0.0 } else { hex.dsp.f32_clamp((y - cy) / 18.0, -1.0, 1.0) }
     let tracking = c.tilt.step(tilt, 40.0, dt)
     moving || catchup || a || b || tracking || c.guard_s > 0.0 || (c.grace_s > 0.0 && !over)
 }
@@ -164,7 +171,7 @@ pub fn HudPillControls.light(c: HudPillControls) -> simd<f16, 4> {
 /// Keep the two symbols optically centered even on the smaller waveform.
 priv fn draw_hud_pill_controls(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, c: HudPillControls, clip: ui.Rect, pal: Palette,
-    word_glass: bool, shader_ready: bool,
+    surface: HudControlsSurface,
 ) {
     let r = c.glass
     let op = smoothstep_f32(0.38, 0.96, c.reveal.x)
@@ -174,7 +181,7 @@ priv fn draw_hud_pill_controls(
     // The waveform and standalone light studies don't have an orb material.
     // Skip the optical pass when custom shaders are not loaded: q.fill packs hover params, not
     // RGBA, and stock quad_fs falls through unknown quad kinds to QUAD_RECT.
-    if !word_glass && shader_ready {
+    if !surface.word_glass && surface.shader_ready {
         let q = optical_quad(r, clip, QUAD_INSET_GLASS, pal)
         q.fill = c.light()
         q.shadow = hud_params(1.0, 1.0, GLASS_ACTIONS.to_f32(), 0.0)

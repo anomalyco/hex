@@ -276,7 +276,7 @@ priv fn draw_onb_page(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: Histo
         .Setup | .Waiting => draw_onb_setup(mut fb, mut tb, v, onb_setup_page(st, v, f, page), f.model, pill.scope, f.brand, f.why, f.model.remaining(onb.pace))
         .Models => draw_onb_models(mut fb, mut tb, v, onb_models(v, f.options.len()), onb, f.options.view_of(), f.model, f.brand)
         .Demo => {
-            if g.play is .Some(play) { draw_onb_demo(mut fb, mut tb, v.p, play, pill, v.w * 0.5, demo_y(v), f.labels, onb_deck_keys(snap.hotkey), f.verb, f.brand, v.now, v.still) }
+            if g.play is .Some(play) { draw_onb_demo(mut fb, mut tb, v, play, pill, demo_y(v), f, onb_deck_keys(snap.hotkey)) }
             let (skip, up) = onb_demo_skip(st, v, f)
             if up >= 0.0 {
                 let m = onb_mark(fb)
@@ -312,22 +312,22 @@ priv fn draw_onb_sketch(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbC
 
 /// The quiet lines at the foot of a page: where your voice goes, or why the mic shows as on.
 @derive(Copy, Eq)
-priv enum OnbNote { None, Voice, Mic }
+priv enum OnbNote { Hidden, Voice, Mic }
 
 @budget(max_heap_allocs: 0)
 priv fn onb_note(f: OnbFacts, page: OnbPage) -> OnbNote {
-    if f.model.failed { return .None }
+    if f.model.failed { return .Hidden }
     match page {
         .Setup | .Models | .Microphone => .Voice
         .Game | .Ready => .Mic
-        _ => .None
+        _ => .Hidden
     }
 }
 
 priv fn draw_onb_note(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, v: OnbCanvas, f: OnbFacts, note: OnbNote, shown: f32) {
     let m = onb_mark(fb)
     match note {
-        .None => ()
+        .Hidden => ()
         .Voice => onb_foot(mut fb, mut tb, v, .Lock, "${f.brand} hears you on this computer. Your voice never leaves it.", "")
         .Mic => {
             let keys = onb_join_keys(f.labels, KeycapPlatform.current())
@@ -373,7 +373,7 @@ priv fn draw_onboarding_pane(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st
     let bar = OnbCanvas { p: p.at(120), ..v }
     // A note that two pages share stays where it is.
     let note = onb_note(f, g.page)
-    let last_note = if g.last == g.page { OnbNote.None } else { onb_note(f, g.last) }
+    let last_note = if g.last == g.page { OnbNote.Hidden } else { onb_note(f, g.last) }
     let turned = onb_spring(v.now, 0.3, 0.0)
     draw_onb_note(mut fb, mut tb, bar, f, note, if note == last_note { 1.0 } else { turned })
     if g.leaving() && note != last_note { draw_onb_note(mut fb, mut tb, bar, f, last_note, 1.0 - turned) }

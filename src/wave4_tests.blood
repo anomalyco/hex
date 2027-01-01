@@ -564,13 +564,13 @@ test "HUD pill controls and live caption skip QUAD_INSET_GLASS when shaders are 
 
     let fb = ui.engine.FrameBuffers.new()
     let tb: Vec<u8> = []
-    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, false, false)
+    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, HudControlsSurface {})
     assert fb.quads.len() == icon_quads && fb.icons.len() == want_icons && fb.strokes.len() == want_strokes
     if !native_sym { assert fb.quads[0].kind == ui.engine.QUAD_RECT }
 
     fb.clear()
     tb.clear()
-    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, false, true)
+    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, HudControlsSurface { shader_ready: true })
     assert fb.quads.len() == 1 + icon_quads && fb.quads[0].kind == QUAD_INSET_GLASS
     assert std.simd.f16x4.to_array(fb.quads[0].shadow)[2].to_f32() == GLASS_ACTIONS.to_f32()
     assert fb.icons.len() == want_icons && fb.strokes.len() == want_strokes
@@ -578,7 +578,7 @@ test "HUD pill controls and live caption skip QUAD_INSET_GLASS when shaders are 
 
     fb.clear()
     tb.clear()
-    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, true, true)
+    draw_hud_pill_controls(mut fb, mut tb, c, full, pal, HudControlsSurface { word_glass: true, shader_ready: true })
     assert fb.quads.len() == icon_quads && fb.icons.len() == want_icons && fb.strokes.len() == want_strokes
     if !native_sym { assert fb.quads[0].kind == ui.engine.QUAD_RECT }
 

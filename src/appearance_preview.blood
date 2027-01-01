@@ -247,7 +247,7 @@ priv fn draw_appearance_stage(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, s
     let q0 = fb.quads.len()
     let s0 = fb.strokes.len()
     let t0 = fb.tris.len()
-    draw_hud_pill_ex(mut fb, scope, snap.scope, dark, stage.x + stage.w * 0.5, cy + pose.dy, 1.0, pose, 2.0, stage_clip, false, 0.0)
+    draw_hud_pill_live(mut fb, scope, snap.scope, dark, stage.x + stage.w * 0.5, cy + pose.dy, 1.0, pose, 2.0, stage_clip)
     scope_clip_emitted(mut fb, q0, s0, t0, stage_clip)
     let labels = preview_state_labels()
     let sw = preview_switch_rect(stage)
