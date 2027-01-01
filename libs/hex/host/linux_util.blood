@@ -164,19 +164,9 @@ priv fn linux_state_put(box_id: u64, move st: LinuxState) needs { LinuxShim } {
 
 // ---- Bounded UTF-8, ASCII, hex, and hash helpers ----
 
-priv fn linux_decode_cstr(raw: [u8], max_len: u64) -> Option<str> {
-    if raw.is_empty() || raw.len() > max_len || has_nul_byte(raw) { return .None }
-    slice_to_str_exact(raw, raw.len())
-}
+priv fn linux_decode_cstr(raw: [u8], max_len: u64) -> Option<str> { host_decode_cstr(raw, max_len) }
 
-priv fn linux_write_utf8(s: str, mut out: [u8]) -> u64 {
-    if s.is_empty() || out.is_empty() { return 0 }
-    let n = if s.len() <= out.len() { s.len() } else { s.floor_char_boundary(out.len()) }
-    for i in 0..n {
-        out[i] = s.byte(i)
-    }
-    n
-}
+priv fn linux_write_utf8(s: str, mut out: [u8]) -> u64 { host_write_utf8(s, mut out) }
 
 priv fn linux_write_utf8_bytes(bytes: [u8], mut out: [u8]) -> u64 {
     let n = utf8_safe_prefix_len(bytes, out.len())
@@ -186,13 +176,7 @@ priv fn linux_write_utf8_bytes(bytes: [u8], mut out: [u8]) -> u64 {
     n
 }
 
-priv fn linux_eq_ascii_ci(a: str, b: str) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() {
-        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) { return false }
-    }
-    true
-}
+priv fn linux_eq_ascii_ci(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
 
 priv fn linux_contains_ascii_ci(hay: str, needle_lower: str) -> bool {
     let n = hay.len()
@@ -228,37 +212,18 @@ priv fn linux_percent_encode_path(path: str) -> str {
     out.to_str() ?? ""
 }
 
-@overflow(wrap)
-priv fn linux_fnv1a(bytes: [u8]) -> u64 {
-    let h: u64 = 14_695_981_039_346_656_037
-    for b in bytes {
-        h = (h ^ b.to_u64()) * 1_099_511_628_211
-    }
-    h
-}
-
-priv fn linux_hex_digit(nibble: u8) -> u8 {
-    if nibble < 10u8 { '0' + nibble } else { 'a' + (nibble - 10u8) }
-}
+priv fn linux_fnv1a(bytes: [u8]) -> u64 { host_fnv1a(bytes) }
 
 priv fn linux_hex_lower(bytes: [u8]) -> str {
     let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
     for b in bytes {
-        out.push_byte(linux_hex_digit((b >> 4u8) & 0x0Fu8))
-        out.push_byte(linux_hex_digit(b & 0x0Fu8))
+        out.push_byte(host_hex_digit((b >> 4u8) & 0x0Fu8))
+        out.push_byte(host_hex_digit(b & 0x0Fu8))
     }
     out.to_str() ?? ""
 }
 
-priv fn linux_hex_u64_padded(v: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(16)
-    for i in 0..16u64 {
-        let shift = (15 - i) * 4
-        let nib = ((v >> shift) & 0x0Fu64).to_u8()
-        out.push_byte(linux_hex_digit(nib))
-    }
-    out.to_str() ?? ""
-}
+priv fn linux_hex_u64_padded(v: u64) -> str { host_hex_u64_padded(v) }
 
 priv fn linux_f64_to_i64(v: f64) -> i64 {
     if !(v >= -100_000.0 && v <= 100_000.0) { return 0 }
@@ -272,15 +237,7 @@ priv fn linux_exit_is_zero(exit: std.sys.Exit) -> bool {
     }
 }
 
-priv fn linux_random_u64_impl() -> u64 needs { std.sys.Random } {
-    let .Ok(raw) = try std.sys.Random.bytes(8) else { return 0 }
-    if raw.len() < 8 { return 0 }
-    let v: u64 = 0
-    for i in 0..8u64 {
-        v = v | (raw[i].to_u64() << (i * 8))
-    }
-    v
-}
+priv fn linux_random_u64_impl() -> u64 needs { std.sys.Random } { host_random_u64_impl() }
 
 // ---- Session, PATH, XDG, and filesystem helpers ----
 
@@ -320,28 +277,11 @@ priv fn linux_xdg_data_home() -> Option<str> needs { std.sys.Env } {
     .Some("${home}/.local/share")
 }
 
-priv fn linux_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
-    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
-        .Ok(st) => .Some(st)
-        .Err(_) => .None
-    }
-}
+priv fn linux_stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { host_stat_follow(path) }
 
-priv fn linux_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    match linux_stat_follow(path) {
-        .Some(st) => st.kind is .Dir
-        .None => false
-    }
-}
+priv fn linux_is_dir(path: str) -> bool needs { std.sys.Fs } { host_is_dir(path) }
 
-priv fn linux_remove_quiet(path: str) needs { std.sys.Fs } {
-    let _ = try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-}
+priv fn linux_remove_quiet(path: str) needs { std.sys.Fs } { host_remove_quiet(path) }
 
 priv fn linux_kill_quiet(pid: u32, sig: i32) needs { std.sys.Process } {
     if pid == 0 { return }

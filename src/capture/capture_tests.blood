@@ -423,7 +423,7 @@ test "capture countdown: picker opens immediately, timer counts down post-select
             assert cap_commit_still_with(mut app, area_shot, 5_000, mut picker)
             assert app.capture.phase == .Idle && picker.shots.len() == 2 && picker.pill_titles.len() == 0
             app.capture.phase = .Picking
-            assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 42u64, 10.0, 20.0, 300.0, 200.0, 0u64, 0u64), 6_000, mut picker)
+            assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 1, mode: CaptureMode.Area.code(), target_id: 42, x: 10.0, y: 20.0, w: 300.0, h: 200.0 }, 6_000, mut picker)
             assert app.capture.phase == .Idle && picker.shots.len() == 3 && picker.pill_titles.len() == 0
         } else {
             assert cap_commit_still_with(mut app, area_shot, 5_000, mut picker)
@@ -434,7 +434,7 @@ test "capture countdown: picker opens immediately, timer counts down post-select
             let off_shot = CaptureShotTarget { mode: .Area, target_id: 42, x: 10.0, y: 20.0, w: 300.0, h: 200.0, timer_override: .Some(0) }
             assert cap_commit_still_with(mut app, off_shot, 5_500, mut picker)
             app.capture.phase = .Picking
-            assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 42u64, 10.0, 20.0, 300.0, 200.0, 0u64, 1u64), 6_000, mut picker)
+            assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 1, mode: CaptureMode.Area.code(), target_id: 42, x: 10.0, y: 20.0, w: 300.0, h: 200.0, timer_word: 1 }, 6_000, mut picker)
             assert app.capture.phase == .Idle && picker.shots.len() == 3 && picker.pill_titles.len() == 0
         }
 
@@ -637,30 +637,30 @@ test "still capture and OCR work during active screen recording and annotate" {
         // Picker poll results during Recording: cancel clears still_picking, still commits immediately,
         // Record is ignored, and stale results without still_picking are dropped.
         app.capture.still_picking = true
-        assert !cap_apply_picker_result_with(mut app, (2u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_000, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 2 }, 4_000, mut picker)
         assert app.capture.phase == .Recording && !app.capture.still_picking
 
         // Status 3 (async picker open failed) clears picking state and reports an error (unlike cancel).
         app.capture.last_error = ""
         app.capture.still_picking = true
-        assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_020, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 3 }, 4_020, mut picker)
         assert app.capture.phase == .Recording && !app.capture.still_picking
         assert app.capture.last_error == "Could not open screen picker." && !app.capture.delivery_error_cue
         assert cap_take_error_log(mut app.capture) == .Some("Could not open screen picker.")
         // Stale status 3 when not picking is ignored.
         app.capture.last_error = ""
-        assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 4_025, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 3 }, 4_025, mut picker)
         assert app.capture.last_error.is_empty()
 
-        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_050, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 1, mode: CaptureMode.Area.code(), target_id: 12, w: 50.0, h: 50.0 }, 4_050, mut picker)
         assert app.capture.phase == .Recording && picker.shots.len() == 2
 
         app.capture.still_picking = true
-        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Area.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_100, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 1, mode: CaptureMode.Area.code(), target_id: 12, w: 50.0, h: 50.0 }, 4_100, mut picker)
         assert app.capture.phase == .Recording && !app.capture.still_picking && picker.shots.len() == 3
 
         app.capture.still_picking = true
-        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Record.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 4_200, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 1, mode: CaptureMode.Record.code(), target_id: 12, w: 50.0, h: 50.0 }, 4_200, mut picker)
         assert app.capture.phase == .Recording && !app.capture.still_picking
 
         // Finishing a recording stop while still_picking promotes phase to .Picking.
@@ -682,7 +682,7 @@ test "still capture and OCR work during active screen recording and annotate" {
         assert picker.opened_hide_toolbar[picker.opened.len() - 1]
         assert app.annot.phase is .Recording
 
-        assert !cap_apply_picker_result_with(mut app, (1u64, CaptureMode.Record.code(), 12u64, 0.0, 0.0, 50.0, 50.0, 0u64, 0u64), 5_000, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 1, mode: CaptureMode.Record.code(), target_id: 12, w: 50.0, h: 50.0 }, 5_000, mut picker)
         assert app.capture.phase == .Idle && app.annot.phase is .Recording
 
         assert trigger_live_capture_direct_with(mut app, .Screen, 5_100, mut picker)
@@ -700,7 +700,7 @@ test "still capture and OCR work during active screen recording and annotate" {
         app.capture.phase = .Picking
         app.capture.last_error = ""
         app.capture.delivery_error_cue = false
-        assert !cap_apply_picker_result_with(mut app, (3u64, 0u64, 0u64, 0.0, 0.0, 0.0, 0.0, 0u64, 0u64), 5_300, mut picker)
+        assert !cap_apply_picker_result_with(mut app, PickerPollResult { status: 3 }, 5_300, mut picker)
         assert app.capture.phase == .Idle && app.capture.last_error == "Could not open screen picker."
         assert !app.capture.delivery_error_cue && cap_take_error_log(mut app.capture) == .Some("Could not open screen picker.")
     }
@@ -718,7 +718,7 @@ test "rec setup window re-pick: plain Window result stays a still shot on macOS"
         app.capture.rec_hud.pick_for_setup = true
         let picker = CapturePicker { in_memory: true, cursor_display_id: 2 }
         let armed_2s = 1u64 | (2u64 << 1u64)
-        let polled = (1u64, CaptureMode.Window.code(), 88u64, 5.0f64, 6.0f64, 400.0f64, 300.0f64, 0u64, armed_2s)
+        let polled = PickerPollResult { status: 1, mode: CaptureMode.Window.code(), target_id: 88, x: 5.0, y: 6.0, w: 400.0, h: 300.0, timer_word: armed_2s }
         assert !cap_apply_picker_result_with(mut app, polled, 1_000, mut picker)
         assert !app.capture.rec_hud.pick_for_setup
         if std.os.macos() {
