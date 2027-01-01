@@ -478,7 +478,7 @@ priv fn ctl_win_request(path: str, cmd: [u8], max_reply: u64, stop_on_first: boo
     let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
     let no_stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move no_stop)
-    let fd_opt = lb_connect(mut p, mut evs, false, port, deadline_ns, false, no_stop)
+    let fd_opt = lb_connect(mut p, mut evs, .V4, port, deadline_ns, false, no_stop)
     let fd = match move fd_opt {
         .Some(f) => f
         .None => return .Unreachable

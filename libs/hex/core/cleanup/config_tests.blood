@@ -21,7 +21,7 @@ priv fn cfg_test_doc(extra: str) -> str {
 priv fn cfg_test_err(doc: str) -> str {
     match CleanupConfig.from_json(doc) {
         .Ok(_) => "ok"
-        .Err(e) => e
+        .Err(e) => e.message
     }
 }
 

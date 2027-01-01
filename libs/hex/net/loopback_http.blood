@@ -151,19 +151,31 @@ pub fn loopback_http_poll_all(token: u64) -> AsyncHttpResult needs { LoopbackHtt
     LoopbackHttp.poll(token, LOOPBACK_ASYNC_RESP_CAP)
 }
 
+@derive(Copy, Eq)
+priv enum LoopbackFamily {
+    V4
+    V6
+}
+
+@derive(Copy, Eq)
+priv struct LoopbackExecOptions {
+    timeout_ms: u64
+    resp_cap: u64
+    check_stop: bool = false
+}
+
 priv fn lb_connect(
     mut p: std.sys.Poller,
     mut evs: Vec<std.sys.PollEvent>,
-    is_v6: bool,
+    family: LoopbackFamily,
     port: u16,
     deadline_ns: u64,
     check_stop: bool,
     stop: std.sync.Shared<std.sync.Atomic<bool>>,
 ) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let addr = if is_v6 {
-        std.sys.SocketAddr.localhost_v6(port)
-    } else {
-        std.sys.SocketAddr.localhost(port)
+    let addr = match family {
+        .V4 => std.sys.SocketAddr.localhost(port)
+        .V6 => std.sys.SocketAddr.localhost_v6(port)
     }
     let start_res = try std.sys.Net.connect_start(addr)
     let started = match move start_res {
@@ -173,9 +185,10 @@ priv fn lb_connect(
     match move started {
         .Connected { fd } => .Some(move fd)
         .InProgress { fd } => {
-            // Fail fast on hangup: on Windows WSAPoll can report POLLHUP without writable/error
+            // `.Write` fails fast on hangup: on Windows WSAPoll can report POLLHUP without writable/error
             // on a refused non-blocking connect, which would otherwise spin until deadline_ns.
-            let w = wait_fd_once(mut p, mut evs, fd, IO_TOKEN_RAW, true, true, deadline_ns, LOOPBACK_POLL_SLICE_NS, check_stop, stop)
+            let wait_options = WaitOptions { interest: .Write, deadline_ns, max_slice_ns: LOOPBACK_POLL_SLICE_NS, check_stop }
+            let w = wait_fd_once(mut p, mut evs, fd, IO_TOKEN_RAW, wait_options, stop)
             if !(w is .Ready) {
                 std.sys.Net.close_quiet(move fd)
                 return .None
@@ -198,22 +211,23 @@ priv fn lb_exec_with_poller(
     path: str,
     auth_header: [u8],
     body: [u8],
-    timeout_ms: u64,
-    resp_cap: u64,
-    check_stop: bool,
+    options: LoopbackExecOptions,
     stop: std.sync.Shared<std.sync.Atomic<bool>>,
 ) -> Result<HttpResponse, HttpError> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let resp_cap = options.resp_cap
+    let check_stop = options.check_stop
     if resp_cap == 0 {
         return .Err(.Invalid)
     }
     let .Some(is_v6) = validate_loopback_req(method, host, port, path, auth_header, body.len()) else {
         return .Err(.Invalid)
     }
-    let raw_tmo = if timeout_ms == 0 { LOOPBACK_DEFAULT_TIMEOUT_MS } else { timeout_ms }
+    let raw_tmo = if options.timeout_ms == 0 { LOOPBACK_DEFAULT_TIMEOUT_MS } else { options.timeout_ms }
     let tmo_ms = if raw_tmo > LOOPBACK_MAX_TIMEOUT_MS { LOOPBACK_MAX_TIMEOUT_MS } else { raw_tmo }
     let deadline_ns = deadline_after_ns(ms_to_ns_sat(tmo_ms))
 
-    let fd_opt = lb_connect(mut p, mut evs, is_v6, port.to_u16(), deadline_ns, check_stop, stop)
+    let family = if is_v6 { LoopbackFamily.V6 } else { LoopbackFamily.V4 }
+    let fd_opt = lb_connect(mut p, mut evs, family, port.to_u16(), deadline_ns, check_stop, stop)
     let fd = match move fd_opt {
         .Some(f) => f
         .None => return .Err(.Connect)
@@ -339,7 +353,8 @@ pub fn loopback_http_once(
     let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(2)
     let no_stop = std.sync.Shared.new_atomic<bool>(false)
     defer std.sync.Shared.release_atomic(move no_stop)
-    lb_exec_with_poller(mut p, mut evs, method, host, port, path, auth_header, body, timeout_ms, resp_cap, false, no_stop)
+    let options = LoopbackExecOptions { timeout_ms, resp_cap }
+    lb_exec_with_poller(mut p, mut evs, method, host, port, path, auth_header, body, options, no_stop)
 }
 
 /// Live `LoopbackHttp` provider backed by `std.sys.{Net, Poll, Clock}` and one dedicated serial

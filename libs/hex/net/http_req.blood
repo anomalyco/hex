@@ -45,7 +45,7 @@ priv struct LocalApiHead {
 }
 
 @derive(Copy, Eq)
-priv struct LocalApiHeadErr {
+priv struct LocalApiHeadError {
     priv status: u64
     priv is_head: bool
 }
@@ -134,16 +134,16 @@ priv fn parse_local_api_head(
     header_end: u64,
     expected_bearer: [u8],
     bound_port: u16,
-) -> Result<LocalApiHead, LocalApiHeadErr> {
+) -> Result<LocalApiHead, LocalApiHeadError> {
     let is_head = false
     let line_end = std.bytes.find_byte(buf, 0, header_end, '\r')
     if line_end == 0 {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
     let hp = line_end
     if hp < header_end {
         if hp + 1 >= header_end || buf[hp + 1] != '\n' {
-            return .Err(LocalApiHeadErr { status: 400, is_head })
+            return .Err(LocalApiHeadError { status: 400, is_head })
         }
         hp += 2
     }
@@ -153,7 +153,7 @@ priv fn parse_local_api_head(
     }
     let method_len = pos
     if method_len == 0 || method_len > 16 {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
     let method = buf[0..method_len]
     if bytes_eq_str(method, "HEAD") {
@@ -168,7 +168,7 @@ priv fn parse_local_api_head(
     }
     let path_len = pos - path_start
     if path_len == 0 || path_len > 2048 || buf[path_start] != '/' {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
     let path = buf[path_start..(path_start + path_len)]
     while pos < line_end && buf[pos] == ' ' {
@@ -180,10 +180,10 @@ priv fn parse_local_api_head(
     }
     let ver = buf[ver_start..pos]
     if pos != line_end || (!bytes_eq_str(ver, "HTTP/1.1") && !bytes_eq_str(ver, "HTTP/1.0")) {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
     if !is_printable_ascii(method) || !is_printable_ascii(path) {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
 
     let has_auth = false
@@ -205,20 +205,20 @@ priv fn parse_local_api_head(
         }
         header_count += 1
         if header_count > LOCAL_API_MAX_HEADERS {
-            return .Err(LocalApiHeadErr { status: 431, is_head })
+            return .Err(LocalApiHeadError { status: 431, is_head })
         }
         let colon = std.bytes.find_byte(buf, hp, le, ':')
         if colon >= le || colon == hp {
-            return .Err(LocalApiHeadErr { status: 400, is_head })
+            return .Err(LocalApiHeadError { status: 400, is_head })
         }
         let name = buf[hp..colon]
         if !is_printable_ascii(name) {
-            return .Err(LocalApiHeadErr { status: 400, is_head })
+            return .Err(LocalApiHeadError { status: 400, is_head })
         }
         let (vlo, vhi) = trim_ows(buf, colon + 1, le)
         let val = buf[vlo..vhi]
         if has_bare_crlf_or_nul(val) {
-            return .Err(LocalApiHeadErr { status: 400, is_head })
+            return .Err(LocalApiHeadError { status: 400, is_head })
         }
         if bytes_ci_eq_str(name, "authorization") {
             if has_auth {
@@ -260,10 +260,10 @@ priv fn parse_local_api_head(
     }
 
     if host_dup {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
     if !host_ok {
-        return .Err(LocalApiHeadErr { status: 403, is_head })
+        return .Err(LocalApiHeadError { status: 403, is_head })
     }
     let auth_len = auth_hi - auth_lo
     let auth_ok = has_auth
@@ -272,18 +272,18 @@ priv fn parse_local_api_head(
         && expected_bearer.len() == BEARER_HEADER_LEN
         && std.crypto.ct_eq(buf[auth_lo..auth_hi], expected_bearer)
     if !auth_ok {
-        return .Err(LocalApiHeadErr { status: 401, is_head })
+        return .Err(LocalApiHeadError { status: 401, is_head })
     }
     if !cl_ok {
-        return .Err(LocalApiHeadErr { status: 400, is_head })
+        return .Err(LocalApiHeadError { status: 400, is_head })
     }
     let head_len = header_end + 4
     if head_len > LOCAL_API_MAX_REQUEST || content_len > LOCAL_API_MAX_REQUEST - head_len {
-        return .Err(LocalApiHeadErr { status: 413, is_head })
+        return .Err(LocalApiHeadError { status: 413, is_head })
     }
     let mp_len = method_len + 1 + path_len
     if mp_len >= LOCAL_API_MAX_METHOD_PATH {
-        return .Err(LocalApiHeadErr { status: 413, is_head })
+        return .Err(LocalApiHeadError { status: 413, is_head })
     }
     let mp_bytes = std.bytes.Bytes.with_capacity(mp_len)
     mp_bytes.push_bytes(method)
@@ -292,7 +292,7 @@ priv fn parse_local_api_head(
     let method_path = try {
         std.bytes.Bytes.into_str(move mp_bytes)?
     } catch {
-        std.Malformed { .. } => return .Err(LocalApiHeadErr { status: 400, is_head })
+        std.Malformed { .. } => return .Err(LocalApiHeadError { status: 400, is_head })
     }
     .Ok(LocalApiHead { method_path, content_len, is_head })
 }

@@ -149,6 +149,11 @@ priv fn async_worker_main(move arg: AsyncWorkerArg) -> u64
                 }
             }
             .Some((tok, run)) => {
+                let options = LoopbackExecOptions {
+                    timeout_ms: run.timeout_ms,
+                    resp_cap: LOOPBACK_ASYNC_RESP_CAP,
+                    check_stop: true,
+                }
                 let res = lb_exec_with_poller(
                     mut p,
                     mut evs,
@@ -158,9 +163,7 @@ priv fn async_worker_main(move arg: AsyncWorkerArg) -> u64
                     run.path,
                     run.auth.view_of(),
                     run.body.view_of(),
-                    run.timeout_ms,
-                    LOOPBACK_ASYNC_RESP_CAP,
-                    true,
+                    options,
                     stop_flag,
                 )
                 async_free_req(move run, owned)

@@ -163,29 +163,29 @@ priv struct BpeSource {
     model_ok: bool = false
 }
 
-priv fn parse_bpe_model(bytes: [u8], mut at: u64, mut src: BpeSource) -> Result<(), str> {
-    if !(std.json.lex(bytes, mut at) is .Open) { return .Err("tokenizer model must be object") }
+priv fn parse_bpe_model(bytes: [u8], mut at: u64, mut src: BpeSource) -> Result<(), CleanupError> {
+    if !(std.json.lex(bytes, mut at) is .Open) { return .Err(CleanupError { message: "tokenizer model must be object" }) }
     while !json_at_close(bytes, mut at, '}') {
-        if std.json.skip_ws(bytes, at) >= bytes.len() { return .Err("EOF in tokenizer model") }
-        let key = std.json.get_str(bytes, mut at) catch { std.json.Bad => return .Err("bad key in tokenizer model") }
-        if !(std.json.lex(bytes, mut at) is .Colon) { return .Err("missing colon in tokenizer model") }
+        if std.json.skip_ws(bytes, at) >= bytes.len() { return .Err(CleanupError { message: "EOF in tokenizer model" }) }
+        let key = std.json.get_str(bytes, mut at) catch { std.json.Bad => return .Err(CleanupError { message: "bad key in tokenizer model" }) }
+        if !(std.json.lex(bytes, mut at) is .Colon) { return .Err(CleanupError { message: "missing colon in tokenizer model" }) }
         if key == "type" {
-            let kind = std.json.get_str(bytes, mut at) catch { std.json.Bad => return .Err("bad model.type") }
+            let kind = std.json.get_str(bytes, mut at) catch { std.json.Bad => return .Err(CleanupError { message: "bad model.type" }) }
             src.model_ok = kind == "BPE"
         } else if key == "vocab" {
-            parse_vocab_obj(bytes, mut at, mut src.vocab) catch { std.json.Bad => return .Err("invalid model.vocab") }
+            parse_vocab_obj(bytes, mut at, mut src.vocab) catch { std.json.Bad => return .Err(CleanupError { message: "invalid model.vocab" }) }
             src.have_vocab = true
         } else if key == "merges" {
             if src.have_vocab {
                 parse_merges_arr(bytes, mut at, src.vocab, mut src.merges) catch {
-                    std.json.Bad => return .Err("invalid model.merges")
+                    std.json.Bad => return .Err(CleanupError { message: "invalid model.merges" })
                 }
             } else {
                 src.deferred = .Some(at)
-                std.json.skip_value_at(bytes, mut at, 0) catch { std.json.Bad => return .Err("invalid model.merges") }
+                std.json.skip_value_at(bytes, mut at, 0) catch { std.json.Bad => return .Err(CleanupError { message: "invalid model.merges" }) }
             }
         } else {
-            std.json.skip_value_at(bytes, mut at, 0) catch { std.json.Bad => return .Err("bad field in tokenizer model") }
+            std.json.skip_value_at(bytes, mut at, 0) catch { std.json.Bad => return .Err(CleanupError { message: "bad field in tokenizer model" }) }
         }
         json_skip_comma(bytes, mut at)
     }
@@ -193,34 +193,34 @@ priv fn parse_bpe_model(bytes: [u8], mut at: u64, mut src: BpeSource) -> Result<
 }
 
 /// Parses Hugging Face `tokenizer.json` text into a ready-to-encode `CleanupBpe`.
-pub fn CleanupBpe.from_json(json_text: str) -> Result<CleanupBpe, str> {
+pub fn CleanupBpe.from_json(json_text: str) -> Result<CleanupBpe, CleanupError> {
     let bytes: [u8] = json_text
     let at: u64 = 0
-    if !(std.json.lex(bytes, mut at) is .Open) { return .Err("cleanup tokenizer.json must be a JSON object") }
+    if !(std.json.lex(bytes, mut at) is .Open) { return .Err(CleanupError { message: "cleanup tokenizer.json must be a JSON object" }) }
     let src = BpeSource { added: Vec.with_capacity(128), vocab: Map.with_capacity(65536), merges: BpeMerges {} }
     while !json_at_close(bytes, mut at, '}') {
-        if std.json.skip_ws(bytes, at) >= bytes.len() { return .Err("unexpected EOF in tokenizer.json") }
-        let key = std.json.get_str(bytes, mut at) catch { std.json.Bad => return .Err("bad key in tokenizer.json") }
-        if !(std.json.lex(bytes, mut at) is .Colon) { return .Err("missing colon in tokenizer.json") }
+        if std.json.skip_ws(bytes, at) >= bytes.len() { return .Err(CleanupError { message: "unexpected EOF in tokenizer.json" }) }
+        let key = std.json.get_str(bytes, mut at) catch { std.json.Bad => return .Err(CleanupError { message: "bad key in tokenizer.json" }) }
+        if !(std.json.lex(bytes, mut at) is .Colon) { return .Err(CleanupError { message: "missing colon in tokenizer.json" }) }
         if key == "added_tokens" {
             parse_added_tokens(bytes, mut at, mut src.added) catch {
-                std.json.Bad => return .Err("invalid added_tokens in tokenizer.json")
+                std.json.Bad => return .Err(CleanupError { message: "invalid added_tokens in tokenizer.json" })
             }
         } else if key == "model" {
             parse_bpe_model(bytes, mut at, mut src)?
         } else {
             std.json.skip_value_at(bytes, mut at, 0) catch {
-                std.json.Bad => return .Err("bad top-level field in tokenizer.json")
+                std.json.Bad => return .Err(CleanupError { message: "bad top-level field in tokenizer.json" })
             }
         }
         json_skip_comma(bytes, mut at)
     }
 
-    if !src.model_ok || !src.have_vocab { return .Err("cleanup tokenizer must be BPE with vocab") }
+    if !src.model_ok || !src.have_vocab { return .Err(CleanupError { message: "cleanup tokenizer must be BPE with vocab" }) }
     if src.deferred is .Some(pos) {
         let mat = pos
         parse_merges_arr(bytes, mut mat, src.vocab, mut src.merges) catch {
-            std.json.Bad => return .Err("invalid deferred model.merges")
+            std.json.Bad => return .Err(CleanupError { message: "invalid deferred model.merges" })
         }
     }
     bpe_merges_reserve(mut src.merges, 0)
@@ -228,7 +228,7 @@ pub fn CleanupBpe.from_json(json_text: str) -> Result<CleanupBpe, str> {
     let byte_ids: Vec<u32> = Vec.from_fn(256, |b| {
         Map.lookup_str(src.vocab, std.text.from_scalar(bpe_byte_char_code(b.to_u32()))) ?? BPE_MISSING_ID
     })
-    if byte_ids.view_of()[..128].any(|id| id == BPE_MISSING_ID) { return .Err("cleanup tokenizer is missing ASCII byte id") }
+    if byte_ids.view_of()[..128].any(|id| id == BPE_MISSING_ID) { return .Err(CleanupError { message: "cleanup tokenizer is missing ASCII byte id" }) }
 
     let cls = BPE_MISSING_ID
     let sep = BPE_MISSING_ID
@@ -238,7 +238,7 @@ pub fn CleanupBpe.from_json(json_text: str) -> Result<CleanupBpe, str> {
         if tok.content == "[SEP]" { sep = tok.id }
         if bpe_has_non_ws(tok.content) { added.push(tok) }
     }
-    if cls == BPE_MISSING_ID || sep == BPE_MISSING_ID { return .Err("cleanup tokenizer missing [CLS] or [SEP]") }
+    if cls == BPE_MISSING_ID || sep == BPE_MISSING_ID { return .Err(CleanupError { message: "cleanup tokenizer missing [CLS] or [SEP]" }) }
     added.sort_by(|a, b| b.content.len().cmp(a.content.len()))
     .Ok(bpe_assemble(move src.merges, move byte_ids, move added, cls, sep))
 }
@@ -274,49 +274,49 @@ pub fn CleanupBpe.to_btok_bytes(bpe: CleanupBpe, src_len: u64, src_sig: u64) -> 
 }
 
 /// Loads `CleanupBpe` from `.btok` v1 bytes when magic, version, `src_len`, `src_sig`, and checksum match.
-pub fn CleanupBpe.from_btok_bytes(bytes: [u8], expected_src_len: u64, expected_src_sig: u64) -> Result<CleanupBpe, str> {
-    if bytes.len() < BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES + BTOK_TRAILER_BYTES { return .Err("btok truncated header") }
-    if !std.bytes.starts_with(bytes, BTOK_MAGIC_STR) { return .Err("btok bad magic") }
-    if std.bytes.load_u32_le(bytes, 8) != BTOK_VERSION { return .Err("btok unsupported version") }
-    if std.bytes.load_u64_le(bytes, 12) != expected_src_len { return .Err("btok source length mismatch") }
-    if std.bytes.load_u64_le(bytes, 20) != expected_src_sig { return .Err("btok source signature mismatch") }
+pub fn CleanupBpe.from_btok_bytes(bytes: [u8], expected_src_len: u64, expected_src_sig: u64) -> Result<CleanupBpe, CleanupError> {
+    if bytes.len() < BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES + BTOK_TRAILER_BYTES { return .Err(CleanupError { message: "btok truncated header" }) }
+    if !std.bytes.starts_with(bytes, BTOK_MAGIC_STR) { return .Err(CleanupError { message: "btok bad magic" }) }
+    if std.bytes.load_u32_le(bytes, 8) != BTOK_VERSION { return .Err(CleanupError { message: "btok unsupported version" }) }
+    if std.bytes.load_u64_le(bytes, 12) != expected_src_len { return .Err(CleanupError { message: "btok source length mismatch" }) }
+    if std.bytes.load_u64_le(bytes, 20) != expected_src_sig { return .Err(CleanupError { message: "btok source signature mismatch" }) }
     let payload_end = bytes.len() - BTOK_TRAILER_BYTES
     if bpe_btok_checksum(bytes[..payload_end]) != std.bytes.load_u64_le(bytes, payload_end) {
-        return .Err("btok checksum mismatch")
+        return .Err(CleanupError { message: "btok checksum mismatch" })
     }
     let cls = std.bytes.load_u32_le(bytes, 28)
     let sep = std.bytes.load_u32_le(bytes, 32)
-    if cls == BPE_MISSING_ID || sep == BPE_MISSING_ID { return .Err("btok missing [CLS] or [SEP]") }
+    if cls == BPE_MISSING_ID || sep == BPE_MISSING_ID { return .Err(CleanupError { message: "btok missing [CLS] or [SEP]" }) }
     let added_count = std.bytes.load_u32_le(bytes, 36).to_u64()
     let merge_count = std.bytes.load_u64_le(bytes, 40)
-    if added_count > BTOK_MAX_ADDED || merge_count > BTOK_MAX_MERGES { return .Err("btok section count exceeds limit") }
+    if added_count > BTOK_MAX_ADDED || merge_count > BTOK_MAX_MERGES { return .Err(CleanupError { message: "btok section count exceeds limit" }) }
     let byte_ids: Vec<u32> = Vec.from_fn(256, |b| std.bytes.load_u32_le(bytes, BTOK_HEADER_BYTES + b * 4))
-    if byte_ids.view_of()[..128].any(|id| id == BPE_MISSING_ID) { return .Err("btok missing ASCII byte id") }
+    if byte_ids.view_of()[..128].any(|id| id == BPE_MISSING_ID) { return .Err(CleanupError { message: "btok missing ASCII byte id" }) }
     let at = BTOK_HEADER_BYTES + BTOK_BYTE_TABLE_BYTES
     let added: Vec<BpeAddedToken> = Vec.with_capacity(added_count)
     for _ in 0..added_count {
-        if at + 8 > payload_end { return .Err("btok truncated added token") }
+        if at + 8 > payload_end { return .Err(CleanupError { message: "btok truncated added token" }) }
         let id = std.bytes.load_u32_le(bytes, at)
         let slen = std.bytes.load_u32_le(bytes, at + 4).to_u64()
         at += 8
         if id == BPE_MISSING_ID || slen == 0 || slen > BTOK_MAX_TOK_BYTES || at + slen > payload_end {
-            return .Err("btok invalid added token entry")
+            return .Err(CleanupError { message: "btok invalid added token entry" })
         }
         let content = std.bytes.to_str(bytes[at..(at + slen)]) catch {
-            std.Malformed => return .Err("btok invalid utf-8 in added token")
+            std.Malformed => return .Err(CleanupError { message: "btok invalid utf-8 in added token" })
         }
-        if !bpe_has_non_ws(content) { return .Err("btok whitespace-only added token") }
+        if !bpe_has_non_ws(content) { return .Err(CleanupError { message: "btok whitespace-only added token" }) }
         added.push(BpeAddedToken { content, id })
         at += slen
     }
-    if payload_end - at != merge_count * 16 { return .Err("btok merge payload size mismatch") }
+    if payload_end - at != merge_count * 16 { return .Err(CleanupError { message: "btok merge payload size mismatch" }) }
     let t = bpe_merges_sized(bpe_table_cap(merge_count))
     for m in 0..merge_count {
         let off = at + m * 16
         let pair_k = std.bytes.load_u64_le(bytes, off)
-        if pair_k == BPE_EMPTY_KEY { return .Err("btok reserved empty merge key") }
+        if pair_k == BPE_EMPTY_KEY { return .Err(CleanupError { message: "btok reserved empty merge key" }) }
         let slot = bpe_probe(t.keys, t.mask, pair_k)
-        if t.keys[slot] == pair_k { return .Err("btok duplicate merge key") }
+        if t.keys[slot] == pair_k { return .Err(CleanupError { message: "btok duplicate merge key" }) }
         t.keys[slot] = pair_k
         t.vals[slot] = std.bytes.load_u64_le(bytes, off + 8)
     }
