@@ -411,10 +411,10 @@ priv fn se_hit_test(hits: [ShotHitItem], x: f32, y: f32) -> (ShotHit, bool) {
     for step in 0..n {
         let it = hits[n - 1 - step]
         if rect_contains(it.rect, x, y) {
-            return if it.enabled { (it.hit, it.pointer) } else { (.None, false) }
+            return if it.enabled { (it.hit, it.pointer) } else { (.Miss, false) }
         }
     }
-    (.None, false)
+    (.Miss, false)
 }
 
 priv fn se_inline_field_rect(st: ShotEditorState, lay: ShotLayout) -> ui.Rect {
@@ -546,9 +546,24 @@ priv fn se_zoom_100(mut st: ShotEditorState) {
 
 // ---- Low-level pkg/ui canvas primitives ----
 
-priv fn se_add_hit(mut st: ShotEditorState, rect: ui.Rect, hit: ShotHit, enabled: bool, pointer: bool) {
+@derive(Copy, Eq, Show)
+priv enum ShotHitMode { Disabled, Passive, Pointer }
+
+@derive(Copy, Eq, Show)
+priv struct ShotBtnState { active: bool = false, enabled: bool = true, flash_ok: bool = false }
+
+@derive(Copy, Eq, Show)
+priv struct ShotMenuRow {
+    icon: Option<ShotIcon> = .None
+    hit: ShotHit
+    enabled: bool = true
+    checked: bool = false
+    danger: bool = false
+}
+
+priv fn se_add_hit(mut st: ShotEditorState, rect: ui.Rect, hit: ShotHit, mode: ShotHitMode) {
     if rect.w <= 0.0 || rect.h <= 0.0 { return }
-    st.hits.push(ShotHitItem { rect, hit, enabled, pointer })
+    st.hits.push(ShotHitItem { rect, hit, enabled: !(mode is .Disabled), pointer: mode is .Pointer })
 }
 
 priv fn se_quad(mut fb: ui.engine.FrameBuffers, r: ui.Rect, clip: ui.Rect, rad: f32, bw: f32, fill: ui.Color, border: ui.Color) {
@@ -581,7 +596,7 @@ priv fn se_draw_plate(mut fb: ui.engine.FrameBuffers, mut st: ShotEditorState, r
     let sa: f32 = if st.light { 0.11 } else { 0.42 }
     let rim = if st.light { pal.group_border } else { pal.modal_rim }
     se_quad_shadow(mut fb, r, full, r.h * 0.5, 1.0, pal.group_bg, rim, 14.0, 4.0, sa)
-    se_add_hit(mut st, r, .PopupShell, true, false)
+    se_add_hit(mut st, r, .PopupShell, .Passive)
 }
 
 priv fn se_draw_checker(mut fb: ui.engine.FrameBuffers, img_r: ui.Rect, clip: ui.Rect, pal: Palette) {
@@ -694,6 +709,6 @@ priv fn se_apply_picker_choice(mut st: ShotEditorState, idx: u64) {
         }
     }
     if changed { se_apply_style(mut st, s, true) }
-    st.popup = .None
+    st.popup = .Closed
     st.ui_dirty = true
 }

@@ -308,7 +308,7 @@ test "capture settings live: Markup and Pin exclude each other" {
         assert !(csa_cell_toggle(CsaRow.Markup, 0, app.capture.settings) ?? none).on
         assert (csa_cell_toggle(CsaRow.Pin, 0, app.capture.settings) ?? CsaToggle { on: false, act: CaptureSettingAction.ClosePopup }).on
         cspt_do(mut app, cspt_dest(ScreenshotDestination.Pin), mut db)
-        assert load_capture_settings(mut db).destination == ScreenshotDestination.None
+        assert load_capture_settings(mut db).destination == ScreenshotDestination.Off
         cspt_do(mut app, CaptureSettingAction.ToggleRecordOpenEditor, mut db)
         assert load_capture_settings(mut db).record_open_editor
     }
@@ -331,12 +331,12 @@ test "capture settings live: toggling a still output expands legacy copy_only" {
         cspt_do(mut app, CaptureSettingAction.ToggleSaveFile, mut db)
         let s = load_capture_settings(mut db)
         assert !cspt_still_err(app) && !s.copy_only && s.copy_file && s.save_file
-        assert !s.quick_access && s.destination == ScreenshotDestination.None
+        assert !s.quick_access && s.destination == ScreenshotDestination.Off
 
         app.capture.settings = legacy.clone()
         cspt_do(mut app, CaptureSettingAction.ToggleQuickAccess, mut db)
         let q = load_capture_settings(mut db)
-        assert !q.copy_only && q.copy_file && q.quick_access && !q.save_file && q.destination == ScreenshotDestination.None
+        assert !q.copy_only && q.copy_file && q.quick_access && !q.save_file && q.destination == ScreenshotDestination.Off
 
         app.capture.settings = legacy.clone()
         cspt_do(mut app, cspt_dest(ScreenshotDestination.Pin), mut db)
@@ -541,7 +541,7 @@ test "capture settings live: macOS shortcut notice opens the replacement setup" 
         let esc = capture_settings_panel_key(app.history.captures.settings_data, 27i32, false) ?? CaptureSettingAction.ClosePopup
         assert esc == CaptureSettingAction.CancelSymHotkeys
         cspt_do(mut app, esc, mut db)
-        assert app.capture.sym_hotkeys_confirm == SymHotkeysConfirm.None
+        assert app.capture.sym_hotkeys_confirm == SymHotkeysConfirm.Hidden
     }
 }
 
@@ -594,7 +594,7 @@ test "capture settings Shortcuts card clicks through the panel" {
     let (can_r, rep_r) = csv_sym_confirm_rects(sym_row, "Replace")
     assert csvt_click(sym, can_r) == .Some(CaptureSettingAction.CancelSymHotkeys)
     assert csvt_click(sym, rep_r) == .Some(CaptureSettingAction.ConfirmSymHotkeys { restore: false })
-    sym.sym_hotkeys_confirm = .None
+    sym.sym_hotkeys_confirm = .Hidden
     sym.sym_hotkeys_has_backup = true
     assert csvt_click(sym, csv_button_rect(sym_row, "", "Restore…")) == .Some(CaptureSettingAction.PromptSymHotkeys { restore: true })
     sym.sym_hotkeys_confirm = .Restore

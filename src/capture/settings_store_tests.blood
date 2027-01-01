@@ -75,13 +75,13 @@ test "capture settings: recording HUD fields default, persist under SQLite keys,
 }
 
 test "capture settings: destination, 1x, copy-only, open-editor, export size and folder persist and normalize" {
-    assert ScreenshotDestination.None.slug() == "none"
+    assert ScreenshotDestination.Off.slug() == "none"
     assert ScreenshotDestination.Markup.slug() == "markup"
     assert ScreenshotDestination.Pin.slug() == "pin"
     assert ScreenshotDestination.Markup.code() == 1 && ScreenshotDestination.from_code(2) == ScreenshotDestination.Pin
     assert ScreenshotDestination.from_slug(" PIN ") == ScreenshotDestination.Pin
     assert ScreenshotDestination.try_from_slug("editor") is .None
-    assert ScreenshotDestination.from_slug("editor") == ScreenshotDestination.None
+    assert ScreenshotDestination.from_slug("editor") == ScreenshotDestination.Off
 
     assert ExportSize.Original.slug() == "original"
     assert ExportSize.P1080.slug() == "1080p"
@@ -93,7 +93,7 @@ test "capture settings: destination, 1x, copy-only, open-editor, export size and
 
     let def = CaptureSettings {}
     assert !def.copy_only && !def.image_1x && !def.record_open_editor
-    assert def.destination == ScreenshotDestination.None
+    assert def.destination == ScreenshotDestination.Off
     assert def.export_size == ExportSize.Original
     assert def.export_folder == ""
 
@@ -102,7 +102,7 @@ test "capture settings: destination, 1x, copy-only, open-editor, export size and
     assert !cap_still_save_file(legacy)
     assert cap_still_copy_file(legacy)
     assert !cap_still_quick_access(legacy)
-    assert cap_still_destination(legacy) == ScreenshotDestination.None
+    assert cap_still_destination(legacy) == ScreenshotDestination.Off
     let normal = CaptureSettings { save_file: true, copy_file: false, quick_access: true, destination: ScreenshotDestination.Markup }
     assert cap_still_save_file(normal) && !cap_still_copy_file(normal) && cap_still_quick_access(normal)
     assert cap_still_destination(normal) == ScreenshotDestination.Markup
@@ -113,7 +113,7 @@ test "capture settings: destination, 1x, copy-only, open-editor, export size and
 
         let loaded = load_capture_settings(mut db)
         assert !loaded.copy_only && !loaded.image_1x && !loaded.record_open_editor
-        assert loaded.destination == ScreenshotDestination.None
+        assert loaded.destination == ScreenshotDestination.Off
         assert loaded.export_size == ExportSize.Original
         assert loaded.export_folder == ""
 
@@ -147,7 +147,7 @@ test "capture settings: destination, 1x, copy-only, open-editor, export size and
         history_set_setting(mut db, "capture_copy_only", "maybe")?
         history_set_setting(mut db, "capture_record_open_editor", "maybe")?
         let norm = load_capture_settings(mut db)
-        assert norm.destination == ScreenshotDestination.None
+        assert norm.destination == ScreenshotDestination.Off
         assert norm.export_size == ExportSize.Original
         assert norm.export_folder == ""
         assert !norm.image_1x && !norm.copy_only && !norm.record_open_editor

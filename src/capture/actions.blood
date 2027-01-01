@@ -208,7 +208,7 @@ priv fn trigger_live_capture_launch_with(mut app: LiveRuntime, mode: CaptureMode
 priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
     needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
-    if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.None {
+    if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.Off {
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
@@ -251,7 +251,7 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
     if ok && save_priv && out_path.len() > 0 {
         capture_maybe_sweep_history(mut app, now_ms, true)
     }
-    cap_finish_still_capture(mut app, ok, out_path, want_lease && out_path.len() > 0, capture_shot_display_id(shot))
+    cap_finish_still_capture(mut app, StillCaptureOutcome { ok, leased: want_lease && out_path.len() > 0 }, out_path, capture_shot_display_id(shot))
     ok
 }
 
@@ -260,13 +260,13 @@ priv fn cap_shoot_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_
 priv fn cap_commit_still_with(mut app: LiveRuntime, shot: CaptureShotTarget, now_ms: u64, mut picker: CapturePicker) -> bool
     needs { hex.host.AsrHost, hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
-    if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.None {
+    if !cap_still_save_file(app.capture.settings) && !cap_still_copy_file(app.capture.settings) && cap_still_destination(app.capture.settings) == ScreenshotDestination.Off {
         app.capture.last_error = "Enable Save or Copy to capture screenshots."
         return false
     }
     // Skip countdown during recording or Annotate so phase and the Annotate capsule stay intact.
     let busy = cap_phase_rec_active(app.capture.phase) || !(app.annot.phase is .Idle)
-    let timer_s = capture_effective_timer_seconds(shot.timer_override, app.capture.settings.timer_seconds, capture_picker_has_timer_toggle(std.os.macos()), busy)
+    let timer_s = capture_effective_timer_seconds(shot.timer_override, app.capture.settings.timer_seconds, CaptureTimerGate { has_timer_toggle: capture_picker_has_timer_toggle(std.os.macos()), busy })
     if capture_countdown_phase(timer_s, shot.mode, shot.target_id, now_ms) is .Some(cd) {
         // Discard any staged frozen snapshot (e.g. switched from Text to Area) so the timer captures live.
         if picker.in_memory { picker.closes += 1 } else { host_picker_close() }
@@ -649,7 +649,7 @@ priv fn apply_captures_ui_action(mut app: LiveRuntime, act: CapturesUiAction, no
         CapturesUiAction.ToggleSettings => {
             app.history.captures.intro.reopened = false
             app.history.captures.settings_open = !app.history.captures.settings_open
-            app.capture.sym_hotkeys_confirm = .None
+            app.capture.sym_hotkeys_confirm = .Hidden
             app.capture.clear_private_confirm = false
             reset_capture_settings_transient(mut app)
             if app.history.captures.settings_open {

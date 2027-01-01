@@ -18,7 +18,7 @@ priv fn capture_still_lease_dir(base_dir: str) -> str {
 
 @budget(max_heap_allocs: 0)
 priv fn cap_needs_still_lease(s: CaptureSettings) -> bool {
-    !s.copy_only && !s.save_file && ((s.copy_file && s.quick_access) || !(s.destination is ScreenshotDestination.None))
+    !s.copy_only && !s.save_file && ((s.copy_file && s.quick_access) || !(s.destination is ScreenshotDestination.Off))
 }
 
 /// Packs the temporary-lease flag into `hex_mac_thumb_push`'s `kind` word on macOS and Windows
@@ -225,16 +225,19 @@ priv fn cap_poll_still_leases(mut rt: LiveCaptureRuntime, now_ms: u64) needs { h
     cap_reconcile_still_leases(mut rt, host_paste_change_count())
 }
 
-priv fn cap_finish_still_capture(mut app: LiveRuntime, ok: bool, out_path: str, leased: bool, display_id: u64)
+@derive(Copy, Eq, Show)
+priv struct StillCaptureOutcome { ok: bool = false, leased: bool = false }
+
+priv fn cap_finish_still_capture(mut app: LiveRuntime, outcome: StillCaptureOutcome, out_path: str, display_id: u64)
     needs { hex.host.PasteHost, hex.host.StatusHost, std.sys.Fs }
 {
-    if !ok {
-        if leased { let _ = cap_remove_still_lease_file(app.capture.base_dir, out_path) }
+    if !outcome.ok {
+        if outcome.leased { let _ = cap_remove_still_lease_file(app.capture.base_dir, out_path) }
         app.capture.last_error = "Screenshot capture failed."
         return
     }
     if out_path.len() == 0 { return }
-    if leased {
+    if outcome.leased {
         let _ = host_chmod_private(out_path, false)
         let cur_cc = host_paste_change_count()
         cap_reconcile_still_leases(mut app.capture, cur_cc)

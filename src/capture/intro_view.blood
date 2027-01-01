@@ -240,9 +240,18 @@ priv fn capture_show_intro_btn_hit(width: f32, enabled: bool, x: f32, y: f32) ->
     enabled && rect_contains(slop(capture_show_intro_btn_rect(width), 2.0), x, y)
 }
 
+@derive(Copy, Eq, Show)
+priv struct CaptureIntroCaps { two_mode: bool = false, overlays: bool = false }
+
+@derive(Copy, Eq, Show)
+priv struct CaptureIntroCta { needs_perm: bool = false, overlays: bool = false }
+
+@derive(Copy, Eq, Show)
+priv struct CapiRecSchematic { banner: bool = false, active: bool = false }
+
 @budget(max_heap_allocs: 0)
-priv fn capture_intro_cta_tone(needs_perm: bool, overlays: bool) -> ButtonTone {
-    if needs_perm && overlays { ButtonTone.Plain } else { ButtonTone.Accent }
+priv fn capture_intro_cta_tone(cta: CaptureIntroCta) -> ButtonTone {
+    if cta.needs_perm && cta.overlays { ButtonTone.Plain } else { ButtonTone.Accent }
 }
 
 @budget(max_heap_allocs: 0)
@@ -345,8 +354,10 @@ priv fn capi_zero_rect() -> ui.Rect {
 
 priv fn capture_intro_layout_for(
     width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState,
-    two_mode: bool, overlays: bool,
+    caps: CaptureIntroCaps,
 ) -> CaptureIntroLayout {
+    let two_mode = caps.two_mode
+    let overlays = caps.overlays
     let avail_w = hex.dsp.f32_max(pane_content_w(width), 200.0)
     let max_w = if two_mode { CAPI_MAX_COL_W } else { CAPI_PORTABLE_COL_W }
     let col_w = min_f32(avail_w, max_w)
@@ -466,7 +477,7 @@ priv fn capture_intro_layout_for(
 
 priv fn capture_intro_layout(width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState) -> CaptureIntroLayout {
     let overlays = host_overlays_supported()
-    capture_intro_layout_for(width, clip, scroll_y, cs, overlays, overlays)
+    capture_intro_layout_for(width, clip, scroll_y, cs, CaptureIntroCaps { two_mode: overlays, overlays })
 }
 
 priv fn capture_intro_content_bottom_for(cs: CapturesUiState, width: f32) -> f32 {
@@ -548,8 +559,10 @@ priv fn capi_draw_screenshot_schematic(
 
 priv fn capi_draw_recording_schematic(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, r: ui.Rect,
-    banner: bool, active: bool, clip: ui.Rect, pal: Palette,
+    art: CapiRecSchematic, clip: ui.Rect, pal: Palette,
 ) {
+    let banner = art.banner
+    let active = art.active
     let sc = rect_intersect(r, clip)
     if sc.w <= 0.0 || sc.h <= 0.0 { return }
     fill_rect(mut fb, r, clip, DS_R_CONTROL, pal.control_well)
@@ -665,9 +678,9 @@ priv fn capi_draw_lines(
 priv fn draw_capture_intro_for(
     mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, width: f32, scroll_y: f32,
     ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette,
-    two_mode: bool, overlays: bool,
+    caps: CaptureIntroCaps,
 ) {
-    let lay = capture_intro_layout_for(width, clip, scroll_y, cs, two_mode, overlays)
+    let lay = capture_intro_layout_for(width, clip, scroll_y, cs, caps)
     let cfg = cs.settings_data.cfg
 
     // Centered header.
@@ -708,7 +721,7 @@ priv fn draw_capture_intro_for(
 
     // Screen recording card.
     draw_group(mut fb, lay.rec_card, clip, pal)
-    capi_draw_recording_schematic(mut fb, mut tb, lay.rec_art, !lay.two_mode || lay.narrow, cs.intro.rec_active, clip, pal)
+    capi_draw_recording_schematic(mut fb, mut tb, lay.rec_art, CapiRecSchematic { banner: !lay.two_mode || lay.narrow, active: cs.intro.rec_active }, clip, pal)
     push_text(mut fb, mut tb, ui.Rect.new(lay.rec_copy_x, lay.rec_copy_y, lay.rec_copy_w, 18.0), clip, "Screen recording", DS_FONT_BODY, ui.FACE_SEMIBOLD, TEXT_ALIGN_LEFT, pal.label_primary)
     let rdy = capi_draw_lines(mut fb, mut tb, lay.rec_desc_lines.view_of(), lay.rec_copy_x, lay.rec_copy_y + 18.0 + DS_SPACE_1, lay.rec_copy_w, CAPI_DESC_LH, DS_FONT_SUB, TEXT_ALIGN_LEFT, pal.label_secondary, clip)
     let rcy = rdy + DS_SPACE_2
@@ -724,7 +737,7 @@ priv fn draw_capture_intro_for(
     }
 
     // Footer CTA + local-only save folder note.
-    let tone = capture_intro_cta_tone(lay.needs_perm, lay.overlays)
+    let tone = capture_intro_cta_tone(CaptureIntroCta { needs_perm: lay.needs_perm, overlays: lay.overlays })
     draw_push_button(mut fb, mut tb, lay.cta_btn, clip, "", capi_cta_label(lay.just_granted), tone, ptr.on(lay.cta_btn), pal)
     let note = capi_folder_note(cs)
     let nw = min_f32(approx_text_w(note, DS_FONT_CAPTION), hex.dsp.f32_max(lay.col_w - 18.0, 40.0))
@@ -739,14 +752,14 @@ priv fn draw_capture_intro(
     ptr: Pointer, cs: CapturesUiState, clip: ui.Rect, pal: Palette,
 ) {
     let overlays = host_overlays_supported()
-    draw_capture_intro_for(mut fb, mut tb, width, scroll_y, ptr, cs, clip, pal, overlays, overlays)
+    draw_capture_intro_for(mut fb, mut tb, width, scroll_y, ptr, cs, clip, pal, CaptureIntroCaps { two_mode: overlays, overlays })
 }
 
 priv fn capture_intro_click_for(
     width: f32, clip: ui.Rect, scroll_y: f32, cs: CapturesUiState,
-    x: f32, y: f32, two_mode: bool, overlays: bool,
+    x: f32, y: f32, caps: CaptureIntroCaps,
 ) -> Option<CapturesUiAction> {
-    let lay = capture_intro_layout_for(width, clip, scroll_y, cs, two_mode, overlays)
+    let lay = capture_intro_layout_for(width, clip, scroll_y, cs, caps)
     if lay.perm_btn is .Some(pb) && rect_contains(slop(pb, 2.0), x, y) {
         return .Some(.OpenScreenRecordingSettings)
     }
@@ -763,5 +776,5 @@ priv fn capture_intro_click(
     width: f32, height: f32, scroll_y: f32, cs: CapturesUiState, x: f32, y: f32,
 ) -> Option<CapturesUiAction> {
     let overlays = host_overlays_supported()
-    capture_intro_click_for(width, page_clip(width, height), scroll_y, cs, x, y, overlays, overlays)
+    capture_intro_click_for(width, page_clip(width, height), scroll_y, cs, x, y, CaptureIntroCaps { two_mode: overlays, overlays })
 }

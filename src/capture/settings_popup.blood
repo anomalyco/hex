@@ -90,7 +90,7 @@ priv fn csp_build(kind: CsvPopupKind, data: CaptureSettingsPanelData) -> CspMenu
     let m = CspMenu {}
     let cfg = data.cfg
     match kind {
-        CsvPopupKind.None => ()
+        CsvPopupKind.Closed => ()
         CsvPopupKind.Timer => {
             for seconds in [0u64, 2u64, 3u64, 5u64, 10u64] {
                 csp_add(mut m, csv_timer_label(seconds), cfg.timer_seconds == seconds, CaptureSettingAction.SetTimer { seconds })
@@ -183,7 +183,7 @@ priv fn csp_reveal(menu: ui.Rect, items: Vec<PopupMenuItem>, scroll_idx: u64, hi
 /// Draws the open popup. Call inside the overlay pass of `build_companion_frame`.
 priv fn draw_capture_settings_popup_overlay(mut fb: ui.engine.FrameBuffers, mut tb: Vec<u8>, st: HistoryUiState, full: ui.Rect, pal: Palette) {
     let pop = st.captures.settings_data.ui.popup
-    if pop.kind == CsvPopupKind.None { return }
+    if pop.kind == CsvPopupKind.Closed { return }
     let .Some((menu, m)) = csp_geometry(st) else { return }
     draw_popup_menu(mut fb, mut tb, menu, m.items, pop.scroll_idx, pop.highlight, full, pal)
 }
@@ -205,7 +205,7 @@ priv fn csp_choose(mut st: HistoryUiState, m: CspMenu, idx: i64) -> Option<Histo
 /// event is consumed, or `.None` to let `companion_dispatch` continue.
 priv fn capture_settings_popup_dispatch(mut st: HistoryUiState, ev: ui.engine.HostEvent) -> Option<HistoryUiAction> {
     let pop = st.captures.settings_data.ui.popup
-    if pop.kind == CsvPopupKind.None { return .None }
+    if pop.kind == CsvPopupKind.Closed { return .None }
     if ev.kind == ui.engine.EV_QUIT { return .None }
     if ev.kind == ui.engine.EV_RESIZE {
         csp_close(mut st)
