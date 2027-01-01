@@ -1,0 +1,180 @@
+/// Contract tests for repository shell scripts (`ctl.sh`, `dev.sh`, `bootstrap.sh`,
+/// `build-transcribe.sh`, `install-toolchain.sh`, and `test.sh`).
+namespace hot_dev
+
+priv fn hd_dir_of(path: str) -> str {
+    let last: Option<u64> = .None
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' { last = .Some(i) }
+    }
+    match last {
+        .Some(idx) => path[0..idx].clone()
+        .None => ""
+    }
+}
+
+priv struct CtlMockEnv {
+    priv ctl_sh: str,
+    priv bin_dir: str,
+    priv state_dir: str,
+}
+
+priv fn hd_run_ctl_mock(env: CtlMockEnv, reply: str, nc_rc: i32, args: [str]) -> (i32, str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed }
+{
+    let sd = env.state_dir
+    std.sys.write_text("${sd}/reply", reply)?
+    std.sys.write_text("${sd}/rc", "${nc_rc}")?
+    std.sys.write_text("${sd}/wire", "")?
+    let bash = bash_program()
+    let cmd = std.sys.command(bash)
+    std.sys.arg(mut cmd, env.ctl_sh)
+    std.sys.arg(mut cmd, "--socket")
+    std.sys.arg(mut cmd, "${sd}/ctl.sock")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if std.os.windows() {
+        let sys_root = std.sys.Env.var_non_empty("SYSTEMROOT") ?? (std.sys.Env.var_non_empty("SystemRoot") ?? r"C:\Windows")
+        let bash_dir = hd_dir_of(bash)
+        let tail = if bash_dir.is_empty() {
+            std.sys.Env.var_non_empty("PATH") ?? ""
+        } else {
+            let git_root = hd_dir_of(bash_dir)
+            "${bash_dir};${git_root}\\usr\\bin;${sys_root}\\System32"
+        }
+        cmd.env = .Some(["PATH=${env.bin_dir};${tail}", "SYSTEMROOT=${sys_root}", "WINDIR=${sys_root}", "HOME=${sd}", "TMPDIR=${sd}", "TEMP=${sd}", "TMP=${sd}", "MOCK_STATE=${sd}", "LC_ALL=C"])
+    } else {
+        cmd.env = .Some(["PATH=${env.bin_dir}:/usr/bin:/bin", "HOME=${sd}", "TMPDIR=${sd}", "MOCK_STATE=${sd}", "LC_ALL=C"])
+    }
+    std.sys.in_dir(mut cmd, sd)
+    let out = std.sys.Process.run_status(cmd)?
+    let wire = std.sys.Fs.read_text("${sd}/wire")?
+    (exit_code(out.status), out.stdout, wire)
+}
+
+test "scripts/ctl.sh separates framed get/diff status from literal err text and flags companion errors" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("bh-ctlsh-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let bin_dir = "${dir}/bin"
+        std.sys.Fs.make_dir_all(bin_dir)?
+        let mock_nc = r#"#!/usr/bin/env bash
+cat > "$MOCK_STATE/wire"
+rc="$(cat "$MOCK_STATE/rc")"
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+cat "$MOCK_STATE/reply"
+"#
+        hd_write_exec("${bin_dir}/nc", mock_nc)?
+        let env = CtlMockEnv { ctl_sh: std.sys.Fs.resolve("scripts/ctl.sh")?, bin_dir, state_dir: dir }
+
+        // Literal `err` and `err ...` payloads succeed on framed get and diff.
+        let (rc1, out1, w1) = hd_run_ctl_mock(env, "ok\nerr on the side of caution\n", 0, ["get", "stop_phrase_text"])?
+        assert rc1 == 0 && out1 == "err on the side of caution\n" && w1 == "framed get stop_phrase_text\n"
+        let (rc2, out2, _) = hd_run_ctl_mock(env, "ok\nerr\n", 0, ["get", "stop_phrase_text"])?
+        assert rc2 == 0 && out2 == "err\n"
+        let (rc3, out3, w3) = hd_run_ctl_mock(env, "ok\nerr on the side [+of] [+caution]\n", 0, ["diff", "7"])?
+        assert rc3 == 0 && out3 == "err on the side [+of] [+caution]\n" && w3 == "framed diff 7\n"
+
+        // Invalid IDs, missing rows, and malformed/empty framed replies exit nonzero.
+        let (rc4, out4, w4) = hd_run_ctl_mock(env, "err\nerr invalid id\n", 0, ["diff", "bad"])?
+        assert rc4 == 1 && out4 == "err invalid id\n" && w4 == "framed diff bad\n"
+        let (rc5, out5, _) = hd_run_ctl_mock(env, "err\nerr not found\n", 0, ["diff", "999"])?
+        assert rc5 == 1 && out5 == "err not found\n"
+        let (rc6, _, _) = hd_run_ctl_mock(env, "err invalid id\n", 0, ["diff", "bad"])?
+        assert rc6 == 1
+        let (rc7, _, _) = hd_run_ctl_mock(env, "", 0, ["get", "hotkey"])?
+        assert rc7 == 1
+
+        // Companion and HUD shader-status errors exit nonzero (unframed and framed); ok/closed exit 0.
+        let (rc8, _, _) = hd_run_ctl_mock(env, "status=ok gen=1 | companion: status=error gen=2 msg=bad\n", 0, ["shader-status"])?
+        assert rc8 == 1
+        let (rc9, _, _) = hd_run_ctl_mock(env, "ok\nstatus=ok gen=1 | companion: status=error gen=2\n", 0, ["framed", "shader-status"])?
+        assert rc9 == 1
+        let (rc10, _, _) = hd_run_ctl_mock(env, "status=ok gen=1 msg=status=error | companion: closed\n", 0, ["shader-status"])?
+        assert rc10 == 0
+        let (rc11, _, _) = hd_run_ctl_mock(env, "status=ok gen=1 | companion: status=ok gen=2\n", 0, ["shader-status"])?
+        assert rc11 == 0
+
+        // reload-shaders resolves relative paths to absolute and propagates enqueue errors.
+        let (rc12, _, w12) = hd_run_ctl_mock(env, "ok queued\n", 0, ["reload-shaders", "shaders/keycap.metal"])?
+        let w12_abs = w12.starts_with("reload-shaders /")
+            || (std.os.windows() && w12.len() > 18 && w12.starts_with("reload-shaders ") && w12.byte(16) == ':' && w12.byte(17) == '/')
+        assert rc12 == 0 && w12_abs && w12.ends_with("/shaders/keycap.metal\n")
+        let (rc13, _, _) = hd_run_ctl_mock(env, "err companion shader reload\n", 0, ["reload-shaders", "shaders/keycap.metal"])?
+        assert rc13 == 1
+    }
+}
+
+test "scripts/dev.sh WATCH_ROOTS matches hot_dev watched_roots and transcribe scripts share one pin" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dev_src = std.sys.Fs.read_text("scripts/dev.sh")?
+        let want_line = "WATCH_ROOTS=(${std.text.join(watched_roots(), " ")})"
+        assert dev_src.contains(want_line)
+
+        let bs_src = std.sys.Fs.read_text("scripts/bootstrap.sh")?
+        assert !bs_src.contains(r#"cp -RL "$ROOT/.toolchain/transcribe"#)
+
+        let btc_src = std.sys.Fs.read_text("scripts/build-transcribe.sh")?
+        assert !btc_src.contains(r#"cmake --install "$BUILD_DIR" --config Release --prefix "$OUT_DIR" 2>/dev/null || true"#)
+
+        let cmd = std.sys.command(if std.os.windows() { bash_program() } else { "/bin/bash" })
+        std.sys.arg(mut cmd, "scripts/install-toolchain.sh")
+        std.sys.arg(mut cmd, "--print-transcribe-pin")
+        let out = std.sys.Process.run(cmd)?
+        let parts = out.stdout.trim().split(" ")
+        assert parts.len() == 2 && parts[0].len() >= 7 && parts[1].len() == 64
+    }
+}
+
+test "scripts/test.sh TEST_FILES globs collect every tracked *_tests.blood under cmd, src, and libs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let test_src = std.sys.Fs.read_text("scripts/test.sh")?
+        let ls_line = ""
+        for line in test_src.lines() {
+            let t = line.trim()
+            if t.starts_with("git ls-files ") && t.contains("*_tests.blood") {
+                ls_line = t
+                break
+            }
+        }
+        assert !ls_line.is_empty()
+
+        let run_collected = std.sys.command(if std.os.windows() { bash_program() } else { "/bin/bash" })
+        std.sys.arg(mut run_collected, "-euo")
+        std.sys.arg(mut run_collected, "pipefail")
+        std.sys.arg(mut run_collected, "-c")
+        std.sys.arg(mut run_collected, ls_line)
+        let collected_out = std.sys.Process.run(run_collected)?
+        let collected: Set<str> = Set.new()
+        for line in collected_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                let _ = collected.insert(t)
+            }
+        }
+
+        let run_all = std.sys.command("git")
+        std.sys.arg(mut run_all, "ls-files")
+        std.sys.arg(mut run_all, ":(glob)cmd/**/*_tests.blood")
+        std.sys.arg(mut run_all, ":(glob)src/**/*_tests.blood")
+        std.sys.arg(mut run_all, ":(glob)libs/**/*_tests.blood")
+        let all_out = std.sys.Process.run(run_all)?
+        let count: u64 = 0
+        let missing: Vec<str> = []
+        for line in all_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                count += 1
+                if !collected.contains(t) {
+                    missing.push(t)
+                }
+            }
+        }
+        assert count > 0
+        assert collected.contains("libs/hex/host/linux_tests.blood")
+        assert missing.is_empty()
+    }
+}
