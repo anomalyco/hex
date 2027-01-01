@@ -11,12 +11,50 @@ pub struct TextReplacement {
 }
 
 #[derive(Clone)]
-struct CompiledRule {
-    matcher: Regex,
+struct Rule {
+    phrase: String,
+    /// The phrase as [`fold_case`] writes it, to rule out a text without
+    /// compiling the matcher.
+    folded: String,
+    /// Compiled the first time a text may hold the phrase: a long vocabulary
+    /// is rebuilt for every dictation, and most of it is never in the text.
+    matcher: OnceLock<Option<Regex>>,
     output: String,
     /// A protection rule wins its match but writes back exactly the text it
     /// matched, so a replacement rule cannot rewrite a term from inside it.
     protected: bool,
+}
+
+impl Rule {
+    /// A rule for one phrase; `None` when the phrase is blank. A protection
+    /// rule keeps the matched text, so its output is never written.
+    fn new(phrase: &str, output: &str, protected: bool) -> Option<Self> {
+        let phrase = phrase.trim();
+        (!phrase.is_empty()).then(|| Self {
+            phrase: phrase.to_string(),
+            folded: fold_case(phrase),
+            matcher: OnceLock::new(),
+            output: output.to_string(),
+            protected,
+        })
+    }
+
+    /// The case-insensitive matcher, or `None` when `folded_text`, the text as
+    /// [`fold_case`] writes it, cannot hold the phrase.
+    fn matcher_for(&self, folded_text: &str) -> Option<&Regex> {
+        if !folded_text.contains(&self.folded) {
+            return None;
+        }
+        self.matcher
+            .get_or_init(|| {
+                RegexBuilder::new(&regex::escape(&self.phrase))
+                    .case_insensitive(true)
+                    .unicode(true)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    }
 }
 
 struct Candidate {
@@ -27,14 +65,14 @@ struct Candidate {
 
 #[derive(Clone, Default)]
 pub(crate) struct ReplacementSet {
-    rules: Vec<CompiledRule>,
+    rules: Vec<Rule>,
 }
 
 impl ReplacementSet {
     pub(crate) fn new(rules: &[TextReplacement]) -> Self {
         let rules = rules
             .iter()
-            .filter_map(|rule| compile(&rule.matched_phrase, &rule.output, false))
+            .filter_map(|rule| Rule::new(&rule.matched_phrase, &rule.output, false))
             .collect();
         Self { rules }
     }
@@ -47,7 +85,7 @@ impl ReplacementSet {
     pub(crate) fn protecting(mut self, phrases: &[&str]) -> Self {
         let mut protection = phrases
             .iter()
-            .filter_map(|phrase| compile(phrase, "", true))
+            .filter_map(|phrase| Rule::new(phrase, "", true))
             .collect::<Vec<_>>();
         protection.append(&mut self.rules);
         self.rules = protection;
@@ -55,12 +93,17 @@ impl ReplacementSet {
     }
 
     pub(crate) fn replace(&self, text: &str) -> String {
+        if self.rules.is_empty() {
+            return text.into();
+        }
+        let folded_text = fold_case(text);
         let mut candidates = self
             .rules
             .iter()
             .enumerate()
-            .flat_map(|(rule, replacement)| {
-                phrase_matches(&replacement.matcher, text).map(move |(start, end)| Candidate {
+            .filter_map(|(rule, replacement)| Some((rule, replacement.matcher_for(&folded_text)?)))
+            .flat_map(|(rule, matcher)| {
+                phrase_matches(matcher, text).map(move |(start, end)| Candidate {
                     start,
                     end,
                     rule,
@@ -163,23 +206,21 @@ impl ReplacementSet {
     }
 }
 
-/// Compiles one phrase, case-insensitively. A protection rule keeps the
-/// matched text, so its output is never written.
-fn compile(phrase: &str, output: &str, protected: bool) -> Option<CompiledRule> {
-    let phrase = phrase.trim();
-    if phrase.is_empty() {
-        return None;
+/// Writes every character the case-insensitive matcher treats as equal the same
+/// way, so a phrase it finds in a text is always inside the folded text too.
+/// Lowercasing alone is not enough: `ς` and `σ`, or `ſ` and `s`, are equal to
+/// the matcher but are all lowercase already. Going through uppercase joins
+/// them, and lowercasing first joins `ẞ` with `ß`. It may join more than the
+/// matcher does, which only costs a compile.
+fn fold_case(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
     }
-    RegexBuilder::new(&regex::escape(phrase))
-        .case_insensitive(true)
-        .unicode(true)
-        .build()
-        .ok()
-        .map(|matcher| CompiledRule {
-            matcher,
-            output: output.to_string(),
-            protected,
-        })
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 const HORIZONTAL_WHITESPACE: [char; 2] = [' ', '\t'];
@@ -419,5 +460,52 @@ mod tests {
         assert_eq!(replacements.replace("hello um Rust"), "hello Rust");
         // The deletion semantics are unchanged where no protection matches.
         assert_eq!(replacements.replace("I um think so."), "I think so.");
+    }
+
+    /// A character the folding told apart from one the matcher treats as equal
+    /// would silently skip a replacement, so check every cased character the
+    /// regex crate knows.
+    #[test]
+    fn folding_never_hides_a_phrase_the_matcher_finds() {
+        let cased =
+            Regex::new(r"[\p{Changes_When_Casefolded}\p{Changes_When_Casemapped}]").unwrap();
+        let text = cased
+            .find_iter(&('\0'..=char::MAX).collect::<String>())
+            .map(|character| character.as_str())
+            .collect::<String>();
+        assert!(text.contains('ς') && text.contains('\u{212a}'));
+        for character in text.chars() {
+            let phrase = character.to_string();
+            let matcher = RegexBuilder::new(&phrase)
+                .case_insensitive(true)
+                .build()
+                .unwrap();
+            for matched in matcher.find_iter(&text) {
+                assert_eq!(
+                    fold_case(matched.as_str()),
+                    fold_case(&phrase),
+                    "{phrase} matches {}",
+                    matched.as_str()
+                );
+            }
+        }
+
+        let replacements = ReplacementSet::new(&[rule("ΟΔΟΣ", "street"), rule("kiosk", "stand")]);
+        assert_eq!(replacements.replace("οδος, οδοσ"), "street, street");
+        assert_eq!(replacements.replace("\u{212a}io\u{17f}k"), "stand");
+    }
+
+    #[test]
+    fn only_phrases_in_the_text_are_compiled() {
+        let replacements =
+            ReplacementSet::new(&[rule("jet hub", "GitHub"), rule("open code", "OpenCode")]);
+
+        assert_eq!(replacements.replace("push to Jet Hub"), "push to GitHub");
+        let compiled = replacements
+            .rules
+            .iter()
+            .map(|rule| rule.matcher.get().is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(compiled, [true, false]);
     }
 }
