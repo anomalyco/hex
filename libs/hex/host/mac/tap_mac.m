@@ -453,7 +453,7 @@ static bool ensure_tap_ready_on_queue(void) {
 
         NSDictionary *agg_desc = @{
             @kAudioAggregateDeviceNameKey: @"Blood Hex Muffle",
-            @kAudioAggregateDeviceUIDKey: [NSString stringWithFormat:@"com.kitlangton.blood-hex.muffle.%@", NSUUID.UUID.UUIDString],
+            @kAudioAggregateDeviceUIDKey: [NSString stringWithFormat:@"%s%@", HEX_AUDIO_AGG_UID_MUFFLE_PREFIX, NSUUID.UUID.UUIDString],
             @kAudioAggregateDeviceMainSubDeviceKey: out_uid,
             @kAudioAggregateDeviceIsPrivateKey: @YES,
             @kAudioAggregateDeviceIsStackedKey: @NO,

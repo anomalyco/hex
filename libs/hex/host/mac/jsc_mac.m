@@ -30,13 +30,6 @@ static NSString *jsc_str_from_bytes(const uint8_t *p, uint64_t n) {
     return [[NSString alloc] initWithBytes:p length:(NSUInteger)n encoding:NSUTF8StringEncoding];
 }
 
-static uint64_t jsc_utf8_prefix_len(const uint8_t *bytes, uint64_t len, uint64_t cap) {
-    if (len <= cap) return len;
-    uint64_t n = cap;
-    while (n > 0 && (bytes[n] & 0xC0u) == 0x80u) n--;
-    return n;
-}
-
 // Copies `s` as UTF-8 into `out[0..cap]`, clamping on a valid UTF-8 boundary only when
 // it cannot fit. Writes copied bytes to `out_len[0]` and the full required UTF-8 byte
 // length to `out_len[1]` (when `out_len_cap >= 2`). Returns YES iff `s` fit in full.
@@ -45,7 +38,7 @@ static BOOL jsc_copy_out(NSString *s, uint8_t *out, uint64_t cap,
     NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
     uint64_t full = d ? (uint64_t)d.length : 0;
     BOOL fit = (full == 0) || (out != NULL && full <= cap);
-    uint64_t n = (out && d && cap > 0) ? jsc_utf8_prefix_len((const uint8_t *)d.bytes, full, cap) : 0;
+    uint64_t n = (out && d && cap > 0) ? hex_utf8_safe_prefix((const char *)d.bytes, full, cap) : 0;
     if (out && n > 0) memcpy(out, d.bytes, (size_t)n);
     if (out_len && out_len_cap > 0) out_len[0] = n;
     if (out_len && out_len_cap > 1) out_len[1] = full;

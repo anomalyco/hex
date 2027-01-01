@@ -11,6 +11,7 @@ static bool hex_is_remote_desktop_bundle_cstr(const char *bid) {
 
 #ifndef HEX_PASTE_RDP_HELPER_ONLY
 #import "hex_host.h"
+#import "tis_mac.h"
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
@@ -61,46 +62,13 @@ static bool should_skip_pasteboard_type(NSPasteboardType t) {
         || [t isEqualToString:@"dyn.ah62d4rv4gu8y6y4grf0gn5xbrzw1gydcr7u1e3cytf2gn"];
 }
 
-// Resolves the virtual keycode that types `ch` in the active keyboard layout
-// (fixes Dvorak/Colemak). `command` reads the layout's Command variant, which
-// "… - QWERTY ⌘" layouts remap. Text Input Sources are main-thread only.
-static CGKeyCode resolve_keycode(UniChar ch, bool command, CGKeyCode fallback) {
-    __block CGKeyCode found = fallback;
-    TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
-    CFDataRef layout_data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
-    if (!layout_data) {
-        if (src) CFRelease(src);
-        src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
-        layout_data = src ? (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
-    }
-    if (layout_data) {
-        const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(layout_data);
-        if (layout) {
-            UInt32 kb_type = LMGetKbdType();
-            for (UInt16 kc = 0; kc < 128; kc++) {
-                UInt32 dead = 0;
-                UniChar chars[4] = {0};
-                UniCharCount len = 0;
-                UInt32 mods = command ? ((cmdKey >> 8) & 0xFF) : 0;
-                OSStatus st = UCKeyTranslate(layout, kc, kUCKeyActionDisplay, mods, kb_type, kUCKeyTranslateNoDeadKeysBit, &dead, 4, &len, chars);
-                UniChar lower = (chars[0] >= 'A' && chars[0] <= 'Z') ? (UniChar)(chars[0] + 32) : chars[0];
-                if (st == noErr && len == 1 && lower == ch) {
-                    found = (CGKeyCode)kc;
-                    break;
-                }
-            }
-        }
-    }
-    if (src) CFRelease(src);
-    return found;
-}
-
-static CGKeyCode resolve_v_keycode(void) { return resolve_keycode('v', false, (CGKeyCode)9); }
+// Resolves 'v' in the active keyboard layout (fixes Dvorak/Colemak). Main-thread only.
+static CGKeyCode resolve_v_keycode(void) { return hex_tis_resolve_keycode('v', false, (CGKeyCode)9); }
 
 // Cmd+Z for Hex's undo, resolved through the layout like paste's V (6 = ANSI Z).
 CGKeyCode hex_mac_undo_keycode(void) {
     __block CGKeyCode code = (CGKeyCode)6;
-    on_main(^{ code = resolve_keycode('z', true, (CGKeyCode)6); });
+    on_main(^{ code = hex_tis_resolve_keycode('z', true, (CGKeyCode)6); });
     return code;
 }
 
@@ -115,8 +83,7 @@ static void hex_tis_input_source_changed(CFNotificationCenterRef c, void *o, CFS
 static void ensure_tis_layout_observer(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        CFNotificationCenterRef dist = CFNotificationCenterGetDistributedCenter();
-        if (dist) CFNotificationCenterAddObserver(dist, NULL, hex_tis_input_source_changed, kTISNotifySelectedKeyboardInputSourceChanged, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        hex_tis_observe_input_source_changes(hex_tis_input_source_changed);
     });
 }
 

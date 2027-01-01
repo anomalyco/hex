@@ -3,7 +3,19 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+
+// Single source of truth for Blood Hex's own private CoreAudio aggregate device UID prefixes
+// (shared by audio_mac.m, tap_mac.m, and meeting_mac.m).
+#define HEX_AUDIO_AGG_UID_MUFFLE_PREFIX  "com.kitlangton.blood-hex.muffle."
+#define HEX_AUDIO_AGG_UID_MEETING_PREFIX "com.kitlangton.blood-hex.meeting-tap."
+
+static inline bool hex_audio_uid_is_own_aggregate(const char *uid) {
+    if (!uid || uid[0] == '\0') return false;
+    return strncmp(uid, HEX_AUDIO_AGG_UID_MUFFLE_PREFIX, sizeof(HEX_AUDIO_AGG_UID_MUFFLE_PREFIX) - 1u) == 0 ||
+           strncmp(uid, HEX_AUDIO_AGG_UID_MEETING_PREFIX, sizeof(HEX_AUDIO_AGG_UID_MEETING_PREFIX) - 1u) == 0;
+}
 
 // Single source of truth for Blood Hex's own bundle identifiers (desktop, Live, dev).
 static inline NSArray<NSString *> *hex_own_bundle_ids(void) {
