@@ -455,6 +455,13 @@ pub fn vocabulary_menu() -> bool {
     feature_on(Feature::VocabularyMenu)
 }
 
+/// A shortcut dictation's local transcription hears with the focused app's
+/// mode's vocabulary (Windows and Linux; read at each press).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn mode_vocabulary() -> bool {
+    feature_on(Feature::ModeVocabulary)
+}
+
 /// A whole-clip dictation transcription hears only the head and tail of
 /// each long pause (Linux and Windows; read as each whole-clip run starts).
 #[cfg_attr(target_os = "macos", allow(dead_code))]

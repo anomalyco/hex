@@ -131,6 +131,8 @@ pub(crate) enum Command {
         head_ignored: usize,
         /// Labs › Words on screen's terms available when the stream opened.
         screen_terms: Vec<String>,
+        /// Labs › Mode vocabulary's terms for this capture.
+        mode_terms: Vec<crate::dictation::vocabulary::VocabularyEntry>,
     },
     Feed {
         stream: u64,
@@ -158,6 +160,8 @@ pub(crate) enum Command {
         offline: Offline,
         job: Job,
         punctuates_downstream: bool,
+        /// Labs › Mode vocabulary's terms for this capture.
+        mode_terms: Vec<crate::dictation::vocabulary::VocabularyEntry>,
     },
     /// An offline run that waits for an open live stream to end instead of
     /// interrupting it, such as a capture's word chunk or a `/streams`
@@ -608,6 +612,7 @@ impl TranscriptionEngine {
                 partials: partials.clone(),
                 head_ignored,
                 screen_terms: screen_terms.clone(),
+                mode_terms: crate::dictation::mode_vocabulary::terms(),
             })
             .ok()?;
         Some(LiveStream {
@@ -743,6 +748,7 @@ impl TranscriptionEngine {
                 offline,
                 job,
                 punctuates_downstream,
+                mode_terms: crate::dictation::mode_vocabulary::terms(),
             }
         })
     }
@@ -1116,20 +1122,23 @@ impl Worker {
                     partials,
                     head_ignored,
                     screen_terms,
+                    mode_terms,
                 } => {
                     self.park_pending = false;
                     self.chunk_cache = None;
                     self.dictating.store(true, Ordering::Release);
                     crate::dictation::vocabulary::for_dictation(|| {
-                        crate::dictation::vocabulary::for_capture(&screen_terms, || {
-                            self.stream(
-                                stream,
-                                &cancel,
-                                partials.as_ref(),
-                                head_ignored,
-                                &commands,
-                                &mut next,
-                            );
+                        crate::dictation::mode_vocabulary::hearing(mode_terms, || {
+                            crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                                self.stream(
+                                    stream,
+                                    &cancel,
+                                    partials.as_ref(),
+                                    head_ignored,
+                                    &commands,
+                                    &mut next,
+                                );
+                            });
                         });
                     });
                     self.dictating.store(false, Ordering::Release);
@@ -1151,10 +1160,13 @@ impl Worker {
                 // The stream already ended, so its finalize cannot see a
                 // later head. It is dropped.
                 Command::IgnoreHead { .. } => {}
-                Command::PreEncodeChunk(chunk) => {
+                Command::PreEncodeChunk(mut chunk) => {
+                    let mode_terms = std::mem::take(&mut chunk.mode_terms);
                     self.dictating.store(true, Ordering::Release);
                     crate::dictation::vocabulary::for_dictation(|| {
-                        self.pre_encode_chunk(chunk);
+                        crate::dictation::mode_vocabulary::hearing(mode_terms, || {
+                            self.pre_encode_chunk(chunk);
+                        });
                     });
                     self.dictating.store(false, Ordering::Release);
                 }
@@ -1174,6 +1186,7 @@ impl Worker {
                     offline,
                     job,
                     punctuates_downstream: _,
+                    mode_terms,
                 } => {
                     let source = match stream {
                         // The stream was already closed: its begin failed or
@@ -1183,12 +1196,14 @@ impl Worker {
                     };
                     self.dictating.store(true, Ordering::Release);
                     crate::dictation::vocabulary::for_dictation(|| {
-                        if let Some(finish) = pause_chunks {
-                            self.run_chunked_finish(finish, clip, offline, job);
-                        } else {
-                            self.chunk_cache = None;
-                            self.run_offline(clip, offline, source, job);
-                        }
+                        crate::dictation::mode_vocabulary::hearing(mode_terms, || {
+                            if let Some(finish) = pause_chunks {
+                                self.run_chunked_finish(finish, clip, offline, job);
+                            } else {
+                                self.chunk_cache = None;
+                                self.run_offline(clip, offline, source, job);
+                            }
+                        });
                     });
                     self.dictating.store(false, Ordering::Release);
                 }

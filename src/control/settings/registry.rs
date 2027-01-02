@@ -498,6 +498,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: import vocabulary terms from a CSV file in the Vocabulary sheet, and export the list as one",
     ),
     key(
+        "labs.mode_vocabulary",
+        Kind::Bool,
+        "Labs: local dictation also hears the vocabulary of the mode matching the focused app, ahead of the shared list (Windows and Linux; always on macOS)",
+    ),
+    key(
         "labs.vocabulary_spellings",
         Kind::Bool,
         "Labs: models that take no vocabulary (Cohere Transcribe 2, GigaAM, SenseVoice, \

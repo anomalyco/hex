@@ -122,6 +122,7 @@ impl PauseChunks {
                 in_flight: self.in_flight.clone(),
                 samples,
                 screen_terms: screen_terms.clone(),
+                mode_terms: crate::dictation::mode_vocabulary::terms(),
             });
             if self.commands.send(command).is_ok() {
                 self.sealed_end = cut;
@@ -224,6 +225,8 @@ pub(crate) struct PreEncodeChunk {
     pub(super) samples: Vec<f32>,
     /// Labs › Words on screen's terms for this capture when it sealed.
     pub(super) screen_terms: Vec<String>,
+    /// Labs › Mode vocabulary's terms for this capture.
+    pub(super) mode_terms: Vec<crate::dictation::vocabulary::VocabularyEntry>,
 }
 
 /// Finish-time descriptor verifying that the engine's cached chunks cover
@@ -1113,6 +1116,7 @@ mod tests {
             in_flight: Arc::new(AtomicUsize::new(0)),
             samples: audio,
             screen_terms: Vec::new(),
+            mode_terms: Vec::new(),
         }
     }
 

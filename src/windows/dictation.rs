@@ -773,17 +773,25 @@ pub fn run(
                     if deliberate {
                         hotkey.command_capture(Some(flavour));
                     }
+                    // The app in front, read at most once per press.
+                    let mut press_context = None;
                     let remote = if remote_enabled {
-                        let context = crate::windows::context::hotword_context();
+                        let context =
+                            press_context.insert(crate::windows::context::hotword_context());
                         crate::transcription::remote::RemoteCapture::start_hotkey_with_context(
                             remote_enabled,
                             &remote_transcription,
                             &hotword_sources,
-                            &context,
+                            context,
                         )
                     } else {
                         None
                     };
+                    crate::dictation::mode_vocabulary::pin(
+                        remote.is_none(),
+                        hotword_sources.processing(),
+                        || press_context.unwrap_or_else(crate::windows::context::hotword_context),
+                    );
                     recording_ocr = remote
                         .is_none()
                         .then(crate::dictation::ocr_capture::OcrCapture::start_for_capture);

@@ -83,6 +83,7 @@ pub(super) fn start_service_capture(
     started_at: CaptureInstant,
     sample_rate: u32,
 ) -> Option<crate::audio::capture_marker::CaptureMarker> {
+    crate::dictation::mode_vocabulary::clear();
     capture.start_programmatic_at(started_at);
     if !service.started(sample_rate) {
         capture.cancel();

@@ -849,6 +849,14 @@ whenever a session starts, so reopening it per paste would pop up constantly.
   remote dictation requests, which carry only canonical hotwords and optional
   Screenshot context. OCR failures fail open without blocking dictation. The
   pinned OCR weights download on first use.
+- Labs › Mode vocabulary (`labs.mode_vocabulary`, off by default) pins the
+  vocabulary of the mode matching the focused app at the shortcut press, and
+  local transcription hears it ahead of the shared list, as macOS always does.
+  It needs X11 or a desktop with the foreign-toplevel protocol to see the app;
+  elsewhere (GNOME on Wayland, KDE on Wayland) only Global's own vocabulary
+  joins. The browser page is not read at the press, so a mode matched only by
+  website adds none. Programmatic `/dictations` and Meetings hear the shared
+  list alone.
 - The Remote dictation dialog (from General's Remote dictation row) has a separate, default-off **Screenshot**
   opt-in for one dictation, applied only when the selected remote model accepts
   images (otherwise the request is audio-only). It captures only the focused window into

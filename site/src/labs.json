@@ -894,6 +894,18 @@
       "title": "Vocabulary files"
     },
     {
+      "added": "2027-01-01",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "mode-vocabulary",
+      "oses": [
+        "windows",
+        "linux"
+      ],
+      "summary": "Local dictation also hears the vocabulary of the mode for the app in front, ahead of your shared list. Modes matched only by website don't add theirs.",
+      "title": "Mode vocabulary"
+    },
+    {
       "added": "2026-11-23",
       "group": "dictation",
       "groupTitle": "Dictation",

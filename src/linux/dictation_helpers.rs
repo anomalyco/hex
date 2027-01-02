@@ -152,6 +152,7 @@ pub(super) fn start_service_capture(
     started_at: CaptureInstant,
     sample_rate: u32,
 ) {
+    crate::dictation::mode_vocabulary::clear();
     capture.start_programmatic_at(started_at);
     if service.started(sample_rate) {
         suppressor.suppress();
@@ -170,6 +171,7 @@ pub(super) fn start_service_capture_after_burst(
     started_at: CaptureInstant,
     sample_rate: u32,
 ) {
+    crate::dictation::mode_vocabulary::clear();
     capture.start_programmatic_from(started_at);
     if service.started(sample_rate) {
         suppressor.suppress();

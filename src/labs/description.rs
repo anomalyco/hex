@@ -246,6 +246,9 @@ impl Feature {
             Self::VocabularyFiles => {
                 "Import terms from a CSV file into the vocabulary sheet, merging them into the list, and export the list as a CSV file"
             }
+            Self::ModeVocabulary => {
+                "Local transcription of a shortcut dictation hears the vocabulary of the mode matching the app in front when you press, ahead of the shared list, in models that read vocabulary. A mode matched only by website is not seen at the press, so it adds none; the rewrite still uses its terms (Windows and Linux; macOS always does this)"
+            }
             Self::VocabularyMenu => {
                 "Add a Vocabulary submenu to the menu bar, right under Speech Model: add a term or open the Vocabulary sheet, with the last five saved terms listed (macOS)"
             }
