@@ -870,19 +870,32 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 /// target frames are. The event still reaches the app beneath.
 fn report_pointer(message: u32, event: &MSLLHOOKSTRUCT) {
     use crate::capture_host::{Tapped, report_input};
+    if let Some(input) = pointer_input(message, event, held_modifiers()) {
+        report_input(CaptureInstant::now(), Tapped::Pointer(input));
+    }
+}
+
+/// The engine's input for a mouse hook event, if it is one a capture takes.
+/// A pointer another program injects is the user's too, as mouse sharing
+/// (Input Leap) and remote control send it; only Hex's own events are not
+/// (#5141).
+fn pointer_input(
+    message: u32,
+    event: &MSLLHOOKSTRUCT,
+    modifiers: scrawl_capture::hosted_input::Modifiers,
+) -> Option<scrawl_capture::hosted_input::HostInput> {
     use scrawl_capture::hosted_input::HostInput;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        LLMHF_INJECTED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+        WM_RBUTTONUP,
     };
-    if event.flags & LLMHF_INJECTED != 0 {
-        return;
+    if event.dwExtraInfo == HEX_INJECTED {
+        return None;
     }
     let (x, y) = (f64::from(event.pt.x), f64::from(event.pt.y));
-    let modifiers = held_modifiers();
     // One notch is 120 in the high word, signed; up and right are positive.
     let notches = f64::from((event.mouseData >> 16) as i16) / 120.0;
-    let input = match message {
+    Some(match message {
         WM_MOUSEMOVE => HostInput::Moved { x, y, modifiers },
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => HostInput::Button {
             down: matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN),
@@ -903,9 +916,8 @@ fn report_pointer(message: u32, event: &MSLLHOOKSTRUCT) {
             dx: notches,
             dy: 0.0,
         },
-        _ => return,
-    };
-    report_input(CaptureInstant::now(), Tapped::Pointer(input));
+        _ => return None,
+    })
 }
 
 /// A modifier changed while an Annotate capture records: Shift alone inks.
@@ -1437,6 +1449,40 @@ mod tests {
         assert!(!Handled::PASS.ends_continuation(true, ModifierState::is_modifier(control), 0));
         // Hex's own synthetic paste or chord carries its marker.
         assert!(!Handled::PASS.ends_continuation(true, false, HEX_INJECTED));
+    }
+
+    #[test]
+    fn annotate_takes_a_pointer_another_program_injects() {
+        use scrawl_capture::hosted_input::{HostInput, Modifiers};
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            LLMHF_INJECTED, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+        };
+        let modifiers = Modifiers::default();
+        let mut event = MSLLHOOKSTRUCT {
+            pt: POINT { x: 40, y: -7 },
+            mouseData: 0,
+            flags: LLMHF_INJECTED,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        let (x, y) = (40.0, -7.0);
+        assert_eq!(
+            pointer_input(WM_MOUSEMOVE, &event, modifiers),
+            Some(HostInput::Moved { x, y, modifiers })
+        );
+        assert_eq!(
+            pointer_input(WM_LBUTTONDOWN, &event, modifiers),
+            Some(HostInput::Button {
+                down: true,
+                right: false,
+                x,
+                y,
+                modifiers,
+            })
+        );
+        event.dwExtraInfo = HEX_INJECTED;
+        assert_eq!(pointer_input(WM_MOUSEMOVE, &event, modifiers), None);
     }
 
     /// A key chord, Ctrl+Space, for the tests that drive a trigger key; the
