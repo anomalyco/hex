@@ -58,6 +58,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::OutputFixes => "lab-output-fixes",
         Feature::ModelInPlace => "lab-model-in-place",
         Feature::KQuantModels => "lab-k-quant-models",
+        Feature::SpeechEngineDevice => "lab-speech-engine-device",
         Feature::PickerDownloaded => "lab-picker-downloaded",
         Feature::SectionKeyAlone => "lab-section-key",
         Feature::MicrophoneKeyAlone => "lab-microphone-key",

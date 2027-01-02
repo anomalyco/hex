@@ -560,6 +560,43 @@ fn the_browser_labs_toggle_turns_on_and_asks_for_system_audio() {
 }
 
 #[test]
+fn auto_names_the_loaded_models_device_only_with_its_lab_on() {
+    use crate::app_settings::TranscriptionDevice;
+    use crate::transcription::SpeechBackend;
+    for scene in ["windows-settings", "portal"] {
+        let mut rt = runtime(scene, true, TALL_SIZE);
+        open_advanced(&mut rt, Pane::General);
+        let mut shown = |lab: bool, device: TranscriptionDevice, kind: Option<&str>| {
+            rt.state.settings.labs.speech_engine_device = lab;
+            rt.state.settings.transcription_device = device;
+            rt.state.view.as_mut().unwrap().transcription.backend =
+                kind.map(|kind| SpeechBackend {
+                    kind: kind.into(),
+                    ..Default::default()
+                });
+            refresh(&mut rt);
+            texts_under(&rt, "speech-engine-control-trigger").concat()
+        };
+        use TranscriptionDevice::{Auto, Cpu, Gpu};
+        assert_eq!(shown(false, Auto, Some("vulkan")), "Auto", "{scene}: off");
+        assert_eq!(shown(true, Auto, Some("vulkan")), "Auto (GPU)");
+        assert_eq!(shown(true, Auto, Some("cpu")), "Auto (CPU)");
+        assert_eq!(shown(true, Auto, None), "Auto", "no model is loaded");
+        assert_eq!(shown(true, Gpu, Some("cpu")), "GPU");
+        assert_eq!(shown(true, Cpu, Some("cpu")), "CPU");
+
+        // The menu still offers plain Auto.
+        shown(true, Auto, Some("vulkan"));
+        tap(&mut rt, "speech-engine-control-trigger");
+        let menu = texts(&rt);
+        assert!(menu.iter().any(|text| text == "Auto"), "{menu:?}");
+    }
+    let mut mac = runtime("mac-settings", true, (980.0, 4000.0));
+    open_labs(&mut mac);
+    assert!(mac.find("lab-speech-engine-device").is_none());
+}
+
+#[test]
 fn contributed_options_are_labs_toggles_off_by_default() {
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
     open_labs(&mut rt);

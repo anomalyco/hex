@@ -488,6 +488,18 @@
       "title": "Smaller model files"
     },
     {
+      "added": "2027-01-01",
+      "group": "models",
+      "groupTitle": "Models",
+      "id": "speech-engine-device",
+      "oses": [
+        "windows",
+        "linux"
+      ],
+      "summary": "With Speech engine set to Auto, show whether the loaded speech model runs on the GPU or the CPU",
+      "title": "Show GPU or CPU in use"
+    },
+    {
       "added": "2026-11-02",
       "group": "models",
       "groupTitle": "Models",
