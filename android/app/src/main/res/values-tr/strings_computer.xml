@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="computer_lab">Bilgisayarımda yazıya dök</string>
+    <string name="computer_lab_detail">Her dikteyi tailnet veya ev ağınız üzerinden kendi bilgisayarınızdaki Hex\'e gönderir ve geri gelen metni yazar. Bilgisayarda Labs › Phones can dictate through this computer\'ı açın, ardından hex phones pair komutunu çalıştırın.</string>
+    <string name="computer_address">Bilgisayar adresi</string>
+    <string name="computer_code">Eşleme kodu</string>
+    <string name="computer_pair">Eşle</string>
+    <string name="computer_pairing">Eşleniyor…</string>
+    <string name="computer_wrong_code">Kod yanlış. Kontrol edip tekrar deneyin.</string>
+    <string name="computer_no_code">Kodun süresi doldu veya zaten kullanıldı. hex phones pair komutunu yeniden çalıştırın.</string>
+    <string name="computer_unreachable">Bilgisayara ulaşılamadı. Hex orada çalışıyor mu ve bu telefon aynı tailnet veya ağda mı?</string>
+    <string name="computer_bad_address">hex phones pair komutunun gösterdiği adresi girin, örneğin http://100.101.1.2:47831.</string>
+    <string name="computer_unencrypted">Bir https adresi ya da rakamlarla yazılmış bir tailnet veya ev ağı adresi kullanın.</string>
+    <string name="computer_paired">%1$s ile eşlendi</string>
+    <string name="computer_forget">Unut</string>
+    <string name="computer_only">Yalnızca bilgisayarımı kullan</string>
+    <string name="computer_only_detail">Bu telefonda konuşma modeli yüklenmez. Bilgisayarınız yanıt veremediğinde dikte burada yazıya dökülmek yerine başarısız olur.</string>
+    <string name="settings_privacy_lab_computer">Her diktenin sesi eşlenmiş bilgisayarınıza gider ve ne orada ne burada saklanır. Bu telefon bilgisayarın adresini ve kendi eşleme anahtarını saklar.</string>
+</resources>
