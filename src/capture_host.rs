@@ -2050,6 +2050,10 @@ pub enum Tapped {
     Pointer(HostInput),
     /// A fresh key press (never an autorepeat) and the modifiers held.
     Key { code: u16, flags: u64 },
+    /// A finger or a pen landed or lifted on the ink overlay: the stroke under
+    /// way ends, even while the held key draws with every move (Windows).
+    #[cfg(any(target_os = "windows", test))]
+    StrokeEnd,
 }
 
 /// The capture is recording and its engine took input: the tap reports.
@@ -2313,6 +2317,18 @@ impl LiveInput {
                 // Wayland reports no keys to Hex outside its own windows.
                 #[cfg(not(target_os = "macos"))]
                 Tapped::Key { .. } => continue,
+                #[cfg(any(target_os = "windows", test))]
+                Tapped::StrokeEnd => {
+                    let [x, y] = *target
+                        .sink
+                        .telemetry()
+                        .pointer_screen
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    // Past the drawing rules, which would make it ink.
+                    target.sink.ink(t_ms, f64::from(x), f64::from(y), false);
+                    continue;
+                }
             };
             let Some(raw_event) = target.rules.translate(t_ms, input) else {
                 continue;

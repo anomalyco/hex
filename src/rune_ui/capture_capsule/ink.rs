@@ -11,7 +11,8 @@
 //! On Linux the overlay covers the screen and leaves a hole where the
 //! capsule's pill is, and its pointer moves are the strokes
 //! (`capture_host::draw`); on the Mac the tap draws them, and on Windows
-//! the keyboard and mouse hooks.
+//! the keyboard and mouse hooks, except a finger's or a pen's, which only
+//! the overlay hears ([`contact`]).
 //!
 //! [`Scene::at`] decides what shows from the capture's strokes and clock;
 //! the view only draws it, and the overlay asks for frames only while a
@@ -25,6 +26,9 @@ use scrawl_capture::capture::InkSnapshot;
 use scrawl_capture::sketch::{slice_laser_window, smooth_ink_points, smooth_laser_points};
 
 use crate::capture_host::InkSource;
+
+#[cfg(any(target_os = "windows", test))]
+mod contact;
 
 /// How long the laser's tail trails its tip.
 const TAIL_MS: u64 = 420;
@@ -202,6 +206,9 @@ pub(crate) struct InkState {
     pointer: [f32; 2],
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pressed_at: [f32; 2],
+    /// The finger or pen drawing on the overlay (Windows).
+    #[cfg(target_os = "windows")]
+    contact: contact::Contact,
     /// The recorded output the pen was last placed for, by the portal's
     /// `mapping_id` name (Linux).
     #[cfg(target_os = "linux")]
@@ -239,6 +246,8 @@ impl InkState {
             over_menus: true,
             pointer: [0.0; 2],
             pressed_at: [0.0; 2],
+            #[cfg(target_os = "windows")]
+            contact: contact::Contact::default(),
             #[cfg(target_os = "linux")]
             recorded_output: None,
             #[cfg(target_os = "linux")]
@@ -263,6 +272,10 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
             s.drawing = false;
             s.pointer = [0.0; 2];
             s.pressed_at = [0.0; 2];
+            #[cfg(target_os = "windows")]
+            {
+                s.contact = contact::Contact::default();
+            }
             if let Some(overlay) = &s.overlay {
                 overlay.release_keys();
                 overlay.set_input(if s.xwayland {
@@ -313,6 +326,11 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = drawing != s.drawing;
     if drawing != s.drawing {
         s.drawing = drawing;
+        // Its lift may never reach an overlay that lets touches through.
+        #[cfg(target_os = "windows")]
+        if !drawing {
+            report(s.contact.lift());
+        }
         if let Some(overlay) = &s.overlay {
             overlay.set_input(if !drawing {
                 // XWayland can't turn a click-through surface back into one
@@ -638,10 +656,14 @@ pub(crate) fn view(s: &InkState, cx: &mut rune::Cx<InkState>) -> El {
         let _ = cx;
         let root = el().size(w.max(1.0), h.max(1.0));
         if s.drawing {
-            root.cursor(pen_cursor())
+            let root = root
+                .cursor(pen_cursor())
                 .hit()
                 .focusable(true)
-                .on_key(escape)
+                .on_key(escape);
+            #[cfg(target_os = "windows")]
+            let root = root.on_drag(draw_contact);
+            root
         } else {
             root
         }
@@ -721,6 +743,28 @@ pub(crate) fn view(s: &InkState, cx: &mut rune::Cx<InkState>) -> El {
 /// drawing, never the recording.
 fn escape(_: &mut InkState, key: &rune::KeyEvent, _: &mut Tx) -> bool {
     key.key == rune::Key::Escape && crate::capture_host::exit_drawing()
+}
+
+/// A finger or a pen on the overlay draws as the mouse does (Windows).
+#[cfg(target_os = "windows")]
+fn draw_contact(s: &mut InkState, drag: &mut rune::Drag, tx: &mut Tx) {
+    let Some(source) = &s.source else {
+        return;
+    };
+    let target = *source
+        .telemetry
+        .target_frame
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    report(s.contact.drag(drag, target, s.scene.size));
+    tx.wake_after(Duration::ZERO);
+}
+
+#[cfg(target_os = "windows")]
+fn report(events: Vec<crate::capture_host::Tapped>) {
+    for event in events {
+        crate::capture_host::report_input(crate::audio::CaptureInstant::now(), event);
+    }
 }
 
 /// The whole screen. While Annotate draws, every pointer move draws and
