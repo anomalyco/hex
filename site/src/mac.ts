@@ -71,7 +71,7 @@ export function renderMac(origin: string, install: MacInstall): string {
 <p class="lede">Hold Option, speak, and Hex types what you said into the app you're in. A speech model runs on your Mac, so it works offline and your voice never leaves it.</p>
 
 <h2>Install</h2>
-<p class="sub">Open Hex and it asks for the permissions it needs, then downloads a speech model.</p>
+<p class="sub">Open Hex and it asks for the permissions it needs, then downloads a speech model. <a href="${withBase("/docs/mac-permissions")}">What each permission is for</a>.</p>
 <div class="rows">
 ${rows}
 </div>

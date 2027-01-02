@@ -169,7 +169,7 @@ test("every agent file exists and points at every new page", () => {
   const index = read("./public/llms.txt")
   const full = read("./public/llms-full.txt")
   const skill = read("./public/skill.md")
-  for (const page of ["https://anoma.ly/hex/", "https://anoma.ly/hex/meetings/", "https://anoma.ly/hex/mcp", "https://anoma.ly/hex/changelog", "https://anoma.ly/hex/iphone", "https://anoma.ly/hex/android", "https://anoma.ly/hex/docs/transforms.md", "https://anoma.ly/hex/docs/admin.md", "https://anoma.ly/hex/llms-full.txt", "https://anoma.ly/hex/skill.md"]) {
+  for (const page of ["https://anoma.ly/hex/", "https://anoma.ly/hex/meetings/", "https://anoma.ly/hex/mcp", "https://anoma.ly/hex/changelog", "https://anoma.ly/hex/iphone", "https://anoma.ly/hex/android", "https://anoma.ly/hex/docs/transforms.md", "https://anoma.ly/hex/docs/admin.md", "https://anoma.ly/hex/docs/mac-permissions.md", "https://anoma.ly/hex/llms-full.txt", "https://anoma.ly/hex/skill.md"]) {
     expect(index).toContain(page)
   }
   // Meetings ships in the sidebar on every desktop OS, not Mac-only or in Labs.
@@ -189,7 +189,7 @@ test("every agent file exists and points at every new page", () => {
 
 test("the sitemap names the new routes", () => {
   const sitemap = read("./public/sitemap.xml")
-  for (const path of ["/meetings/", "/mcp", "/docs/transforms", "/docs/admin", "/llms.txt", "/llms-full.txt", "/skill.md"]) {
+  for (const path of ["/meetings/", "/mcp", "/docs/transforms", "/docs/admin", "/docs/mac-permissions", "/llms.txt", "/llms-full.txt", "/skill.md"]) {
     expect(sitemap).toContain(`<loc>__ORIGIN__${path}</loc>`)
   }
   expect(read("./scripts/build.ts")).toContain("scripts/mcp.ts")

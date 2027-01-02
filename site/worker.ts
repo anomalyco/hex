@@ -105,6 +105,7 @@ const APP_STORE_URL = "https://apps.apple.com/us/app/hex-voice-dictation-keyboar
 const DOCS = new Map([
   ["/docs/transforms", "/docs/transforms.md"],
   ["/docs/admin", "/docs/admin.md"],
+  ["/docs/mac-permissions", "/docs/mac-permissions.md"],
 ])
 
 function secure(headers: Headers) {

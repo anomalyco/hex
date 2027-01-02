@@ -211,6 +211,8 @@ Or install with:
 - install script (Linux): `curl -fsSL https://anoma.ly/hex/install-linux.sh | sh`
 - Nix (Linux): `nix profile add github:anomalyco/hex`
 
+What Hex asks macOS for, and why: [Mac permissions](site/public/docs/mac-permissions.md).
+
 ## Command line
 
 `hex transcribe meeting.m4a` prints a recording's transcript, whether or not

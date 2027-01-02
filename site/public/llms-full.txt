@@ -378,5 +378,5 @@ record, separate remote speakers, or send audio to a cloud service.
 - https://anoma.ly/hex/mac · https://anoma.ly/hex/windows · https://anoma.ly/hex/linux
 - https://anoma.ly/hex/vs-wispr-flow · https://anoma.ly/hex/vs-superwhisper · https://anoma.ly/hex/vs-granola
 - https://anoma.ly/hex/changelog · https://anoma.ly/hex/iphone · https://anoma.ly/hex/android
-- https://anoma.ly/hex/docs/transforms · https://anoma.ly/hex/docs/admin
+- https://anoma.ly/hex/docs/transforms · https://anoma.ly/hex/docs/admin · https://anoma.ly/hex/docs/mac-permissions
 - https://github.com/anomalyco/hex · https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md
