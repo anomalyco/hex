@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 TINYASR_GIT_URL="${TINYASR_GIT_URL:-https://github.com/dkaraush/tinyasr.git}"
-TINYASR_COMMIT="c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
+TINYASR_COMMIT="1aeee83863b9fd795a8b994965d379735dfdab67"
 VAD_GZ_SHA256="4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
 
 FORCE=0

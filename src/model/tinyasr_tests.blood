@@ -12,6 +12,10 @@ test "TinyASR packs are classified by extension, not by language codes in the na
     assert model_name_streams(TA_EN)
     assert !hex.core.model_is_english_only(TA_EN)
     assert !hex.core.model_is_english_only("tinyasr-en-ru-uk.tzf.gz")
+    assert hex.core.model_is_english_only("tinyasr-en.tzf.gz")
+    assert hex.core.model_is_english_only("/m/tinyasr-en.TZF")
+    assert hex.core.model_is_english_only("en.tzf.gz")
+    assert hex.core.model_is_english_only("en.tzf")
     assert model_file_stem(TA_EN) == "tinyasr-en-es-it-pt"
     assert model_display_name("tinyasr-uz.tzf.gz") == "TinyASR Uz"
     assert is_deletable_speech_model_filename(TA_EN)
@@ -39,4 +43,9 @@ test "TinyASR packs always get exactly one covered language" {
     assert runtime_language_for_model(TA_EN, "auto") == "en"
     assert runtime_language_for_model("tinyasr-fr-de.tzf.gz", "en") == "fr"
     assert runtime_language_for_model("tinyasr-fr-de.tzf.gz", "de") == "de"
+    assert runtime_language_for_model("tinyasr-en.tzf.gz", "auto") == "en"
+    assert runtime_language_for_model("tinyasr-en.tzf.gz", "en") == "en"
+    assert runtime_language_for_model("tinyasr-en.tzf.gz", "fr") == "en"
+    assert model_single_non_english_lang("tinyasr-en.tzf.gz") == ""
+    assert !model_shows_language_picker("tinyasr-en.tzf.gz")
 }

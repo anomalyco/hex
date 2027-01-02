@@ -28,10 +28,10 @@ priv fn at_write_bytes_padded(path: str, head: [u8], total_len: u64) needs { std
     }
 }
 
-test "speech catalog pins all 30 unique models plus Smart Cleanup at slot 30" {
+test "speech catalog pins all 31 unique models plus Smart Cleanup at slot 31" {
     assert MODEL_ONBOARDING_CATALOG_COUNT == 2
-    assert MODEL_SPEECH_CATALOG_COUNT == 30
-    assert MODEL_SLOT_CLEANUP == 30
+    assert MODEL_SPEECH_CATALOG_COUNT == 31
+    assert MODEL_SLOT_CLEANUP == 31
 
     let seen: Vec<str> = []
     for slot in 0..MODEL_SPEECH_CATALOG_COUNT {
@@ -61,7 +61,7 @@ test "speech catalog pins all 30 unique models plus Smart Cleanup at slot 30" {
     }
     assert cl.kind == DL_KIND_CLEANUP_ZIP
     assert cl.filename == "HexCleanupTagger-3-macos.zip"
-    assert core_download_model(31) is .None
+    assert core_download_model(32) is .None
 
     // KB-Whisper Medium downloads ggml-model-q5_0.bin and stores it as kb-whisper-medium-q5_0.bin.
     let .Some(kb) = core_download_model(21) else {
@@ -322,7 +322,7 @@ test "model picker badges: language and Live streaming flags stay truthful and n
         }
         assert mdx + mdw <= rm.x + rm.w - DS_ROW_PX + 0.01
     }
-    assert live_count == 10
+    assert live_count == 11
 
     // Installed rows resolve catalog lang_badge by filename/path and keep custom GGUFs truthful.
     let nemo = InstalledModel {
