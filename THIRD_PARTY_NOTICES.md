@@ -119,10 +119,12 @@ SOFTWARE.
 
 ### TinyASR
 
-TinyASR (`c2e03f2`, https://github.com/dkaraush/tinyasr) is statically linked
+TinyASR (`1aeee83863`, https://github.com/dkaraush/tinyasr) is statically linked
 into the macOS build as the engine for `.tzf` language packs. Its language packs
 are downloaded on demand from
-https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239.
+https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239
+(and `models/en.tzf.gz` from
+https://huggingface.co/TelegramMessenger/TinyASR/tree/92e3cd22052e233b2eec70f91f5fafb6ceda338b).
 Code and models are licensed under the Apache License, Version 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). The models were trained primarily
 on YODAS v3 (https://huggingface.co/datasets/espnet/yodas3), CC BY 3.0.

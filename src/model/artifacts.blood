@@ -7,8 +7,8 @@ namespace hex
 priv const MODEL_SLOT_PARAKEET: u64 = 0
 priv const MODEL_SLOT_COHERE: u64 = 1
 priv const MODEL_ONBOARDING_CATALOG_COUNT: u64 = 2
-priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 30
-priv const MODEL_SLOT_CLEANUP: u64 = 30
+priv const MODEL_SPEECH_CATALOG_COUNT: u64 = 31
+priv const MODEL_SLOT_CLEANUP: u64 = 31
 /// First TinyASR pack; every speech slot from here on is a TinyASR pack.
 priv const MODEL_SLOT_TINYASR: u64 = 22
 
@@ -555,6 +555,23 @@ priv fn core_download_model(slot: u64) -> Option<DownloadableModel> {
             supports_language_detection: false,
         })
         30 => .Some(DownloadableModel {
+            slot: 30,
+            kind: DL_KIND_GGUF,
+            display_name: "TinyASR English",
+            size_label: "34 MB",
+            filename: "tinyasr-en.tzf.gz",
+            remote_filename: "models/en.tzf.gz",
+            bytes: 35_370_459u64,
+            sha256: "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574",
+            hf_repo: "TelegramMessenger/TinyASR",
+            hf_rev: "92e3cd22052e233b2eec70f91f5fafb6ceda338b",
+            direct_url: "",
+            lang_badge: "English",
+            lang_set: .English,
+            accepts_language_hint: true,
+            supports_language_detection: false,
+        })
+        31 => .Some(DownloadableModel {
             slot: MODEL_SLOT_CLEANUP,
             kind: DL_KIND_CLEANUP_ZIP,
             display_name: "Smart Cleanup",
