@@ -3,12 +3,12 @@
 //! metrics, and kept on every Space. The main thread's pump hands it the
 //! listener's events.
 //!
-//! A start's reveal needs no extra pre-paint here: the HUD's overlay prewarms
-//! and macOS keeps its panel, so Rune commits and draws the reveal frame into
-//! that retained panel at alpha zero before it orders the panel in
-//! (`show_fading` → `refresh_for_reveal_at`), and the first frame on screen
-//! is the current one. The pump only has to keep frames coming while
-//! [`DictationIndicatorUi::animating`] is true.
+//! A start's reveal needs no extra pre-paint here: each show makes a new,
+//! empty (transparent) panel and draws its first frame after ordering it in,
+//! which is safe because the entrance starts fully transparent. The hide
+//! gives the panel back, so a hidden panel never stays tied to the Space it
+//! last showed on (#2875, #4287). The pump only has to keep frames coming
+//! while [`DictationIndicatorUi::animating`] is true.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
