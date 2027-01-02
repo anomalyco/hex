@@ -16,6 +16,7 @@ mod local_models;
 mod meeting_import;
 mod prepare;
 mod progress;
+pub(crate) mod stdout;
 mod transcribe;
 
 use clap::{Args, Subcommand};
@@ -472,7 +473,7 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
             output,
         } => {
             if let Err(error) = super::check_flags(action, print, raw, mic.is_some()) {
-                eprintln!("hex: {}", error.message);
+                complain(&error.message);
                 return 2;
             }
             send(
@@ -567,10 +568,9 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
         ControlCli::Mcp { meetings_dir } => report(mcp(meetings_dir)),
         ControlCli::Commands { command } => report(match command {
             CommandsCommand::Init => crate::personal_commands::initialize_workspace()
-                .map(|workspace| println!("{}", workspace.display())),
-            CommandsCommand::Check => {
-                crate::personal_commands::check_workspace().map(|report| println!("{report}"))
-            }
+                .and_then(|workspace| Ok(stdout::line(workspace.display())?)),
+            CommandsCommand::Check => crate::personal_commands::check_workspace()
+                .and_then(|report| Ok(stdout::line(report)?)),
         }),
         ControlCli::Labs { command } => report(crate::labs::run(command.as_ref())),
         ControlCli::Experiments { .. } => report(crate::labs::run_retired_experiments()),
@@ -633,16 +633,13 @@ fn select_installed(
         let name = crate::transcription::models::definition(selection.model)
             .name
             .to_string();
-        println!("{name} ({}) is already selected", selection.language);
-        return 0;
+        let message = format!("{name} ({}) is already selected", selection.language);
+        return printed(stdout::line(message), 0);
     }
     let handoff = hand_off(
         || select_in_running_hex(selection, output),
         || match save_selection(selection) {
-            Ok(message) => {
-                println!("{message}");
-                0
-            }
+            Ok(message) => printed(stdout::line(message), 0),
             Err(error) => fail(&format!(
                 "the model is installed, but selecting it failed: {error:#}"
             )),
@@ -721,7 +718,7 @@ fn offline_model(command: ModelCommand) -> u8 {
             let selection = selection(model, language)?;
             let model = definition(selection.model);
             let status = readiness(&model, &selection.language);
-            println!(
+            stdout::line(format_args!(
                 "{}\t{}\t{}\t{}",
                 if status.installed {
                     "installed"
@@ -735,12 +732,12 @@ fn offline_model(command: ModelCommand) -> u8 {
                 },
                 model.name,
                 model_path(&model)?.display()
-            );
+            ))?;
             Ok(())
         }
         ModelCommand::Devices => {
             for device in crate::transcription::local_transcriber::devices()? {
-                println!("{device}");
+                stdout::line(device)?;
             }
             Ok(())
         }
@@ -748,7 +745,7 @@ fn offline_model(command: ModelCommand) -> u8 {
             let transcriber = crate::transcription::local_transcriber::LocalTranscriber::load(
                 &selection(model, language)?,
             )?;
-            println!("ready\t{}", transcriber.device_label());
+            stdout::line(format_args!("ready\t{}", transcriber.device_label()))?;
             Ok(())
         }
         ModelCommand::Transcribe {
@@ -756,13 +753,12 @@ fn offline_model(command: ModelCommand) -> u8 {
             model,
             language,
         } => {
-            println!(
-                "{}",
+            stdout::line(
                 crate::transcription::local_transcriber::transcribe_wav_with_selection(
                     &wav,
-                    &selection(model, language)?
-                )?
-            );
+                    &selection(model, language)?,
+                )?,
+            )?;
             Ok(())
         }
         _ => unreachable!("Hex carries out the other model commands"),
@@ -1086,15 +1082,11 @@ fn explain_route_url(url: &str, output: Output) -> u8 {
                     "urlRoute": explanation,
                 });
                 return match serde_json::to_string_pretty(&body) {
-                    Ok(json) => {
-                        println!("{json}");
-                        0
-                    }
+                    Ok(json) => printed(stdout::line(json), 0),
                     Err(error) => fail(&error.to_string()),
                 };
             }
-            print!("{}", explanation.text());
-            0
+            printed(stdout::text(explanation.text()), 0)
         }
         Err(error) => print(ControlReply::error("invalid", format!("{error:#}")), output),
     }
@@ -1395,11 +1387,18 @@ fn logs(process: bool, lines: usize, follow: bool) -> u8 {
 }
 
 fn fail(message: &str) -> u8 {
-    eprintln!("hex: {message}");
+    complain(message);
     EXIT_REFUSED
 }
 
+/// An error for the person on stderr. Under `2>&1 | head` stderr is the closed
+/// pipe too, where `eprintln!` would panic.
+fn complain(message: &str) {
+    let _ = writeln!(std::io::stderr(), "hex: {message}");
+}
+
 pub(crate) use human::print;
+use human::printed;
 #[cfg(test)]
 use human::*;
 

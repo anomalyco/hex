@@ -11,12 +11,9 @@ use clap_complete::Shell;
 /// `hex completions <shell>`: the script on stdout and nothing else.
 pub(super) fn run(shell: Shell, mut top_level: Command) -> u8 {
     let script = script(shell, &mut top_level);
-    let mut stdout = std::io::stdout().lock();
-    // A reader that stops early (`hex completions bash | head`) is not a
-    // failure: a closed pipe has nowhere to write and needs no message.
+    let mut stdout = super::stdout::lock();
     match stdout.write_all(&script).and_then(|()| stdout.flush()) {
         Ok(()) => 0,
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(error) => super::fail(&format!("couldn't write the completion script: {error}")),
     }
 }

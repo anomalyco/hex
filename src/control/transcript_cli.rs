@@ -538,7 +538,7 @@ fn history_stats(since: Option<&str>, until: Option<&str>, json: bool) -> Result
         crate::history::stats::local_hour,
     )?;
     output.yearly = Some(yearly_output(&history, now));
-    let mut out = io::stdout().lock();
+    let mut out = crate::control::cli::stdout::lock();
     if json {
         return write_json(&mut out, &output);
     }
@@ -612,7 +612,7 @@ pub fn history(args: &HistoryArgs) -> Result<()> {
         &crate::dictation::vocabulary::read_saved(&root),
         recordings.as_deref(),
     )?;
-    let mut out = io::stdout().lock();
+    let mut out = crate::control::cli::stdout::lock();
     if args.json {
         return write_json(&mut out, &output);
     }
@@ -784,7 +784,13 @@ fn meeting_list_json(
 pub fn meetings(command: &MeetingsCommand) -> Result<()> {
     let root = crate::app_paths::support_dir()?;
     let now = crate::desktop::events::now_ms();
-    meetings_to(&root, command, now, tags::saved_on(), io::stdout().lock())
+    meetings_to(
+        &root,
+        command,
+        now,
+        tags::saved_on(),
+        crate::control::cli::stdout::lock(),
+    )
 }
 
 /// Runs `command` over `root`'s meetings; `tags` is whether Labs › Meeting

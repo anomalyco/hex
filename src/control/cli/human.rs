@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::{
     CONTROL_VERSION, ControlReply, ControlResponse, EXIT_NO_SPEECH, EXIT_NOT_RUNNING, EXIT_REFUSED,
-    Output, fail,
+    Output, complain, fail, stdout,
 };
 use crate::control::{ModelInfo, StatusReport, settings::SettingValue};
 use crate::dictation::vocabulary::VocabularyEntry;
@@ -16,26 +16,36 @@ pub(crate) fn print(reply: ControlReply, output: Output) -> u8 {
             version: CONTROL_VERSION,
             reply,
         };
-        match serde_json::to_string_pretty(&response) {
-            Ok(json) => println!("{json}"),
-            Err(error) => return fail(&error.to_string()),
+        return match serde_json::to_string_pretty(&response) {
+            Ok(json) => printed(stdout::line(json), code),
+            Err(error) => fail(&error.to_string()),
+        };
+    }
+    let written = match reply {
+        ControlReply::Done { message, .. } => stdout::line(message),
+        ControlReply::Status(report) => stdout::text(human_status(&report)),
+        ControlReply::Settings { settings } => stdout::text(human_settings(&settings)),
+        ControlReply::Models { models } => stdout::text(human_models(&models)),
+        ControlReply::Vocabulary { entries } => stdout::text(human_vocabulary(&entries)),
+        ControlReply::ScrawlCapture(report) => stdout::text(human_scrawl_capture(&report)),
+        ControlReply::ScrawlCaptures { captures } => stdout::text(human_captures(&captures)),
+        ControlReply::ScrawlCaptureDetail(detail) => stdout::text(human_capture_detail(&detail)),
+        ControlReply::ScrawlCaptureRoute { explanation } => stdout::text(explanation),
+        ControlReply::Transcript { text } => stdout::line(text),
+        ControlReply::Error { message, .. } => {
+            complain(&message);
+            Ok(())
         }
-        return code;
+    };
+    printed(written, code)
+}
+
+/// `code`, unless printing the result failed.
+pub(super) fn printed(written: std::io::Result<()>, code: u8) -> u8 {
+    match written {
+        Ok(()) => code,
+        Err(error) => fail(&format!("couldn't write the output: {error}")),
     }
-    match reply {
-        ControlReply::Done { message, .. } => println!("{message}"),
-        ControlReply::Status(report) => print!("{}", human_status(&report)),
-        ControlReply::Settings { settings } => print!("{}", human_settings(&settings)),
-        ControlReply::Models { models } => print!("{}", human_models(&models)),
-        ControlReply::Vocabulary { entries } => print!("{}", human_vocabulary(&entries)),
-        ControlReply::ScrawlCapture(report) => print!("{}", human_scrawl_capture(&report)),
-        ControlReply::ScrawlCaptures { captures } => print!("{}", human_captures(&captures)),
-        ControlReply::ScrawlCaptureDetail(detail) => print!("{}", human_capture_detail(&detail)),
-        ControlReply::ScrawlCaptureRoute { explanation } => print!("{explanation}"),
-        ControlReply::Transcript { text } => println!("{text}"),
-        ControlReply::Error { message, .. } => eprintln!("hex: {message}"),
-    }
-    code
 }
 
 pub(super) fn human_scrawl_capture(report: &crate::control::ScrawlCaptureReport) -> String {
