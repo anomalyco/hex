@@ -112,143 +112,118 @@
       "windowTitle": "Hex hero · Shout v2",
       "displayId": 3,
       "frame": {
-        "x": 0.0,
-        "y": 0.0,
-        "width": 2560.0,
-        "height": 1440.0,
-        "scale": 2.0
+        "x": 0,
+        "y": 0,
+        "width": 2560,
+        "height": 1440,
+        "scale": 2
       }
     },
     "transcript": {
       "source": "speech-analyzer",
       "model": "SpeechTranscriber en_US",
-      "text": "The transition between a closed mouth and the open mouth needs to be better. Uh, and the reflection needs to be better, and the eyes.",
+      "text": "The transition between the resting state and the active state needs smoother easing, and the highlight reflection could be softer.",
       "segments": [],
       "words": [
         {
-          "t0": 300,
-          "t1": 600,
+          "t0": 240,
+          "t1": 375,
           "text": "The"
         },
         {
-          "t0": 600,
-          "t1": 1020,
+          "t0": 435,
+          "t1": 885,
           "text": "transition"
         },
         {
-          "t0": 1020,
+          "t0": 945,
           "t1": 1260,
           "text": "between"
         },
         {
-          "t0": 1260,
-          "t1": 1500,
-          "text": "a"
-        },
-        {
-          "t0": 1500,
-          "t1": 1620,
-          "text": "closed"
-        },
-        {
-          "t0": 1620,
-          "t1": 1920,
-          "text": "mouth"
-        },
-        {
-          "t0": 1920,
-          "t1": 2160,
-          "text": "and"
-        },
-        {
-          "t0": 2160,
-          "t1": 2220,
+          "t0": 1320,
+          "t1": 1455,
           "text": "the"
         },
         {
-          "t0": 2220,
-          "t1": 2340,
-          "text": "open"
+          "t0": 1515,
+          "t1": 1830,
+          "text": "resting"
         },
         {
-          "t0": 2340,
-          "t1": 2640,
-          "text": "mouth"
+          "t0": 1890,
+          "t1": 2115,
+          "text": "state"
         },
         {
-          "t0": 2640,
-          "t1": 3000,
+          "t0": 2175,
+          "t1": 2310,
+          "text": "and"
+        },
+        {
+          "t0": 2370,
+          "t1": 2505,
+          "text": "the"
+        },
+        {
+          "t0": 2565,
+          "t1": 2835,
+          "text": "active"
+        },
+        {
+          "t0": 2895,
+          "t1": 3120,
+          "text": "state"
+        },
+        {
+          "t0": 3180,
+          "t1": 3405,
           "text": "needs"
         },
         {
-          "t0": 3000,
-          "t1": 3120,
-          "text": "to"
+          "t0": 3465,
+          "t1": 3825,
+          "text": "smoother"
         },
         {
-          "t0": 3120,
-          "t1": 3240,
-          "text": "be"
+          "t0": 3885,
+          "t1": 4200,
+          "text": "easing,"
         },
         {
-          "t0": 3240,
-          "t1": 3660,
-          "text": "better."
-        },
-        {
-          "t0": 4860,
-          "t1": 5400,
-          "text": "Uh,"
-        },
-        {
-          "t0": 5400,
-          "t1": 5700,
+          "t0": 4260,
+          "t1": 4395,
           "text": "and"
         },
         {
-          "t0": 5700,
-          "t1": 5880,
+          "t0": 4455,
+          "t1": 4590,
           "text": "the"
         },
         {
-          "t0": 5880,
-          "t1": 6420,
+          "t0": 4650,
+          "t1": 5055,
+          "text": "highlight"
+        },
+        {
+          "t0": 5115,
+          "t1": 5565,
           "text": "reflection"
         },
         {
-          "t0": 6420,
-          "t1": 6720,
-          "text": "needs"
+          "t0": 5625,
+          "t1": 5850,
+          "text": "could"
         },
         {
-          "t0": 6720,
-          "t1": 6900,
-          "text": "to"
-        },
-        {
-          "t0": 6900,
-          "t1": 7020,
+          "t0": 5910,
+          "t1": 6030,
           "text": "be"
         },
         {
-          "t0": 7020,
-          "t1": 7500,
-          "text": "better,"
-        },
-        {
-          "t0": 7500,
-          "t1": 9540,
-          "text": "and"
-        },
-        {
-          "t0": 9540,
-          "t1": 9780,
-          "text": "the"
-        },
-        {
-          "t0": 9780,
-          "t1": 11580,
-          "text": "eyes."
+          "t0": 6090,
+          "t1": 6405,
+          "text": "softer."
         }
       ]
     },
@@ -360,11 +335,15 @@
           "words": [
             "transition",
             "between",
-            "closed",
-            "mouth",
+            "resting",
+            "state",
+            "active",
             "needs",
+            "smoother",
+            "easing",
+            "highlight",
             "reflection",
-            "eyes"
+            "softer"
           ]
         },
         "note": "said"

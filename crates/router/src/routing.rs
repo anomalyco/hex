@@ -1371,7 +1371,7 @@ mod tests {
         let explanation = UrlExplanation {
             url: "http://myapp.localhost:1355/board".into(),
             proxy: Some(ProxyRoute {
-                source: PathBuf::from("/home/kit/.portless/routes.json"),
+                source: PathBuf::from("/home/dev/.portless/routes.json"),
                 hostname: "myapp.localhost".into(),
                 port: 4312,
                 pid: 48210,
@@ -1388,7 +1388,7 @@ mod tests {
         let text = explanation.text();
         assert!(text.starts_with("URL        http://myapp.localhost:1355/board\n"));
         assert!(text.contains(
-            "Proxy      /home/kit/.portless/routes.json (myapp.localhost -> 127.0.0.1:4312 pid 48210)"
+            "Proxy      /home/dev/.portless/routes.json (myapp.localhost -> 127.0.0.1:4312 pid 48210)"
         ));
         assert!(text.contains("Listener   /p/myapp"));
         assert!(text.contains("Rule       myapp.localhost -> /p/myapp (project)"));

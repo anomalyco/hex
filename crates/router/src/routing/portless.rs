@@ -391,13 +391,13 @@ mod tests {
     #[test]
     fn the_state_dir_comes_first_then_portless_and_nexus() {
         let state = Path::new("/state");
-        let home = Path::new("/home/kit");
+        let home = Path::new("/home/dev");
         assert_eq!(
             route_files_with(Some(state), Some(home)),
             vec![
                 PathBuf::from("/state/routes.json"),
-                PathBuf::from("/home/kit/.portless/routes.json"),
-                PathBuf::from("/home/kit/.local/state/nexus/portless/routes.json"),
+                PathBuf::from("/home/dev/.portless/routes.json"),
+                PathBuf::from("/home/dev/.local/state/nexus/portless/routes.json"),
             ]
         );
     }
