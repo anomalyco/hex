@@ -663,22 +663,27 @@ test "unlocked bare-modifier hold hands off to a more specific dictation chord" 
     assert km.step(.ModifiersChanged { mask: 0, t_ns: 2210 * ms }, true) is .Noop && km.locked_hands_free
 }
 
-test "drain_hotkeys suppresses bare-Option Start while Annotate is recording" {
+test "drain_hotkeys defers bare-Option hold during Annotate instead of blocking dictation" {
     let ms = NS_PER_MS
     let opt_auto = HotkeyBinding { opt: .Any, mode: .HoldOrDoubleTap }
+    let opt_hold = HotkeyBinding { opt: .Any, mode: .Hold }
     let opt_tap = HotkeyBinding { opt: .Any, mode: .Tap }
     let opt_space = HotkeyBinding { opt: .Any, key_code: .Some(49u16), mode: .Tap }
     let opt_shift_s = HotkeyBinding { opt: .Any, shift: .Any, key_code: .Some(1u16), mode: .Tap }
     let annot_mode = HotkeyActiveModes { annotate: true }
     let idle_mode = HotkeyActiveModes {}
 
-    // Pure predicate: only bare-Option bindings are suppressed, and only while picking or recording Annotate.
-    assert hk_suppress_option_only_start(annot_mode, opt_auto)
-    assert hk_suppress_option_only_start(annot_mode, opt_tap)
+    // Capture picking still suppresses bare Option; Annotate defers hold-like bare Option only.
+    assert !hk_suppress_option_only_start(annot_mode, opt_auto)
+    assert !hk_suppress_option_only_start(annot_mode, opt_tap)
     assert hk_suppress_option_only_start(HotkeyActiveModes { capture_picking: true }, opt_auto)
     assert !hk_suppress_option_only_start(idle_mode, opt_auto)
-    assert !hk_suppress_option_only_start(annot_mode, opt_space)
-    assert !hk_suppress_option_only_start(annot_mode, HotkeyBinding.cmd_shift())
+    assert hk_defer_option_only_start(annot_mode, opt_auto)
+    assert hk_defer_option_only_start(annot_mode, opt_hold)
+    assert !hk_defer_option_only_start(annot_mode, opt_tap)
+    assert !hk_defer_option_only_start(idle_mode, opt_auto)
+    assert !hk_defer_option_only_start(annot_mode, opt_space)
+    assert !hk_defer_option_only_start(annot_mode, HotkeyBinding.cmd_shift())
 
     provide { hex.host.HotkeyHost, hex.host.PasteHost } {
         let cap = CaptureSettings { enabled: true, annotate_hotkey: .Some(opt_shift_s) }
@@ -691,9 +696,9 @@ test "drain_hotkeys suppresses bare-Option Start while Annotate is recording" {
         let tr = HotkeyTriggers {}
         let evs: Vec<Event> = []
         let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } }], mut ls, idle_m, 100 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
-        assert evs.is_empty() && ls.mod_mask == MOD_L_OPT && ls.matcher.chord_held && ls.extra_hotkeys.owner == HK_OWNER_NONE
+        assert evs.is_empty() && ls.mod_mask == MOD_L_OPT && ls.matcher.chord_held && (ls.pending_annot_start is .Some)
         let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT | MOD_L_SHIFT, t_ns: 120 * ms } }], mut ls, idle_m, 120 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
-        assert evs.is_empty()
+        assert evs.is_empty() && (ls.pending_annot_start is .None)
         let _ = drain_hotkeys_with(0, [.Key { ev: .KeyDown { code: 1u16, mask: MOD_L_OPT | MOD_L_SHIFT, is_repeat: false, t_ns: 140 * ms } }], mut ls, idle_m, 140 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
         assert tr.annotate_down && evs.is_empty()
         let _ = drain_hotkeys_with(0, [.Key { ev: .KeyUp { code: 1u16, mask: MOD_L_OPT | MOD_L_SHIFT, t_ns: 180 * ms } }], mut ls, idle_m, 180 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
@@ -701,18 +706,44 @@ test "drain_hotkeys suppresses bare-Option Start while Annotate is recording" {
         let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: 0, t_ns: 200 * ms } }], mut ls, idle_m, 200 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, annot_mode)
         assert evs.is_empty() && ls.mod_mask == 0 && !ls.matcher.chord_held
 
-        // Once Annotate is no longer recording (including when only the result capsule is open),
-        // the next bare-Option press starts normal dictation without double-tap locking.
+        // Once Annotate is no longer recording, the next bare-Option press starts immediately without double-tap locking.
         let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 260 * ms } }], mut ls, idle_m, 260 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs, idle_mode)
         assert evs.len() == 1 && (evs[0] is Event.StartRequested) && !ls.matcher.locked_hands_free
 
-        // Bare-Option Tap mode is also suppressed while Annotate is recording without sticking toggled_on.
+        // Holding bare Option past the 150 ms grace window starts dictation while Annotate is recording.
+        let ls_hold = ehk_test_ls(opt_auto, [])
+        let evs_hold: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } }], mut ls_hold, idle_m, 100 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_hold, annot_mode)
+        let _ = drain_hotkeys_with(0, [], mut ls_hold, idle_m, 240 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_hold, annot_mode)
+        assert evs_hold.is_empty() && (ls_hold.pending_annot_start is .Some)
+        let _ = drain_hotkeys_with(0, [], mut ls_hold, idle_m, 250 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_hold, annot_mode)
+        assert evs_hold.len() == 1 && (evs_hold[0] is Event.StartRequested) && (ls_hold.pending_annot_start is .None)
+
+        // Short release in pure Hold mode before the grace window expires emits neither Start nor Stop.
+        let ls_short = ehk_test_ls(opt_hold, [])
+        let evs_short: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } }], mut ls_short, idle_m, 100 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_short, annot_mode)
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: 0, t_ns: 160 * ms } }], mut ls_short, idle_m, 160 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_short, annot_mode)
+        let _ = drain_hotkeys_with(0, [], mut ls_short, idle_m, 300 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_short, annot_mode)
+        assert evs_short.is_empty() && (ls_short.pending_annot_start is .None)
+
+        // Double-tap Option in HoldOrDoubleTap locks hands-free and starts immediately on the second release.
+        let ls_dt = ehk_test_ls(opt_auto, [])
+        let evs_dt: Vec<Event> = []
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } }], mut ls_dt, idle_m, 100 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_dt, annot_mode)
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: 0, t_ns: 140 * ms } }], mut ls_dt, idle_m, 140 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_dt, annot_mode)
+        assert evs_dt.is_empty()
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 200 * ms } }], mut ls_dt, idle_m, 200 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_dt, annot_mode)
+        let _ = drain_hotkeys_with(0, [.Key { ev: .ModifiersChanged { mask: 0, t_ns: 240 * ms } }], mut ls_dt, idle_m, 240 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_dt, annot_mode)
+        assert evs_dt.len() == 1 && (evs_dt[0] is Event.StartRequested) && ls_dt.matcher.locked_hands_free
+
+        // Bare-Option Tap mode fires on clean release, so it starts normally during Annotate.
         let ls_tap = ehk_test_ls(opt_tap, [])
         let evs_tap: Vec<Event> = []
         let _ = drain_hotkeys_with(0, [
             .Key { ev: .ModifiersChanged { mask: MOD_L_OPT, t_ns: 100 * ms } },
             .Key { ev: .ModifiersChanged { mask: 0, t_ns: 160 * ms } },
         ], mut ls_tap, idle_m, 160 * ms, mut auto_sub, cap, mut tr, mut pg, mut evs_tap, annot_mode)
-        assert evs_tap.is_empty() && !ls_tap.matcher.toggled_on && !ls_tap.matcher.chord_held
+        assert evs_tap.len() == 1 && (evs_tap[0] is Event.StartRequested) && ls_tap.matcher.toggled_on && !ls_tap.matcher.chord_held
     }
 }

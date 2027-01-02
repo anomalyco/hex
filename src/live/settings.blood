@@ -12,12 +12,41 @@ priv fn sync_matcher_flags(mut ls: LiveSettings) {
     ehk_sync_flags(mut ls.extra_hotkeys, HotkeyCancelFlags { cancel_any_mode: ls.labs.cancel_any_mode, escape_cancels: ls.cancel_uses_escape })
 }
 
+/// Grace window before a bare-Option hold starts dictation during Annotate recording, so pressing
+/// Option on the way to an Option-based stop chord (e.g. Option+Shift+S) does not flash the HUD.
+priv const ANNOT_OPTION_GRACE_NS: u64 = 150 * NS_PER_MS
+
+@derive(Copy)
+priv struct PendingAnnotStart {
+    deadline_ns: u64
+    emit_chord_breaker: bool
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_drop_pending_annot(mut ls: LiveSettings) {
+    if ls.pending_annot_start is .Some {
+        ls.pending_annot_start = .None
+        hk_cancel_owner_active(mut ls, ls.mod_mask)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_suppress_option_only_start(modes: HotkeyActiveModes, b: HotkeyBinding) -> bool {
+    modes.capture_picking && binding_uses_option_only(b)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hk_defer_option_only_start(modes: HotkeyActiveModes, b: HotkeyBinding) -> bool {
+    modes.annotate && binding_uses_option_only(b) && (b.mode is .Hold || b.mode is .HoldOrDoubleTap)
+}
+
 /// Mutable live settings the companion window edits (persisted in SQLite).
 priv struct LiveSettings {
     binding: HotkeyBinding
     matcher: HotkeyMatcher
     extra_hotkeys: ExtraHotkeyBank = ExtraHotkeyBank {}
     pending_click: Option<PendingClick> = .None
+    pending_annot_start: Option<PendingAnnotStart> = .None
     recorder: HotkeyRecorder
     recording_slot: ShortcutSlot = ShortcutSlot.Primary
     mod_mask: u32 = 0

@@ -318,10 +318,6 @@ priv struct HotkeyActiveModes {
     capture_picking: bool = false
 }
 
-@budget(max_heap_allocs: 0)
-priv fn hk_suppress_option_only_start(modes: HotkeyActiveModes, b: HotkeyBinding) -> bool {
-    (modes.capture_picking || modes.annotate) && binding_uses_option_only(b)
-}
 
 /// The recorder owns the entire poll batch, including releases after it commits a key.
 priv fn drain_hotkeys(
@@ -345,7 +341,7 @@ priv fn drain_hotkeys_with(
     let active = machine.is_active()
     let capturing = machine.phase is .Recording || machine.phase is .ReleaseTail
     let esc_recording = machine.phase is .Recording
-    if !active { hk_reset_idle(mut ls) }
+    if active { ls.pending_annot_start = .None } else if ls.pending_annot_start is .None { hk_reset_idle(mut ls) }
     let recording_keys = ls.recorder.active
     if recording_keys {
         // A release intercepted by the recorder can no longer end a held take.
@@ -357,6 +353,7 @@ priv fn drain_hotkeys_with(
             capturing = false
             esc_recording = false
         }
+        ls.pending_annot_start = .None
         hk_sync_all_matchers(mut ls, active)
         ls.pending_click = .None
     }
@@ -495,6 +492,7 @@ priv fn drain_hotkeys_with(
             continue
         }
         if rec_active && matches_paste_last_binding(cap_cfg.record_hotkey, raw_rk) {
+            hk_drop_pending_annot(mut ls)
             let stop_take = HotkeyTakeFlags { active, capturing, esc_recording }
             if hk_can_preempt_for_secondary(stop_take, hk_active_matcher(ls)) {
                 hk_consume_secondary_preempt_ls(mut ls, mut stop_take, ls.mod_mask, now_ns, mut events)
@@ -506,6 +504,7 @@ priv fn drain_hotkeys_with(
             continue
         }
         if annot_active && matches_paste_last_binding(cap_cfg.annotate_hotkey, raw_rk) {
+            hk_drop_pending_annot(mut ls)
             let stop_take = HotkeyTakeFlags { active, capturing, esc_recording }
             if hk_can_preempt_for_secondary(stop_take, hk_active_matcher(ls)) {
                 hk_consume_secondary_preempt_ls(mut ls, mut stop_take, ls.mod_mask, now_ns, mut events)
@@ -525,6 +524,7 @@ priv fn drain_hotkeys_with(
             }
         }
         if ls.pause.is_suspended() {
+            hk_drop_pending_annot(mut ls)
             ls.pending_click = .None
             paste_gesture.cancel()
             continue
@@ -629,6 +629,7 @@ priv fn drain_hotkeys_with(
             }
         }
         if sec_consumed {
+            hk_drop_pending_annot(mut ls)
             if active { ls.pending_click = .None }
             hk_consume_secondary_preempt_ls(mut ls, mut take, ev_mask, now_ns, mut events)
             active = take.active
@@ -660,13 +661,18 @@ priv fn drain_hotkeys_with(
             }
             _ => raw_rk
         }
-        let step_active = if rk is RawKeyEvent.KeyDown { code, .. } && code == KEY_ESCAPE { if !ls.cancel_uses_escape || ls.labs.cancel_any_mode { active } else { esc_recording } } else { active }
-        let (hk_act, hk_b) = hk_step_bank(mut ls, rk, HotkeyStepState { step_active, session_active: active })
+        let pending_start = ls.pending_annot_start is .Some
+        let eff_active = active || pending_start
+        let step_active = if rk is RawKeyEvent.KeyDown { code, .. } && code == KEY_ESCAPE { if !ls.cancel_uses_escape || ls.labs.cancel_any_mode { eff_active } else { esc_recording || pending_start } } else { eff_active }
+        let (hk_act, hk_b) = hk_step_bank(mut ls, rk, HotkeyStepState { step_active, session_active: eff_active })
         match hk_act {
             HotkeyAction.Start { emit_chord_breaker, .. } => {
                 if hk_suppress_option_only_start(modes, hk_b) {
                     hk_cancel_owner_active(mut ls, ls.mod_mask)
+                } else if hk_defer_option_only_start(modes, hk_b) {
+                    ls.pending_annot_start = .Some(PendingAnnotStart { deadline_ns: now_ns + ANNOT_OPTION_GRACE_NS, emit_chord_breaker })
                 } else {
+                    ls.pending_annot_start = .None
                     if emit_chord_breaker && hk != 0 { host_hotkey_post_chord_breaker(ls.mod_mask) }
                     active = true
                     capturing = true
@@ -677,17 +683,22 @@ priv fn drain_hotkeys_with(
                 }
             }
             HotkeyAction.Stop => {
-                esc_recording = false
-                events.push(Event.StopRequested { t_ns: now_ns })
+                if ls.pending_annot_start is .Some { ls.pending_annot_start = .None } else {
+                    esc_recording = false
+                    events.push(Event.StopRequested { t_ns: now_ns })
+                }
             }
             HotkeyAction.Cancel => {
-                active = false
-                capturing = false
-                esc_recording = false
-                ls.pending_click = .None
-                events.push(Event.CancelRequested { t_ns: now_ns })
+                if ls.pending_annot_start is .Some { ls.pending_annot_start = .None } else {
+                    active = false
+                    capturing = false
+                    esc_recording = false
+                    ls.pending_click = .None
+                    events.push(Event.CancelRequested { t_ns: now_ns })
+                }
             }
             HotkeyAction.Noop => {
+                if rk is RawKeyEvent.PointerDown { hk_drop_pending_annot(mut ls) }
                 if rk is RawKeyEvent.KeyDown || rk is RawKeyEvent.PointerDown {
                     events.push(Event.UserInputActivity { t_ns: now_ns })
                 }
@@ -707,13 +718,30 @@ priv fn drain_hotkeys_with(
     }
     if ls.pause.poll(now_ns, ls.held_keys.is_neutral(ls.mod_mask)) {
         triggers.pause_changed = true
+        ls.pending_annot_start = .None
         hk_sync_all_matchers(mut ls, active)
         ls.aux.reset_transient()
         paste_gesture.cancel()
     }
+    if ls.pending_annot_start is .Some(ps) {
+        let am = hk_active_matcher(ls)
+        if active || recording_keys || ls.pause.is_suspended() || modes.capture_picking || (!am.chord_held && !am.locked_hands_free) {
+            ls.pending_annot_start = .None
+            if !active { hk_reset_idle(mut ls) }
+        } else if now_ns >= ps.deadline_ns || am.locked_hands_free || !modes.annotate {
+            ls.pending_annot_start = .None
+            if ps.emit_chord_breaker && hk != 0 && ls.mod_mask != 0 { host_hotkey_post_chord_breaker(ls.mod_mask) }
+            active = true
+            capturing = true
+            esc_recording = true
+            ls.pending_click = .None
+            target = host_frontmost_bundle()
+            events.push(Event.StartRequested { is_tap_mode: false, app_bundle: target.clone(), t_ns: now_ns })
+        }
+    }
     if ls.pause.take_slow_resume_warning(now_ns) { triggers.slow_resume = true }
     if hk != 0 {
-        let want_wake = compute_hotkey_wake_filter(ls, HotkeyWakeFlags { active, auto_submit_pending: auto_submit.is_pending() || (modes.capture_countdown && !triggers.capture_cancel), paste_held: paste_gesture.held }, cap_cfg)
+        let want_wake = compute_hotkey_wake_filter(ls, HotkeyWakeFlags { active: active || (ls.pending_annot_start is .Some), auto_submit_pending: auto_submit.is_pending() || (modes.capture_countdown && !triggers.capture_cancel), paste_held: paste_gesture.held }, cap_cfg)
         if want_wake != ls.hk_wake {
             host_hotkey_set_wake_filter(hk, want_wake)
             ls.hk_wake = want_wake
