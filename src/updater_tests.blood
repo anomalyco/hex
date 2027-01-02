@@ -196,3 +196,135 @@ test "updater_config_for_target targets windows-x64-zip and enforces version pin
     assert !updater_version_matches_pin("4.0.0-beta.28", "")
     assert !updater_version_matches_pin("bad", "bad")
 }
+
+priv fn updater_test_app(mut db: bsqlite.Database) -> LiveRuntime
+    needs { hex.host.AsrHost, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let home = "/nonexistent/updater"
+    let flags = LiveStartupFlags { model_pinned: false, no_model: true, shader_pending: false, cleanup_available: false }
+    let (_, ls, hs) = load_live_startup_settings(mut db, "", home, "${home}/history.sqlite", .None, .None, "", flags)
+    let app = LiveRuntime {
+        machine: DictationMachine.new(DictationConfig.default()),
+        settings: move ls,
+        models: WarmModelPool.new(0, "", .Auto, "auto"),
+        cleanup: .None,
+        audio: AudioPipeline.new(),
+        chunks: ChunkDecodeQueue.new(),
+        pauses: LivePauseCapture.new(),
+        media: MediaGuard.new(),
+        paste_gate: PasteGate.new(),
+        auto_submit: AutoSubmitGate.new(),
+        panel: ui.Window.headless(.Dark),
+        hud: move hs,
+        companion: ui.Window.headless(.Dark),
+        history: HistoryUiState.new(),
+        history_open: false,
+        status: 0,
+        menu: LiveStatusState.new(),
+    }
+    app.updater.enabled = true
+    app.settings.updater = UpdaterSnap { enabled: true, phase: .Idle, current_version: "4.0.0-beta.36" }
+    app
+}
+
+test "updater helper exit after APPLIED succeeds without error on early or final drain" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        for in_final_tail in [false, true] {
+            let app = updater_test_app(mut db)
+            app.updater.child_mode = UPD_CHILD_STAGE
+            app.updater.manual_check = true
+            app.updater.staged = true
+            app.updater.applying = true
+            app.settings.updater.phase = .Applying
+            app.settings.updater.available_version = "4.0.0-beta.38"
+            app.settings.updater.pending_restart = true
+
+            if in_final_tail {
+                updater_finish_child_exit(mut app, "APPLIED\t4.0.0-beta.38\n")
+            } else {
+                app.updater.out_buf.push("APPLIED\t4.0.0-beta.38\n")
+                assert updater_drain_lines(mut app)
+                updater_finish_child_exit(mut app, "")
+            }
+
+            assert app.settings.updater.phase is .UpToDate
+            assert app.settings.updater.available_version == ""
+            assert app.settings.updater.error_msg == ""
+            assert !app.settings.updater.pending_restart
+            assert !app.updater.staged
+            assert !app.updater.applying
+            assert app.updater.child_mode == UPD_CHILD_NONE
+            assert !app.updater.manual_check
+            assert app.updater.relaunch_on_exit
+            assert app.quit_requested
+        }
+    }
+}
+
+test "updater helper exit preserves terminal results and fails on unfinished or dropped stage" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Null, hex.host.AsrHost } {
+        let db = history_open_memory()?
+        defer { bsqlite.Database.close(move db) }
+
+        // STAGED keeps ReadyToRestart while the helper stays alive, and fails if the helper
+        // exits prematurely before APPLY (since the helper owns and discards the staged bundle).
+        let st_app = updater_test_app(mut db)
+        st_app.updater.child_mode = UPD_CHILD_STAGE
+        st_app.updater.manual_check = true
+        st_app.settings.updater.phase = .Downloading
+        st_app.updater.out_buf.push("STAGED\t4.0.0-beta.38\n")
+        assert updater_drain_lines(mut st_app)
+        assert st_app.settings.updater.phase is .ReadyToRestart
+        assert st_app.updater.staged
+        assert st_app.settings.updater.error_msg == ""
+        updater_finish_child_exit(mut st_app, "")
+        assert st_app.settings.updater.phase is .Error
+        assert !st_app.updater.staged
+        assert st_app.updater.child_mode == UPD_CHILD_NONE
+
+        // Earlier UP_TO_DATE and ERROR events are not overwritten when the helper exits.
+        let ok_app = updater_test_app(mut db)
+        ok_app.updater.child_mode = UPD_CHILD_CHECK
+        ok_app.updater.manual_check = true
+        ok_app.settings.updater.phase = .Checking
+        ok_app.updater.out_buf.push("UP_TO_DATE\n")
+        assert updater_drain_lines(mut ok_app)
+        updater_finish_child_exit(mut ok_app, "")
+        assert ok_app.settings.updater.phase is .UpToDate
+        assert ok_app.settings.updater.error_msg == ""
+
+        let err_app = updater_test_app(mut db)
+        err_app.updater.child_mode = UPD_CHILD_CHECK
+        err_app.updater.manual_check = true
+        err_app.settings.updater.phase = .Checking
+        err_app.updater.out_buf.push("ERROR\tnetwork down\n")
+        assert updater_drain_lines(mut err_app)
+        updater_finish_child_exit(mut err_app, "")
+        assert err_app.settings.updater.phase is .Error
+        assert err_app.settings.updater.error_msg == "network down"
+
+        // Exiting in Checking, Downloading, or Applying without a terminal event still fails.
+        for phase in [UpdaterPhase.Checking, UpdaterPhase.Downloading, UpdaterPhase.Applying] {
+            let app = updater_test_app(mut db)
+            app.updater.child_mode = if phase is .Checking { UPD_CHILD_CHECK } else { UPD_CHILD_STAGE }
+            app.updater.manual_check = true
+            app.updater.staged = phase is .Applying
+            app.updater.applying = phase is .Applying
+            app.settings.updater.phase = phase
+            app.settings.updater.pending_restart = phase is .Applying
+            updater_finish_child_exit(mut app, "PROGRESS\t50\n")
+            assert app.settings.updater.phase is .Error
+            assert app.settings.updater.error_msg == "Update check failed"
+            assert !app.updater.applying
+            assert !app.updater.staged
+            assert !app.settings.updater.pending_restart
+            assert app.updater.child_mode == UPD_CHILD_NONE
+            assert !app.updater.manual_check
+            assert !app.updater.relaunch_on_exit
+            assert !app.quit_requested
+        }
+    }
+}
