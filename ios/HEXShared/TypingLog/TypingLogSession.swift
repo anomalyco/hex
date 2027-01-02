@@ -8,7 +8,13 @@ import UIKit
 /// Group for 14 days so they can be exported from the app. Off by default; nothing is sent.
 /// Separate from Learn how I type, which keeps only word pairs.
 nonisolated struct TypingLogSettings {
+    #if HEX_RESEARCH
+    // Hex Research shares Hex's App Group. Its own switch, so starting a round never turns
+    // on logging in Hex's keyboard.
+    static let enabledKey = "research.typingLogs"
+    #else
     static let enabledKey = "experiments.typingLogs"
+    #endif
 
     private let defaults: UserDefaults?
 
@@ -28,9 +34,13 @@ nonisolated struct TypingLogSettings {
     /// The logs already recorded stay, and so does the switch in Settings › Privacy › Advanced,
     /// which turns it back on for good.
     func turnOffOnce() {
+        #if HEX_RESEARCH
+        // Hex Research has no such migration, and never marks Hex's done.
+        #else
         guard let defaults, !defaults.bool(forKey: Self.turnedOffKey) else { return }
         if isEnabled { isEnabled = false }
         defaults.set(true, forKey: Self.turnedOffKey)
+        #endif
     }
 
     static let launchArgument = "--experiment-typing-logs"
