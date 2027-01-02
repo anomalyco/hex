@@ -91,12 +91,48 @@ pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
     #[cfg(test)]
     {
         let _ = samples;
-        OVERRIDE.with(|verdict| verdict.get())
+        VERDICT_CHECKS.with(|checks| checks.set(checks.get().saturating_add(1)));
+        match OVERRIDE.with(|verdict| verdict.get()) {
+            Some(verdict) => Some(verdict),
+            None => {
+                start_download();
+                None
+            }
+        }
     }
     #[cfg(not(test))]
     {
         let mut state = lock_state();
         let session = loaded_session(&mut state)?;
+        match has_speech(session, samples) {
+            Ok(heard) => Some(heard),
+            Err(error) => {
+                log_run_failure(&error);
+                None
+            }
+        }
+    }
+}
+
+/// Whether 16 kHz mono `samples` contain speech, using only an installed
+/// detector and never starting a download. Digital silence is answered
+/// `Some(false)` without running the detector; `None` means the detector is
+/// absent, failed, or unavailable.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+pub(crate) fn installed_contains_speech(samples: &[f32]) -> Option<bool> {
+    if digital_silence(samples) {
+        return Some(false);
+    }
+    #[cfg(test)]
+    {
+        let _ = samples;
+        VERDICT_CHECKS.with(|checks| checks.set(checks.get().saturating_add(1)));
+        OVERRIDE.with(|verdict| verdict.get())
+    }
+    #[cfg(not(test))]
+    {
+        let mut state = lock_state();
+        let session = installed_session(&mut state)?;
         match has_speech(session, samples) {
             Ok(heard) => Some(heard),
             Err(error) => {
@@ -235,13 +271,16 @@ fn lock_state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// The loaded session, loading it on first use. A missing detector starts a
-/// background download and stays unloaded, so it loads once the file lands.
-#[cfg_attr(test, allow(dead_code))]
-fn loaded_session(state: &mut State) -> Option<&mut VadSession> {
+/// The loaded session, loading an installed detector on first use. A missing
+/// detector starts a background download when `download_if_absent` is set and
+/// stays unloaded so it loads once the file lands; otherwise it stays unloaded
+/// without downloading.
+fn session(state: &mut State, download_if_absent: bool) -> Option<&mut VadSession> {
     if matches!(state, State::Unloaded) {
         if !transcription_models::speech_detector_installed() {
-            start_download();
+            if download_if_absent {
+                start_download();
+            }
             return None;
         }
         *state = match transcription_models::speech_detector_path().and_then(|path| load(&path)) {
@@ -256,6 +295,20 @@ fn loaded_session(state: &mut State) -> Option<&mut VadSession> {
         State::Loaded(session) => Some(session),
         State::Unloaded | State::Failed => None,
     }
+}
+
+/// The loaded session for recovery, loading an installed detector only and
+/// never starting a download.
+#[cfg(all(not(test), any(target_os = "linux", target_os = "windows")))]
+fn installed_session(state: &mut State) -> Option<&mut VadSession> {
+    session(state, false)
+}
+
+/// The loaded session, loading it on first use. A missing detector starts a
+/// background download and stays unloaded, so it loads once the file lands.
+#[cfg_attr(test, allow(dead_code))]
+fn loaded_session(state: &mut State) -> Option<&mut VadSession> {
+    session(state, true)
 }
 
 /// Starts a background download of the detector unless one is running.
@@ -401,12 +454,19 @@ thread_local! {
     static BOUNDS_OVERRIDE: std::cell::Cell<Option<Option<(usize, usize)>>> =
         const { std::cell::Cell::new(None) };
     static DOWNLOAD_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VERDICT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many detector downloads this thread requested.
 #[cfg(test)]
 pub(crate) fn download_requests_for_test() -> usize {
     DOWNLOAD_REQUESTS.with(std::cell::Cell::get)
+}
+
+/// How many detector verdicts this thread asked for.
+#[cfg(test)]
+pub(crate) fn verdict_checks_for_test() -> usize {
+    VERDICT_CHECKS.with(std::cell::Cell::get)
 }
 
 /// Makes `contains_speech` answer `verdict` on this thread until the guard

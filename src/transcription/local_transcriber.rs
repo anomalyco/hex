@@ -8,6 +8,7 @@ use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, TimestampKind};
 
 use crate::app_settings::TranscriptionDevice;
 use crate::transcription::gguf_session::{OfflineGgufSession, output_truncated};
+use crate::transcription::gpu_empty_fallback::{DecodedText, retry_empty_gpu_decode};
 use crate::transcription::gpu_health;
 use crate::transcription::models::{
     TranscriptionModelId, TranscriptionSelection, download_with_progress, model_path, validate,
@@ -752,21 +753,14 @@ impl LocalTranscriber {
         mut samples: Vec<f32>,
     ) -> Result<crate::transcription::transcript::Transcript> {
         pad_gguf_samples(&mut samples, Some(self.model_id()));
-        let options = RunOptions {
-            timestamps: self.finest_timestamps,
-            ..self.options.clone()
-        };
-        match self
-            .session
-            .transcribe_chunked_timed(&samples, &options, self.max_audio_samples)
-        {
-            Err(error) if self.gpu_failed(&error) => {
-                self.recover_on_cpu(&error)?;
-                self.session
-                    .transcribe_chunked_timed(&samples, &options, self.max_audio_samples)
-            }
-            result => result,
-        }
+        self.whole_clip(&samples, |this| {
+            let options = RunOptions {
+                timestamps: this.finest_timestamps,
+                ..this.options.clone()
+            };
+            this.session
+                .transcribe_chunked_timed(&samples, &options, this.max_audio_samples)
+        })
     }
 
     /// The finest native timings this model gives, as a timed request needs
@@ -827,13 +821,7 @@ impl LocalTranscriber {
 
     /// Text, segments, and words, in chunks the model takes whole.
     fn timed(&mut self, samples: &[f32]) -> Result<crate::transcription::transcript::Transcript> {
-        match self.timed_here(samples) {
-            Err(error) if self.gpu_failed(&error) => {
-                self.recover_on_cpu(&error)?;
-                self.timed_here(samples)
-            }
-            result => result,
-        }
+        self.whole_clip(samples, |this| this.timed_here(samples))
     }
 
     /// Whether this model runs on an integrated GPU slow enough that the
@@ -937,6 +925,20 @@ impl LocalTranscriber {
         self.gpu.is_some() && gpu_health::device_error(error)
     }
 
+    /// A fresh CPU model for the same selection and effective run options,
+    /// without changing the current model.
+    fn load_cpu_replacement(&self) -> Result<Self> {
+        let mut cpu = Self::load_on(
+            &self.selection,
+            Backend::Cpu,
+            None,
+            self.preference,
+            &AtomicBool::new(false),
+        )?;
+        cpu.options = self.options.clone();
+        Ok(cpu)
+    }
+
     /// Reloads this model on the CPU after its GPU failed mid-run (a hang
     /// or reset comes back as an error, #856), remembering the GPU once the
     /// CPU works. An out-of-memory failure is carried by the CPU model for
@@ -946,14 +948,8 @@ impl LocalTranscriber {
             error = format!("{error:#}"),
             "the GPU failed while transcribing; reloading the model on the CPU"
         );
+        let mut cpu = self.load_cpu_replacement()?;
         let gpu = self.gpu.take();
-        let mut cpu = Self::load_on(
-            &self.selection,
-            Backend::Cpu,
-            None,
-            self.preference,
-            &AtomicBool::new(false),
-        )?;
         if let Some(gpu) = &gpu {
             if gpu_health::out_of_memory(error) {
                 cpu.out_of_memory = Some(gpu_health::out_of_memory_failure(
@@ -967,6 +963,45 @@ impl LocalTranscriber {
         gpu_health::set_auto_on_cpu(self.preference == TranscriptionDevice::Auto);
         *self = cpu;
         Ok(())
+    }
+
+    /// Runs one whole-clip decode. A GPU error takes the existing persistent
+    /// fallback (#856). An empty GPU result on confirmed speech retries once on
+    /// a fresh CPU model for this process only, without recording a persistent
+    /// GPU failure from one clip.
+    fn whole_clip<T: DecodedText>(
+        &mut self,
+        samples: &[f32],
+        mut decode: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let first = match decode(self) {
+            Err(error) if self.gpu_failed(&error) => {
+                self.recover_on_cpu(&error)?;
+                decode(self)?
+            }
+            result => result?,
+        };
+        let on_gpu = self.gpu.is_some();
+        let retry = retry_empty_gpu_decode(self, on_gpu, samples, first, decode, |this| {
+            tracing::warn!(
+                audio_ms = samples.len() / 16,
+                "the GPU returned an empty transcript for speech; trying the CPU"
+            );
+            this.load_cpu_replacement()
+        })?;
+        if retry.installed_cpu {
+            gpu_health::set_auto_on_cpu(self.preference == TranscriptionDevice::Auto);
+            tracing::info!(
+                audio_ms = samples.len() / 16,
+                "the CPU recovered the empty GPU transcript; using the CPU for this process"
+            );
+        } else if retry.attempted {
+            tracing::warn!(
+                audio_ms = samples.len() / 16,
+                "the CPU retry for an empty GPU transcript was also empty; keeping the GPU"
+            );
+        }
+        Ok(retry.value)
     }
 
     fn timed_here(
@@ -1035,17 +1070,10 @@ impl LocalTranscriber {
         &mut self,
         samples: &[f32],
     ) -> Result<crate::transcription::Heard> {
-        let run = |this: &mut Self| {
+        self.whole_clip(samples, |this| {
             this.session
                 .transcribe_chunked(samples, &this.options, this.max_audio_samples)
-        };
-        match run(self) {
-            Err(error) if self.gpu_failed(&error) => {
-                self.recover_on_cpu(&error)?;
-                run(self)
-            }
-            result => result,
-        }
+        })
     }
 }
 
