@@ -25,84 +25,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check budgets, privacy, and icons
+      - name: Check budgets, privacy, icons, and Python ratchet
         shell: bash
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_CACHE_DIR: ${{ runner.temp }}/blood-cache
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os
-          import re
-          import subprocess
-          import sys
-
-          SKIP_EXT = (
-              ".lock", ".png", ".jpg", ".jpeg", ".wav", ".gif", ".zip", ".a",
-              ".dylib", ".gguf", ".ico", ".icns", ".mp4", ".pdf", ".ttf", ".otf",
-              ".woff", ".woff2", ".hxt", ".bin", ".o",
-              ".dll", ".exe", ".com", ".lib", ".obj", ".res", ".pdb", ".so",
-          )
-
-          PRIV_EXCLUDED = {
-              ".github/workflows/ci.yml",
-          }
-
-          PRIV_UNIX = re.compile(r"/Users/(?!example\b|Shared\b|<)[A-Za-z][\w.-]*/")
-          PRIV_WIN = re.compile(r"C:\\Users\\(?!example\b|Public\b|<)[^\\\s\"']+\\")
-
-          SPARKLES = ("\u2726", "\u2728")
-          SPARKLE_EXCLUDED = {
-              "src/core_tests.blood",
-          }
-
-          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-          errors: list[str] = []
-
-          blood_count = 0
-          native_count = 0
-          for path in tracked:
-              if not os.path.isfile(path) or path.endswith(SKIP_EXT):
-                  continue
-              try:
-                  with open(path, "r", encoding="utf-8") as f:
-                      text = f.read()
-              except UnicodeDecodeError:
-                  continue
-
-              lines = text.count("\n")
-
-              if path.endswith(".blood") and "/vendor/" not in f"/{path}":
-                  blood_count += 1
-                  if lines > 800:
-                      errors.append(f"budget: {path} is {lines} lines (max 800)")
-
-              if (path.endswith(".m") or path.endswith(".c")) and "/vendor/" not in f"/{path}":
-                  native_count += 1
-                  if lines > 800:
-                      errors.append(f"budget: {path} is {lines} lines (max 800)")
-
-              is_doc_or_test = (
-                  path.startswith("docs/")
-                  or "/tests/" in f"/{path}"
-                  or path.endswith(("_test.m", "_test.c", "_test.ts", "_test.py", "_tests.blood", "_test.blood"))
-              )
-              if path not in PRIV_EXCLUDED and not is_doc_or_test:
-                  for lineno, line in enumerate(text.splitlines(), 1):
-                      if PRIV_UNIX.search(line) or PRIV_WIN.search(line):
-                          errors.append(f"privacy: hardcoded local home path at {path}:{lineno}")
-
-              if path.startswith("src/") and path not in SPARKLE_EXCLUDED:
-                  for lineno, line in enumerate(text.splitlines(), 1):
-                      if any(ch in line for ch in SPARKLES):
-                          errors.append(f"icon: disallowed sparkle icon at {path}:{lineno}")
-
-          if errors:
-              for err in errors:
-                  print(f"FAIL: {err}", file=sys.stderr)
-              print(f"lint failed: {len(errors)} issue(s)", file=sys.stderr)
-              sys.exit(1)
-
-          print(f"lint passed: {blood_count} .blood files, {native_count} native .m/.c files, privacy, icons")
-          PY
+          tc="${RUNNER_TEMP}/blood-0.0.26"
+          archive="blood-0.0.26-linux-x86_64.tar.gz"
+          sha="48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+          mkdir -p "$tc" "$BLOOD_CACHE_DIR"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.26/${archive}" \
+            -o "${RUNNER_TEMP}/${archive}"
+          printf '%s  %s\n' "$sha" "${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "$tc"
+          "$tc/blood" run tools/repo_lint.blood
 
   linux:
     runs-on: ubuntu-24.04
