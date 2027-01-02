@@ -6,6 +6,7 @@ use color_eyre::eyre::eyre;
 
 use super::Feature;
 use crate::app_settings::AppSettings;
+use crate::control::cli::stdout;
 
 impl Feature {
     /// Whether saved `settings` turn this on in this build, without applying
@@ -36,20 +37,17 @@ pub enum LabsCommand {
 pub fn run(command: Option<&LabsCommand>) -> Result<()> {
     #[cfg(target_os = "macos")]
     if let Some(LabsCommand::Link { feature }) = command {
-        println!(
-            "{}",
-            crate::rune_ui::deep_link::labs_link(
-                crate::rune_ui::deep_link::scheme(),
-                resolve(feature, Feature::shipped)?
-            )
-        );
+        stdout::line(crate::rune_ui::deep_link::labs_link(
+            crate::rune_ui::deep_link::scheme(),
+            resolve(feature, Feature::shipped)?,
+        ))?;
         return Ok(());
     }
     // Listing, or handing the change to a running Hex, never writes the file.
     let settings = AppSettings::read()?;
     let (name, on) = match command {
         None | Some(LabsCommand::List) => {
-            print!("{}", list(&settings));
+            stdout::text(list(&settings))?;
             return Ok(());
         }
         #[cfg(target_os = "macos")]
@@ -58,7 +56,7 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
         Some(LabsCommand::Off { feature }) => (feature, false),
     };
     if let Some((_, note)) = GRADUATED.iter().find(|(graduated, _)| *graduated == name) {
-        println!("{note}");
+        stdout::line(note)?;
         return Ok(());
     }
     let feature = resolve(name, Feature::shipped)?;
@@ -85,36 +83,34 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
         return match reply {
             crate::control::ControlReply::Error { message, .. } => Err(eyre!("{message}")),
             _ => {
-                println!("Turned {} {state}.", feature.name());
-                announce_note(feature, on);
-                Ok(())
+                stdout::line(format_args!("Turned {} {state}.", feature.name()))?;
+                announce_note(feature, on)
             }
         };
     }
     let mut settings = AppSettings::load()?;
     if feature.on(&settings) == on {
-        println!("{} is already {state}.", feature.name());
-        announce_note(feature, on);
-        return Ok(());
+        stdout::line(format_args!("{} is already {state}.", feature.name()))?;
+        return announce_note(feature, on);
     }
     let base = settings.clone();
     feature.set(&mut settings, on);
     base.update(&settings)?;
-    println!("Turned {} {state}.", feature.name());
-    announce_note(feature, on);
-    Ok(())
+    stdout::line(format_args!("Turned {} {state}.", feature.name()))?;
+    announce_note(feature, on)
 }
 
 /// Says why a lab just turned on can't work in this session (Labs › Live
 /// typing on a compositor that offers no input method).
-fn announce_note(feature: Feature, on: bool) {
+fn announce_note(feature: Feature, on: bool) -> Result<()> {
     if on
         && feature == Feature::LiveTyping
         && feature.managed().is_none()
         && let Some(note) = live_typing_note()
     {
-        println!("Note: {note}.");
+        stdout::line(format_args!("Note: {note}."))?;
     }
+    Ok(())
 }
 
 /// Why Labs › Live typing can't work here, on this Wayland compositor: it
@@ -381,6 +377,6 @@ fn list(settings: &AppSettings) -> String {
 
 /// `hex experiments …`, from before Labs.
 pub fn run_retired_experiments() -> Result<()> {
-    println!("Experiments are now Labs: hex labs, hex labs on|off <feature>");
+    stdout::line("Experiments are now Labs: hex labs, hex labs on|off <feature>")?;
     Ok(())
 }

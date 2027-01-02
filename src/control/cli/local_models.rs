@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use color_eyre::eyre::{bail, eyre};
 
+use super::stdout;
 use crate::transcription::custom_models;
 use crate::transcription::models::{self, CustomModelId, TranscriptionModelId};
 
@@ -13,24 +14,25 @@ use crate::transcription::models::{self, CustomModelId, TranscriptionModelId};
 pub(super) fn import(path: &std::path::Path, name: Option<&str>) -> color_eyre::Result<()> {
     let id = custom_models::import(path, name, &AtomicBool::new(false))?;
     let definition = custom_models::definition(id);
-    println!("imported\t{}\t{}", id.as_str(), definition.name);
-    Ok(())
+    Ok(stdout::line(format_args!(
+        "imported\t{}\t{}",
+        id.as_str(),
+        definition.name
+    ))?)
 }
 
 /// `hex model rename`: an import's picker name.
 pub(super) fn rename(model: &str, name: &str) -> color_eyre::Result<()> {
     let id = imported(model)?;
     custom_models::rename(id, name)?;
-    println!("renamed\t{}", id.as_str());
-    Ok(())
+    Ok(stdout::line(format_args!("renamed\t{}", id.as_str()))?)
 }
 
 /// `hex model repair`: rehashes Hex's copy (or a found file).
 pub(super) fn repair(model: &str) -> color_eyre::Result<()> {
     let id = imported(model)?;
     custom_models::repair(id, &AtomicBool::new(false))?;
-    println!("ready\t{}", id.as_str());
-    Ok(())
+    Ok(stdout::line(format_args!("ready\t{}", id.as_str()))?)
 }
 
 /// The import or found model in use that `model` names.
@@ -60,8 +62,7 @@ pub(super) fn remove(model: &str) -> color_eyre::Result<()> {
         }
     }
     models::remove_installed(&definition)?;
-    println!("removed\t{}", id.as_str());
-    Ok(())
+    Ok(stdout::line(format_args!("removed\t{}", id.as_str()))?)
 }
 
 fn refuse_selected(

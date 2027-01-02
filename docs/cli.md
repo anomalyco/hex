@@ -620,6 +620,9 @@ hex dev call-window watch --app com.tinyspeck.slackmacgap --out ~/huddle-watch.j
 130  `hex transcribe` or `hex model install` ended by Ctrl-C; nothing printed
 ```
 
+A reader that stops early (`hex settings list --json | head`) ends the output
+quietly and doesn't change the exit code.
+
 ## Transport
 
 The CLI reads the owner-only discovery file
