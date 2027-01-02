@@ -56,7 +56,7 @@ pub fn needs_check(model: &ModelDefinition, language: &str) -> bool {
 /// How an architecture feeds the shared vocabulary during transcription.
 pub fn vocabulary_use_for_architecture(architecture: &str) -> VocabularyUse {
     match architecture {
-        "parakeet" => VocabularyUse::Bias,
+        "parakeet" | "omni_ears_fast" => VocabularyUse::Bias,
         "whisper" | "qwen3_asr" => VocabularyUse::Prompt,
         _ => VocabularyUse::None,
     }
@@ -68,7 +68,7 @@ pub fn vocabulary_use_for_architecture(architecture: &str) -> VocabularyUse {
 pub fn reports_language_for_architecture(architecture: &str) -> bool {
     matches!(
         architecture,
-        "whisper" | "qwen3_asr" | "cohere_v2" | "sensevoice"
+        "whisper" | "qwen3_asr" | "cohere_v2" | "sensevoice" | "omni_ears_fast"
     )
 }
 
@@ -153,6 +153,15 @@ pub fn catalog_models(language: &str) -> Vec<CatalogModelInfo> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn omni_ears_fast_biases_vocabulary_and_reports_language_for_auto_cleanup() {
+        assert_eq!(
+            super::vocabulary_use_for_architecture("omni_ears_fast"),
+            super::VocabularyUse::Bias
+        );
+        assert!(super::reports_language_for_architecture("omni_ears_fast"));
+    }
+
     use super::*;
     use crate::transcription::models::{
         GgufArtifact, MODELS, ModelRuntime, TranscriptionModelId, set_test_models_dir,

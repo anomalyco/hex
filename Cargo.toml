@@ -57,9 +57,9 @@ strip = true
 # (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
 # Drop this once a transcribe.cpp release carries them.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "47267982db75924cc0ce1278abaece444d4428de" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "47267982db75924cc0ce1278abaece444d4428de" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "47267982db75924cc0ce1278abaece444d4428de" }
 [dependencies]
 # The Transport trait in `opencode-ai` uses `bytes::Bytes` and `futures_core::Stream`;
 # both are already in Cargo.lock through Rune, so they add no crate.
