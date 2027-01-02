@@ -10,23 +10,28 @@ use objc2_foundation::{NSData, NSString};
 
 use super::{CLIPBOARD_MANAGER_MARKERS, ClipboardFlavor, ClipboardSnapshot, write_items};
 
-const OPENCODE_DESKTOP_BUNDLE_ID: &str = "anomaly.opencode-rune";
+/// Bundle IDs of the OpenCode desktop app: the current `ai.opencode.desktop`
+/// family (stable, beta, the blue Dev build) and the retired orange Rune app.
+const OPENCODE_DESKTOP_BUNDLE_IDS: [&str; 2] = ["ai.opencode.desktop", "anomaly.opencode-rune"];
 const WAV_PASTEBOARD_TYPE: &str = "com.microsoft.waveform-audio";
 const WAV_HEADER_BYTES: usize = 44;
 /// Skip attaching audio when the encoded WAV would exceed 20 MiB (~10.9 min at
 /// 16 kHz mono 16-bit PCM).
 const MAX_WAV_BYTES: usize = 20 * 1024 * 1024;
 
-/// Whether `bundle_id` is the OpenCode desktop app (`anomaly.opencode-rune`, or
-/// a PR build `anomaly.opencode-rune.*`).
+/// Whether `bundle_id` is the OpenCode desktop app: one of
+/// [`OPENCODE_DESKTOP_BUNDLE_IDS`] or a build below it (`ai.opencode.desktop.dev`,
+/// `anomaly.opencode-rune.pr-42`).
 pub(super) fn is_opencode_desktop(bundle_id: Option<&str>) -> bool {
     let Some(id) = bundle_id else {
         return false;
     };
-    id == OPENCODE_DESKTOP_BUNDLE_ID
-        || id
-            .strip_prefix(OPENCODE_DESKTOP_BUNDLE_ID)
-            .is_some_and(|rest| rest.starts_with('.'))
+    OPENCODE_DESKTOP_BUNDLE_IDS.iter().any(|base| {
+        id == *base
+            || id
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }
 
 /// Whether `sample_count` 16 kHz mono samples fit within [`MAX_WAV_BYTES`] as a
@@ -113,13 +118,31 @@ mod tests {
     use crate::paste::macos::{capture_clipboard, restore_clipboard};
 
     #[test]
-    fn writes_one_item_with_valid_wav_text_and_transient_markers() {
-        assert!(is_opencode_desktop(Some("anomaly.opencode-rune")));
-        assert!(is_opencode_desktop(Some("anomaly.opencode-rune.pr-42")));
+    fn recognizes_every_opencode_desktop_build() {
+        for id in [
+            "ai.opencode.desktop",
+            "ai.opencode.desktop.beta",
+            "ai.opencode.desktop.dev",
+            "anomaly.opencode-rune",
+            "anomaly.opencode-rune.pr-42",
+        ] {
+            assert!(is_opencode_desktop(Some(id)), "{id}");
+        }
+        for id in [
+            "ai.opencode",
+            "ai.opencode.desktopx",
+            "ai.opencode.hex",
+            "ai.opencode.mobilecode",
+            "anomaly.opencode-rune-other",
+            "com.apple.TextEdit",
+        ] {
+            assert!(!is_opencode_desktop(Some(id)), "{id}");
+        }
         assert!(!is_opencode_desktop(None));
-        assert!(!is_opencode_desktop(Some("anomaly.opencode-rune-other")));
-        assert!(!is_opencode_desktop(Some("com.apple.TextEdit")));
+    }
 
+    #[test]
+    fn writes_one_item_with_valid_wav_text_and_transient_markers() {
         assert!(encode_wav(&[]).is_none());
         assert!(!fits_wav_cap(MAX_WAV_BYTES / 2));
 
