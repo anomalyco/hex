@@ -27,6 +27,9 @@ pub(crate) mod activity;
 #[path = "input/shortcut.rs"]
 mod shortcut;
 use self::shortcut::Shortcut;
+#[path = "input/commands.rs"]
+mod commands;
+pub(crate) use commands::{CommandQueue, ListenerCommand};
 #[path = "input/compositor_hotkeys.rs"]
 mod compositor_hotkeys;
 #[path = "input/keys.rs"]
@@ -232,6 +235,12 @@ use crate::dictation::MINIMUM_HOLD_DURATION as TAP_OR_HOLD_THRESHOLD;
 /// Desktops that repeat a held shortcut's press (KWin) repeat it sooner
 /// than this, so a press after a longer gap is a new press.
 const KEY_REPEAT_GAP: Duration = Duration::from_secs(1);
+/// GNOME runs a custom shortcut's `hex dictation toggle` on its press and on
+/// every key repeat (after a 500 ms delay by default, then about 30 times a
+/// second), so a toggle this soon after the last one is a held key repeating
+/// and does nothing (#4676). Each repeat restarts the gap, so the whole hold
+/// counts as one press.
+const TOGGLE_REPEAT_GAP: Duration = Duration::from_millis(600);
 /// How often an X11 monitor checks timed shortcut state while a key is down
 /// or a release is settling.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -298,25 +307,6 @@ pub(crate) enum ShortcutCommand {
     /// `hex dictation start --raw` and `toggle --raw`.
     DictationStartRaw,
     DictationToggleRaw,
-}
-
-/// What the listener's command queue carries: a `hex` command, or a
-/// printing stop with the reply only its own connection waits on.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum ListenerCommand {
-    Shortcut(ShortcutCommand),
-    StopAndPrint(crate::control::PrintReply),
-    /// Labs › Stop phrase: the listener heard its words twice and asks the
-    /// state machine to finish the capture if it is still hands-free. Its
-    /// words come back with the finish, so its job strips the right ones.
-    FinishPhrase(String),
-    FinishAtLimit,
-}
-
-impl From<ShortcutCommand> for ListenerCommand {
-    fn from(command: ShortcutCommand) -> Self {
-        Self::Shortcut(command)
-    }
 }
 
 /// How the dictation shortcut behaves, and the shortcuts registered
@@ -639,6 +629,8 @@ struct ShortcutState {
     capture: Capture,
     last_release: Option<Instant>,
     key_hold: KeyHold,
+    /// The last `hex dictation toggle`, acted on or skipped as a repeat.
+    last_toggle: Option<Instant>,
     /// The standalone screen recording shortcut's repeat guard, independent
     /// of dictation's capture state.
     screen_recording_hold: screen_recording::State,
@@ -661,6 +653,7 @@ impl ShortcutState {
             capture: Capture::Idle,
             last_release: None,
             key_hold: KeyHold::Up,
+            last_toggle: None,
             screen_recording_hold: screen_recording::State::new(),
             flavour: DictationFlavour::Normal,
             cancel_confirm: Default::default(),
@@ -741,6 +734,16 @@ impl ShortcutState {
         let event = self.update(Input::Released(shortcut), now);
         self.last_release = None;
         event
+    }
+
+    /// Whether a toggle command at `now` is a held GNOME shortcut repeating
+    /// (see [`TOGGLE_REPEAT_GAP`]); either way it becomes the last toggle.
+    fn toggle_repeats(&mut self, now: Instant) -> bool {
+        let repeat = self
+            .last_toggle
+            .is_some_and(|last| now.saturating_duration_since(last) < TOGGLE_REPEAT_GAP);
+        self.last_toggle = Some(now);
+        repeat
     }
 
     fn stop_dictation(&mut self) -> Option<HotkeyEvent> {
@@ -943,6 +946,9 @@ impl ShortcutState {
             }
             Input::Pressed(Shortcut::Capture) => Some(HotkeyEvent::Capture),
             Input::Released(Shortcut::Capture) => Some(HotkeyEvent::CaptureUp),
+            Input::Command(
+                ShortcutCommand::DictationToggle | ShortcutCommand::DictationToggleRaw,
+            ) if self.toggle_repeats(now) => None,
             Input::Command(command) => match command {
                 ShortcutCommand::DictationStart => self.start_dictation(DictationFlavour::Normal),
                 ShortcutCommand::DictationStartRaw => self.start_dictation(DictationFlavour::Raw),
@@ -959,60 +965,6 @@ impl ShortcutState {
                 }
             },
         }
-    }
-}
-
-/// `hex` commands for whichever monitor runs now. The listener keeps one
-/// queue while it registers its shortcuts again after a settings change.
-#[derive(Clone)]
-pub(crate) struct CommandQueue {
-    commands: Arc<Mutex<Receiver<ListenerCommand>>>,
-    /// The listener's own requests into the same state machine (Labs › Stop
-    /// phrase finishing a hands-free capture); nothing outside sends these.
-    self_sender: mpsc::Sender<ListenerCommand>,
-    self_commands: Arc<Mutex<Receiver<ListenerCommand>>>,
-    /// Whether `hex` commands reach this listener: they go to the service,
-    /// never to a foreground `hex dictate` process.
-    connected: bool,
-}
-
-impl From<Receiver<ListenerCommand>> for CommandQueue {
-    fn from(receiver: Receiver<ListenerCommand>) -> Self {
-        let (self_sender, self_commands) = mpsc::channel();
-        Self {
-            commands: Arc::new(Mutex::new(receiver)),
-            self_sender,
-            self_commands: Arc::new(Mutex::new(self_commands)),
-            connected: true,
-        }
-    }
-}
-
-impl CommandQueue {
-    /// A queue nothing sends to: the foreground `hex dictate` listener.
-    pub(crate) fn disconnected() -> Self {
-        let (self_sender, self_commands) = mpsc::channel();
-        Self {
-            commands: Arc::new(Mutex::new(mpsc::channel().1)),
-            self_sender,
-            self_commands: Arc::new(Mutex::new(self_commands)),
-            connected: false,
-        }
-    }
-
-    /// Whether this listener's `hex` commands arrive through this queue.
-    pub(crate) fn connected(&self) -> bool {
-        self.connected
-    }
-
-    /// Labs › Stop phrase: this capture heard `phrase` and ends as its
-    /// shortcut's finishing press would, if it still records hands-free.
-    pub(crate) fn finish_hands_free(&self, phrase: String) {
-        let _ = self.self_sender.send(ListenerCommand::FinishPhrase(phrase));
-    }
-
-    pub(crate) fn finish_at_limit(&self) {
-        let _ = self.self_sender.send(ListenerCommand::FinishAtLimit);
     }
 }
 
@@ -1137,7 +1089,7 @@ impl Dispatcher {
     /// Returns false once dictation stopped listening.
     fn flush(&mut self) -> Result<bool> {
         for event in self.pending.drain(..) {
-            if !send_event(&self.sender, event)? {
+            if !send_event(&self.sender, event) {
                 return Ok(false);
             }
         }
@@ -1487,14 +1439,22 @@ impl Backend {
         Ok(())
     }
 }
-pub(crate) fn send_event(sender: &SyncSender<HotkeyEvent>, event: HotkeyEvent) -> Result<bool> {
+/// Hands `event` to dictation without blocking the monitor; false once
+/// dictation stopped listening. A full queue drops the event and keeps
+/// listening: a burst of input must never stop the shortcuts until Hex
+/// restarts (#4676).
+pub(crate) fn send_event(sender: &SyncSender<HotkeyEvent>, event: HotkeyEvent) -> bool {
     match sender.try_send(event) {
         Ok(()) => {
             crate::linux::dictation::wake();
-            Ok(true)
+            true
         }
-        Err(TrySendError::Full(_)) => Err(eyre!("Linux hotkey event queue overflow")),
-        Err(TrySendError::Disconnected(_)) => Ok(false),
+        Err(TrySendError::Full(_)) => {
+            tracing::warn!("Linux hotkey event queue is full; dropping a shortcut event");
+            crate::linux::dictation::wake();
+            true
+        }
+        Err(TrySendError::Disconnected(_)) => false,
     }
 }
 
@@ -1643,6 +1603,7 @@ mod tests {
         assert_eq!(test.events, [RAW, Finish, START, Finish]);
         assert_eq!(test.state.capture, Capture::Idle);
         test.command(Command::DictationToggleRaw);
+        test.now += TOGGLE_REPEAT_GAP;
         test.command(Command::DictationToggleRaw);
         let command_raw = HotkeyEvent::Start {
             flavour: DictationFlavour::Raw,
@@ -2894,11 +2855,39 @@ mod tests {
     fn dictation_toggle_commands() {
         let mut test = Test::new(false);
         test.command(Command::DictationToggle);
+        test.now += TOGGLE_REPEAT_GAP;
         test.command(Command::DictationToggle);
+        test.now += TOGGLE_REPEAT_GAP;
         test.command(Command::DictationToggle);
         test.command(Command::DictationCancel);
         test.command(Command::DictationCancel);
         assert_eq!(test.events, [COMMAND_START, Finish, COMMAND_START, Cancel]);
+    }
+
+    /// #4676: GNOME runs a held custom shortcut's `hex dictation toggle` on
+    /// every key repeat; the whole hold is one press, and the next press after
+    /// the key comes up toggles again.
+    #[test]
+    fn a_held_gnome_shortcut_toggles_once() {
+        let mut test = Test::new(false);
+        test.command(Command::DictationToggle);
+        // GNOME's default repeat delay, then a few seconds of repeats.
+        test.now += Duration::from_millis(500);
+        for _ in 0..100 {
+            test.command(Command::DictationToggleRaw);
+            test.command(Command::DictationToggle);
+            test.now += Duration::from_millis(33);
+        }
+        assert_eq!(test.events, [COMMAND_START]);
+        assert_eq!(test.state.capture, Capture::Locked);
+        // Released, then pressed again: it stops.
+        test.now += TOGGLE_REPEAT_GAP;
+        test.command(Command::DictationToggle);
+        assert_eq!(test.events, [COMMAND_START, Finish]);
+        // Start and stop commands are never taken for repeats.
+        test.command(Command::DictationStart);
+        test.command(Command::DictationStop);
+        assert_eq!(test.events, [COMMAND_START, Finish, COMMAND_START, Finish]);
     }
 
     #[test]
@@ -3147,19 +3136,17 @@ mod tests {
     }
 
     #[test]
-    fn full_event_queue_returns_an_error_instead_of_blocking_the_worker() {
+    fn full_event_queue_drops_the_event_without_blocking_or_stopping_the_worker() {
         let (sender, receiver) = mpsc::sync_channel(1);
-        assert!(
-            send_event(
-                &sender,
-                HotkeyEvent::Start {
-                    flavour: DictationFlavour::Normal,
-                    command: false,
-                }
-            )
-            .unwrap()
-        );
-        assert!(send_event(&sender, HotkeyEvent::Finish).is_err());
+        assert!(send_event(
+            &sender,
+            HotkeyEvent::Start {
+                flavour: DictationFlavour::Normal,
+                command: false,
+            }
+        ));
+        // #4676: a full queue keeps the monitor listening.
+        assert!(send_event(&sender, HotkeyEvent::Finish));
         assert_eq!(
             receiver.try_recv().unwrap(),
             HotkeyEvent::Start {
@@ -3167,8 +3154,12 @@ mod tests {
                 command: false,
             }
         );
+        assert!(
+            receiver.try_recv().is_err(),
+            "the overflowing event is dropped"
+        );
         drop(receiver);
-        assert!(!send_event(&sender, HotkeyEvent::Cancel).unwrap());
+        assert!(!send_event(&sender, HotkeyEvent::Cancel));
     }
 
     fn grab_error(kind: ErrorKind) -> ReplyError {
@@ -3291,7 +3282,7 @@ mod tests {
         readiness.recv().unwrap().unwrap();
         assert_eq!(status.shortcuts(), DesktopShortcuts::Commands);
         commands.send(Command::DictationToggle.into()).unwrap();
-        commands.send(Command::DictationToggle.into()).unwrap();
+        commands.send(Command::DictationStop.into()).unwrap();
         let wait = || events.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!([wait(), wait()], [COMMAND_START, Finish]);
         stop.store(true, Ordering::Release);

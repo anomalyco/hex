@@ -680,7 +680,9 @@ GNOME 46 and older (Ubuntu 24.04) have no shortcuts portal. There, Settings ›
 Desktop shortcuts › **Add GNOME keyboard shortcuts** writes Hex's own entries
 into GNOME Settings › Keyboard › Custom Shortcuts with your shortcuts:
 `hex dictation toggle` (GNOME runs custom shortcuts on the key press only, so
-dictation toggles), `hex paste-last`, `hex typed-text` while Transform typed
+dictation toggles; it runs them again on every key repeat, so a toggle within
+600 ms of the last one counts as the same held key and does nothing),
+`hex paste-last`, `hex typed-text` while Transform typed
 text is on and its shortcut is bound, and `hex annotate toggle` while Annotate
 is on. Hex removes them while it's disabled and puts them back when you enable
 it; **Remove** takes them out for good. Quitting, restarting, or updating Hex
@@ -708,7 +710,8 @@ The commands are safe to bind anywhere, including X11 beside the grabs. They
 talk to the running Hex and never start it: without one, or while Hex is
 not listening, they print a one-line error and exit non-zero. Starting while recording,
 and stopping while idle do nothing, so key repeat is
-harmless. Start and stop bypass Hold, Toggle, and double-tap: start records,
+harmless; `toggle` ignores a repeat that comes within 600 ms of the last
+toggle, so a held key toggles once. Start and stop bypass Hold, Toggle, and double-tap: start records,
 stop finishes. A shortcut press also finishes a recording a command started.
 
 In **Tap** mode, a **Cancel** shortcut (Escape by default) throws away the
